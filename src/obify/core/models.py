@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -24,13 +24,31 @@ Visual = StillVisual | MotionVisual
 
 
 @dataclass(frozen=True)
+class VisualClip:
+    """A visual paired with an optional explicit display duration.
+
+    duration_sec=None means "fill the remaining scene duration after all
+    explicit clips have been subtracted" (implicit duration).
+    """
+    visual: Visual
+    duration_sec: float | None
+
+
+@dataclass(frozen=True)
 class Scene:
     id: str
     start_sec: float
     duration_sec: float
     voiceover_path: Path
-    visual: Visual
+    visuals: list[VisualClip]
     transition_in: TransitionIn | None
+
+    @property
+    def visual(self) -> Visual:
+        # Backward-compat shim. The filtergraph still reads `scene.visual`;
+        # Task 4 of the multi-visuals plan migrates it to iterate `scene.visuals`,
+        # at which point this property can be removed.
+        return self.visuals[0].visual
 
 
 @dataclass(frozen=True)
@@ -39,12 +57,13 @@ class MusicSettings:
     volume_db: float
     fade_in_sec: float
     fade_out_sec: float
+    start_sec: float = 0.0
 
 
 @dataclass(frozen=True)
 class AudioSettings:
-    music: MusicSettings | None
-    voiceover_gain_db: float
+    music: list[MusicSettings] = field(default_factory=list)
+    voiceover_gain_db: float = 0.0
 
 
 @dataclass(frozen=True)

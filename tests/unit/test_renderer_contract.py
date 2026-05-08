@@ -1,7 +1,7 @@
 from pathlib import Path
 from obify.renderers.base import FakeRenderer, RenderRequest
 from obify.core.models import (
-    AudioSettings, OutputSettings, Scene, SceneList, StillVisual,
+    AudioSettings, OutputSettings, Scene, SceneList, StillVisual, VisualClip,
 )
 
 
@@ -12,10 +12,10 @@ def _scene_list(tmp_path: Path) -> SceneList:
         scenes=[Scene(
             id="s1", start_sec=0.0, duration_sec=2.0,
             voiceover_path=tmp_path / "vo.mp3",
-            visual=StillVisual(path=tmp_path / "img.png", ken_burns=None),
+            visuals=[VisualClip(visual=StillVisual(path=tmp_path / "img.png", ken_burns=None), duration_sec=None)],
             transition_in=None,
         )],
-        audio=AudioSettings(music=None, voiceover_gain_db=0.0),
+        audio=AudioSettings(music=[], voiceover_gain_db=0.0),
         intro=None, outro=None,
     )
 

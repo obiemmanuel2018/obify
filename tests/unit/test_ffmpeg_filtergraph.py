@@ -2,7 +2,7 @@ import pytest
 from pathlib import Path
 
 from obify.core.models import (
-    AudioSettings, IntroOutro, MotionVisual, MusicSettings, OutputSettings, Scene, SceneList, StillVisual,
+    AudioSettings, IntroOutro, MotionVisual, MusicSettings, OutputSettings, Scene, SceneList, StillVisual, VisualClip,
 )
 from obify.renderers.ffmpeg.filtergraph import build_command
 
@@ -13,7 +13,7 @@ def _scene(idx: int, duration: float) -> Scene:
         start_sec=float(idx) * duration,
         duration_sec=duration,
         voiceover_path=Path(f"/abs/vo-{idx}.mp3"),
-        visual=StillVisual(path=Path(f"/abs/img-{idx}.png"), ken_burns=None),
+        visuals=[VisualClip(visual=StillVisual(path=Path(f"/abs/img-{idx}.png"), ken_burns=None), duration_sec=None)],
         transition_in=None if idx == 0 else "cut",
     )
 
@@ -23,7 +23,7 @@ def _scene_list(scenes):
         title="T", slug="t",
         output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
         scenes=scenes,
-        audio=AudioSettings(music=None, voiceover_gain_db=0.0),
+        audio=AudioSettings(music=[], voiceover_gain_db=0.0),
         intro=None, outro=None,
     )
 
@@ -85,7 +85,7 @@ def _motion_scene(idx, duration, fit="loop"):
     return Scene(
         id=f"m-{idx}", start_sec=0.0, duration_sec=duration,
         voiceover_path=Path(f"/abs/vo-{idx}.mp3"),
-        visual=MotionVisual(path=Path(f"/abs/clip-{idx}.mp4"), fit=fit),
+        visuals=[VisualClip(visual=MotionVisual(path=Path(f"/abs/clip-{idx}.mp4"), fit=fit), duration_sec=None)],
         transition_in=None if idx == 0 else "cut",
     )
 
@@ -123,7 +123,7 @@ def test_still_with_ken_burns_inserts_zoompan():
     scene = Scene(
         id="s0", start_sec=0.0, duration_sec=2.0,
         voiceover_path=Path("/abs/vo.mp3"),
-        visual=StillVisual(path=Path("/abs/img.png"), ken_burns="slow_zoom_in"),
+        visuals=[VisualClip(visual=StillVisual(path=Path("/abs/img.png"), ken_burns="slow_zoom_in"), duration_sec=None)],
         transition_in=None,
     )
     sl = _scene_list([scene])
@@ -149,12 +149,12 @@ def test_video_chain_mixed_transitions():
         _scene(0, 2.0),
         Scene(id="s1", start_sec=2.0, duration_sec=1.0,
               voiceover_path=Path("/abs/vo-1.mp3"),
-              visual=StillVisual(path=Path("/abs/img-1.png"), ken_burns=None),
+              visuals=[VisualClip(visual=StillVisual(path=Path("/abs/img-1.png"), ken_burns=None), duration_sec=None)],
               transition_in="fade"),
         _scene(2, 1.5),
         Scene(id="s3", start_sec=4.5, duration_sec=2.0,
               voiceover_path=Path("/abs/vo-3.mp3"),
-              visual=StillVisual(path=Path("/abs/img-3.png"), ken_burns=None),
+              visuals=[VisualClip(visual=StillVisual(path=Path("/abs/img-3.png"), ken_burns=None), duration_sec=None)],
               transition_in="dissolve"),
     ]
     sl = _scene_list(scenes)
@@ -171,7 +171,7 @@ def test_voiceover_gain_applied_when_nonzero():
         title="T", slug="t",
         output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
         scenes=scenes,
-        audio=AudioSettings(music=None, voiceover_gain_db=3.0),
+        audio=AudioSettings(music=[], voiceover_gain_db=3.0),
         intro=None, outro=None,
     )
     cmd = build_command(sl, Path("/out/v.mp4"))
@@ -194,8 +194,8 @@ def test_music_input_added_and_amixed():
         output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
         scenes=scenes,
         audio=AudioSettings(
-            music=MusicSettings(path=Path("/abs/bed.mp3"), volume_db=-12,
-                                fade_in_sec=1.0, fade_out_sec=2.0),
+            music=[MusicSettings(path=Path("/abs/bed.mp3"), volume_db=-12,
+                                 fade_in_sec=1.0, fade_out_sec=2.0)],
             voiceover_gain_db=0.0,
         ),
         intro=None, outro=None,
@@ -220,7 +220,7 @@ def test_intro_and_outro_added_as_pseudo_scenes(monkeypatch):
         title="T", slug="t",
         output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
         scenes=scenes,
-        audio=AudioSettings(music=None, voiceover_gain_db=0.0),
+        audio=AudioSettings(music=[], voiceover_gain_db=0.0),
         intro=IntroOutro(visual_path=Path("/abs/intro.png"),
                          duration_sec=2.0, voiceover_path=None),
         outro=IntroOutro(visual_path=Path("/abs/outro.png"),
@@ -244,7 +244,7 @@ def test_unsupported_codec_raises_clear_error():
         title="T", slug="t",
         output=OutputSettings(width=1920, height=1080, framerate=30, codec="h265"),
         scenes=[_scene(0, 1.0)],
-        audio=AudioSettings(music=None, voiceover_gain_db=0.0),
+        audio=AudioSettings(music=[], voiceover_gain_db=0.0),
         intro=None, outro=None,
     )
     with pytest.raises(NotImplementedError, match="h265"):

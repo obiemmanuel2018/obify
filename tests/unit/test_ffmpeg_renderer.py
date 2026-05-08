@@ -4,7 +4,7 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 from obify.core.models import (
-    AudioSettings, OutputSettings, Scene, SceneList, StillVisual,
+    AudioSettings, OutputSettings, Scene, SceneList, StillVisual, VisualClip,
 )
 from obify.renderers.base import RenderRequest
 from obify.renderers.ffmpeg.renderer import FFmpegRenderer
@@ -16,14 +16,14 @@ def _scene_list(tmp_path: Path) -> SceneList:
     scene = Scene(
         id="s1", start_sec=0.0, duration_sec=1.0,
         voiceover_path=vo,
-        visual=StillVisual(path=img, ken_burns=None),
+        visuals=[VisualClip(visual=StillVisual(path=img, ken_burns=None), duration_sec=None)],
         transition_in=None,
     )
     return SceneList(
         title="T", slug="t",
         output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
         scenes=[scene],
-        audio=AudioSettings(music=None, voiceover_gain_db=0.0),
+        audio=AudioSettings(music=[], voiceover_gain_db=0.0),
         intro=None, outro=None,
     )
 

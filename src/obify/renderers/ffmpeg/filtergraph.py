@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from typing import Iterable
 
-from obify.core.models import IntroOutro, MotionVisual, OutputSettings, Scene, SceneList, StillVisual
+from obify.core.models import IntroOutro, MotionVisual, OutputSettings, Scene, SceneList, StillVisual, VisualClip
 from obify.renderers.ffmpeg.audio import music_chunk
 
 DEFAULT_TRANSITION_SEC = 0.5
@@ -41,7 +41,7 @@ def _pseudo_scene_from_intro_outro(io: IntroOutro, *, idx: int) -> Scene:
     return Scene(
         id=f"io-{idx}", start_sec=0.0, duration_sec=io.duration_sec,
         voiceover_path=vo_path,
-        visual=StillVisual(path=io.visual_path, ken_burns=None),
+        visuals=[VisualClip(visual=StillVisual(path=io.visual_path, ken_burns=None), duration_sec=None)],
         transition_in=None,
     )
 
@@ -167,11 +167,11 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     for scene in all_scenes:
         cmd.extend(_audio_input_args(scene))
 
-    has_music = scene_list.audio.music is not None
+    has_music = bool(scene_list.audio.music)
     music_input_idx = None
     if has_music:
         music_input_idx = vo_offset + n
-        cmd.extend(["-i", scene_list.audio.music.path.as_posix()])
+        cmd.extend(["-i", scene_list.audio.music[0].path.as_posix()])
 
     chunks: list[str] = []
     for i, scene in enumerate(all_scenes):
@@ -187,7 +187,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     chunks.extend(a_chunks)
 
     if has_music:
-        m = scene_list.audio.music
+        m = scene_list.audio.music[0]
         chunks.append(music_chunk(
             input_label=f"[{music_input_idx}:a]", out_label="[music]",
             volume_db=m.volume_db, fade_in_sec=m.fade_in_sec,

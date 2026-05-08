@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Iterable
 
 from obify.core.models import MotionVisual, OutputSettings, Scene, SceneList, StillVisual
+from obify.renderers.ffmpeg.audio import music_chunk
 
 DEFAULT_TRANSITION_SEC = 0.5
 PIX_FMT = "yuv420p"
@@ -91,55 +92,72 @@ def _video_chain(scenes: list[Scene]) -> tuple[list[str], str]:
 
 
 def _audio_chain(n_scenes: int, vo_input_offset: int,
-                 voiceover_gain_db: float) -> tuple[list[str], str]:
+                 voiceover_gain_db: float,
+                 *, final_label: str = "[aout]") -> tuple[list[str], str]:
     """Concat VO audio streams and apply optional gain. Returns chunks and final label."""
     if n_scenes == 1:
         ref = f"[{vo_input_offset}:a]"
         if voiceover_gain_db == 0.0:
-            return [f"{ref}anull[aout]"], "[aout]"
-        return [f"{ref}volume={voiceover_gain_db:g}dB[aout]"], "[aout]"
+            return [f"{ref}anull{final_label}"], final_label
+        return [f"{ref}volume={voiceover_gain_db:g}dB{final_label}"], final_label
 
     refs = "".join(f"[{vo_input_offset + i}:a]" for i in range(n_scenes))
     if voiceover_gain_db == 0.0:
-        return [f"{refs}concat=n={n_scenes}:v=0:a=1[aout]"], "[aout]"
+        return [f"{refs}concat=n={n_scenes}:v=0:a=1{final_label}"], final_label
     return [
         f"{refs}concat=n={n_scenes}:v=0:a=1[vo_concat]",
-        f"[vo_concat]volume={voiceover_gain_db:g}dB[aout]",
-    ], "[aout]"
+        f"[vo_concat]volume={voiceover_gain_db:g}dB{final_label}",
+    ], final_label
 
 
 def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     cmd: list[str] = ["ffmpeg", "-y"]
+    n = len(scene_list.scenes)
 
-    # Inputs: all video sources first, then all audio sources.
     for scene in scene_list.scenes:
         cmd.extend(_video_input_args(scene))
-    vo_offset = len(scene_list.scenes)  # index of the first VO input
+    vo_offset = n
     for scene in scene_list.scenes:
         cmd.extend(_audio_input_args(scene))
 
-    # filter_complex chunks
+    has_music = scene_list.audio.music is not None
+    music_input_idx = None
+    if has_music:
+        music_input_idx = vo_offset + n  # next index after VO inputs
+        cmd.extend(["-i", scene_list.audio.music.path.as_posix()])
+
     chunks: list[str] = []
     for i, scene in enumerate(scene_list.scenes):
         chunks.append(_per_input_video_filter(i, scene, scene_list.output))
     v_chunks, v_label = _video_chain(scene_list.scenes)
-    a_chunks, a_label = _audio_chain(
-        len(scene_list.scenes), vo_offset, scene_list.audio.voiceover_gain_db,
-    )
     chunks.extend(v_chunks)
+
+    vo_label = "[vo_only]" if has_music else "[aout]"
+    a_chunks, _ = _audio_chain(
+        n, vo_offset, scene_list.audio.voiceover_gain_db,
+        final_label=vo_label,
+    )
     chunks.extend(a_chunks)
+
+    if has_music:
+        m = scene_list.audio.music
+        chunks.append(music_chunk(
+            input_label=f"[{music_input_idx}:a]", out_label="[music]",
+            volume_db=m.volume_db, fade_in_sec=m.fade_in_sec,
+            fade_out_sec=m.fade_out_sec,
+            total_duration_sec=scene_list.total_duration_sec,
+        ))
+        chunks.append("[vo_only][music]amix=inputs=2:duration=first:dropout_transition=0[aout]")
+    a_label = "[aout]"
 
     cmd.extend(["-filter_complex", ";".join(chunks)])
     cmd.extend(["-map", v_label, "-map", a_label])
 
-    # Output flags
     codec = CODEC_MAP[scene_list.output.codec]
     cmd.extend([
-        "-c:v", codec,
-        "-pix_fmt", PIX_FMT,
+        "-c:v", codec, "-pix_fmt", PIX_FMT,
         "-r", str(scene_list.output.framerate),
-        "-c:a", "aac",
-        "-b:a", "192k",
+        "-c:a", "aac", "-b:a", "192k",
         "-t", _fmt(scene_list.total_duration_sec),
         output_path.as_posix(),
     ])

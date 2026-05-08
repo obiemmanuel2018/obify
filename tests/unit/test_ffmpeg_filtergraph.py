@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from obify.core.models import (
-    AudioSettings, MotionVisual, OutputSettings, Scene, SceneList, StillVisual,
+    AudioSettings, MotionVisual, MusicSettings, OutputSettings, Scene, SceneList, StillVisual,
 )
 from obify.renderers.ffmpeg.filtergraph import build_command
 
@@ -185,3 +185,26 @@ def test_voiceover_gain_skipped_when_zero():
     fc = cmd[cmd.index("-filter_complex") + 1]
     assert "volume=0dB" not in fc
     assert "volume=" not in fc  # nothing else uses volume yet
+
+
+def test_music_input_added_and_amixed():
+    scenes = [_scene(0, 5.0)]
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=scenes,
+        audio=AudioSettings(
+            music=MusicSettings(path=Path("/abs/bed.mp3"), volume_db=-12,
+                                fade_in_sec=1.0, fade_out_sec=2.0),
+            voiceover_gain_db=0.0,
+        ),
+        intro=None, outro=None,
+    )
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    # music input present
+    assert "/abs/bed.mp3" in cmd
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "amix=inputs=2" in fc
+    assert "volume=-12dB" in fc
+    assert "afade=t=in:st=0:d=1" in fc
+    assert "afade=t=out:st=3:d=2" in fc  # 5 - 2 = 3

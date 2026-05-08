@@ -146,3 +146,20 @@ def test_doctor_checks_ffmpeg_on_path():
         result = runner.invoke(cli, ["doctor"])
     assert result.exit_code == 1
     assert "ffmpeg" in result.output.lower()
+
+
+def test_cli_loads_settings_from_flag(tmp_path: Path):
+    s = tmp_path / "obify.yaml"
+    s.write_text("renderer:\n  default: fake\n", encoding="utf-8")
+    runner = CliRunner()
+    result = runner.invoke(cli, ["--settings", str(s), "doctor"])
+    assert result.exit_code == 0
+
+
+def test_cli_rejects_malformed_settings(tmp_path: Path):
+    s = tmp_path / "obify.yaml"
+    s.write_text("- not a mapping\n", encoding="utf-8")
+    runner = CliRunner()
+    result = runner.invoke(cli, ["--settings", str(s), "doctor"])
+    assert result.exit_code != 0
+    assert "mapping" in result.output.lower()

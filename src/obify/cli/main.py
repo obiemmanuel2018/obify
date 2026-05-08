@@ -6,6 +6,7 @@ from pathlib import Path
 import click
 
 from obify.core.assembler import assemble
+from obify.core.settings import Settings, load_settings, SettingsError
 from obify.orchestration.queue import run_videos, JobOutcome
 from obify.orchestration.state import load_state
 from obify.renderers.base import FakeRenderer
@@ -13,13 +14,27 @@ from obify.renderers.base import FakeRenderer
 
 @click.group()
 @click.version_option()
-def cli() -> None:
+@click.option(
+    "--settings",
+    "settings_path",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="Path to settings.yaml. Defaults to $OBIFY_HOME/settings.yaml or ~/.config/obify/settings.yaml.",
+)
+@click.pass_context
+def cli(ctx: click.Context, settings_path: Path | None) -> None:
     """obify — compile multi-channel story videos via FFmpeg."""
+    ctx.ensure_object(dict)
+    try:
+        ctx.obj["settings"] = load_settings(settings_path)
+    except SettingsError as e:
+        raise click.UsageError(str(e))
 
 
 @cli.command()
 @click.argument("video_path", type=click.Path(exists=True, file_okay=False, path_type=Path))
-def validate(video_path: Path) -> None:
+@click.pass_context
+def validate(ctx: click.Context, video_path: Path) -> None:
     """Validate a video's manifest and assets without rendering."""
     manifest = video_path / "manifest.yaml"
     if not manifest.exists():
@@ -51,7 +66,8 @@ _RENDERER_CHOICE = click.Choice(["fake", "ffmpeg"], case_sensitive=False)
 @click.option("--force", is_flag=True, help="Re-render even if state says done.")
 @click.option("--renderer", type=_RENDERER_CHOICE, default="ffmpeg",
               show_default=True, help="Renderer to use.")
-def build(video_path: Path, force: bool, renderer: str) -> None:
+@click.pass_context
+def build(ctx: click.Context, video_path: Path, force: bool, renderer: str) -> None:
     """Render a single video."""
     r = _select_renderer(renderer)
     results = run_videos([video_path], renderer=r, force=force)
@@ -70,7 +86,8 @@ def build(video_path: Path, force: bool, renderer: str) -> None:
 @click.option("--force", is_flag=True)
 @click.option("--renderer", type=_RENDERER_CHOICE, default="ffmpeg", show_default=True)
 @click.option("--fail-fast", is_flag=True)
-def batch(channel_path: Path, force: bool, renderer: str, fail_fast: bool) -> None:
+@click.pass_context
+def batch(ctx: click.Context, channel_path: Path, force: bool, renderer: str, fail_fast: bool) -> None:
     """Render every video in a channel."""
     videos_dir = channel_path / "videos"
     if not videos_dir.exists():
@@ -96,7 +113,8 @@ def batch(channel_path: Path, force: bool, renderer: str, fail_fast: bool) -> No
 
 @cli.command(name="list")
 @click.argument("channel_path", type=click.Path(exists=True, file_okay=False, path_type=Path))
-def list_videos(channel_path: Path) -> None:
+@click.pass_context
+def list_videos(ctx: click.Context, channel_path: Path) -> None:
     """List videos in a channel and their render state."""
     videos_dir = channel_path / "videos"
     if not videos_dir.exists():
@@ -109,7 +127,8 @@ def list_videos(channel_path: Path) -> None:
 
 
 @cli.command()
-def doctor() -> None:
+@click.pass_context
+def doctor(ctx: click.Context) -> None:
     """Preflight checks: ffprobe, ffmpeg."""
     failures: list[str] = []
 

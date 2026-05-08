@@ -114,8 +114,8 @@ def test_list_shows_status(tmp_path: Path, stub_duration):
 def test_doctor_reports_ffprobe(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/ffprobe" if name == "ffprobe" else None)
     monkeypatch.setattr(
-        "obify.renderers.resolve.driver._import_resolve_module",
-        lambda: type("M", (), {})(),
+        "obify.renderers.resolve.driver.check_scripting_paths",
+        lambda: None,
     )
     runner = CliRunner()
     result = runner.invoke(cli, ["doctor"])
@@ -125,8 +125,8 @@ def test_doctor_reports_ffprobe(monkeypatch):
 def test_doctor_fails_when_ffprobe_missing(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: None)
     monkeypatch.setattr(
-        "obify.renderers.resolve.driver._import_resolve_module",
-        lambda: type("M", (), {})(),
+        "obify.renderers.resolve.driver.check_scripting_paths",
+        lambda: None,
     )
     runner = CliRunner()
     result = runner.invoke(cli, ["doctor"])

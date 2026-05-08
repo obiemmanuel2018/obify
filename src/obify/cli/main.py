@@ -121,9 +121,9 @@ def doctor() -> None:
         click.secho(f"OK render presets: {[p.name for p in presets]}", fg="green")
 
     try:
-        from obify.renderers.resolve.driver import _import_resolve_module
-        _import_resolve_module()
-        click.secho("OK DaVinciResolveScript module importable", fg="green")
+        from obify.renderers.resolve.driver import check_scripting_paths
+        check_scripting_paths()
+        click.secho("OK Resolve scripting paths (Resolve.exe, fusionscript.dll, scripting modules)", fg="green")
     except Exception as e:
         click.secho(f"FAIL Resolve scripting: {e}", fg="red")
         failures.append(str(e))

@@ -6,6 +6,32 @@ This tutorial is written for **someone who is comfortable following instructions
 
 ---
 
+## Contents
+
+- [What obify does (and doesn't do)](#what-obify-does-and-doesnt-do)
+- [Step 1: Install the prerequisites](#step-1-install-the-prerequisites)
+  - [Python](#python)
+  - [ffmpeg](#ffmpeg)
+- [Step 2: Set up obify](#step-2-set-up-obify)
+- [Step 3: Plan your first video](#step-3-plan-your-first-video)
+- [Step 4: Where to get assets](#step-4-where-to-get-assets)
+  - [Voiceover audio](#voiceover-audio-one-mp3-per-scene)
+  - [Images](#images-one-pngjpg-per-scene)
+  - [Music](#music-optional-one-mp3-for-the-whole-video)
+- [Step 5: Create the content folder structure](#step-5-create-the-content-folder-structure)
+- [Step 6: Write the manifest](#step-6-write-the-manifest)
+- [Step 7: Configure obify (one-time setup)](#step-7-configure-obify-one-time-setup)
+- [Step 8: Validate before rendering](#step-8-validate-before-rendering)
+- [Step 9: Render](#step-9-render)
+- [Step 10: Make changes and re-render](#step-10-make-changes-and-re-render)
+- [Step 11: Doing many videos at once](#step-11-doing-many-videos-at-once)
+- [Tips and troubleshooting](#tips-and-troubleshooting)
+- [After the render: distribution](#after-the-render-distribution)
+- [Where to go next](#where-to-go-next)
+- [Quick reference](#quick-reference)
+
+---
+
 ## What obify does (and doesn't do)
 
 **obify takes pre-produced assets and stitches them into a finished MP4 video.**

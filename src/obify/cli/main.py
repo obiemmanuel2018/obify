@@ -122,9 +122,13 @@ def doctor() -> None:
     else:
         click.secho(f"OK render presets: {[p.name for p in presets]}", fg="green")
 
-    # DaVinciResolveScript availability check is wired in Task 16.
-    click.secho("(Resolve scripting check is added in Task 16 / when the Resolve adapter ships.)",
-                fg="yellow")
+    try:
+        from obify.renderers.resolve.driver import _import_resolve_module
+        _import_resolve_module()
+        click.secho("OK DaVinciResolveScript module importable", fg="green")
+    except Exception as e:
+        click.secho(f"FAIL Resolve scripting: {e}", fg="red")
+        failures.append(str(e))
 
     if failures:
         for f in failures:

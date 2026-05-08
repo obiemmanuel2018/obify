@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "obify"
 version = "0.1.0"
 description = "CLI to compile multi-channel story videos via DaVinci Resolve"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 dependencies = [
     "pydantic>=2.5",
     "click>=8.1",

@@ -78,3 +78,45 @@ def test_output_codec_and_framerate():
 def fc_endpoint(cmd):
     idx = cmd.index("-filter_complex")
     return idx + 1
+
+
+from obify.core.models import MotionVisual
+
+
+def _motion_scene(idx, duration, fit="loop"):
+    return Scene(
+        id=f"m-{idx}", start_sec=0.0, duration_sec=duration,
+        voiceover_path=Path(f"/abs/vo-{idx}.mp3"),
+        visual=MotionVisual(path=Path(f"/abs/clip-{idx}.mp4"), fit=fit),
+        transition_in=None if idx == 0 else "cut",
+    )
+
+
+def test_motion_loop_input_uses_stream_loop():
+    sl = _scene_list([_motion_scene(0, 4.0, fit="loop")])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    i = cmd.index("/abs/clip-0.mp4")
+    assert cmd[i - 1] == "-i"
+    # Expect: -stream_loop -1 -t 4 -i /abs/clip-0.mp4
+    assert cmd[i - 2] == "4"
+    assert cmd[i - 3] == "-t"
+    assert cmd[i - 4] == "-1"
+    assert cmd[i - 5] == "-stream_loop"
+
+
+def test_motion_trim_input_just_uses_t():
+    sl = _scene_list([_motion_scene(0, 4.0, fit="trim")])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    i = cmd.index("/abs/clip-0.mp4")
+    assert cmd[i - 1] == "-i"
+    assert cmd[i - 2] == "4"
+    assert cmd[i - 3] == "-t"
+    # No -stream_loop for trim
+    assert "-stream_loop" not in cmd[: i - 1]
+
+
+def test_motion_stretch_raises():
+    import pytest
+    sl = _scene_list([_motion_scene(0, 4.0, fit="stretch")])
+    with pytest.raises(NotImplementedError):
+        build_command(sl, Path("/out/v.mp4"))

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable
 
-from obify.core.models import OutputSettings, Scene, SceneList, StillVisual
+from obify.core.models import MotionVisual, OutputSettings, Scene, SceneList, StillVisual
 
 DEFAULT_TRANSITION_SEC = 0.5
 PIX_FMT = "yuv420p"
@@ -15,7 +15,18 @@ def _video_input_args(scene: Scene) -> list[str]:
     if isinstance(scene.visual, StillVisual):
         return ["-loop", "1", "-t", _fmt(scene.duration_sec),
                 "-i", scene.visual.path.as_posix()]
-    raise NotImplementedError("MotionVisual support added in Task 4")
+    if isinstance(scene.visual, MotionVisual):
+        if scene.visual.fit == "loop":
+            return ["-stream_loop", "-1", "-t", _fmt(scene.duration_sec),
+                    "-i", scene.visual.path.as_posix()]
+        if scene.visual.fit == "trim":
+            return ["-t", _fmt(scene.duration_sec),
+                    "-i", scene.visual.path.as_posix()]
+        if scene.visual.fit == "stretch":
+            raise NotImplementedError(
+                "MotionVisual fit=stretch is not supported by FFmpegRenderer."
+            )
+    raise NotImplementedError(f"unknown visual: {scene.visual!r}")
 
 
 def _audio_input_args(scene: Scene) -> list[str]:

@@ -14,7 +14,7 @@ from obify.renderers.base import FakeRenderer
 @click.group()
 @click.version_option()
 def cli() -> None:
-    """obify — compile multi-channel story videos via DaVinci Resolve."""
+    """obify — compile multi-channel story videos via FFmpeg."""
 
 
 @cli.command()
@@ -40,13 +40,10 @@ def _select_renderer(name: str):
     if name == "ffmpeg":
         from obify.renderers.ffmpeg.renderer import FFmpegRenderer
         return FFmpegRenderer()
-    if name == "resolve":
-        from obify.renderers.resolve.render import ResolveRenderer
-        return ResolveRenderer()
     raise click.UsageError(f"unknown renderer: {name!r}")
 
 
-_RENDERER_CHOICE = click.Choice(["fake", "ffmpeg", "resolve"], case_sensitive=False)
+_RENDERER_CHOICE = click.Choice(["fake", "ffmpeg"], case_sensitive=False)
 
 
 @cli.command()
@@ -113,7 +110,7 @@ def list_videos(channel_path: Path) -> None:
 
 @cli.command()
 def doctor() -> None:
-    """Preflight checks: ffprobe, render presets, etc."""
+    """Preflight checks: ffprobe, ffmpeg."""
     failures: list[str] = []
 
     if shutil.which("ffprobe") is None:
@@ -125,21 +122,6 @@ def doctor() -> None:
         failures.append("ffmpeg not found on PATH (install ffmpeg)")
     else:
         click.secho(f"OK ffmpeg: {shutil.which('ffmpeg')}", fg="green")
-
-    presets_dir = Path(__file__).resolve().parent.parent / "renderers" / "resolve" / "presets"
-    presets = list(presets_dir.glob("*.xml")) if presets_dir.exists() else []
-    if not presets:
-        click.secho("WARN no render presets found in renderers/resolve/presets/", fg="yellow")
-    else:
-        click.secho(f"OK render presets: {[p.name for p in presets]}", fg="green")
-
-    try:
-        from obify.renderers.resolve.driver import check_scripting_paths
-        check_scripting_paths()
-        click.secho("OK Resolve scripting paths (Resolve.exe, fusionscript.dll, scripting modules)", fg="green")
-    except Exception as e:
-        click.secho(f"FAIL Resolve scripting: {e}", fg="red")
-        failures.append(str(e))
 
     if failures:
         for f in failures:

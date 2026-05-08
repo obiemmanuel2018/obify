@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "obify"
+version = "0.1.0"
+description = "CLI to compile multi-channel story videos via DaVinci Resolve"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.5",
+    "click>=8.1",
+    "pyyaml>=6.0",
+    "rich>=13.7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=4.1",
+    "ruff>=0.4",
+]
+
+[project.scripts]
+obify = "obify.cli.main:cli"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: gated tests requiring DaVinci Resolve running",
+]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 100

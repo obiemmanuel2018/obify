@@ -37,10 +37,8 @@ def validate(video_path: Path) -> None:
 def _select_renderer(use_fake: bool):
     if use_fake:
         return FakeRenderer()
-    # Real Resolve adapter is wired in Task 20.
-    raise click.ClickException(
-        "Resolve renderer not yet available; run with --fake-renderer for now."
-    )
+    from obify.renderers.resolve.render import ResolveRenderer
+    return ResolveRenderer()
 
 
 @cli.command()

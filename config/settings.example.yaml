@@ -1,0 +1,11 @@
+# obify global settings (copy to settings.yaml and edit).
+# Loaded from $OBIFY_HOME/settings.yaml or --settings <path>.
+
+content_root: C:/Users/Emmanuel Obi/desktop/automation/content
+
+resolve:
+  exe: 'C:\Program Files\Blackmagic Design\DaVinci Resolve\Resolve.exe'
+  scripting_dir: 'C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting'
+
+render:
+  default_preset: 1080p_h264

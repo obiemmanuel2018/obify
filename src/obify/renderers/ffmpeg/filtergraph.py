@@ -200,7 +200,13 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     cmd.extend(["-filter_complex", ";".join(chunks)])
     cmd.extend(["-map", v_label, "-map", a_label])
 
-    codec = CODEC_MAP[scene_list.output.codec]
+    try:
+        codec = CODEC_MAP[scene_list.output.codec]
+    except KeyError as e:
+        raise NotImplementedError(
+            f"FFmpegRenderer does not support codec {scene_list.output.codec!r}; "
+            f"supported: {sorted(CODEC_MAP)}"
+        ) from e
     cmd.extend([
         "-c:v", codec, "-pix_fmt", PIX_FMT,
         "-r", str(scene_list.output.framerate),

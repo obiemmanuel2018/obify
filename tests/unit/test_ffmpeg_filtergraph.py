@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 
 from obify.core.models import (
@@ -113,7 +114,6 @@ def test_motion_trim_input_just_uses_t():
 
 
 def test_motion_stretch_raises():
-    import pytest
     sl = _scene_list([_motion_scene(0, 4.0, fit="stretch")])
     with pytest.raises(NotImplementedError):
         build_command(sl, Path("/out/v.mp4"))
@@ -210,7 +210,11 @@ def test_music_input_added_and_amixed():
     assert "afade=t=out:st=3:d=2" in fc  # 5 - 2 = 3
 
 
-def test_intro_and_outro_added_as_pseudo_scenes():
+def test_intro_and_outro_added_as_pseudo_scenes(monkeypatch):
+    monkeypatch.setattr(
+        "obify.renderers.ffmpeg.filtergraph._silent_audio",
+        lambda: Path("/abs/silent.mp3"),
+    )
     scenes = [_scene(0, 4.0)]
     sl = SceneList(
         title="T", slug="t",
@@ -233,3 +237,15 @@ def test_intro_and_outro_added_as_pseudo_scenes():
     t_idx = [i for i, a in enumerate(cmd) if a == "-t"]
     # last -t is the output duration
     assert cmd[t_idx[-1] + 1] == "9"
+
+
+def test_unsupported_codec_raises_clear_error():
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h265"),
+        scenes=[_scene(0, 1.0)],
+        audio=AudioSettings(music=None, voiceover_gain_db=0.0),
+        intro=None, outro=None,
+    )
+    with pytest.raises(NotImplementedError, match="h265"):
+        build_command(sl, Path("/out/v.mp4"))

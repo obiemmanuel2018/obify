@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from obify.core.models import (
-    AudioSettings, OutputSettings, Scene, SceneList, StillVisual,
+    AudioSettings, MotionVisual, OutputSettings, Scene, SceneList, StillVisual,
 )
 from obify.renderers.ffmpeg.filtergraph import build_command
 
@@ -78,9 +78,6 @@ def test_output_codec_and_framerate():
 def fc_endpoint(cmd):
     idx = cmd.index("-filter_complex")
     return idx + 1
-
-
-from obify.core.models import MotionVisual
 
 
 def _motion_scene(idx, duration, fit="loop"):

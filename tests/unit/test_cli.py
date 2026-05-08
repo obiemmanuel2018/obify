@@ -45,3 +45,28 @@ def test_validate_command_fails_on_missing_asset(tmp_path: Path, stub_duration):
     result = runner.invoke(cli, ["validate", str(v)])
     assert result.exit_code != 0
     assert "not found" in result.output.lower() or "error" in result.output.lower()
+
+
+def test_build_command_with_fake_renderer(tmp_path: Path, stub_duration):
+    v = _make_video(tmp_path)
+    runner = CliRunner()
+    result = runner.invoke(cli, ["build", str(v), "--fake-renderer"])
+    assert result.exit_code == 0, result.output
+    assert (v / "output" / "v.mp4").exists()
+    assert "rendered" in result.output.lower()
+
+
+def test_build_command_skips_on_repeat(tmp_path: Path, stub_duration):
+    v = _make_video(tmp_path)
+    runner = CliRunner()
+    runner.invoke(cli, ["build", str(v), "--fake-renderer"])
+    result = runner.invoke(cli, ["build", str(v), "--fake-renderer"])
+    assert "skipped" in result.output.lower()
+
+
+def test_build_command_force_rerenders(tmp_path: Path, stub_duration):
+    v = _make_video(tmp_path)
+    runner = CliRunner()
+    runner.invoke(cli, ["build", str(v), "--fake-renderer"])
+    result = runner.invoke(cli, ["build", str(v), "--fake-renderer", "--force"])
+    assert "rendered" in result.output.lower()

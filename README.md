@@ -47,6 +47,31 @@ Common flags:
 - `--force` — re-render even if state says done
 - `--fail-fast` — (batch) stop on first failure
 
+## Progress reporting
+
+Both `build` and `batch` show live progress in interactive terminals:
+
+```
+Rendering 7/50 horror-stories/2026-05-08-haunted-mansion
+  ████████████░░░░░░░░░░░  62% • 0:01:42 / 0:02:45
+
+Batch progress
+  ██████████░░░░░░░░░░░░░  14/50 • 0:21:08 ETA 0:42:13
+```
+
+When stdout is piped or redirected (CI, log files), obify falls back to
+structured log lines instead of a live bar:
+
+```
+[obify] starting batch of 50 videos
+[obify] rendering horror-stories/2026-05-08-haunted-mansion
+[obify]   horror-stories/2026-05-08-haunted-mansion 25%
+[obify]   horror-stories/2026-05-08-haunted-mansion 50%
+[obify]   horror-stories/2026-05-08-haunted-mansion 75%
+[obify]   horror-stories/2026-05-08-haunted-mansion 100%
+[obify]   → rendered
+```
+
 ## Manifest
 
 See the design doc, section 6, for the full schema.

@@ -117,3 +117,18 @@ def test_motion_stretch_raises():
     sl = _scene_list([_motion_scene(0, 4.0, fit="stretch")])
     with pytest.raises(NotImplementedError):
         build_command(sl, Path("/out/v.mp4"))
+
+
+def test_still_with_ken_burns_inserts_zoompan():
+    scene = Scene(
+        id="s0", start_sec=0.0, duration_sec=2.0,
+        voiceover_path=Path("/abs/vo.mp3"),
+        visual=StillVisual(path=Path("/abs/img.png"), ken_burns="slow_zoom_in"),
+        transition_in=None,
+    )
+    sl = _scene_list([scene])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "zoompan=" in fc
+    # 2.0s @ 30fps = 60 frames
+    assert "d=60" in fc

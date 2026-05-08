@@ -38,13 +38,22 @@ def _fmt(x: float) -> str:
     return f"{x:g}"
 
 
-def _per_input_video_filter(idx: int, output: OutputSettings) -> str:
-    """Normalise each video input to size, SAR, framerate. Output label [v{idx}]."""
-    return (
+def _per_input_video_filter(idx: int, scene: Scene, output: OutputSettings) -> str:
+    """Normalise size/SAR/fps and apply ken-burns if a still requests it."""
+    base = (
         f"[{idx}:v]scale={output.width}:{output.height}:force_original_aspect_ratio=decrease,"
         f"pad={output.width}:{output.height}:(ow-iw)/2:(oh-ih)/2,"
-        f"setsar=1,fps={output.framerate}[v{idx}]"
+        f"setsar=1,fps={output.framerate}"
     )
+    if isinstance(scene.visual, StillVisual) and scene.visual.ken_burns is not None:
+        from obify.renderers.ffmpeg.kenburns import kenburns_filter
+        frames = max(1, int(round(scene.duration_sec * output.framerate)))
+        kb = kenburns_filter(
+            scene.visual.ken_burns,
+            frames=frames, width=output.width, height=output.height,
+        )
+        return f"{base},{kb}[v{idx}]"
+    return f"{base}[v{idx}]"
 
 
 def _video_chain(n_scenes: int) -> tuple[list[str], str]:
@@ -75,8 +84,8 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
 
     # filter_complex chunks
     chunks: list[str] = []
-    for i, _ in enumerate(scene_list.scenes):
-        chunks.append(_per_input_video_filter(i, scene_list.output))
+    for i, scene in enumerate(scene_list.scenes):
+        chunks.append(_per_input_video_filter(i, scene, scene_list.output))
     v_chunks, v_label = _video_chain(len(scene_list.scenes))
     a_chunks, a_label = _audio_chain(len(scene_list.scenes), vo_offset)
     chunks.extend(v_chunks)

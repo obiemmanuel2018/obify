@@ -187,3 +187,14 @@ def test_cli_rejects_malformed_settings(tmp_path: Path):
     result = runner.invoke(cli, ["--settings", str(s), "doctor"])
     assert result.exit_code != 0
     assert "mapping" in result.output.lower()
+
+
+def test_content_root_resolves_channel_relative_path(tmp_path: Path, stub_duration):
+    content = tmp_path / "content"
+    video_dir = content / "channels" / "horror" / "2026-05-08-test"
+    _make_video(video_dir.parent, slug="2026-05-08-test")
+    s = tmp_path / "obify.yaml"
+    s.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+    runner = CliRunner()
+    result = runner.invoke(cli, ["--settings", str(s), "validate", "horror/2026-05-08-test"])
+    assert result.exit_code == 0, result.output

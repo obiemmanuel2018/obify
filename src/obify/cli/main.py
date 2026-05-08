@@ -31,11 +31,29 @@ def cli(ctx: click.Context, settings_path: Path | None) -> None:
         raise click.UsageError(str(e))
 
 
+def _resolve_video_path(raw: Path, settings: Settings) -> Path:
+    """Resolve a CLI path argument against content_root if absolute lookup fails."""
+    if raw.exists():
+        return raw
+    if settings.content_root is None:
+        return raw  # let the caller error out
+    candidates = [
+        settings.content_root / "channels" / raw,
+        settings.content_root / raw,
+    ]
+    for c in candidates:
+        if c.exists():
+            return c
+    return raw  # let the caller error out
+
+
 @cli.command()
-@click.argument("video_path", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.pass_context
 def validate(ctx: click.Context, video_path: Path) -> None:
     """Validate a video's manifest and assets without rendering."""
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
     manifest = video_path / "manifest.yaml"
     if not manifest.exists():
         click.secho(f"error: no manifest.yaml at {manifest}", fg="red")
@@ -62,7 +80,7 @@ _RENDERER_CHOICE = click.Choice(["fake", "ffmpeg"], case_sensitive=False)
 
 
 @cli.command()
-@click.argument("video_path", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option("--force", is_flag=True, help="Re-render even if state says done.")
 @click.option("--renderer", type=_RENDERER_CHOICE, default=None,
               show_default=True, help="Renderer to use (default from settings or 'ffmpeg').")
@@ -70,6 +88,7 @@ _RENDERER_CHOICE = click.Choice(["fake", "ffmpeg"], case_sensitive=False)
 def build(ctx: click.Context, video_path: Path, force: bool, renderer: str | None) -> None:
     """Render a single video."""
     settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
     name = renderer or settings.renderer.default
     r = _select_renderer(name, ffmpeg_exe=settings.ffmpeg.exe)
     results = run_videos([video_path], renderer=r, force=force)

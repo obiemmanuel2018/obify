@@ -35,17 +35,22 @@ content/
 ## Commands
 
 ```bash
-obify validate <video-path>          # validate manifest + assets, no render
-obify build    <video-path>          # render one video
-obify batch    <channel-path>        # render every video in a channel
-obify list     <channel-path>        # show videos and their state
-obify doctor                         # preflight diagnostics
+obify validate <video>          # validate manifest + assets, no render
+obify build    <video>          # render one video
+obify batch    <channel>        # render every video in a channel
+obify list     <channel-path>   # show videos and their state
+obify doctor                    # preflight diagnostics
 ```
+
+`<video>` and `<channel>` can be:
+- a full or relative path to the directory, or
+- just the folder name if `content_root` is set in settings (see [Settings](#settings)).
 
 Common flags:
 - `--renderer fake|ffmpeg` — choose renderer (default: `ffmpeg`)
 - `--force` — re-render even if state says done
-- `--fail-fast` — (batch) stop on first failure
+- `--fail-fast` — (batch only) stop on first failure
+- `--settings <path>` — top-level option, override the auto-discovered settings file
 
 ## Progress reporting
 
@@ -103,8 +108,12 @@ With `content_root` set, `obify build my-video` resolves to
 
 ```bash
 pytest tests/unit                # fast, no external dependencies required
-pytest -m integration            # gated, requires ffmpeg installed
+pytest tests/integration         # end-to-end ffmpeg render of the tiny-video fixture
+pytest                           # runs both
 ```
+
+The integration test produces a real MP4 via subprocess and validates its
+duration with `ffprobe`. It auto-skips if `ffmpeg` is missing from PATH.
 
 ## Development workflow
 

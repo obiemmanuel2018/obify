@@ -97,7 +97,7 @@ def list_videos(channel_path: Path) -> None:
     if not videos_dir.exists():
         raise click.ClickException(f"no videos/ directory under {channel_path}")
     for d in sorted(videos_dir.iterdir()):
-        if not d.is_dir():
+        if not d.is_dir() or not (d / "manifest.yaml").exists():
             continue
         state = load_state(d / ".state.json")
         click.echo(f"{d.name:<40} {state.status.value}")

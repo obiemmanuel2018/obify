@@ -36,8 +36,7 @@ def _set_project_settings(project, output) -> None:
     project.SetSetting("timelineFrameRate", f"{output.framerate}.0")
 
 
-def _append_segment(media_pool, timeline, clip_item,
-                     duration_frames: int, framerate: int):
+def _append_segment(media_pool, timeline, clip_item, duration_frames: int):
     """Append a media pool item to V1 with a fixed duration."""
     info = {
         "mediaPoolItem": clip_item,
@@ -85,7 +84,7 @@ def build(resolve, scene_list: SceneList) -> BuiltProject:
         nonlocal cursor_frames
         clip = _import_or_get_clip(media_pool, visual_path)
         frames = _seconds_to_frames(duration_sec, framerate)
-        _append_segment(media_pool, timeline, clip, frames, framerate)
+        _append_segment(media_pool, timeline, clip, frames)
         cursor_frames += frames
 
     def _append_vo(vo_path: Path, *, start_sec: float, duration_sec: float):

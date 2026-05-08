@@ -63,17 +63,22 @@ def _append_audio(media_pool, timeline, clip_item, *,
 
 def build(resolve, scene_list: SceneList) -> BuiltProject:
     """Create a Resolve project + timeline from a SceneList."""
+    print(f"[obify.builder] GetProjectManager", flush=True)
     pm = resolve.GetProjectManager()
-    pm.DeleteProject(scene_list.slug)  # idempotent
+    print(f"[obify.builder] DeleteProject({scene_list.slug!r}) (idempotent)", flush=True)
+    pm.DeleteProject(scene_list.slug)
+    print(f"[obify.builder] CreateProject({scene_list.slug!r})", flush=True)
     project = pm.CreateProject(scene_list.slug)
     if project is None:
         raise ResolveError(f"could not create project {scene_list.slug!r}")
 
+    print(f"[obify.builder] SetProjectSettings", flush=True)
     _set_project_settings(project, scene_list.output)
 
     media_pool = project.GetMediaPool()
     framerate = scene_list.output.framerate
 
+    print(f"[obify.builder] CreateEmptyTimeline({scene_list.slug!r})", flush=True)
     timeline = media_pool.CreateEmptyTimeline(scene_list.slug)
     if timeline is None:
         raise ResolveError("could not create empty timeline")

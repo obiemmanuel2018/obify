@@ -36,11 +36,23 @@ def _add_render_job(project, output_path: Path) -> str:
     return job_id
 
 
-def _poll_render(project, job_id: str, *, poll_interval: float = 2.0) -> None:
+def _poll_render(
+    project,
+    job_id: str,
+    *,
+    poll_interval: float = 2.0,
+    timeout_sec: float = 600.0,
+) -> None:
+    print(f"[obify.render] StartRendering([{job_id!r}])", flush=True)
     project.StartRendering([job_id])
+    deadline = time.monotonic() + timeout_sec
     while project.IsRenderingInProgress():
+        if time.monotonic() > deadline:
+            project.StopRendering()
+            raise ResolveError(f"render exceeded timeout of {timeout_sec}s")
         time.sleep(poll_interval)
     status = project.GetRenderJobStatus(job_id) or {}
+    print(f"[obify.render] GetRenderJobStatus -> {status}", flush=True)
     if status.get("JobStatus") != "Complete":
         raise ResolveError(f"render job did not complete: {status}")
 
@@ -57,10 +69,13 @@ class ResolveRenderer:
         # Validate preset exists before launching Resolve.
         _select_preset_xml(request.scene_list.output, self.presets_dir)
 
+        print(f"[obify.render] connecting to Resolve", flush=True)
         resolve = connect(launch_if_needed=True)
+        print(f"[obify.render] building project from SceneList", flush=True)
         built = project_builder.build(resolve, request.scene_list)
 
         request.output_path.parent.mkdir(parents=True, exist_ok=True)
+        print(f"[obify.render] adding render job -> {request.output_path}", flush=True)
         job_id = _add_render_job(built.project, request.output_path)
         _poll_render(built.project, job_id)
 

@@ -103,10 +103,12 @@ def _launch_resolve(timeout_sec: float = 60.0) -> None:
             f"Resolve.exe not found at {exe}. "
             f"Set the OBIFY_RESOLVE_EXE env var to point at your Resolve install."
         )
+    print(f"[obify.resolve] launching Resolve from {exe}", flush=True)
     subprocess.Popen([str(exe)], close_fds=True)
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
         if _is_resolve_running():
+            print("[obify.resolve] Resolve.exe in tasklist, waiting 5s for init", flush=True)
             time.sleep(5.0)  # let it finish init
             return
         time.sleep(1.0)
@@ -115,15 +117,21 @@ def _launch_resolve(timeout_sec: float = 60.0) -> None:
 
 def connect(*, launch_if_needed: bool = True):
     """Return a connected Resolve scripting object, launching Resolve if needed."""
+    print(f"[obify.resolve] connect: checking if Resolve is running", flush=True)
     if not _is_resolve_running():
         if not launch_if_needed:
             raise ResolveError("Resolve is not running")
         _launch_resolve()
+    else:
+        print("[obify.resolve] Resolve already running", flush=True)
 
+    print("[obify.resolve] importing DaVinciResolveScript (loads fusionscript.dll)", flush=True)
     bmd = _import_resolve_module()
+    print("[obify.resolve] DaVinciResolveScript imported, calling scriptapp('Resolve')", flush=True)
     resolve = bmd.scriptapp("Resolve")
     if resolve is None:
         raise ResolveError(
             "scriptapp('Resolve') returned None. Is scripting enabled in Resolve preferences?"
         )
+    print("[obify.resolve] connected to Resolve scripting API", flush=True)
     return resolve

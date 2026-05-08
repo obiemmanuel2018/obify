@@ -49,12 +49,12 @@ def validate(ctx: click.Context, video_path: Path) -> None:
                 f"{sl.total_duration_sec:.2f}s total", fg="green")
 
 
-def _select_renderer(name: str):
+def _select_renderer(name: str, *, ffmpeg_exe: str | None = None):
     if name == "fake":
         return FakeRenderer()
     if name == "ffmpeg":
         from obify.renderers.ffmpeg.renderer import FFmpegRenderer
-        return FFmpegRenderer()
+        return FFmpegRenderer(ffmpeg_exe=ffmpeg_exe)
     raise click.UsageError(f"unknown renderer: {name!r}")
 
 
@@ -64,12 +64,14 @@ _RENDERER_CHOICE = click.Choice(["fake", "ffmpeg"], case_sensitive=False)
 @cli.command()
 @click.argument("video_path", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--force", is_flag=True, help="Re-render even if state says done.")
-@click.option("--renderer", type=_RENDERER_CHOICE, default="ffmpeg",
-              show_default=True, help="Renderer to use.")
+@click.option("--renderer", type=_RENDERER_CHOICE, default=None,
+              show_default=True, help="Renderer to use (default from settings or 'ffmpeg').")
 @click.pass_context
-def build(ctx: click.Context, video_path: Path, force: bool, renderer: str) -> None:
+def build(ctx: click.Context, video_path: Path, force: bool, renderer: str | None) -> None:
     """Render a single video."""
-    r = _select_renderer(renderer)
+    settings: Settings = ctx.obj["settings"]
+    name = renderer or settings.renderer.default
+    r = _select_renderer(name, ffmpeg_exe=settings.ffmpeg.exe)
     results = run_videos([video_path], renderer=r, force=force)
     result = results[0]
     if result.outcome == JobOutcome.RENDERED:
@@ -84,11 +86,12 @@ def build(ctx: click.Context, video_path: Path, force: bool, renderer: str) -> N
 @cli.command()
 @click.argument("channel_path", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--force", is_flag=True)
-@click.option("--renderer", type=_RENDERER_CHOICE, default="ffmpeg", show_default=True)
+@click.option("--renderer", type=_RENDERER_CHOICE, default=None, show_default=True)
 @click.option("--fail-fast", is_flag=True)
 @click.pass_context
-def batch(ctx: click.Context, channel_path: Path, force: bool, renderer: str, fail_fast: bool) -> None:
+def batch(ctx: click.Context, channel_path: Path, force: bool, renderer: str | None, fail_fast: bool) -> None:
     """Render every video in a channel."""
+    settings: Settings = ctx.obj["settings"]
     videos_dir = channel_path / "videos"
     if not videos_dir.exists():
         raise click.ClickException(f"no videos/ directory under {channel_path}")
@@ -98,7 +101,8 @@ def batch(ctx: click.Context, channel_path: Path, force: bool, renderer: str, fa
         click.secho("no videos found", fg="yellow")
         return
 
-    r = _select_renderer(renderer)
+    name = renderer or settings.renderer.default
+    r = _select_renderer(name, ffmpeg_exe=settings.ffmpeg.exe)
     results = run_videos(video_dirs, renderer=r, force=force, fail_fast=fail_fast)
     rendered = sum(1 for r in results if r.outcome == JobOutcome.RENDERED)
     skipped = sum(1 for r in results if r.outcome == JobOutcome.SKIPPED)
@@ -130,17 +134,22 @@ def list_videos(ctx: click.Context, channel_path: Path) -> None:
 @click.pass_context
 def doctor(ctx: click.Context) -> None:
     """Preflight checks: ffprobe, ffmpeg."""
+    settings: Settings = ctx.obj["settings"]
+    ffmpeg_path = settings.ffmpeg.exe or shutil.which("ffmpeg")
+    ffprobe_path = shutil.which("ffprobe")
     failures: list[str] = []
 
-    if shutil.which("ffprobe") is None:
+    if ffprobe_path is None:
         failures.append("ffprobe not found on PATH (install ffmpeg)")
     else:
-        click.secho(f"OK ffprobe: {shutil.which('ffprobe')}", fg="green")
+        click.secho(f"OK ffprobe: {ffprobe_path}", fg="green")
 
-    if shutil.which("ffmpeg") is None:
-        failures.append("ffmpeg not found on PATH (install ffmpeg)")
+    if ffmpeg_path is None:
+        failures.append("ffmpeg not found on PATH (install ffmpeg or set ffmpeg.exe in settings)")
+    elif settings.ffmpeg.exe and not Path(ffmpeg_path).exists():
+        failures.append(f"ffmpeg.exe in settings points at non-existent path: {ffmpeg_path}")
     else:
-        click.secho(f"OK ffmpeg: {shutil.which('ffmpeg')}", fg="green")
+        click.secho(f"OK ffmpeg: {ffmpeg_path}", fg="green")
 
     if failures:
         for f in failures:

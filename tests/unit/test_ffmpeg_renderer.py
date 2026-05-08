@@ -59,3 +59,18 @@ def test_renderer_raises_on_nonzero_exit(tmp_path: Path):
         run.return_value = MagicMock(returncode=1, stderr="bad input")
         with pytest.raises(RuntimeError, match="(?i)ffmpeg.*bad input"):
             FFmpegRenderer().render(req)
+
+
+def test_renderer_uses_custom_ffmpeg_exe(tmp_path: Path):
+    out = tmp_path / "out" / "v.mp4"
+    sl = _scene_list(tmp_path)
+    req = RenderRequest(scene_list=sl, output_path=out)
+    with patch("obify.renderers.ffmpeg.renderer.subprocess.run") as run:
+        def fake_run(cmd, *a, **kw):
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"\x00" * 2048)
+            return MagicMock(returncode=0, stderr="")
+        run.side_effect = fake_run
+        FFmpegRenderer(ffmpeg_exe="C:/custom/ffmpeg.exe").render(req)
+    cmd = run.call_args.args[0]
+    assert cmd[0] == "C:/custom/ffmpeg.exe"

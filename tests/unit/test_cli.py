@@ -134,7 +134,7 @@ def test_build_default_renderer_is_ffmpeg(tmp_path: Path, stub_duration):
         sel.return_value = FakeRenderer()
         runner = CliRunner()
         runner.invoke(cli, ["build", str(v)])
-        sel.assert_called_once_with("ffmpeg")
+        sel.assert_called_once_with("ffmpeg", ffmpeg_exe=None)
 
 
 def test_doctor_checks_ffmpeg_on_path():
@@ -146,6 +146,30 @@ def test_doctor_checks_ffmpeg_on_path():
         result = runner.invoke(cli, ["doctor"])
     assert result.exit_code == 1
     assert "ffmpeg" in result.output.lower()
+
+
+def test_renderer_default_from_settings(tmp_path: Path, stub_duration):
+    s = tmp_path / "obify.yaml"
+    s.write_text("renderer:\n  default: fake\n", encoding="utf-8")
+    video_dir = _make_video(tmp_path)
+    runner = CliRunner()
+    with patch("obify.cli.main._select_renderer") as sel:
+        sel.return_value = FakeRenderer()
+        runner.invoke(cli, ["--settings", str(s), "build", str(video_dir)])
+    sel.assert_called_once()
+    assert sel.call_args.args[0] == "fake"
+
+
+def test_ffmpeg_exe_from_settings_passed_to_renderer(tmp_path: Path, stub_duration):
+    s = tmp_path / "obify.yaml"
+    s.write_text("ffmpeg:\n  exe: C:/custom/ffmpeg.exe\n", encoding="utf-8")
+    video_dir = _make_video(tmp_path)
+    runner = CliRunner()
+    with patch("obify.cli.main._select_renderer") as sel:
+        sel.return_value = FakeRenderer()
+        runner.invoke(cli, ["--settings", str(s), "build", str(video_dir)])
+    sel.assert_called_once()
+    assert sel.call_args.kwargs.get("ffmpeg_exe") == "C:/custom/ffmpeg.exe"
 
 
 def test_cli_loads_settings_from_flag(tmp_path: Path):

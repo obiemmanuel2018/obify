@@ -10,9 +10,14 @@ from obify.renderers.ffmpeg.filtergraph import build_command
 class FFmpegRenderer:
     """Renderer that drives the ffmpeg CLI to produce an MP4 from a SceneList."""
 
+    def __init__(self, ffmpeg_exe: str | None = None):
+        self.ffmpeg_exe = ffmpeg_exe
+
     def render(self, request: RenderRequest) -> Path:
         request.output_path.parent.mkdir(parents=True, exist_ok=True)
         cmd = build_command(request.scene_list, request.output_path)
+        if self.ffmpeg_exe:
+            cmd[0] = self.ffmpeg_exe
         result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode != 0:
             raise RuntimeError(

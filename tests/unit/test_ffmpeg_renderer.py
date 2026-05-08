@@ -1,6 +1,8 @@
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
+import pytest
+
 from obify.core.models import (
     AudioSettings, OutputSettings, Scene, SceneList, StillVisual,
 )
@@ -32,7 +34,6 @@ def test_renderer_invokes_ffmpeg_with_built_command(tmp_path: Path):
     req = RenderRequest(scene_list=sl, output_path=out)
 
     with patch("obify.renderers.ffmpeg.renderer.subprocess.run") as run:
-        run.return_value = MagicMock(returncode=0, stderr="")
         # The renderer creates the output dir; simulate ffmpeg writing the file.
         def fake_run(cmd, *a, **kw):
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -56,10 +57,5 @@ def test_renderer_raises_on_nonzero_exit(tmp_path: Path):
 
     with patch("obify.renderers.ffmpeg.renderer.subprocess.run") as run:
         run.return_value = MagicMock(returncode=1, stderr="bad input")
-        try:
+        with pytest.raises(RuntimeError, match="(?i)ffmpeg.*bad input"):
             FFmpegRenderer().render(req)
-        except RuntimeError as e:
-            assert "ffmpeg" in str(e).lower()
-            assert "bad input" in str(e)
-        else:
-            raise AssertionError("expected RuntimeError on nonzero exit")

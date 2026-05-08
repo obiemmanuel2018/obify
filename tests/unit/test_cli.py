@@ -1,4 +1,5 @@
 from pathlib import Path
+import shutil
 import yaml
 import pytest
 from click.testing import CliRunner
@@ -96,3 +97,30 @@ def test_batch_continues_on_error(tmp_path: Path, stub_duration):
     result = runner.invoke(cli, ["batch", str(channel), "--fake-renderer"])
     assert "failed" in result.output.lower()
     assert (channel / "videos" / "video-b" / "output" / "video-b.mp4").exists()
+
+
+def test_list_shows_status(tmp_path: Path, stub_duration):
+    channel = _make_channel(tmp_path, ["video-a", "video-b"])
+    runner = CliRunner()
+    runner.invoke(cli, ["build", str(channel / "videos" / "video-a"), "--fake-renderer"])
+    result = runner.invoke(cli, ["list", str(channel)])
+    assert result.exit_code == 0
+    assert "video-a" in result.output
+    assert "video-b" in result.output
+    assert "done" in result.output.lower()
+    assert "never_run" in result.output.lower()
+
+
+def test_doctor_reports_ffprobe(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/ffprobe" if name == "ffprobe" else None)
+    runner = CliRunner()
+    result = runner.invoke(cli, ["doctor"])
+    assert "ffprobe" in result.output.lower()
+
+
+def test_doctor_fails_when_ffprobe_missing(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    runner = CliRunner()
+    result = runner.invoke(cli, ["doctor"])
+    assert result.exit_code != 0
+    assert "ffprobe" in result.output.lower()

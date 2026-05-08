@@ -51,6 +51,28 @@ Common flags:
 
 See the design doc, section 6, for the full schema.
 
+## Settings
+
+obify reads optional configuration from a YAML file on startup. Lookup order:
+
+1. `--settings <path>` flag
+2. `$OBIFY_HOME/settings.yaml` (if `OBIFY_HOME` env var is set)
+3. `~/.config/obify/settings.yaml` (XDG fallback)
+4. Built-in defaults (no file required)
+
+Copy `config/settings.example.yaml` to one of those locations and edit:
+
+```yaml
+content_root: C:/content              # base path for relative video args
+renderer:
+  default: ffmpeg                     # fake | ffmpeg
+ffmpeg:
+  exe: 'C:\ffmpeg\bin\ffmpeg.exe'     # override ffmpeg lookup
+```
+
+With `content_root` set, `obify build horror-stories/my-video` resolves to
+`<content_root>/channels/horror-stories/my-video` if no literal path exists.
+
 ## Testing
 
 ```bash

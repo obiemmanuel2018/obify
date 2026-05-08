@@ -1,0 +1,105 @@
+from pathlib import Path
+import yaml
+import pytest
+
+from obify.core.assembler import assemble
+from obify.core.models import StillVisual, MotionVisual
+
+
+def _write_manifest(base: Path, body: dict) -> Path:
+    p = base / "manifest.yaml"
+    p.write_text(yaml.safe_dump(body))
+    return p
+
+
+def _make_video(tmp_path: Path) -> Path:
+    base = tmp_path / "video"
+    (base / "assets" / "voiceover").mkdir(parents=True)
+    (base / "assets" / "stills").mkdir(parents=True)
+    (base / "assets" / "motion").mkdir(parents=True)
+    (base / "assets" / "voiceover" / "scene-01.mp3").write_bytes(b"x")
+    (base / "assets" / "voiceover" / "scene-02.mp3").write_bytes(b"x")
+    (base / "assets" / "stills" / "scene-01.png").write_bytes(b"x")
+    (base / "assets" / "motion" / "scene-02.mp4").write_bytes(b"x")
+    return base
+
+
+def test_assemble_computes_cumulative_start_times(tmp_path: Path, monkeypatch):
+    base = _make_video(tmp_path)
+    _write_manifest(base, {
+        "version": 1,
+        "title": "Test", "slug": "test",
+        "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+        "scenes": [
+            {"id": "scene-01",
+             "voiceover": "assets/voiceover/scene-01.mp3",
+             "visual": {"type": "still", "path": "assets/stills/scene-01.png"}},
+            {"id": "scene-02",
+             "voiceover": "assets/voiceover/scene-02.mp3",
+             "visual": {"type": "motion", "path": "assets/motion/scene-02.mp4", "fit": "loop"}},
+        ],
+    })
+    durations = {
+        "assets/voiceover/scene-01.mp3": 3.0,
+        "assets/voiceover/scene-02.mp3": 4.0,
+    }
+    monkeypatch.setattr(
+        "obify.core.assembler.probe_duration_sec",
+        lambda p: durations[str(p.relative_to(base)).replace("\\", "/")],
+    )
+
+    sl = assemble(base / "manifest.yaml")
+    assert sl.title == "Test"
+    assert sl.slug == "test"
+    assert len(sl.scenes) == 2
+    assert sl.scenes[0].start_sec == 0.0
+    assert sl.scenes[0].duration_sec == 3.0
+    assert sl.scenes[1].start_sec == 3.0
+    assert sl.scenes[1].duration_sec == 4.0
+    assert isinstance(sl.scenes[0].visual, StillVisual)
+    assert isinstance(sl.scenes[1].visual, MotionVisual)
+    assert sl.scenes[0].voiceover_path.is_absolute()
+
+
+def test_assemble_includes_intro_outro_in_total(tmp_path: Path, monkeypatch):
+    base = _make_video(tmp_path)
+    (base / "assets" / "stills" / "intro.png").write_bytes(b"x")
+    (base / "assets" / "stills" / "outro.png").write_bytes(b"x")
+    _write_manifest(base, {
+        "version": 1,
+        "title": "T", "slug": "t",
+        "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+        "scenes": [
+            {"id": "s1",
+             "voiceover": "assets/voiceover/scene-01.mp3",
+             "visual": {"type": "still", "path": "assets/stills/scene-01.png"}},
+        ],
+        "intro": {"visual": "assets/stills/intro.png", "duration_sec": 2, "voiceover": None},
+        "outro": {"visual": "assets/stills/outro.png", "duration_sec": 3, "voiceover": None},
+    })
+    monkeypatch.setattr(
+        "obify.core.assembler.probe_duration_sec",
+        lambda p: 5.0,
+    )
+
+    sl = assemble(base / "manifest.yaml")
+    assert sl.intro.duration_sec == 2.0
+    assert sl.outro.duration_sec == 3.0
+    assert sl.total_duration_sec == 10.0  # 2 + 5 + 3
+
+
+def test_assemble_missing_asset_raises(tmp_path: Path):
+    base = tmp_path / "video"
+    base.mkdir()
+    _write_manifest(base, {
+        "version": 1,
+        "title": "T", "slug": "t",
+        "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+        "scenes": [
+            {"id": "s1",
+             "voiceover": "assets/voiceover/missing.mp3",
+             "visual": {"type": "still", "path": "assets/stills/x.png"}},
+        ],
+    })
+    with pytest.raises(Exception):  # AssetResolutionError
+        assemble(base / "manifest.yaml")

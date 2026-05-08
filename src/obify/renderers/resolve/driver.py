@@ -96,7 +96,7 @@ def _is_resolve_running() -> bool:
         return False
 
 
-def _launch_resolve(timeout_sec: float = 60.0) -> None:
+def _launch_resolve(timeout_sec: float = 60.0, post_launch_wait_sec: float = 60.0) -> None:
     exe = _resolve_exe()
     if not exe.exists():
         raise ResolveError(
@@ -108,8 +108,12 @@ def _launch_resolve(timeout_sec: float = 60.0) -> None:
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
         if _is_resolve_running():
-            print("[obify.resolve] Resolve.exe in tasklist, waiting 5s for init", flush=True)
-            time.sleep(5.0)  # let it finish init
+            print(
+                f"[obify.resolve] Resolve.exe in tasklist, waiting {post_launch_wait_sec:.0f}s "
+                f"for IPC to be ready (loading fusionscript.dll too early causes a crash)",
+                flush=True,
+            )
+            time.sleep(post_launch_wait_sec)
             return
         time.sleep(1.0)
     raise ResolveError("timed out waiting for Resolve to launch")

@@ -90,12 +90,22 @@ def _video_chain(scenes: list[Scene]) -> tuple[list[str], str]:
     return chunks, "[vout]"
 
 
-def _audio_chain(n_scenes: int, vo_input_offset: int) -> tuple[list[str], str]:
-    """Concat VO audio streams. vo_input_offset = index of first VO -i in inputs."""
+def _audio_chain(n_scenes: int, vo_input_offset: int,
+                 voiceover_gain_db: float) -> tuple[list[str], str]:
+    """Concat VO audio streams and apply optional gain. Returns chunks and final label."""
     if n_scenes == 1:
-        return [f"[{vo_input_offset}:a]anull[aout]"], "[aout]"
+        ref = f"[{vo_input_offset}:a]"
+        if voiceover_gain_db == 0.0:
+            return [f"{ref}anull[aout]"], "[aout]"
+        return [f"{ref}volume={voiceover_gain_db:g}dB[aout]"], "[aout]"
+
     refs = "".join(f"[{vo_input_offset + i}:a]" for i in range(n_scenes))
-    return [f"{refs}concat=n={n_scenes}:v=0:a=1[aout]"], "[aout]"
+    if voiceover_gain_db == 0.0:
+        return [f"{refs}concat=n={n_scenes}:v=0:a=1[aout]"], "[aout]"
+    return [
+        f"{refs}concat=n={n_scenes}:v=0:a=1[vo_concat]",
+        f"[vo_concat]volume={voiceover_gain_db:g}dB[aout]",
+    ], "[aout]"
 
 
 def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
@@ -113,7 +123,9 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     for i, scene in enumerate(scene_list.scenes):
         chunks.append(_per_input_video_filter(i, scene, scene_list.output))
     v_chunks, v_label = _video_chain(scene_list.scenes)
-    a_chunks, a_label = _audio_chain(len(scene_list.scenes), vo_offset)
+    a_chunks, a_label = _audio_chain(
+        len(scene_list.scenes), vo_offset, scene_list.audio.voiceover_gain_db,
+    )
     chunks.extend(v_chunks)
     chunks.extend(a_chunks)
 

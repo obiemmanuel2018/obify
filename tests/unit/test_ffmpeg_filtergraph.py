@@ -163,3 +163,25 @@ def test_video_chain_mixed_transitions():
     assert "transition=fade" in fc
     assert "transition=dissolve" in fc
     assert fc.count("concat=n=2:v=1:a=0") == 1  # the single cut between s2 and s1+xfade-output
+
+
+def test_voiceover_gain_applied_when_nonzero():
+    scenes = [_scene(0, 1.0)]
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=scenes,
+        audio=AudioSettings(music=None, voiceover_gain_db=3.0),
+        intro=None, outro=None,
+    )
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "volume=3dB" in fc
+
+
+def test_voiceover_gain_skipped_when_zero():
+    sl = _scene_list([_scene(0, 1.0)])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "volume=0dB" not in fc
+    assert "volume=" not in fc  # nothing else uses volume yet

@@ -19,7 +19,7 @@ def tiny_video(tmp_path: Path) -> Path:
     if not FIXTURE.exists():
         pytest.skip("fixture missing; run python tests/fixtures/generate_fixtures.py")
     dest = tmp_path / "tiny-video"
-    shutil.copytree(FIXTURE, dest)
+    shutil.copytree(FIXTURE, dest, ignore=shutil.ignore_patterns(".state.json", "output"))
     return dest
 
 

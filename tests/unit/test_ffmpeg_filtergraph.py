@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from obify.core.models import (
-    AudioSettings, MotionVisual, MusicSettings, OutputSettings, Scene, SceneList, StillVisual,
+    AudioSettings, IntroOutro, MotionVisual, MusicSettings, OutputSettings, Scene, SceneList, StillVisual,
 )
 from obify.renderers.ffmpeg.filtergraph import build_command
 
@@ -208,3 +208,28 @@ def test_music_input_added_and_amixed():
     assert "volume=-12dB" in fc
     assert "afade=t=in:st=0:d=1" in fc
     assert "afade=t=out:st=3:d=2" in fc  # 5 - 2 = 3
+
+
+def test_intro_and_outro_added_as_pseudo_scenes():
+    scenes = [_scene(0, 4.0)]
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=scenes,
+        audio=AudioSettings(music=None, voiceover_gain_db=0.0),
+        intro=IntroOutro(visual_path=Path("/abs/intro.png"),
+                         duration_sec=2.0, voiceover_path=None),
+        outro=IntroOutro(visual_path=Path("/abs/outro.png"),
+                         duration_sec=3.0, voiceover_path=None),
+    )
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    # 3 video inputs total: intro + scene + outro
+    assert "/abs/intro.png" in cmd
+    assert "/abs/outro.png" in cmd
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    # 3 video labels [v0] [v1] [v2]
+    assert "[v0]" in fc and "[v1]" in fc and "[v2]" in fc
+    # total duration = 2 + 4 + 3 = 9
+    t_idx = [i for i, a in enumerate(cmd) if a == "-t"]
+    # last -t is the output duration
+    assert cmd[t_idx[-1] + 1] == "9"

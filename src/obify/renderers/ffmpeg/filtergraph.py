@@ -1,14 +1,60 @@
 from __future__ import annotations
 
+import subprocess as _sp
+import tempfile
 from pathlib import Path
 from typing import Iterable
 
-from obify.core.models import MotionVisual, OutputSettings, Scene, SceneList, StillVisual
+from obify.core.models import IntroOutro, MotionVisual, OutputSettings, Scene, SceneList, StillVisual
 from obify.renderers.ffmpeg.audio import music_chunk
 
 DEFAULT_TRANSITION_SEC = 0.5
 PIX_FMT = "yuv420p"
 CODEC_MAP = {"h264": "libx264"}
+
+_SILENT_AUDIO_PATH: Path | None = None
+
+
+def _silent_audio() -> Path:
+    """Create a 1s silent MP3 in the temp dir on first call; reuse afterwards.
+
+    The file is reused for every silent intro/outro track in the process. ffmpeg
+    will trim/loop it to the intro/outro's duration via the per-input -t flag
+    when the renderer assembles the command (still scenes use -t to set length).
+    """
+    global _SILENT_AUDIO_PATH
+    if _SILENT_AUDIO_PATH and _SILENT_AUDIO_PATH.exists():
+        return _SILENT_AUDIO_PATH
+    out = Path(tempfile.gettempdir()) / "obify_silent_1s.mp3"
+    if not out.exists():
+        _sp.run([
+            "ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            "-t", "1", "-q:a", "9", "-c:a", "libmp3lame", out.as_posix(),
+        ], check=True, capture_output=True)
+    _SILENT_AUDIO_PATH = out
+    return out
+
+
+def _pseudo_scene_from_intro_outro(io: IntroOutro, *, idx: int) -> Scene:
+    """Wrap an IntroOutro as a Scene the rest of the pipeline can consume."""
+    vo_path = io.voiceover_path or _silent_audio()
+    return Scene(
+        id=f"io-{idx}", start_sec=0.0, duration_sec=io.duration_sec,
+        voiceover_path=vo_path,
+        visual=StillVisual(path=io.visual_path, ken_burns=None),
+        transition_in=None,
+    )
+
+
+def _all_scenes(scene_list: SceneList) -> list[Scene]:
+    """Merge intro + scenes + outro into a single Scene list with silent VOs as needed."""
+    out: list[Scene] = []
+    if scene_list.intro is not None:
+        out.append(_pseudo_scene_from_intro_outro(scene_list.intro, idx=0))
+    out.extend(scene_list.scenes)
+    if scene_list.outro is not None:
+        out.append(_pseudo_scene_from_intro_outro(scene_list.outro, idx=len(out)))
+    return out
 
 
 def _video_input_args(scene: Scene) -> list[str]:
@@ -112,24 +158,25 @@ def _audio_chain(n_scenes: int, vo_input_offset: int,
 
 def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     cmd: list[str] = ["ffmpeg", "-y"]
-    n = len(scene_list.scenes)
+    all_scenes = _all_scenes(scene_list)
+    n = len(all_scenes)
 
-    for scene in scene_list.scenes:
+    for scene in all_scenes:
         cmd.extend(_video_input_args(scene))
     vo_offset = n
-    for scene in scene_list.scenes:
+    for scene in all_scenes:
         cmd.extend(_audio_input_args(scene))
 
     has_music = scene_list.audio.music is not None
     music_input_idx = None
     if has_music:
-        music_input_idx = vo_offset + n  # next index after VO inputs
+        music_input_idx = vo_offset + n
         cmd.extend(["-i", scene_list.audio.music.path.as_posix()])
 
     chunks: list[str] = []
-    for i, scene in enumerate(scene_list.scenes):
+    for i, scene in enumerate(all_scenes):
         chunks.append(_per_input_video_filter(i, scene, scene_list.output))
-    v_chunks, v_label = _video_chain(scene_list.scenes)
+    v_chunks, v_label = _video_chain(all_scenes)
     chunks.extend(v_chunks)
 
     vo_label = "[vo_only]" if has_music else "[aout]"

@@ -70,3 +70,29 @@ def test_build_command_force_rerenders(tmp_path: Path, stub_duration):
     runner.invoke(cli, ["build", str(v), "--fake-renderer"])
     result = runner.invoke(cli, ["build", str(v), "--fake-renderer", "--force"])
     assert "rendered" in result.output.lower()
+
+
+def _make_channel(base: Path, slugs: list[str]) -> Path:
+    channel = base / "horror-stories"
+    (channel / "videos").mkdir(parents=True)
+    for slug in slugs:
+        _make_video(channel / "videos", slug)
+    return channel
+
+
+def test_batch_command_renders_all_videos(tmp_path: Path, stub_duration):
+    channel = _make_channel(tmp_path, ["video-a", "video-b"])
+    runner = CliRunner()
+    result = runner.invoke(cli, ["batch", str(channel), "--fake-renderer"])
+    assert result.exit_code == 0, result.output
+    assert (channel / "videos" / "video-a" / "output" / "video-a.mp4").exists()
+    assert (channel / "videos" / "video-b" / "output" / "video-b.mp4").exists()
+
+
+def test_batch_continues_on_error(tmp_path: Path, stub_duration):
+    channel = _make_channel(tmp_path, ["video-a", "video-b"])
+    (channel / "videos" / "video-a" / "manifest.yaml").write_text("garbage")
+    runner = CliRunner()
+    result = runner.invoke(cli, ["batch", str(channel), "--fake-renderer"])
+    assert "failed" in result.output.lower()
+    assert (channel / "videos" / "video-b" / "output" / "video-b.mp4").exists()

@@ -58,3 +58,32 @@ def build(video_path: Path, force: bool, fake_renderer: bool) -> None:
     else:
         click.secho(f"failed: {r.error}", fg="red")
         raise SystemExit(1)
+
+
+@cli.command()
+@click.argument("channel_path", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--force", is_flag=True)
+@click.option("--fake-renderer", is_flag=True)
+@click.option("--fail-fast", is_flag=True)
+def batch(channel_path: Path, force: bool, fake_renderer: bool, fail_fast: bool) -> None:
+    """Render every video in a channel."""
+    videos_dir = channel_path / "videos"
+    if not videos_dir.exists():
+        raise click.ClickException(f"no videos/ directory under {channel_path}")
+    video_dirs = sorted(d for d in videos_dir.iterdir()
+                         if d.is_dir() and (d / "manifest.yaml").exists())
+    if not video_dirs:
+        click.secho("no videos found", fg="yellow")
+        return
+
+    renderer = _select_renderer(fake_renderer)
+    results = run_videos(video_dirs, renderer=renderer, force=force, fail_fast=fail_fast)
+    rendered = sum(1 for r in results if r.outcome == JobOutcome.RENDERED)
+    skipped = sum(1 for r in results if r.outcome == JobOutcome.SKIPPED)
+    failed = sum(1 for r in results if r.outcome == JobOutcome.FAILED)
+    click.echo(f"summary: {rendered} rendered, {skipped} skipped, {failed} failed")
+    for r in results:
+        if r.outcome == JobOutcome.FAILED:
+            click.secho(f"  FAILED {r.video_dir.name}: {r.error}", fg="red")
+    if failed:
+        raise SystemExit(1)

@@ -132,3 +132,34 @@ def test_still_with_ken_burns_inserts_zoompan():
     assert "zoompan=" in fc
     # 2.0s @ 30fps = 60 frames
     assert "d=60" in fc
+
+
+def test_video_chain_all_cuts_uses_concat_only():
+    scenes = [_scene(0, 2.0), _scene(1, 1.0), _scene(2, 1.5)]
+    sl = _scene_list(scenes)
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert fc.count("concat=n=2:v=1:a=0") == 2  # one per join
+    assert "xfade" not in fc
+
+
+def test_video_chain_mixed_transitions():
+    # s0 cut, s1 fade-in, s2 cut, s3 dissolve-in
+    scenes = [
+        _scene(0, 2.0),
+        Scene(id="s1", start_sec=2.0, duration_sec=1.0,
+              voiceover_path=Path("/abs/vo-1.mp3"),
+              visual=StillVisual(path=Path("/abs/img-1.png"), ken_burns=None),
+              transition_in="fade"),
+        _scene(2, 1.5),
+        Scene(id="s3", start_sec=4.5, duration_sec=2.0,
+              voiceover_path=Path("/abs/vo-3.mp3"),
+              visual=StillVisual(path=Path("/abs/img-3.png"), ken_burns=None),
+              transition_in="dissolve"),
+    ]
+    sl = _scene_list(scenes)
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "transition=fade" in fc
+    assert "transition=dissolve" in fc
+    assert fc.count("concat=n=2:v=1:a=0") == 1  # the single cut between s2 and s1+xfade-output

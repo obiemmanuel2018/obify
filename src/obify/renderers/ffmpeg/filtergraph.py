@@ -56,12 +56,38 @@ def _per_input_video_filter(idx: int, scene: Scene, output: OutputSettings) -> s
     return f"{base}[v{idx}]"
 
 
-def _video_chain(n_scenes: int) -> tuple[list[str], str]:
-    """Produce filter chunks that concat n video streams [v0]..[v{n-1}] -> [vout]."""
-    if n_scenes == 1:
-        return [f"[v0]null[vout]"], "[vout]"
-    refs = "".join(f"[v{i}]" for i in range(n_scenes))
-    return [f"{refs}concat=n={n_scenes}:v=1:a=0[vout]"], "[vout]"
+def _video_chain(scenes: list[Scene]) -> tuple[list[str], str]:
+    """Build a left-to-right video chain. Each step is concat (cut) or xfade.
+
+    Returns (chunks, final_label).
+    """
+    from obify.renderers.ffmpeg.transitions import xfade_chunk
+
+    if len(scenes) == 1:
+        return ["[v0]null[vout]"], "[vout]"
+
+    chunks: list[str] = []
+    prev_label = "[v0]"
+    accumulator_dur = scenes[0].duration_sec
+
+    for i in range(1, len(scenes)):
+        scene = scenes[i]
+        next_input = f"[v{i}]"
+        out_label = "[vout]" if i == len(scenes) - 1 else f"[vstep{i}]"
+        if scene.transition_in in (None, "cut"):
+            chunks.append(f"{prev_label}{next_input}concat=n=2:v=1:a=0{out_label}")
+            accumulator_dur += scene.duration_sec
+        else:
+            tdur = DEFAULT_TRANSITION_SEC
+            chunks.append(xfade_chunk(
+                prev_label=prev_label, next_input_label=next_input,
+                out_label=out_label, transition=scene.transition_in,
+                accumulator_dur=accumulator_dur, transition_dur=tdur,
+            ))
+            accumulator_dur += scene.duration_sec - tdur
+        prev_label = out_label
+
+    return chunks, "[vout]"
 
 
 def _audio_chain(n_scenes: int, vo_input_offset: int) -> tuple[list[str], str]:
@@ -86,7 +112,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     chunks: list[str] = []
     for i, scene in enumerate(scene_list.scenes):
         chunks.append(_per_input_video_filter(i, scene, scene_list.output))
-    v_chunks, v_label = _video_chain(len(scene_list.scenes))
+    v_chunks, v_label = _video_chain(scene_list.scenes)
     a_chunks, a_label = _audio_chain(len(scene_list.scenes), vo_offset)
     chunks.extend(v_chunks)
     chunks.extend(a_chunks)

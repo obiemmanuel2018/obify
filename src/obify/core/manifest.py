@@ -1,9 +1,9 @@
 import re
 from pathlib import Path
-from typing import Literal, Annotated, Union
+from typing import Annotated, Any, Literal, Union
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 _RESOLUTION_RE = re.compile(r"^\d{3,5}x\d{3,5}$")
@@ -12,6 +12,10 @@ _RESOLUTION_RE = re.compile(r"^\d{3,5}x\d{3,5}$")
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+
+# ---------------------------------------------------------------------------
+# Visual specs (plain, no duration — used only for internal backward compat)
+# ---------------------------------------------------------------------------
 
 class StillVisualSpec(_Strict):
     type: Literal["still"]
@@ -31,24 +35,111 @@ VisualSpec = Annotated[
 ]
 
 
+# ---------------------------------------------------------------------------
+# VisualClipSpec — visual spec fields + optional explicit duration
+# ---------------------------------------------------------------------------
+
+class StillVisualClipSpec(_Strict):
+    type: Literal["still"]
+    path: str
+    ken_burns: Literal["slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right"] | None = None
+    duration_sec: float | None = None
+
+
+class MotionVisualClipSpec(_Strict):
+    type: Literal["motion"]
+    path: str
+    fit: Literal["loop", "trim", "stretch"] = "loop"
+    duration_sec: float | None = None
+
+
+VisualClipSpec = Annotated[
+    Union[StillVisualClipSpec, MotionVisualClipSpec],
+    Field(discriminator="type"),
+]
+
+
+# ---------------------------------------------------------------------------
+# Scene spec — accepts singular visual OR plural visuals; normalizes to visuals.
+# We use a mode="before" validator on the raw dict so we can mutate before
+# Pydantic constructs the frozen model.
+# ---------------------------------------------------------------------------
+
 class SceneSpec(_Strict):
     id: str
     voiceover: str
-    visual: VisualSpec
+    visuals: list[VisualClipSpec]
     transition_in: Literal["cut", "fade", "dissolve"] | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalise_visuals(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+
+        has_singular = "visual" in data and data["visual"] is not None
+        has_plural = "visuals" in data and data["visuals"] is not None
+
+        if has_singular and has_plural:
+            raise ValueError(
+                "Scene may not specify both 'visual' and 'visuals'; use one or the other."
+            )
+        if not has_singular and not has_plural:
+            raise ValueError(
+                "Scene must specify either 'visual' (singular) or 'visuals' (list)."
+            )
+
+        if has_singular:
+            # Wrap the singular visual in a one-element list.
+            # Inject duration_sec=None so it's a VisualClipSpec dict.
+            singular = dict(data["visual"])
+            singular.setdefault("duration_sec", None)
+            data = dict(data)
+            data["visuals"] = [singular]
+            del data["visual"]
+
+        return data
+
+
+# ---------------------------------------------------------------------------
+# Music spec
+# ---------------------------------------------------------------------------
 
 class MusicSpec(_Strict):
     path: str
     volume_db: float
     fade_in_sec: float = 0.0
     fade_out_sec: float = 0.0
+    start_sec: float = 0.0
 
+
+# ---------------------------------------------------------------------------
+# Audio spec — music accepts None | single dict | list; normalizes to list.
+# ---------------------------------------------------------------------------
 
 class AudioSpec(_Strict):
-    music: MusicSpec | None = None
+    music: list[MusicSpec] = Field(default_factory=list)
     voiceover_gain_db: float = 0.0
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalise_music(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        music = data.get("music", None)
+        if music is None:
+            data = dict(data)
+            data["music"] = []
+        elif isinstance(music, dict):
+            data = dict(data)
+            data["music"] = [music]
+        # else: already a list — leave it
+        return data
+
+
+# ---------------------------------------------------------------------------
+# Intro/outro, output, manifest root
+# ---------------------------------------------------------------------------
 
 class IntroOutroSpec(_Strict):
     visual: str
@@ -76,7 +167,7 @@ class ManifestModel(_Strict):
     slug: str
     output: OutputSpec
     scenes: list[SceneSpec] = Field(min_length=1)
-    audio: AudioSpec = AudioSpec()
+    audio: AudioSpec = Field(default_factory=AudioSpec)
     intro: IntroOutroSpec | None = None
     outro: IntroOutroSpec | None = None
 

@@ -42,8 +42,51 @@ audio:
   voiceover_gain_db: 0
 """
 
+VALID_YAML_PLURAL = """
+version: 1
+title: "The Haunted Mansion"
+slug: haunted-mansion
 
-def test_load_valid_manifest(tmp_path: Path):
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+
+scenes:
+  - id: scene-01
+    voiceover: assets/voiceover/scene-01.mp3
+    visuals:
+      - type: still
+        path: assets/stills/scene-01.png
+        ken_burns: slow_zoom_in
+        duration_sec: 2.0
+      - type: still
+        path: assets/stills/scene-01b.png
+
+  - id: scene-02
+    voiceover: assets/voiceover/scene-02.mp3
+    visuals:
+      - type: motion
+        path: assets/motion/scene-02.mp4
+        fit: loop
+
+audio:
+  music:
+    - path: assets/music/bed.mp3
+      volume_db: -22
+      fade_in_sec: 2
+      fade_out_sec: 3
+  voiceover_gain_db: 0
+"""
+
+
+# ---------------------------------------------------------------------------
+# Backward-compatible singular form
+# ---------------------------------------------------------------------------
+
+def test_load_valid_manifest_singular_visual(tmp_path: Path):
+    """Singular visual: is normalized to visuals: [...]."""
     p = tmp_path / "manifest.yaml"
     p.write_text(VALID_YAML)
     m = load_manifest(p)
@@ -52,11 +95,96 @@ def test_load_valid_manifest(tmp_path: Path):
     assert m.slug == "haunted-mansion"
     assert len(m.scenes) == 2
     assert m.scenes[0].id == "scene-01"
-    assert m.scenes[0].visual.type == "still"
-    assert m.scenes[1].visual.type == "motion"
-    assert m.audio.music.volume_db == -22
+    # After normalization: visuals is a list
+    assert len(m.scenes[0].visuals) == 1
+    assert m.scenes[0].visuals[0].type == "still"
+    assert m.scenes[1].visuals[0].type == "motion"
+    # duration_sec is None because the singular form carries no explicit duration
+    assert m.scenes[0].visuals[0].duration_sec is None
+    # Singular music form: normalized to a list
+    assert isinstance(m.audio.music, list)
+    assert len(m.audio.music) == 1
+    assert m.audio.music[0].volume_db == -22
     assert m.output.resolution == "1920x1080"
 
+
+def test_load_valid_manifest_plural_visual(tmp_path: Path):
+    """Plural visuals: form is accepted and preserved."""
+    p = tmp_path / "manifest.yaml"
+    p.write_text(VALID_YAML_PLURAL)
+    m = load_manifest(p)
+    s0 = m.scenes[0]
+    assert len(s0.visuals) == 2
+    assert s0.visuals[0].type == "still"
+    assert s0.visuals[0].duration_sec == 2.0
+    assert s0.visuals[1].duration_sec is None
+    # Plural music list form
+    assert len(m.audio.music) == 1
+    assert m.audio.music[0].volume_db == -22
+
+
+def test_music_start_sec_defaults_to_zero(tmp_path: Path):
+    p = tmp_path / "manifest.yaml"
+    p.write_text(VALID_YAML)
+    m = load_manifest(p)
+    assert m.audio.music[0].start_sec == 0.0
+
+
+def test_music_start_sec_explicit(tmp_path: Path):
+    data = yaml.safe_load(VALID_YAML)
+    data["audio"]["music"]["start_sec"] = 5.5
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data))
+    m = load_manifest(p)
+    assert m.audio.music[0].start_sec == 5.5
+
+
+def test_music_list_form_explicit(tmp_path: Path):
+    data = yaml.safe_load(VALID_YAML)
+    data["audio"]["music"] = [
+        {"path": "assets/music/a.mp3", "volume_db": -12,
+         "fade_in_sec": 1.0, "fade_out_sec": 2.0, "start_sec": 10.0},
+        {"path": "assets/music/b.mp3", "volume_db": -18,
+         "fade_in_sec": 0.0, "fade_out_sec": 0.0},
+    ]
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data))
+    m = load_manifest(p)
+    assert len(m.audio.music) == 2
+    assert m.audio.music[0].start_sec == 10.0
+    assert m.audio.music[1].start_sec == 0.0
+
+
+def test_music_none_normalizes_to_empty_list(tmp_path: Path):
+    data = yaml.safe_load(VALID_YAML)
+    del data["audio"]["music"]
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data))
+    m = load_manifest(p)
+    assert m.audio.music == []
+
+
+def test_both_visual_and_visuals_raises(tmp_path: Path):
+    data = yaml.safe_load(VALID_YAML)
+    data["scenes"][0]["visuals"] = [data["scenes"][0]["visual"]]
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data))
+    with pytest.raises(ValidationError):
+        load_manifest(p)
+
+
+def test_neither_visual_nor_visuals_raises(tmp_path: Path):
+    data = yaml.safe_load(VALID_YAML)
+    del data["scenes"][0]["visual"]
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data))
+    with pytest.raises(ValidationError):
+        load_manifest(p)
+
+
+# ---------------------------------------------------------------------------
+# Unchanged validation rules
+# ---------------------------------------------------------------------------
 
 def test_unknown_field_raises(tmp_path: Path):
     bad = VALID_YAML + "\nunknown_field: oops\n"

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable
 
-from obify.core.models import Scene, SceneList, StillVisual
+from obify.core.models import OutputSettings, Scene, SceneList, StillVisual
 
 DEFAULT_TRANSITION_SEC = 0.5
 PIX_FMT = "yuv420p"
@@ -27,7 +27,7 @@ def _fmt(x: float) -> str:
     return f"{x:g}"
 
 
-def _per_input_video_filter(idx: int, output: "OutputSettings") -> str:
+def _per_input_video_filter(idx: int, output: OutputSettings) -> str:
     """Normalise each video input to size, SAR, framerate. Output label [v{idx}]."""
     return (
         f"[{idx}:v]scale={output.width}:{output.height}:force_original_aspect_ratio=decrease,"

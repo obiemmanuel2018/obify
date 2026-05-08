@@ -189,15 +189,97 @@ def test_cli_rejects_malformed_settings(tmp_path: Path):
     assert "mapping" in result.output.lower()
 
 
-def test_content_root_resolves_channel_relative_path(tmp_path: Path, stub_duration):
+def _write_minimal_manifest(video_dir: Path) -> None:
+    """Write a 1-scene manifest with stub assets."""
+    assets = video_dir / "assets"
+    (assets / "voiceover").mkdir(parents=True)
+    (assets / "stills").mkdir(parents=True)
+    (assets / "voiceover" / "scene-01.mp3").write_bytes(b"\x00" * 32)
+    (assets / "stills" / "scene-01.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (video_dir / "manifest.yaml").write_text(
+        "version: 1\n"
+        "title: Test\n"
+        "slug: test\n"
+        "output:\n"
+        "  resolution: 1920x1080\n"
+        "  framerate: 30\n"
+        "  format: mp4\n"
+        "  codec: h264\n"
+        "scenes:\n"
+        "  - id: scene-01\n"
+        "    voiceover: assets/voiceover/scene-01.mp3\n"
+        "    visual:\n"
+        "      type: still\n"
+        "      path: assets/stills/scene-01.png\n",
+        encoding="utf-8",
+    )
+
+
+def test_content_root_resolves_video_by_bare_name(tmp_path: Path):
+    """obify validate <video-folder-name> finds the video via content_root glob."""
     content = tmp_path / "content"
-    video_dir = content / "channels" / "horror" / "2026-05-08-test"
-    _make_video(video_dir.parent, slug="2026-05-08-test")
+    video_dir = content / "channels" / "horror" / "videos" / "2026-05-08-test"
+    video_dir.mkdir(parents=True)
+    _write_minimal_manifest(video_dir)
+
     s = tmp_path / "obify.yaml"
     s.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+
     runner = CliRunner()
-    result = runner.invoke(cli, ["--settings", str(s), "validate", "horror/2026-05-08-test"])
+    with patch("obify.core.assembler.probe_duration_sec", return_value=2.0):
+        result = runner.invoke(cli, ["--settings", str(s), "validate", "2026-05-08-test"])
     assert result.exit_code == 0, result.output
+
+
+def test_content_root_glob_errors_on_ambiguous_video(tmp_path: Path):
+    """A video name that exists in two channels yields a clear UsageError."""
+    content = tmp_path / "content"
+    for ch in ("horror", "comedy"):
+        d = content / "channels" / ch / "videos" / "2026-05-08-test"
+        d.mkdir(parents=True)
+        _write_minimal_manifest(d)
+
+    s = tmp_path / "obify.yaml"
+    s.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["--settings", str(s), "validate", "2026-05-08-test"])
+    assert result.exit_code != 0
+    # UsageError exit code from Click is 2; output mentions the channels
+    assert "ambiguous" in result.output.lower()
+    assert "horror" in result.output and "comedy" in result.output
+
+
+def test_content_root_glob_falls_through_when_zero_matches(tmp_path: Path):
+    """A name that doesn't match anything resolves to the bare path so the
+    existence check below produces the standard 'no manifest' error path."""
+    content = tmp_path / "content"
+    (content / "channels").mkdir(parents=True)
+
+    s = tmp_path / "obify.yaml"
+    s.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["--settings", str(s), "validate", "nonexistent"])
+    assert result.exit_code != 0
+    # NOT an "ambiguous" error — should be the normal "no manifest.yaml" failure
+    assert "ambiguous" not in result.output.lower()
+
+
+def test_resolve_channel_path_finds_channel_under_content_root(tmp_path: Path):
+    """obify batch <channel-name> finds the channel via content_root."""
+    content = tmp_path / "content"
+    channel_dir = content / "channels" / "horror"
+    channel_dir.mkdir(parents=True)
+    (channel_dir / "videos").mkdir()  # empty videos dir is fine; batch handles "no videos found"
+
+    s = tmp_path / "obify.yaml"
+    s.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["--settings", str(s), "batch", "horror"])
+    assert result.exit_code == 0  # "no videos found" is a clean exit
+    assert "no videos found" in result.output.lower() or "0 rendered" in result.output.lower()
 
 
 # ---------------------------------------------------------------------------

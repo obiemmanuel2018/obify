@@ -95,8 +95,9 @@ ffmpeg:
   exe: 'C:\ffmpeg\bin\ffmpeg.exe'     # override ffmpeg lookup
 ```
 
-With `content_root` set, `obify build horror-stories/my-video` resolves to
-`<content_root>/channels/horror-stories/my-video` if no literal path exists.
+With `content_root` set, `obify build my-video` resolves to
+`<content_root>/channels/<any-channel>/videos/my-video` if no literal path exists
+(errors if the name matches videos in more than one channel).
 
 ## Testing
 

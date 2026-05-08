@@ -50,19 +50,51 @@ def cli(ctx: click.Context, settings_path: Path | None) -> None:
 
 
 def _resolve_video_path(raw: Path, settings: Settings) -> Path:
-    """Resolve a CLI path argument against content_root if absolute lookup fails."""
+    """Resolve a video argument to a real directory.
+
+    Order of precedence:
+      1. Literal path (absolute or relative to CWD) that exists.
+      2. If content_root is configured: glob ``<root>/channels/*/videos/<raw>``.
+         - Exactly one match → return it.
+         - Multiple matches → raise UsageError listing the channels.
+         - Zero matches → fall through and let the caller error on the original.
+    """
     if raw.exists():
         return raw
     if settings.content_root is None:
-        return raw  # let the caller error out
-    candidates = [
-        settings.content_root / "channels" / raw,
-        settings.content_root / raw,
-    ]
-    for c in candidates:
-        if c.exists():
-            return c
-    return raw  # let the caller error out
+        return raw
+    channels_dir = settings.content_root / "channels"
+    if not channels_dir.exists():
+        return raw
+    # Use as_posix so the glob pattern is forward-slash on Windows.
+    matches = list(channels_dir.glob(f"*/videos/{raw.as_posix()}"))
+    matches = [m for m in matches if m.is_dir()]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        channel_names = sorted(m.parents[1].name for m in matches)
+        raise click.UsageError(
+            f"video {raw.as_posix()!r} is ambiguous; found in channels: "
+            f"{', '.join(channel_names)}. Pass a full path to disambiguate."
+        )
+    return raw
+
+
+def _resolve_channel_path(raw: Path, settings: Settings) -> Path:
+    """Resolve a channel argument to its directory under content_root.
+
+    Order:
+      1. Literal path that exists.
+      2. ``<content_root>/channels/<raw>``.
+    """
+    if raw.exists():
+        return raw
+    if settings.content_root is None:
+        return raw
+    candidate = settings.content_root / "channels" / raw
+    if candidate.exists():
+        return candidate
+    return raw
 
 
 @cli.command()
@@ -128,7 +160,7 @@ def build(ctx: click.Context, video_path: Path, force: bool, renderer: str | Non
 
 
 @cli.command()
-@click.argument("channel_path", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("channel_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option("--force", is_flag=True)
 @click.option("--renderer", type=_RENDERER_CHOICE, default=None, show_default=True)
 @click.option("--fail-fast", is_flag=True)
@@ -136,6 +168,7 @@ def build(ctx: click.Context, video_path: Path, force: bool, renderer: str | Non
 def batch(ctx: click.Context, channel_path: Path, force: bool, renderer: str | None, fail_fast: bool) -> None:
     """Render every video in a channel."""
     settings: Settings = ctx.obj["settings"]
+    channel_path = _resolve_channel_path(channel_path, settings)
     videos_dir = channel_path / "videos"
     if not videos_dir.exists():
         raise click.ClickException(f"no videos/ directory under {channel_path}")

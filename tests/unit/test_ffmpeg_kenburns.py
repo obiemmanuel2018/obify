@@ -13,8 +13,8 @@ def test_kenburns_returns_zoompan_with_required_fields(variant):
 
 def test_zoom_in_increments_zoom_with_frame():
     f = kenburns_filter("slow_zoom_in", frames=120, width=1920, height=1080)
-    # zoom_in expression depends on `on` (current frame number) and grows
-    assert "on" in f or "in_time" in f
+    # zoom_in expression depends on the current frame number `on`, scaled by frame count
+    assert "*on/120" in f
 
 
 def test_pan_uses_x_or_y_motion():

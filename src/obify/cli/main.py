@@ -121,6 +121,11 @@ def doctor() -> None:
     else:
         click.secho(f"OK ffprobe: {shutil.which('ffprobe')}", fg="green")
 
+    if shutil.which("ffmpeg") is None:
+        failures.append("ffmpeg not found on PATH (install ffmpeg)")
+    else:
+        click.secho(f"OK ffmpeg: {shutil.which('ffmpeg')}", fg="green")
+
     presets_dir = Path(__file__).resolve().parent.parent / "renderers" / "resolve" / "presets"
     presets = list(presets_dir.glob("*.xml")) if presets_dir.exists() else []
     if not presets:

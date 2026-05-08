@@ -143,3 +143,16 @@ def test_build_default_renderer_is_ffmpeg(tmp_path: Path, stub_duration):
         runner = CliRunner()
         runner.invoke(cli, ["build", str(v)])
         sel.assert_called_once_with("ffmpeg")
+
+
+def test_doctor_checks_ffmpeg_on_path():
+    runner = CliRunner()
+    with patch("obify.cli.main.shutil.which") as which:
+        which.side_effect = lambda name: {
+            "ffprobe": "/usr/bin/ffprobe", "ffmpeg": None,
+        }.get(name)
+        # Stub the resolve check so we isolate the ffmpeg branch.
+        with patch("obify.renderers.resolve.driver.check_scripting_paths"):
+            result = runner.invoke(cli, ["doctor"])
+    assert result.exit_code == 1
+    assert "ffmpeg" in result.output.lower()

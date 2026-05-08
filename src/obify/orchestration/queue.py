@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import inspect
 import time
 import traceback
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
+from typing import Callable, ContextManager
 
 from obify.core.assembler import assemble
 from obify.core.hashing import compute_input_hash, file_sha256
@@ -48,7 +50,25 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _render_one(video_dir: Path, renderer: Renderer, force: bool) -> JobResult:
+def _render_with_optional_progress(renderer, request, progress_cb):
+    """Call renderer.render with progress_cb if its signature supports it.
+
+    FFmpegRenderer.render accepts ``progress_cb=...`` (keyword-only). FakeRenderer
+    does not. Avoid TypeError by inspecting the signature.
+    """
+    sig = inspect.signature(renderer.render)
+    if "progress_cb" in sig.parameters:
+        return renderer.render(request, progress_cb=progress_cb)
+    return renderer.render(request)
+
+
+def _render_one(
+    video_dir: Path,
+    renderer: Renderer,
+    force: bool,
+    progress: Callable[[str], ContextManager] | None = None,
+    on_video_done: Callable[[str], None] | None = None,
+) -> JobResult:
     state_path = video_dir / ".state.json"
     state = load_state(state_path).recover_from_crash()
     save_state(state_path, state)
@@ -60,6 +80,8 @@ def _render_one(video_dir: Path, renderer: Renderer, force: bool) -> JobResult:
         input_hash = compute_input_hash(manifest_text, asset_hashes)
 
         if not force and state.should_skip(input_hash=input_hash):
+            if on_video_done:
+                on_video_done("skipped")
             return JobResult(video_dir, JobOutcome.SKIPPED,
                               output_path=video_dir / state.output_path
                               if state.output_path else None)
@@ -72,7 +94,11 @@ def _render_one(video_dir: Path, renderer: Renderer, force: bool) -> JobResult:
         output_path = output_dir / f"{scene_list.slug}.mp4"
 
         t0 = time.monotonic()
-        renderer.render(RenderRequest(scene_list=scene_list, output_path=output_path))
+        if progress is not None:
+            with progress(video_dir.name) as rp:
+                output_path = _render_with_optional_progress(renderer, RenderRequest(scene_list=scene_list, output_path=output_path), rp.update)
+        else:
+            renderer.render(RenderRequest(scene_list=scene_list, output_path=output_path))
         render_time = time.monotonic() - t0
 
         size = output_path.stat().st_size if output_path.exists() else 0
@@ -87,6 +113,8 @@ def _render_one(video_dir: Path, renderer: Renderer, force: bool) -> JobResult:
             last_run=_utc_now_iso(),
         )
         save_state(state_path, new_state)
+        if on_video_done:
+            on_video_done("rendered")
         return JobResult(video_dir, JobOutcome.RENDERED, output_path=output_path)
 
     except Exception as e:
@@ -97,6 +125,8 @@ def _render_one(video_dir: Path, renderer: Renderer, force: bool) -> JobResult:
                 last_error=f"{type(e).__name__}: {e}\n{traceback.format_exc()}",
             ),
         )
+        if on_video_done:
+            on_video_done("failed")
         return JobResult(video_dir, JobOutcome.FAILED, error=str(e))
 
 
@@ -106,10 +136,18 @@ def run_videos(
     renderer: Renderer,
     force: bool = False,
     fail_fast: bool = False,
+    progress: Callable[[str], ContextManager] | None = None,
+    on_video_done: Callable[[str], None] | None = None,
 ) -> list[JobResult]:
     results: list[JobResult] = []
     for video_dir in video_dirs:
-        result = _render_one(video_dir, renderer, force=force)
+        result = _render_one(
+            video_dir,
+            renderer,
+            force=force,
+            progress=progress,
+            on_video_done=on_video_done,
+        )
         results.append(result)
         if fail_fast and result.outcome == JobOutcome.FAILED:
             break

@@ -5,11 +5,29 @@ from pathlib import Path
 
 import click
 
+from obify.cli.progress import BatchProgress, BuildProgress
 from obify.core.assembler import assemble
 from obify.core.settings import Settings, load_settings, SettingsError
 from obify.orchestration.queue import run_videos, JobOutcome
 from obify.orchestration.state import load_state
 from obify.renderers.base import FakeRenderer
+
+
+class _NullCM:
+    """Wraps an existing RenderProgress so it can be used as a context manager
+    that yields itself without doing anything on enter/exit.  Lets ``build``
+    create one BuildProgress for its single render and reuse it inside
+    run_videos's loop.
+    """
+
+    def __init__(self, rp):
+        self._rp = rp
+
+    def __enter__(self):
+        return self._rp
+
+    def __exit__(self, *a):
+        pass
 
 
 @click.group()
@@ -91,7 +109,14 @@ def build(ctx: click.Context, video_path: Path, force: bool, renderer: str | Non
     video_path = _resolve_video_path(video_path, settings)
     name = renderer or settings.renderer.default
     r = _select_renderer(name, ffmpeg_exe=settings.ffmpeg.exe)
-    results = run_videos([video_path], renderer=r, force=force)
+
+    with BuildProgress(video_name=video_path.name) as rp:
+        results = run_videos(
+            [video_path],
+            renderer=r,
+            force=force,
+            progress=lambda _vname: _NullCM(rp),
+        )
     result = results[0]
     if result.outcome == JobOutcome.RENDERED:
         click.secho(f"rendered: {result.output_path}", fg="green")
@@ -122,14 +147,20 @@ def batch(ctx: click.Context, channel_path: Path, force: bool, renderer: str | N
 
     name = renderer or settings.renderer.default
     r = _select_renderer(name, ffmpeg_exe=settings.ffmpeg.exe)
-    results = run_videos(video_dirs, renderer=r, force=force, fail_fast=fail_fast)
-    rendered = sum(1 for r in results if r.outcome == JobOutcome.RENDERED)
-    skipped = sum(1 for r in results if r.outcome == JobOutcome.SKIPPED)
-    failed = sum(1 for r in results if r.outcome == JobOutcome.FAILED)
-    click.echo(f"summary: {rendered} rendered, {skipped} skipped, {failed} failed")
-    for r in results:
-        if r.outcome == JobOutcome.FAILED:
-            click.secho(f"  FAILED {r.video_dir.name}: {r.error}", fg="red")
+
+    with BatchProgress(total_videos=len(video_dirs)) as bp:
+        results = run_videos(
+            video_dirs,
+            renderer=r,
+            force=force,
+            fail_fast=fail_fast,
+            progress=bp.start_video,
+            on_video_done=bp.video_done,
+        )
+    failed = sum(1 for res in results if res.outcome == JobOutcome.FAILED)
+    for res in results:
+        if res.outcome == JobOutcome.FAILED:
+            click.secho(f"  FAILED {res.video_dir.name}: {res.error}", fg="red")
     if failed:
         raise SystemExit(1)
 

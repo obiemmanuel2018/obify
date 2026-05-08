@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from pathlib import Path
 import yaml
 import pytest
@@ -72,3 +73,101 @@ def test_run_videos_fail_fast_stops_after_first_error(tmp_path: Path, stub_durat
                           force=False, fail_fast=True)
     assert len(results) == 1
     assert results[0].outcome == JobOutcome.FAILED
+
+
+# ---------------------------------------------------------------------------
+# Progress / on_video_done hook tests
+# ---------------------------------------------------------------------------
+
+@contextmanager
+def _stub_progress(name):
+    """A test stub that acts as a no-op context manager yielding a RenderProgress."""
+    captured = {"name": name, "fractions": []}
+
+    class _RP:
+        def update(self, f):
+            captured["fractions"].append(f)
+
+    _stub_progress.last = captured  # type: ignore[attr-defined]
+    yield _RP()
+
+
+def test_run_videos_calls_progress_factory_for_each_render(tmp_path: Path, stub_duration):
+    v1 = _make_video(tmp_path, "video-a", None)
+    v2 = _make_video(tmp_path, "video-b", None)
+
+    progress_calls: list[str] = []
+
+    def progress(name):
+        progress_calls.append(name)
+        return _stub_progress(name)
+
+    statuses: list[str] = []
+
+    results = run_videos(
+        [v1, v2],
+        renderer=FakeRenderer(),
+        progress=progress,
+        on_video_done=statuses.append,
+    )
+
+    assert len(progress_calls) == 2
+    assert set(progress_calls) == {"video-a", "video-b"}
+    assert statuses == ["rendered", "rendered"]
+    assert all(r.outcome == JobOutcome.RENDERED for r in results)
+
+
+def test_run_videos_skipped_videos_call_on_video_done_with_skipped(tmp_path: Path, stub_duration):
+    v1 = _make_video(tmp_path, "video-a", None)
+    # First render to mark as DONE.
+    run_videos([v1], renderer=FakeRenderer())
+
+    statuses: list[str] = []
+    progress_calls: list[str] = []
+
+    def progress(name):
+        progress_calls.append(name)
+        return _stub_progress(name)
+
+    results = run_videos(
+        [v1],
+        renderer=FakeRenderer(),
+        progress=progress,
+        on_video_done=statuses.append,
+    )
+
+    assert results[0].outcome == JobOutcome.SKIPPED
+    assert statuses == ["skipped"]
+    # Skipped videos do NOT enter the progress context manager.
+    assert progress_calls == []
+
+
+def test_run_videos_failed_videos_call_on_video_done_with_failed(tmp_path: Path, stub_duration):
+    v1 = _make_video(tmp_path, "video-a", None)
+    (v1 / "manifest.yaml").write_text("garbage")
+
+    statuses: list[str] = []
+    progress_calls: list[str] = []
+
+    def progress(name):
+        progress_calls.append(name)
+        return _stub_progress(name)
+
+    results = run_videos(
+        [v1],
+        renderer=FakeRenderer(),
+        progress=progress,
+        on_video_done=statuses.append,
+    )
+
+    assert results[0].outcome == JobOutcome.FAILED
+    assert statuses == ["failed"]
+    # Failed videos (parse error before render) do NOT enter the progress context.
+    assert progress_calls == []
+
+
+def test_run_videos_default_no_progress_unchanged(tmp_path: Path, stub_duration):
+    """Without progress / on_video_done, the result list is identical to before."""
+    v1 = _make_video(tmp_path, "video-a", None)
+    results = run_videos([v1], renderer=FakeRenderer())
+    assert results[0].outcome == JobOutcome.RENDERED

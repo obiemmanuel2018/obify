@@ -198,3 +198,59 @@ def test_content_root_resolves_channel_relative_path(tmp_path: Path, stub_durati
     runner = CliRunner()
     result = runner.invoke(cli, ["--settings", str(s), "validate", "horror/2026-05-08-test"])
     assert result.exit_code == 0, result.output
+
+
+# ---------------------------------------------------------------------------
+# Progress wiring tests
+# ---------------------------------------------------------------------------
+
+
+class _RP_stub:
+    def update(self, f: float) -> None:
+        pass
+
+
+def _make_channel_with_videos(base: Path, count: int) -> Path:
+    channel = base / "test-channel"
+    (channel / "videos").mkdir(parents=True)
+    for i in range(count):
+        _make_video(channel / "videos", slug=f"video-{i:02d}")
+    return channel
+
+
+def test_build_uses_build_progress(tmp_path: Path, stub_duration):
+    """build should construct a BuildProgress around the render."""
+    video_dir = _make_video(tmp_path)
+    runner = CliRunner()
+    with patch("obify.cli.main.BuildProgress") as bp:
+        bp.return_value.__enter__ = lambda self: _RP_stub()
+        bp.return_value.__exit__ = lambda self, *a: None
+        result = runner.invoke(cli, ["build", "--renderer", "fake", str(video_dir)])
+    assert bp.called
+    assert result.exit_code == 0, result.output
+
+
+def test_batch_uses_batch_progress(tmp_path: Path, stub_duration):
+    """batch should construct a BatchProgress around the loop."""
+    from contextlib import contextmanager
+
+    channel = _make_channel_with_videos(tmp_path, count=2)
+    runner = CliRunner()
+    with patch("obify.cli.main.BatchProgress") as bp:
+        # bp instance returned by BatchProgress(...)
+        bp_instance = bp.return_value
+        bp_instance.__enter__ = lambda self: self
+        bp_instance.__exit__ = lambda self, *a: None
+        bp_instance.video_done = lambda status: None
+
+        @contextmanager
+        def _stub_start_video(name):
+            yield _RP_stub()
+
+        bp_instance.start_video = _stub_start_video
+
+        result = runner.invoke(cli, ["batch", "--renderer", "fake", str(channel)])
+    assert bp.called
+    bp.assert_called_once()
+    assert bp.call_args.kwargs.get("total_videos") == 2
+    assert result.exit_code == 0, result.output

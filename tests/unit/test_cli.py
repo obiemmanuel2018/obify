@@ -3,8 +3,10 @@ import shutil
 import yaml
 import pytest
 from click.testing import CliRunner
+from unittest.mock import patch
 
 from obify.cli.main import cli
+from obify.renderers.base import FakeRenderer
 
 
 def _make_video(base: Path, slug: str = "v") -> Path:
@@ -51,7 +53,7 @@ def test_validate_command_fails_on_missing_asset(tmp_path: Path, stub_duration):
 def test_build_command_with_fake_renderer(tmp_path: Path, stub_duration):
     v = _make_video(tmp_path)
     runner = CliRunner()
-    result = runner.invoke(cli, ["build", str(v), "--fake-renderer"])
+    result = runner.invoke(cli, ["build", str(v), "--renderer", "fake"])
     assert result.exit_code == 0, result.output
     assert (v / "output" / "v.mp4").exists()
     assert "rendered" in result.output.lower()
@@ -60,16 +62,16 @@ def test_build_command_with_fake_renderer(tmp_path: Path, stub_duration):
 def test_build_command_skips_on_repeat(tmp_path: Path, stub_duration):
     v = _make_video(tmp_path)
     runner = CliRunner()
-    runner.invoke(cli, ["build", str(v), "--fake-renderer"])
-    result = runner.invoke(cli, ["build", str(v), "--fake-renderer"])
+    runner.invoke(cli, ["build", str(v), "--renderer", "fake"])
+    result = runner.invoke(cli, ["build", str(v), "--renderer", "fake"])
     assert "skipped" in result.output.lower()
 
 
 def test_build_command_force_rerenders(tmp_path: Path, stub_duration):
     v = _make_video(tmp_path)
     runner = CliRunner()
-    runner.invoke(cli, ["build", str(v), "--fake-renderer"])
-    result = runner.invoke(cli, ["build", str(v), "--fake-renderer", "--force"])
+    runner.invoke(cli, ["build", str(v), "--renderer", "fake"])
+    result = runner.invoke(cli, ["build", str(v), "--renderer", "fake", "--force"])
     assert "rendered" in result.output.lower()
 
 
@@ -84,7 +86,7 @@ def _make_channel(base: Path, slugs: list[str]) -> Path:
 def test_batch_command_renders_all_videos(tmp_path: Path, stub_duration):
     channel = _make_channel(tmp_path, ["video-a", "video-b"])
     runner = CliRunner()
-    result = runner.invoke(cli, ["batch", str(channel), "--fake-renderer"])
+    result = runner.invoke(cli, ["batch", str(channel), "--renderer", "fake"])
     assert result.exit_code == 0, result.output
     assert (channel / "videos" / "video-a" / "output" / "video-a.mp4").exists()
     assert (channel / "videos" / "video-b" / "output" / "video-b.mp4").exists()
@@ -94,7 +96,7 @@ def test_batch_continues_on_error(tmp_path: Path, stub_duration):
     channel = _make_channel(tmp_path, ["video-a", "video-b"])
     (channel / "videos" / "video-a" / "manifest.yaml").write_text("garbage")
     runner = CliRunner()
-    result = runner.invoke(cli, ["batch", str(channel), "--fake-renderer"])
+    result = runner.invoke(cli, ["batch", str(channel), "--renderer", "fake"])
     assert "failed" in result.output.lower()
     assert (channel / "videos" / "video-b" / "output" / "video-b.mp4").exists()
 
@@ -102,7 +104,7 @@ def test_batch_continues_on_error(tmp_path: Path, stub_duration):
 def test_list_shows_status(tmp_path: Path, stub_duration):
     channel = _make_channel(tmp_path, ["video-a", "video-b"])
     runner = CliRunner()
-    runner.invoke(cli, ["build", str(channel / "videos" / "video-a"), "--fake-renderer"])
+    runner.invoke(cli, ["build", str(channel / "videos" / "video-a"), "--renderer", "fake"])
     result = runner.invoke(cli, ["list", str(channel)])
     assert result.exit_code == 0
     assert "video-a" in result.output
@@ -132,3 +134,12 @@ def test_doctor_fails_when_ffprobe_missing(monkeypatch):
     result = runner.invoke(cli, ["doctor"])
     assert result.exit_code != 0
     assert "ffprobe" in result.output.lower()
+
+
+def test_build_default_renderer_is_ffmpeg(tmp_path: Path, stub_duration):
+    v = _make_video(tmp_path)
+    with patch("obify.cli.main._select_renderer") as sel:
+        sel.return_value = FakeRenderer()
+        runner = CliRunner()
+        runner.invoke(cli, ["build", str(v)])
+        sel.assert_called_once_with("ffmpeg")

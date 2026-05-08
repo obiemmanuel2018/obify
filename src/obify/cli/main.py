@@ -34,38 +34,46 @@ def validate(video_path: Path) -> None:
                 f"{sl.total_duration_sec:.2f}s total", fg="green")
 
 
-def _select_renderer(use_fake: bool):
-    if use_fake:
+def _select_renderer(name: str):
+    if name == "fake":
         return FakeRenderer()
-    from obify.renderers.resolve.render import ResolveRenderer
-    return ResolveRenderer()
+    if name == "ffmpeg":
+        from obify.renderers.ffmpeg.renderer import FFmpegRenderer
+        return FFmpegRenderer()
+    if name == "resolve":
+        from obify.renderers.resolve.render import ResolveRenderer
+        return ResolveRenderer()
+    raise click.UsageError(f"unknown renderer: {name!r}")
+
+
+_RENDERER_CHOICE = click.Choice(["fake", "ffmpeg", "resolve"], case_sensitive=False)
 
 
 @cli.command()
 @click.argument("video_path", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--force", is_flag=True, help="Re-render even if state says done.")
-@click.option("--fake-renderer", is_flag=True,
-              help="Use the in-process FakeRenderer instead of DaVinci Resolve.")
-def build(video_path: Path, force: bool, fake_renderer: bool) -> None:
+@click.option("--renderer", type=_RENDERER_CHOICE, default="ffmpeg",
+              show_default=True, help="Renderer to use.")
+def build(video_path: Path, force: bool, renderer: str) -> None:
     """Render a single video."""
-    renderer = _select_renderer(fake_renderer)
-    results = run_videos([video_path], renderer=renderer, force=force)
-    r = results[0]
-    if r.outcome == JobOutcome.RENDERED:
-        click.secho(f"rendered: {r.output_path}", fg="green")
-    elif r.outcome == JobOutcome.SKIPPED:
+    r = _select_renderer(renderer)
+    results = run_videos([video_path], renderer=r, force=force)
+    result = results[0]
+    if result.outcome == JobOutcome.RENDERED:
+        click.secho(f"rendered: {result.output_path}", fg="green")
+    elif result.outcome == JobOutcome.SKIPPED:
         click.secho(f"skipped (already done): {video_path}", fg="yellow")
     else:
-        click.secho(f"failed: {r.error}", fg="red")
+        click.secho(f"failed: {result.error}", fg="red")
         raise SystemExit(1)
 
 
 @cli.command()
 @click.argument("channel_path", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--force", is_flag=True)
-@click.option("--fake-renderer", is_flag=True)
+@click.option("--renderer", type=_RENDERER_CHOICE, default="ffmpeg", show_default=True)
 @click.option("--fail-fast", is_flag=True)
-def batch(channel_path: Path, force: bool, fake_renderer: bool, fail_fast: bool) -> None:
+def batch(channel_path: Path, force: bool, renderer: str, fail_fast: bool) -> None:
     """Render every video in a channel."""
     videos_dir = channel_path / "videos"
     if not videos_dir.exists():
@@ -76,8 +84,8 @@ def batch(channel_path: Path, force: bool, fake_renderer: bool, fail_fast: bool)
         click.secho("no videos found", fg="yellow")
         return
 
-    renderer = _select_renderer(fake_renderer)
-    results = run_videos(video_dirs, renderer=renderer, force=force, fail_fast=fail_fast)
+    r = _select_renderer(renderer)
+    results = run_videos(video_dirs, renderer=r, force=force, fail_fast=fail_fast)
     rendered = sum(1 for r in results if r.outcome == JobOutcome.RENDERED)
     skipped = sum(1 for r in results if r.outcome == JobOutcome.SKIPPED)
     failed = sum(1 for r in results if r.outcome == JobOutcome.FAILED)

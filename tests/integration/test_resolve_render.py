@@ -25,7 +25,7 @@ def tiny_video(tmp_path: Path) -> Path:
 
 def test_resolve_renders_tiny_video(tiny_video: Path):
     runner = CliRunner()
-    result = runner.invoke(cli, ["build", str(tiny_video)])
+    result = runner.invoke(cli, ["build", "--renderer", "resolve", str(tiny_video)])
     assert result.exit_code == 0, result.output
     out = tiny_video / "output" / "tiny-test.mp4"
     assert out.exists()

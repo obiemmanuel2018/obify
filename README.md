@@ -3,7 +3,10 @@
 CLI to compile multi-channel story videos via FFmpeg from pre-produced assets
 (voiceovers, stills, motion clips, music).
 
-See `docs/superpowers/specs/2026-05-08-obify-design.md` for the full architecture.
+**New here?** Start with **[docs/getting-started.md](docs/getting-started.md)** — a step-by-step
+tutorial that takes you from a fresh computer to your first finished MP4.
+
+For architecture details, see `docs/superpowers/specs/2026-05-08-obify-design.md`.
 
 ## Install
 

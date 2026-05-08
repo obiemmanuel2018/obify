@@ -3,6 +3,13 @@
 
 content_root: C:/Users/Emmanuel Obi/desktop/automation/content
 
+renderer:
+  default: ffmpeg          # one of: fake, ffmpeg, resolve
+
+ffmpeg:
+  # Optional: path to ffmpeg binary if not on PATH.
+  # exe: 'C:\ffmpeg\bin\ffmpeg.exe'
+
 resolve:
   exe: 'C:\Program Files\Blackmagic Design\DaVinci Resolve\Resolve.exe'
   scripting_dir: 'C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting'

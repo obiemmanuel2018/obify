@@ -7,7 +7,8 @@ See `docs/superpowers/specs/2026-05-08-obify-design.md` for the full architectur
 
 ## Install
 
-Requires Python 3.11+, ffmpeg (for ffprobe), and DaVinci Resolve (Free or Studio).
+Requires Python 3.10+ and ffmpeg (with `libx264`). DaVinci Resolve is **optional**
+— only required if you opt in to `--renderer resolve` (Studio license needed).
 
 ```bash
 pip install -e .[dev]
@@ -43,7 +44,7 @@ obify doctor                         # preflight diagnostics
 ```
 
 Common flags:
-- `--fake-renderer` — use the in-process FakeRenderer (no Resolve required)
+- `--renderer fake|ffmpeg|resolve` — choose renderer (default: `ffmpeg`)
 - `--force` — re-render even if state says done
 - `--fail-fast` — (batch) stop on first failure
 
@@ -60,6 +61,7 @@ pytest -m integration            # gated, requires Resolve installed
 
 ## Development workflow
 
-The system is built so you can develop the entire pipeline without Resolve:
-`FakeRenderer` writes a marker file in place of the MP4. Wire in `ResolveRenderer`
-when you're ready to render for real.
+The system has three renderers behind a single `Renderer` protocol:
+- `FFmpegRenderer` (default) — direct ffmpeg subprocess; fully offline; no GUI required
+- `FakeRenderer` — writes a marker file; for fast tests and dry-runs
+- `ResolveRenderer` — drives DaVinci Resolve Studio via Python scripting API

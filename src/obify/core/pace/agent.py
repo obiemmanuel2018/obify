@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
-from obify.core.pace import register_pace_strategy
+from obify.core.pace import PaceResult, register_pace_strategy
 
 if TYPE_CHECKING:
     from obify.core.models import Scene
@@ -31,8 +31,8 @@ Visuals to align (in playback order — visual N must end no later than visual N
 
 Return a JSON array — and ONLY a JSON array — with one object per visual, in order:
 [
-  {{"visual": 0, "start": 0.0, "end": <seconds>}},
-  {{"visual": 1, "start": <seconds>, "end": <seconds>}},
+  {{"visual": 0, "start": 0.0, "end": <seconds>, "ken_burns": "slow_zoom_in"}},
+  {{"visual": 1, "start": <seconds>, "end": <seconds>, "ken_burns": null}},
   ...
 ]
 
@@ -43,6 +43,20 @@ Rules:
 - Visuals are non-overlapping and contiguous (visual N's end equals visual N+1's start).
 - Use the transcript's word timestamps as cut anchors — pick natural narrative beats so each visual covers a coherent passage.
 - No prose, no markdown, no explanation. JSON only.
+
+For stills, also pick a ken_burns motion preset that matches the emotional weight
+of the description. Choose from this exact list:
+{ken_burns_options}
+
+For motion clips set ken_burns to null (they don't use ken_burns).
+
+Ken_burns guidance:
+- subtle_*  → quiet, intimate, contemplative beats
+- dramatic_*  → reveals, climaxes, emphatic moments
+- *_hold / *_settle  → motion lands early, freezes for a beat (use sparingly)
+- pan_up / pan_down → vertical subjects (sky, scrolls, towers, ground)
+- hold → no motion at all (rare; use for punchline beats or end-card-like stills)
+- slow_zoom_in / slow_zoom_out / pan_left / pan_right → safe defaults when nothing else fits
 """
 
 
@@ -54,19 +68,23 @@ def _format_transcript(transcription: "Transcription") -> str:
 
 
 def _format_visuals(scene: "Scene") -> str:
+    from obify.core.models import StillVisual
     lines = []
     for i, vc in enumerate(scene.visuals):
         desc = vc.description or "(no description)"
-        lines.append(f"  visual {i}: {desc}")
+        vtype = "still" if isinstance(vc.visual, StillVisual) else "motion"
+        lines.append(f"  visual {i} ({vtype}): {desc}")
     return "\n".join(lines)
 
 
 def _build_prompt(scene: "Scene", transcription: "Transcription",
                    scene_duration: float) -> str:
+    from obify.core.models import KEN_BURNS_VARIANTS
     return _PROMPT_TEMPLATE.format(
         scene_duration=scene_duration,
         transcript_lines=_format_transcript(transcription),
         visuals_block=_format_visuals(scene),
+        ken_burns_options=", ".join(KEN_BURNS_VARIANTS),
     )
 
 
@@ -85,7 +103,8 @@ def _extract_json(text: str) -> str:
     return m.group(0)
 
 
-def _parse_response(text: str, scene: "Scene", scene_duration: float) -> list[float]:
+def _parse_response(text: str, scene: "Scene", scene_duration: float) -> PaceResult:
+    from obify.core.models import KEN_BURNS_VARIANTS
     raw = _extract_json(text)
     try:
         data = json.loads(raw)
@@ -97,14 +116,22 @@ def _parse_response(text: str, scene: "Scene", scene_duration: float) -> list[fl
             f"{len(data) if isinstance(data, list) else type(data).__name__}"
         )
 
-    starts = []
-    ends = []
+    starts: list[float] = []
+    ends: list[float] = []
+    ken_burns: list[str | None] = []
     for entry in data:
         try:
             starts.append(float(entry["start"]))
             ends.append(float(entry["end"]))
         except (KeyError, ValueError, TypeError) as e:
             raise AgentResponseError(f"malformed entry: {entry!r}") from e
+        kb = entry.get("ken_burns") if isinstance(entry, dict) else None
+        if kb is not None and kb not in KEN_BURNS_VARIANTS:
+            raise AgentResponseError(
+                f"unknown ken_burns {kb!r} at index {len(ken_burns)}; "
+                f"must be one of {KEN_BURNS_VARIANTS}"
+            )
+        ken_burns.append(kb)
 
     for i in range(1, len(starts)):
         if starts[i] < ends[i - 1] - 0.01:
@@ -113,7 +140,10 @@ def _parse_response(text: str, scene: "Scene", scene_duration: float) -> list[fl
                 f"start {starts[i]} < previous end {ends[i - 1]}"
             )
 
-    return [e - s for s, e in zip(starts, ends)]
+    return PaceResult(
+        durations=[e - s for s, e in zip(starts, ends)],
+        ken_burns=ken_burns,
+    )
 
 
 def _hash_inputs(transcription: "Transcription", scene: "Scene", model: str) -> str:
@@ -140,7 +170,7 @@ def compute_durations(
     transcription: "Transcription",
     scene_duration: float,
     settings: "Settings",
-) -> list[float]:
+) -> PaceResult:
     if settings is None or settings.agent.api_key is None:
         raise AgentResponseError(
             "pace: agent requires an Anthropic api_key in settings.agent or "
@@ -155,7 +185,10 @@ def compute_durations(
         try:
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
             if cached.get("key") == cache_key:
-                return [float(d) for d in cached["durations"]]
+                return PaceResult(
+                    durations=[float(d) for d in cached["durations"]],
+                    ken_burns=cached.get("ken_burns"),
+                )
         except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             pass
 
@@ -167,13 +200,17 @@ def compute_durations(
         messages=[{"role": "user", "content": prompt}],
     )
     text = response.content[0].text
-    durations = _parse_response(text, scene, scene_duration)
+    result = _parse_response(text, scene, scene_duration)
 
     cache_file.write_text(
-        json.dumps({"key": cache_key, "durations": durations}, indent=2),
+        json.dumps({
+            "key": cache_key,
+            "durations": result.durations,
+            "ken_burns": result.ken_burns,
+        }, indent=2),
         encoding="utf-8",
     )
-    return durations
+    return result
 
 
 register_pace_strategy("agent", compute_durations)

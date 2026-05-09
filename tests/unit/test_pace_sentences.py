@@ -52,8 +52,9 @@ def test_one_clip_per_sentence():
         (2.0, 4.0, "Second"), (4.0, 5.0, "sentence."),
         (5.0, 8.0, "Third"), (8.0, 9.0, "sentence."),
     ])
-    durations = compute_durations(_scene(3), t, scene_duration=10.0, settings=None)
-    assert durations == pytest.approx([2.0, 3.0, 5.0])
+    result = compute_durations(_scene(3), t, scene_duration=10.0, settings=None)
+    assert result.durations == pytest.approx([2.0, 3.0, 5.0])
+    assert result.ken_burns is None
 
 
 def test_one_clip_per_sentence_sum_equals_scene_duration():
@@ -63,8 +64,8 @@ def test_one_clip_per_sentence_sum_equals_scene_duration():
         (2.0, 4.0, "Second"), (4.0, 5.0, "sentence."),
         (5.0, 8.0, "Third"), (8.0, 9.0, "sentence."),
     ])
-    durations = compute_durations(_scene(3), t, scene_duration=10.0, settings=None)
-    assert sum(durations) == pytest.approx(10.0)
+    result = compute_durations(_scene(3), t, scene_duration=10.0, settings=None)
+    assert sum(result.durations) == pytest.approx(10.0)
 
 
 def test_fewer_clips_than_sentences_groups_consecutive():
@@ -76,8 +77,8 @@ def test_fewer_clips_than_sentences_groups_consecutive():
         (8.0, 9.0, "e"), (9.0, 10.0, "five."),
         (10.0, 11.0, "f"), (11.0, 12.0, "six."),
     ])
-    durations = compute_durations(_scene(3), t, scene_duration=12.0, settings=None)
-    assert durations == pytest.approx([4.0, 4.0, 4.0])
+    result = compute_durations(_scene(3), t, scene_duration=12.0, settings=None)
+    assert result.durations == pytest.approx([4.0, 4.0, 4.0])
 
 
 def test_more_clips_than_sentences_splits_evenly():
@@ -85,14 +86,14 @@ def test_more_clips_than_sentences_splits_evenly():
         (0.0, 4.0, "First"), (4.0, 5.0, "sentence."),
         (5.0, 9.0, "Second"), (9.0, 10.0, "sentence."),
     ])
-    durations = compute_durations(_scene(4), t, scene_duration=10.0, settings=None)
-    assert durations == pytest.approx([2.5, 2.5, 2.5, 2.5])
+    result = compute_durations(_scene(4), t, scene_duration=10.0, settings=None)
+    assert result.durations == pytest.approx([2.5, 2.5, 2.5, 2.5])
 
 
 def test_zero_sentences_falls_back_to_equal_split():
     t = _t([(0.0, 5.0, "no"), (5.0, 10.0, "punctuation")])
-    durations = compute_durations(_scene(2), t, scene_duration=10.0, settings=None)
-    assert durations == pytest.approx([5.0, 5.0])
+    result = compute_durations(_scene(2), t, scene_duration=10.0, settings=None)
+    assert result.durations == pytest.approx([5.0, 5.0])
 
 
 def test_durations_sum_to_scene_duration():
@@ -101,5 +102,5 @@ def test_durations_sum_to_scene_duration():
         (2.0, 3.0, "b"), (3.0, 4.0, "two."),
         (4.0, 5.0, "c"), (5.0, 6.0, "three."),
     ])
-    durations = compute_durations(_scene(5), t, scene_duration=6.0, settings=None)
-    assert sum(durations) == pytest.approx(6.0)
+    result = compute_durations(_scene(5), t, scene_duration=6.0, settings=None)
+    assert sum(result.durations) == pytest.approx(6.0)

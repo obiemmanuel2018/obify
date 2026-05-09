@@ -464,3 +464,126 @@ class TestPaceDispatch:
         clips = sl.scenes[0].visuals
         # Strategy would have produced [50, 50]; override forces clip 1 to 99.0.
         assert clips[1].duration_sec == pytest.approx(99.0)
+
+    def test_pace_agent_fills_missing_ken_burns(self, tmp_path, monkeypatch):
+        """A still without explicit ken_burns gets the agent's suggestion."""
+        from obify.core.pace import PaceResult
+
+        base = self._make_scene_base(tmp_path)
+        _write_manifest(base, {
+            "version": 1, "title": "T", "slug": "t",
+            "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+            "scenes": [{"id": "s1", "voiceover": "assets/voiceover/s.mp3",
+                        "pace": "agent",
+                        "visuals": [
+                            {"type": "still", "path": "assets/stills/a.png",
+                             "description": "first beat"},
+                            {"type": "still", "path": "assets/stills/b.png",
+                             "description": "second beat"},
+                        ]}],
+        })
+        monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 10.0)
+        monkeypatch.setattr(
+            "obify.core.assembler.transcribe",
+            lambda *a, **kw: _fake_transcription(),
+        )
+
+        def fake_strategy(scene, transcription, scene_duration, settings):
+            return PaceResult(
+                durations=[5.0, 5.0],
+                ken_burns=["dramatic_zoom_in", "subtle_zoom_out"],
+            )
+
+        monkeypatch.setattr(
+            "obify.core.assembler.get_pace_strategy",
+            lambda name: fake_strategy,
+            raising=False,
+        )
+
+        sl = assemble(base / "manifest.yaml")
+        clips = sl.scenes[0].visuals
+        assert clips[0].visual.ken_burns == "dramatic_zoom_in"
+        assert clips[1].visual.ken_burns == "subtle_zoom_out"
+
+    def test_pace_explicit_ken_burns_wins_over_agent(self, tmp_path, monkeypatch):
+        """Explicit ken_burns in YAML overrides the agent's suggestion."""
+        from obify.core.pace import PaceResult
+
+        base = self._make_scene_base(tmp_path)
+        _write_manifest(base, {
+            "version": 1, "title": "T", "slug": "t",
+            "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+            "scenes": [{"id": "s1", "voiceover": "assets/voiceover/s.mp3",
+                        "pace": "agent",
+                        "visuals": [
+                            {"type": "still", "path": "assets/stills/a.png",
+                             "ken_burns": "pan_left",
+                             "description": "explicit override"},
+                            {"type": "still", "path": "assets/stills/b.png",
+                             "description": "agent picks"},
+                        ]}],
+        })
+        monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 10.0)
+        monkeypatch.setattr(
+            "obify.core.assembler.transcribe",
+            lambda *a, **kw: _fake_transcription(),
+        )
+
+        def fake_strategy(scene, transcription, scene_duration, settings):
+            return PaceResult(
+                durations=[5.0, 5.0],
+                ken_burns=["dramatic_zoom_in", "subtle_zoom_out"],
+            )
+
+        monkeypatch.setattr(
+            "obify.core.assembler.get_pace_strategy",
+            lambda name: fake_strategy,
+            raising=False,
+        )
+
+        sl = assemble(base / "manifest.yaml")
+        clips = sl.scenes[0].visuals
+        # Explicit YAML ken_burns wins on clip 0; agent's suggestion is dropped.
+        assert clips[0].visual.ken_burns == "pan_left"
+        # Agent's suggestion fills clip 1 (no explicit value).
+        assert clips[1].visual.ken_burns == "subtle_zoom_out"
+
+    def test_pace_motion_clips_ignore_ken_burns_suggestion(self, tmp_path, monkeypatch):
+        """Motion clips have no ken_burns; agent's suggestion is silently dropped."""
+        from obify.core.pace import PaceResult
+
+        base = self._make_scene_base(tmp_path)
+        (base / "assets" / "motion").mkdir(parents=True, exist_ok=True)
+        (base / "assets" / "motion" / "m.mp4").write_bytes(b"x")
+        _write_manifest(base, {
+            "version": 1, "title": "T", "slug": "t",
+            "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+            "scenes": [{"id": "s1", "voiceover": "assets/voiceover/s.mp3",
+                        "pace": "agent",
+                        "visuals": [
+                            {"type": "motion", "path": "assets/motion/m.mp4",
+                             "description": "motion beat"},
+                        ]}],
+        })
+        monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 10.0)
+        monkeypatch.setattr(
+            "obify.core.assembler.transcribe",
+            lambda *a, **kw: _fake_transcription(),
+        )
+
+        def fake_strategy(scene, transcription, scene_duration, settings):
+            # Agent improperly returns a ken_burns for the motion clip.
+            return PaceResult(durations=[10.0], ken_burns=["slow_zoom_in"])
+
+        monkeypatch.setattr(
+            "obify.core.assembler.get_pace_strategy",
+            lambda name: fake_strategy,
+            raising=False,
+        )
+
+        sl = assemble(base / "manifest.yaml")
+        clips = sl.scenes[0].visuals
+        # MotionVisual has no ken_burns attr; just confirm the build succeeded
+        # and the resulting visual is a MotionVisual.
+        assert isinstance(clips[0].visual, MotionVisual)
+        assert not hasattr(clips[0].visual, "ken_burns")

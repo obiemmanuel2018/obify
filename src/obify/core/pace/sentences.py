@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from obify.core.pace import register_pace_strategy
+from obify.core.pace import PaceResult, register_pace_strategy
 
 if TYPE_CHECKING:
     from obify.core.models import Scene
@@ -26,16 +26,16 @@ def compute_durations(
     transcription: "Transcription",
     scene_duration: float,
     settings: "Settings",
-) -> list[float]:
+) -> PaceResult:
     n_clips = len(scene.visuals)
     if n_clips == 0:
-        return []
+        return PaceResult(durations=[])
 
     boundaries = _sentence_end_timestamps(transcription)
 
     if not boundaries or n_clips > len(boundaries):
         per = scene_duration / n_clips
-        return [per] * n_clips
+        return PaceResult(durations=[per] * n_clips)
 
     segments = []
     prev = 0.0
@@ -60,7 +60,7 @@ def compute_durations(
             end = segments[seg_end_idx - 1][1]
             durations.append(end - start)
 
-    return durations
+    return PaceResult(durations=durations)
 
 
 register_pace_strategy("sentences", compute_durations)

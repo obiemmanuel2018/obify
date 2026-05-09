@@ -1,12 +1,36 @@
 """Pace strategy dispatcher: registry and lookup for pacing strategies."""
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
     from obify.core.models import Scene
+    from obify.core.settings import Settings
+    from obify.core.transcription import Transcription
 
-# Type alias for a pace strategy: takes a Scene and returns None
-PaceStrategy = Callable[["Scene"], None]
+
+@dataclass(frozen=True)
+class PaceResult:
+    """Result of a pace strategy.
+
+    Attributes:
+        durations: Per-clip duration in seconds, in playback order.
+        ken_burns: Optional per-clip ken_burns suggestion. None at the
+            outer level means the strategy didn't suggest any; a list
+            with per-element None means "no suggestion for this clip"
+            (e.g. a motion clip).
+    """
+    durations: list[float]
+    ken_burns: list[str | None] | None = None
+
+
+if TYPE_CHECKING:
+    PaceStrategy = Callable[
+        ["Scene", "Transcription", float, "Settings"],
+        PaceResult,
+    ]
+else:
+    PaceStrategy = Callable
 
 # Global registry of pace strategies by name
 _PACE_STRATEGIES: dict[str, PaceStrategy] = {}
@@ -25,7 +49,7 @@ def register_pace_strategy(name: str, strategy: PaceStrategy) -> None:
 
     Args:
         name: The name of the pace strategy (e.g., "sentences", "agent").
-        strategy: A callable that takes a Scene and returns None.
+        strategy: A callable that takes a Scene and returns a PaceResult.
     """
     _PACE_STRATEGIES[name] = strategy
 

@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from obify.core.models import Scene, StillVisual, VisualClip
+from obify.core.models import MotionVisual, Scene, StillVisual, VisualClip
 from obify.core.pace.agent import (
     compute_durations,
     AgentResponseError,
@@ -58,8 +58,8 @@ def test_parse_response_returns_durations():
       {"visual": 2, "start": 5.5, "end": 10.0}
     ]
     """
-    durations = _parse_response(response_json, scene, scene_duration=10.0)
-    assert durations == pytest.approx([3.0, 2.5, 4.5])
+    result = _parse_response(response_json, scene, scene_duration=10.0)
+    assert result.durations == pytest.approx([3.0, 2.5, 4.5])
 
 
 def test_parse_response_extracts_json_from_surrounding_text():
@@ -73,8 +73,8 @@ def test_parse_response_extracts_json_from_surrounding_text():
     ]
     ```
     '''
-    durations = _parse_response(response, scene, scene_duration=10.0)
-    assert durations == pytest.approx([4.0, 6.0])
+    result = _parse_response(response, scene, scene_duration=10.0)
+    assert result.durations == pytest.approx([4.0, 6.0])
 
 
 def test_parse_response_raises_on_invalid_json():
@@ -110,13 +110,13 @@ def test_compute_durations_calls_anthropic_and_caches(tmp_path):
     with patch("obify.core.pace.agent._anthropic_client", return_value=fake_client), \
          patch("obify.core.pace.agent._cache_path",
                return_value=tmp_path / "cache.json"):
-        durations1 = compute_durations(scene, transcription,
-                                        scene_duration=10.0, settings=settings)
-        durations2 = compute_durations(scene, transcription,
-                                        scene_duration=10.0, settings=settings)
+        result1 = compute_durations(scene, transcription,
+                                     scene_duration=10.0, settings=settings)
+        result2 = compute_durations(scene, transcription,
+                                     scene_duration=10.0, settings=settings)
 
-    assert durations1 == pytest.approx([5.0, 5.0])
-    assert durations2 == pytest.approx([5.0, 5.0])
+    assert result1.durations == pytest.approx([5.0, 5.0])
+    assert result2.durations == pytest.approx([5.0, 5.0])
     assert fake_client.messages.create.call_count == 1
 
 
@@ -143,3 +143,73 @@ def test_compute_durations_raises_when_no_api_key(tmp_path):
     transcription = _t([(0.0, 0.4, "x")])
     with pytest.raises(AgentResponseError, match="api_key"):
         compute_durations(scene, transcription, 10.0, settings)
+
+
+def test_parse_response_extracts_ken_burns():
+    scene = _scene(["a", "b"])
+    response = '''
+    [
+      {"visual": 0, "start": 0, "end": 5, "ken_burns": "slow_zoom_in"},
+      {"visual": 1, "start": 5, "end": 10, "ken_burns": "dramatic_zoom_out"}
+    ]
+    '''
+    result = _parse_response(response, scene, scene_duration=10.0)
+    assert result.durations == pytest.approx([5.0, 5.0])
+    assert result.ken_burns == ["slow_zoom_in", "dramatic_zoom_out"]
+
+
+def test_parse_response_tolerates_null_ken_burns():
+    """Motion clips get null ken_burns, which is valid."""
+    scene = _scene(["a", "b"])
+    response = ('[{"visual":0,"start":0,"end":5,"ken_burns":"slow_zoom_in"},'
+                '{"visual":1,"start":5,"end":10,"ken_burns":null}]')
+    result = _parse_response(response, scene, scene_duration=10.0)
+    assert result.ken_burns == ["slow_zoom_in", None]
+
+
+def test_parse_response_tolerates_missing_ken_burns_field():
+    """Backward-compat: cached responses pre-ken_burns or sloppy LLM responses
+    without the field."""
+    scene = _scene(["a"])
+    response = '[{"visual":0,"start":0,"end":10}]'
+    result = _parse_response(response, scene, scene_duration=10.0)
+    assert result.ken_burns == [None]
+
+
+def test_parse_response_rejects_unknown_ken_burns():
+    scene = _scene(["a"])
+    response = '[{"visual":0,"start":0,"end":10,"ken_burns":"crazy_spin"}]'
+    with pytest.raises(AgentResponseError, match="unknown ken_burns"):
+        _parse_response(response, scene, scene_duration=10.0)
+
+
+def test_prompt_includes_ken_burns_options():
+    scene = _scene(["a"])
+    transcription = _t([(0.0, 1.0, "x")])
+    prompt = _build_prompt(scene, transcription, 1.0)
+    # All 19 variants should be listed in the prompt
+    assert "slow_zoom_in" in prompt
+    assert "dramatic_zoom_out" in prompt
+    assert "pan_up" in prompt
+    assert "hold" in prompt
+
+
+def test_prompt_tags_visual_type():
+    """Stills and motion clips are tagged so the agent knows which need ken_burns."""
+    scene = Scene(
+        id="s",
+        start_sec=0.0,
+        duration_sec=10.0,
+        voiceover_path=Path("/vo.mp3"),
+        visuals=[
+            VisualClip(visual=StillVisual(path=Path("/0.png")),
+                       description="still beat"),
+            VisualClip(visual=MotionVisual(path=Path("/1.mp4")),
+                       description="motion beat"),
+        ],
+        transition_in=None,
+        pace="agent",
+    )
+    prompt = _build_prompt(scene, _t([(0.0, 1.0, "x")]), 10.0)
+    assert "(still)" in prompt
+    assert "(motion)" in prompt

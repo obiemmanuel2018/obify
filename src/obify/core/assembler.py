@@ -41,13 +41,24 @@ def _output_settings(spec) -> OutputSettings:
     )
 
 
-def _visual(spec, base: Path) -> Visual:
+def _visual(spec, base: Path, ken_burns_override=None) -> Visual:
     abs_path = resolve_asset(spec.path, base=base)
     if isinstance(spec, (StillVisualSpec, StillVisualClipSpec)):
-        return StillVisual(path=abs_path, ken_burns=spec.ken_burns)
+        kb = ken_burns_override if ken_burns_override is not None else spec.ken_burns
+        return StillVisual(path=abs_path, ken_burns=kb)
     if isinstance(spec, (MotionVisualSpec, MotionVisualClipSpec)):
         return MotionVisual(path=abs_path, fit=spec.fit)
     raise TypeError(f"unknown visual spec: {spec!r}")
+
+
+def _resolve_ken_burns(spec, suggestion):
+    """Explicit ken_burns in the manifest wins; otherwise use the agent's
+    suggestion. Motion clips never receive a ken_burns."""
+    if not isinstance(spec, StillVisualClipSpec):
+        return None
+    if spec.ken_burns is not None:
+        return spec.ken_burns
+    return suggestion
 
 
 def _distribute_durations(raw_clips, scene_duration: float) -> list[float]:
@@ -138,9 +149,17 @@ def _visual_clips(
             voiceover_path=voiceover_path,
             scene_duration=scene_duration,
         )
-        durations = list(strategy(
+        result = strategy(
             scene_for_strategy, transcription, scene_duration, settings,
-        ))
+        )
+        # Tolerate strategies that still return a bare list (defensive
+        # fallback) as well as the new PaceResult contract.
+        if hasattr(result, "durations"):
+            durations = list(result.durations)
+            suggested_kb = result.ken_burns
+        else:
+            durations = list(result)
+            suggested_kb = None
 
         # Per-clip duration_sec overrides the strategy's value
         for i, vc_spec in enumerate(raw_clips):
@@ -149,11 +168,17 @@ def _visual_clips(
 
         return [
             VisualClip(
-                visual=_visual(vc, base=base),
+                visual=_visual(
+                    vc,
+                    base=base,
+                    ken_burns_override=_resolve_ken_burns(
+                        vc, suggested_kb[i] if suggested_kb else None
+                    ),
+                ),
                 duration_sec=d,
                 description=getattr(vc, "description", None),
             )
-            for vc, d in zip(raw_clips, durations)
+            for i, (vc, d) in enumerate(zip(raw_clips, durations))
         ]
 
     try:

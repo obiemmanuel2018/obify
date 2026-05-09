@@ -3,7 +3,20 @@ from pathlib import Path
 from typing import Literal
 
 
-KenBurns = Literal["slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right"]
+KEN_BURNS_VARIANTS = (
+    "slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right",
+    "subtle_zoom_in", "dramatic_zoom_in", "subtle_zoom_out", "dramatic_zoom_out",
+    "subtle_pan_left", "dramatic_pan_left", "subtle_pan_right", "dramatic_pan_right",
+    "zoom_in_hold", "zoom_out_hold", "pan_left_settle", "pan_right_settle",
+    "pan_up", "pan_down", "hold",
+)
+KenBurns = Literal[
+    "slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right",
+    "subtle_zoom_in", "dramatic_zoom_in", "subtle_zoom_out", "dramatic_zoom_out",
+    "subtle_pan_left", "dramatic_pan_left", "subtle_pan_right", "dramatic_pan_right",
+    "zoom_in_hold", "zoom_out_hold", "pan_left_settle", "pan_right_settle",
+    "pan_up", "pan_down", "hold",
+]
 TransitionIn = Literal["cut", "fade", "dissolve"]
 MotionFit = Literal["loop", "trim", "stretch"]
 

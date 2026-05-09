@@ -408,3 +408,29 @@ scenes:
     p.write_text(manifest_text)
     with pytest.raises((ValidationError, ValueError), match="both 'cue' and 'duration_sec'"):
         load_manifest(p)
+
+
+def test_manifest_agent_pace_rejects_empty_string_description(tmp_path):
+    """Empty string description is treated the same as missing — pace: agent needs real text."""
+    manifest_text = """
+version: 1
+title: T
+slug: t
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+scenes:
+  - id: s1
+    voiceover: vo.mp3
+    pace: agent
+    visuals:
+      - type: still
+        path: img.png
+        description: ""
+"""
+    p = tmp_path / "manifest.yaml"
+    p.write_text(manifest_text)
+    with pytest.raises((ValueError, ValidationError), match="have a description"):
+        load_manifest(p)

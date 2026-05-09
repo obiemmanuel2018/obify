@@ -99,7 +99,7 @@ class SceneSpec(_Strict):
         missing = [
             clip.path
             for clip in self.visuals
-            if clip.description is None and clip.duration_sec is None
+            if clip.duration_sec is None and not clip.description
         ]
         if missing:
             raise ValueError(

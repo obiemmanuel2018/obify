@@ -231,12 +231,139 @@ def test_intro_and_outro_added_as_pseudo_scenes(monkeypatch):
     assert "/abs/intro.png" in cmd
     assert "/abs/outro.png" in cmd
     fc = cmd[cmd.index("-filter_complex") + 1]
-    # 3 video labels [v0] [v1] [v2]
-    assert "[v0]" in fc and "[v1]" in fc and "[v2]" in fc
+    # 3 scene labels [v_scene_0] [v_scene_1] [v_scene_2]
+    assert "[v_scene_0]" in fc and "[v_scene_1]" in fc and "[v_scene_2]" in fc
     # total duration = 2 + 4 + 3 = 9
     t_idx = [i for i, a in enumerate(cmd) if a == "-t"]
     # last -t is the output duration
     assert cmd[t_idx[-1] + 1] == "9"
+
+
+def test_multi_visual_scene_produces_separate_inputs():
+    """A scene with 3 visuals contributes 3 video inputs to the argv."""
+    scenes = [
+        Scene(
+            id="multi",
+            start_sec=0.0,
+            duration_sec=10.0,
+            voiceover_path=Path("/abs/vo.mp3"),
+            visuals=[
+                VisualClip(visual=StillVisual(path=Path("/abs/a.png")), duration_sec=4.0),
+                VisualClip(visual=StillVisual(path=Path("/abs/b.png")), duration_sec=3.0),
+                VisualClip(visual=StillVisual(path=Path("/abs/c.png")), duration_sec=3.0),
+            ],
+            transition_in=None,
+        ),
+    ]
+    sl = _scene_list(scenes)
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    # Three -loop inputs (one per visual)
+    assert cmd.count("-loop") == 3
+    # All three image paths present
+    assert "/abs/a.png" in cmd
+    assert "/abs/b.png" in cmd
+    assert "/abs/c.png" in cmd
+
+
+def test_multi_visual_scene_within_scene_concat():
+    """The filter graph contains a within-scene concat for the 3 visuals."""
+    scenes = [
+        Scene(
+            id="multi", start_sec=0.0, duration_sec=10.0,
+            voiceover_path=Path("/abs/vo.mp3"),
+            visuals=[
+                VisualClip(visual=StillVisual(path=Path("/abs/a.png")), duration_sec=4.0),
+                VisualClip(visual=StillVisual(path=Path("/abs/b.png")), duration_sec=3.0),
+                VisualClip(visual=StillVisual(path=Path("/abs/c.png")), duration_sec=3.0),
+            ],
+            transition_in=None,
+        ),
+    ]
+    sl = _scene_list(scenes)
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "concat=n=3:v=1:a=0[v_scene_0]" in fc
+
+
+def test_per_clip_durations_in_input_args():
+    """Each visual input's -t flag reflects its assigned clip duration."""
+    scenes = [
+        Scene(
+            id="m", start_sec=0.0, duration_sec=10.0,
+            voiceover_path=Path("/abs/vo.mp3"),
+            visuals=[
+                VisualClip(visual=StillVisual(path=Path("/abs/a.png")), duration_sec=4.0),
+                VisualClip(visual=StillVisual(path=Path("/abs/b.png")), duration_sec=6.0),
+            ],
+            transition_in=None,
+        ),
+    ]
+    sl = _scene_list(scenes)
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    # Find each path; check the -t value immediately preceding -i
+    for path, expected_dur in [("/abs/a.png", "4"), ("/abs/b.png", "6")]:
+        i = cmd.index(path)
+        assert cmd[i - 1] == "-i"
+        assert cmd[i - 2] == expected_dur
+        assert cmd[i - 3] == "-t"
+
+
+def test_mixed_single_and_multi_visual_scenes():
+    """Scenes with different visual counts coexist; vo_offset accounts for total visuals."""
+    scenes = [
+        # Scene 0: 1 visual
+        Scene(
+            id="s0", start_sec=0.0, duration_sec=2.0,
+            voiceover_path=Path("/abs/vo0.mp3"),
+            visuals=[VisualClip(visual=StillVisual(path=Path("/abs/0.png")), duration_sec=2.0)],
+            transition_in=None,
+        ),
+        # Scene 1: 2 visuals
+        Scene(
+            id="s1", start_sec=2.0, duration_sec=4.0,
+            voiceover_path=Path("/abs/vo1.mp3"),
+            visuals=[
+                VisualClip(visual=StillVisual(path=Path("/abs/1a.png")), duration_sec=2.0),
+                VisualClip(visual=StillVisual(path=Path("/abs/1b.png")), duration_sec=2.0),
+            ],
+            transition_in="cut",
+        ),
+    ]
+    sl = _scene_list(scenes)
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    # Total video inputs = 3 (1 + 2). VO inputs come after.
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    # vo offsets should be [3:a] and [4:a] (positions 3 and 4 in input list)
+    assert "[3:a]" in fc and "[4:a]" in fc
+    # Within-scene concat for scene 1 (2 visuals)
+    assert "concat=n=2:v=1:a=0[v_scene_1]" in fc
+    # Inter-scene chain output is [vout]
+    assert "[vout]" in fc
+
+
+def test_ken_burns_uses_clip_duration_not_scene_duration():
+    """A 4s clip with ken_burns gets d=120 frames at 30fps, not the parent scene's full duration."""
+    scenes = [
+        Scene(
+            id="s", start_sec=0.0, duration_sec=10.0,
+            voiceover_path=Path("/abs/vo.mp3"),
+            visuals=[
+                VisualClip(
+                    visual=StillVisual(path=Path("/abs/a.png"), ken_burns="slow_zoom_in"),
+                    duration_sec=4.0,
+                ),
+                VisualClip(visual=StillVisual(path=Path("/abs/b.png")), duration_sec=6.0),
+            ],
+            transition_in=None,
+        ),
+    ]
+    sl = _scene_list(scenes)
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    # zoompan's d= is per-clip (4s @ 30fps = 120 frames), not 10s @ 30 = 300
+    assert "zoompan=" in fc
+    assert "d=120" in fc
+    assert "d=300" not in fc
 
 
 def test_unsupported_codec_raises_clear_error():

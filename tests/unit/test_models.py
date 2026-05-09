@@ -88,13 +88,6 @@ class TestScene:
         assert scene.visuals[0].duration_sec == 1.5
         assert scene.visuals[1].duration_sec is None
 
-    def test_backward_compat_visual_property(self):
-        """scene.visual shim returns first clip's visual."""
-        vc = VisualClip(visual=_still("/abs/img.png"), duration_sec=None)
-        scene = _scene(visuals=[vc])
-        assert scene.visual is vc.visual
-        assert scene.visual.path == Path("/abs/img.png")
-
     def test_transition_in_stored(self):
         scene = _scene(transition_in="fade")
         assert scene.transition_in == "fade"

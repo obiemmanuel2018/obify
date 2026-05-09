@@ -57,23 +57,25 @@ def _all_scenes(scene_list: SceneList) -> list[Scene]:
     return out
 
 
-def _video_input_args(scene: Scene) -> list[str]:
-    """ffmpeg input flags for a single scene's video source."""
-    if isinstance(scene.visual, StillVisual):
-        return ["-loop", "1", "-t", _fmt(scene.duration_sec),
-                "-i", scene.visual.path.as_posix()]
-    if isinstance(scene.visual, MotionVisual):
-        if scene.visual.fit == "loop":
-            return ["-stream_loop", "-1", "-t", _fmt(scene.duration_sec),
-                    "-i", scene.visual.path.as_posix()]
-        if scene.visual.fit == "trim":
-            return ["-t", _fmt(scene.duration_sec),
-                    "-i", scene.visual.path.as_posix()]
-        if scene.visual.fit == "stretch":
+def _video_input_args_for_clip(clip: VisualClip) -> list[str]:
+    """ffmpeg input flags for a single VisualClip's video source."""
+    duration = clip.duration_sec
+    visual = clip.visual
+    if isinstance(visual, StillVisual):
+        return ["-loop", "1", "-t", _fmt(duration),
+                "-i", visual.path.as_posix()]
+    if isinstance(visual, MotionVisual):
+        if visual.fit == "loop":
+            return ["-stream_loop", "-1", "-t", _fmt(duration),
+                    "-i", visual.path.as_posix()]
+        if visual.fit == "trim":
+            return ["-t", _fmt(duration),
+                    "-i", visual.path.as_posix()]
+        if visual.fit == "stretch":
             raise NotImplementedError(
                 "MotionVisual fit=stretch is not supported by FFmpegRenderer."
             )
-    raise NotImplementedError(f"unknown visual: {scene.visual!r}")
+    raise NotImplementedError(f"unknown visual: {visual!r}")
 
 
 def _audio_input_args(scene: Scene) -> list[str]:
@@ -85,41 +87,81 @@ def _fmt(x: float) -> str:
     return f"{x:g}"
 
 
-def _per_input_video_filter(idx: int, scene: Scene, output: OutputSettings) -> str:
-    """Normalise size/SAR/fps and apply ken-burns if a still requests it."""
+def _per_input_video_filter(
+    scene_idx: int, clip_idx: int, clip: VisualClip, output: OutputSettings
+) -> str:
+    """Normalise size/SAR/fps and apply ken-burns if a still requests it.
+
+    Output label is [v_<scene_idx>_<clip_idx>].
+    """
+    # Determine the global input index for this clip. We can't know it here
+    # directly, but the filter still uses the per-stream index passed to us as
+    # a flat counter from build_command.
+    # Actually we need the flat input index — caller provides it via scene_idx
+    # repurposed as flat_idx when there's a 1:1 mapping. For multi-visual we
+    # need a flat counter. See build_command for how this is threaded.
+    raise NotImplementedError("Use _per_input_video_filter_flat instead")
+
+
+def _per_input_video_filter_flat(
+    flat_idx: int, scene_idx: int, clip_idx: int, clip: VisualClip, output: OutputSettings
+) -> str:
+    """Normalise size/SAR/fps and apply ken-burns if a still requests it.
+
+    flat_idx  — the ffmpeg input stream number (0-based across ALL video inputs)
+    scene_idx — which scene this clip belongs to
+    clip_idx  — which clip within that scene (0-based)
+    Output label: [v_<scene_idx>_<clip_idx>]
+    """
+    out_label = f"[v_{scene_idx}_{clip_idx}]"
+    visual = clip.visual
+    duration = clip.duration_sec
     base = (
-        f"[{idx}:v]scale={output.width}:{output.height}:force_original_aspect_ratio=decrease,"
+        f"[{flat_idx}:v]scale={output.width}:{output.height}:force_original_aspect_ratio=decrease,"
         f"pad={output.width}:{output.height}:(ow-iw)/2:(oh-ih)/2,"
         f"setsar=1,fps={output.framerate}"
     )
-    if isinstance(scene.visual, StillVisual) and scene.visual.ken_burns is not None:
+    if isinstance(visual, StillVisual) and visual.ken_burns is not None:
         from obify.renderers.ffmpeg.kenburns import kenburns_filter
-        frames = max(1, int(round(scene.duration_sec * output.framerate)))
+        frames = max(1, int(round(duration * output.framerate)))
         kb = kenburns_filter(
-            scene.visual.ken_burns,
+            visual.ken_burns,
             frames=frames, width=output.width, height=output.height,
         )
-        return f"{base},{kb}[v{idx}]"
-    return f"{base}[v{idx}]"
+        return f"{base},{kb}{out_label}"
+    return f"{base}{out_label}"
+
+
+def _within_scene_chain(scene_idx: int, n_clips: int) -> list[str]:
+    """Produce a filter fragment that collapses N per-clip streams into one scene stream.
+
+    For 1 clip: [v_<sidx>_0]null[v_scene_<sidx>]
+    For N clips: [v_<sidx>_0]...[v_<sidx>_{N-1}]concat=n=N:v=1:a=0[v_scene_<sidx>]
+    """
+    out_label = f"[v_scene_{scene_idx}]"
+    if n_clips == 1:
+        return [f"[v_{scene_idx}_0]null{out_label}"]
+    refs = "".join(f"[v_{scene_idx}_{c}]" for c in range(n_clips))
+    return [f"{refs}concat=n={n_clips}:v=1:a=0{out_label}"]
 
 
 def _video_chain(scenes: list[Scene]) -> tuple[list[str], str]:
-    """Build a left-to-right video chain. Each step is concat (cut) or xfade.
+    """Build a left-to-right video chain over [v_scene_*] labels.
 
-    Returns (chunks, final_label).
+    Each step is concat (cut) or xfade. Returns (chunks, final_label).
     """
     from obify.renderers.ffmpeg.transitions import xfade_chunk
 
     if len(scenes) == 1:
-        return ["[v0]null[vout]"], "[vout]"
+        return ["[v_scene_0]null[vout]"], "[vout]"
 
     chunks: list[str] = []
-    prev_label = "[v0]"
+    prev_label = "[v_scene_0]"
     accumulator_dur = scenes[0].duration_sec
 
     for i in range(1, len(scenes)):
         scene = scenes[i]
-        next_input = f"[v{i}]"
+        next_input = f"[v_scene_{i}]"
         out_label = "[vout]" if i == len(scenes) - 1 else f"[vstep{i}]"
         if scene.transition_in in (None, "cut"):
             chunks.append(f"{prev_label}{next_input}concat=n=2:v=1:a=0{out_label}")
@@ -161,9 +203,20 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     all_scenes = _all_scenes(scene_list)
     n = len(all_scenes)
 
+    # --- Video inputs: one per VisualClip across all scenes ---
+    # Also resolve implicit durations (None -> scene duration for single clips,
+    # or the remainder after explicit clips for multi-clip scenes).
+    # For filtergraph purposes, we need resolved durations for -t flags.
+    resolved_scenes: list[tuple[Scene, list[VisualClip]]] = []
     for scene in all_scenes:
-        cmd.extend(_video_input_args(scene))
-    vo_offset = n
+        resolved_clips = _resolve_clip_durations(scene)
+        resolved_scenes.append((scene, resolved_clips))
+        for clip in resolved_clips:
+            cmd.extend(_video_input_args_for_clip(clip))
+
+    total_visual_inputs = sum(len(clips) for _, clips in resolved_scenes)
+    vo_offset = total_visual_inputs
+
     for scene in all_scenes:
         cmd.extend(_audio_input_args(scene))
 
@@ -174,8 +227,21 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
         cmd.extend(["-i", scene_list.audio.music[0].path.as_posix()])
 
     chunks: list[str] = []
-    for i, scene in enumerate(all_scenes):
-        chunks.append(_per_input_video_filter(i, scene, scene_list.output))
+
+    # 1. Per-clip video filters
+    flat_idx = 0
+    for scene_idx, (scene, clips) in enumerate(resolved_scenes):
+        for clip_idx, clip in enumerate(clips):
+            chunks.append(
+                _per_input_video_filter_flat(flat_idx, scene_idx, clip_idx, clip, scene_list.output)
+            )
+            flat_idx += 1
+
+    # 2. Within-scene chains (collapse multi-clip scenes into [v_scene_<sidx>])
+    for scene_idx, (scene, clips) in enumerate(resolved_scenes):
+        chunks.extend(_within_scene_chain(scene_idx, len(clips)))
+
+    # 3. Inter-scene chain (operates on [v_scene_*] labels)
     v_chunks, v_label = _video_chain(all_scenes)
     chunks.extend(v_chunks)
 
@@ -215,3 +281,43 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
         output_path.as_posix(),
     ])
     return cmd
+
+
+def _resolve_clip_durations(scene: Scene) -> list[VisualClip]:
+    """Return clips with all duration_sec values filled in (no None).
+
+    Rules:
+    - If there is exactly one clip with duration_sec=None, it gets the full scene duration.
+    - If multiple clips exist, explicit durations are subtracted and the remainder
+      goes to the single implicit-duration clip (if any).
+    - If all clips have explicit durations, they are used as-is.
+    """
+    clips = scene.visuals
+    explicit_total = sum(c.duration_sec for c in clips if c.duration_sec is not None)
+    implicit_clips = [c for c in clips if c.duration_sec is None]
+
+    if not implicit_clips:
+        # All explicit — use as-is
+        return list(clips)
+
+    if len(implicit_clips) > 1:
+        # Multiple implicit clips: distribute remainder equally
+        remainder = max(0.0, scene.duration_sec - explicit_total)
+        per_implicit = remainder / len(implicit_clips)
+        result: list[VisualClip] = []
+        for c in clips:
+            if c.duration_sec is None:
+                result.append(VisualClip(visual=c.visual, duration_sec=per_implicit))
+            else:
+                result.append(c)
+        return result
+
+    # Exactly one implicit clip gets the remainder
+    remainder = max(0.0, scene.duration_sec - explicit_total)
+    result = []
+    for c in clips:
+        if c.duration_sec is None:
+            result.append(VisualClip(visual=c.visual, duration_sec=remainder))
+        else:
+            result.append(c)
+    return result

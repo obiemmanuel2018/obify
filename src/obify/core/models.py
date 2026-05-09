@@ -43,13 +43,6 @@ class Scene:
     visuals: list[VisualClip]
     transition_in: TransitionIn | None
 
-    @property
-    def visual(self) -> Visual:
-        # Backward-compat shim. The filtergraph still reads `scene.visual`;
-        # Task 4 of the multi-visuals plan migrates it to iterate `scene.visuals`,
-        # at which point this property can be removed.
-        return self.visuals[0].visual
-
 
 @dataclass(frozen=True)
 class MusicSettings:

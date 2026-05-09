@@ -57,8 +57,8 @@ def test_assemble_computes_cumulative_start_times(tmp_path: Path, monkeypatch):
     assert sl.scenes[0].duration_sec == 3.0
     assert sl.scenes[1].start_sec == 3.0
     assert sl.scenes[1].duration_sec == 4.0
-    assert isinstance(sl.scenes[0].visual, StillVisual)
-    assert isinstance(sl.scenes[1].visual, MotionVisual)
+    assert isinstance(sl.scenes[0].visuals[0].visual, StillVisual)
+    assert isinstance(sl.scenes[1].visuals[0].visual, MotionVisual)
     assert sl.scenes[0].voiceover_path.is_absolute()
 
 

@@ -439,6 +439,23 @@ renderer:
 
 Now obify will look for videos under `C:\videos\channels\<channel>\videos\<video>`.
 
+### Or skip the file: pass `--content-root` per command
+
+If you don't want to write a settings file yet, you can point obify at your content tree from the command line. Two important rules:
+
+1. `--content-root` (and `--settings`) are **top-level options** — they must come *before* the subcommand name (`build`, `validate`, `batch`, etc.).
+2. The directory you pass should contain `channels/...` inside it.
+
+```powershell
+# ✓ correct — top-level flag before subcommand:
+obify --content-root C:/videos build my-video
+
+# ✗ wrong — produces "Error: No such option: --content-root":
+obify build my-video --content-root C:/videos
+```
+
+The settings file approach (above) is recommended once you're past trying things out — you only set it up once and stop having to type the path.
+
 ---
 
 ## Step 8: Validate before rendering
@@ -606,6 +623,11 @@ obify build <video-name>                      # render one video
 obify build <video-name> --force              # re-render even if done
 obify batch <channel-name>                    # render whole channel
 obify list <channel-path>                     # see status of channel
+
+# Top-level flags go BEFORE the subcommand:
+obify --content-root C:/videos build my-video       # ✓
+obify --settings C:/path/to/settings.yaml build my-video   # ✓
+# obify build my-video --content-root C:/videos     # ✗ "No such option"
 ```
 
 That's the full pipeline. Good luck.

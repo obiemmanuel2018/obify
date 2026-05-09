@@ -49,11 +49,22 @@ obify doctor                    # preflight diagnostics
 - a full or relative path to the directory, or
 - just the folder name if `content_root` is set in settings (see [Settings](#settings)).
 
-Common flags:
+Subcommand flags (after the subcommand name):
 - `--renderer fake|ffmpeg` — choose renderer (default: `ffmpeg`)
 - `--force` — re-render even if state says done
 - `--fail-fast` — (batch only) stop on first failure
-- `--settings <path>` — top-level option, override the auto-discovered settings file
+
+**Top-level flags** (must come *before* the subcommand):
+- `--settings <path>` — point at a specific settings.yaml (overrides auto-discovery)
+- `--content-root <dir>` — override `content_root` from settings for this invocation
+
+```bash
+# ✓ correct: top-level flag before subcommand
+obify --content-root C:/videos build my-video --force
+
+# ✗ wrong: top-level flag after subcommand → "Error: No such option: --content-root"
+obify build my-video --content-root C:/videos
+```
 
 ## Progress reporting
 
@@ -156,10 +167,16 @@ For the full schema, see `docs/superpowers/specs/2026-05-08-obify-design.md`.
 
 obify reads optional configuration from a YAML file on startup. Lookup order:
 
-1. `--settings <path>` flag
+1. `--settings <path>` flag (must come *before* the subcommand)
 2. `$OBIFY_HOME/settings.yaml` (if `OBIFY_HOME` env var is set)
 3. `~/.config/obify/settings.yaml` (XDG fallback)
 4. Built-in defaults (no file required)
+
+For one-off use without a settings file, pass `--content-root <dir>` directly:
+
+```bash
+obify --content-root C:/videos build my-video        # both flags before the subcommand
+```
 
 Copy `config/settings.example.yaml` to one of those locations and edit:
 

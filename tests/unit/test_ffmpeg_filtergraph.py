@@ -672,3 +672,46 @@ def test_within_scene_xfade_preserves_total_duration():
     for i, exp in enumerate(expected):
         img_idx = cmd.index(f"/abs/n{i}.png")
         assert cmd[img_idx - 2] == exp, f"clip {i} effective duration mismatch"
+
+
+def test_kenburns_uses_effective_duration_under_xfade():
+    """A ken_burns clip in a multi-visual scene gets zoompan d= matching its
+    EFFECTIVE input duration (logical + boundary extension), so the motion
+    curve doesn't freeze inside the crossfade region.
+    """
+    from obify.renderers.ffmpeg.filtergraph import build_command
+    visuals = [
+        VisualClip(
+            visual=StillVisual(path=Path("/abs/k.png"), ken_burns="slow_zoom_in"),
+            duration_sec=4.0,
+        ),
+        VisualClip(
+            visual=StillVisual(path=Path("/abs/k2.png"), ken_burns=None),
+            duration_sec=4.0,
+        ),
+    ]
+    sl = _scene_list([_scene_with_visuals(0, 8.0, visuals)])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    # Effective duration of clip 0 = 4.0 + 0.15 = 4.15s; at fps=30 → 125 frames
+    expected_frames = int(round(4.15 * 30))  # 125
+    assert "zoompan=" in fc
+    assert f"d={expected_frames}:" in fc
+
+
+def test_within_scene_sub_threshold_boundary_uses_concat():
+    """A 0.05s clip between two longer clips → that boundary falls back to concat."""
+    from obify.renderers.ffmpeg.filtergraph import build_command
+    visuals = [
+        VisualClip(visual=StillVisual(path=Path("/abs/x.png"), ken_burns=None), duration_sec=5.0),
+        VisualClip(visual=StillVisual(path=Path("/abs/y.png"), ken_burns=None), duration_sec=0.05),
+        VisualClip(visual=StillVisual(path=Path("/abs/z.png"), ken_burns=None), duration_sec=5.0),
+    ]
+    sl = _scene_list([_scene_with_visuals(0, 10.05, visuals)])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    # Both boundaries adjacent to the tiny clip → both fall back to concat
+    assert "xfade=transition=dissolve" not in fc
+    # Two within-scene concats expected (one per boundary).
+    # Single-scene SceneList → no audio concat (n_scenes==1 takes the anull path).
+    assert fc.count("concat=n=2:v=1:a=0") == 2

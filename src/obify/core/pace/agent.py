@@ -3,9 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 from obify.core.pace import PaceResult, register_pace_strategy
 
@@ -29,26 +28,14 @@ Transcript (one word per line, format: start_sec end_sec text):
 Visuals to align (in playback order — visual N must end no later than visual N+1 starts):
 {visuals_block}
 
-Return a JSON array — and ONLY a JSON array — with one object per visual, in order:
-[
-  {{"visual": 0, "start": 0.0, "end": <seconds>, "ken_burns": "slow_zoom_in"}},
-  {{"visual": 1, "start": <seconds>, "end": <seconds>, "ken_burns": null}},
-  ...
-]
+Call the `submit_alignment` tool with one entry per visual:
+- visual 0 starts at 0.0
+- the last visual ends exactly at {scene_duration:.2f}
+- visuals are contiguous and non-overlapping (visual N's end equals visual N+1's start)
+- pick natural narrative beats from the transcript word timestamps as cut anchors
 
-Rules:
-- Times are in seconds, fractional values OK.
-- visual 0 starts at 0.0.
-- The last visual ends exactly at {scene_duration:.2f}.
-- Visuals are non-overlapping and contiguous (visual N's end equals visual N+1's start).
-- Use the transcript's word timestamps as cut anchors — pick natural narrative beats so each visual covers a coherent passage.
-- No prose, no markdown, no explanation. JSON only.
-
-For stills, also pick a ken_burns motion preset that matches the emotional weight
-of the description. Choose from this exact list:
-{ken_burns_options}
-
-For motion clips set ken_burns to null (they don't use ken_burns).
+For stills, choose a ken_burns preset that matches the emotional weight of the description.
+For motion clips, set ken_burns to null.
 
 Ken_burns guidance:
 - subtle_*  → quiet, intimate, contemplative beats
@@ -58,6 +45,55 @@ Ken_burns guidance:
 - hold → no motion at all (rare; use for punchline beats or end-card-like stills)
 - slow_zoom_in / slow_zoom_out / pan_left / pan_right → safe defaults when nothing else fits
 """
+
+
+def _alignment_tool_schema() -> dict:
+    """Build the tool schema for the alignment response.
+
+    The schema enforces the visuals array shape and the ken_burns enum at the
+    model level, eliminating brittle JSON-extraction parsing.
+    """
+    from obify.core.models import KEN_BURNS_VARIANTS
+    return {
+        "name": "submit_alignment",
+        "description": (
+            "Submit timing (start/end seconds) and ken_burns motion preset for "
+            "each visual in playback order. Visuals must be contiguous and "
+            "non-overlapping; visual 0 starts at 0.0; the last visual ends at "
+            "the scene's full duration. Use null ken_burns for motion clips."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "visuals": {
+                    "type": "array",
+                    "description": "One entry per visual, in playback order.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "start": {
+                                "type": "number",
+                                "description": "Start time in seconds.",
+                            },
+                            "end": {
+                                "type": "number",
+                                "description": "End time in seconds.",
+                            },
+                            "ken_burns": {
+                                "type": ["string", "null"],
+                                "enum": [*KEN_BURNS_VARIANTS, None],
+                                "description": (
+                                    "Motion preset for stills; null for motion clips."
+                                ),
+                            },
+                        },
+                        "required": ["start", "end", "ken_burns"],
+                    },
+                },
+            },
+            "required": ["visuals"],
+        },
+    }
 
 
 def _format_transcript(transcription: "Transcription") -> str:
@@ -79,53 +115,41 @@ def _format_visuals(scene: "Scene") -> str:
 
 def _build_prompt(scene: "Scene", transcription: "Transcription",
                    scene_duration: float) -> str:
-    from obify.core.models import KEN_BURNS_VARIANTS
     return _PROMPT_TEMPLATE.format(
         scene_duration=scene_duration,
         transcript_lines=_format_transcript(transcription),
         visuals_block=_format_visuals(scene),
-        ken_burns_options=", ".join(KEN_BURNS_VARIANTS),
     )
 
 
-_JSON_ARRAY_RE = re.compile(r"\[[\s\S]*\]")
+def _parse_response(data: dict, scene: "Scene", scene_duration: float) -> PaceResult:
+    """Validate the schema-conformant tool input and return PaceResult.
 
-
-def _extract_json(text: str) -> str:
-    text = text.strip()
-    if text.startswith("```"):
-        text = text.split("```", 2)[1]
-        if text.startswith("json"):
-            text = text[4:].lstrip()
-    m = _JSON_ARRAY_RE.search(text)
-    if not m:
-        raise AgentResponseError(f"response is not valid JSON: {text[:200]}")
-    return m.group(0)
-
-
-def _parse_response(text: str, scene: "Scene", scene_duration: float) -> PaceResult:
+    Schema guarantees structure (visuals: list of objects with start/end/ken_burns).
+    This function checks semantics: count matches, ken_burns valid (defensive),
+    monotonic + non-overlapping spans.
+    """
     from obify.core.models import KEN_BURNS_VARIANTS
-    raw = _extract_json(text)
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as e:
-        raise AgentResponseError(f"response is not valid JSON: {e}") from e
-    if not isinstance(data, list) or len(data) != len(scene.visuals):
+
+    visuals = data.get("visuals") if isinstance(data, dict) else None
+    if not isinstance(visuals, list) or len(visuals) != len(scene.visuals):
         raise AgentResponseError(
             f"response missing entries: expected {len(scene.visuals)}, got "
-            f"{len(data) if isinstance(data, list) else type(data).__name__}"
+            f"{len(visuals) if isinstance(visuals, list) else type(visuals).__name__}"
         )
 
     starts: list[float] = []
     ends: list[float] = []
     ken_burns: list[str | None] = []
-    for entry in data:
+    for entry in visuals:
         try:
             starts.append(float(entry["start"]))
             ends.append(float(entry["end"]))
         except (KeyError, ValueError, TypeError) as e:
             raise AgentResponseError(f"malformed entry: {entry!r}") from e
+
         kb = entry.get("ken_burns") if isinstance(entry, dict) else None
+        # Defensive: schema enum should already enforce, but check anyway
         if kb is not None and kb not in KEN_BURNS_VARIANTS:
             raise AgentResponseError(
                 f"unknown ken_burns {kb!r} at index {len(ken_burns)}; "
@@ -194,13 +218,26 @@ def compute_durations(
 
     client = _anthropic_client(settings.agent.api_key)
     prompt = _build_prompt(scene, transcription, scene_duration)
+    tool = _alignment_tool_schema()
     response = client.messages.create(
         model=model,
         max_tokens=4096,
+        tools=[tool],
+        tool_choice={"type": "tool", "name": "submit_alignment"},
         messages=[{"role": "user", "content": prompt}],
     )
-    text = response.content[0].text
-    result = _parse_response(text, scene, scene_duration)
+
+    tool_block = next(
+        (b for b in response.content if getattr(b, "type", None) == "tool_use"),
+        None,
+    )
+    if tool_block is None:
+        raise AgentResponseError(
+            f"model returned no tool_use block; got types: "
+            f"{[getattr(b, 'type', '?') for b in response.content]}"
+        )
+
+    result = _parse_response(tool_block.input, scene, scene_duration)
 
     cache_file.write_text(
         json.dumps({

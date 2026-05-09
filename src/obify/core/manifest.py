@@ -111,6 +111,7 @@ class MusicSpec(_Strict):
     fade_in_sec: float = 0.0
     fade_out_sec: float = 0.0
     start_sec: float = 0.0
+    duration_sec: float | None = None
 
 
 # ---------------------------------------------------------------------------

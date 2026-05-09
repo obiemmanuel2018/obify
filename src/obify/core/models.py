@@ -51,6 +51,7 @@ class MusicSettings:
     fade_in_sec: float
     fade_out_sec: float
     start_sec: float = 0.0
+    duration_sec: float | None = None
 
 
 @dataclass(frozen=True)

@@ -220,11 +220,12 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     for scene in all_scenes:
         cmd.extend(_audio_input_args(scene))
 
-    has_music = bool(scene_list.audio.music)
-    music_input_idx = None
-    if has_music:
-        music_input_idx = vo_offset + n
-        cmd.extend(["-i", scene_list.audio.music[0].path.as_posix()])
+    music_cues = scene_list.audio.music
+    n_music = len(music_cues)
+    music_input_indices: list[int] = []
+    for cue in music_cues:
+        music_input_indices.append(vo_offset + n + len(music_input_indices))
+        cmd.extend(["-i", cue.path.as_posix()])
 
     chunks: list[str] = []
 
@@ -245,22 +246,46 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     v_chunks, v_label = _video_chain(all_scenes)
     chunks.extend(v_chunks)
 
-    vo_label = "[vo_only]" if has_music else "[aout]"
+    vo_label = "[vo_only]" if n_music > 0 else "[aout]"
     a_chunks, _ = _audio_chain(
         n, vo_offset, scene_list.audio.voiceover_gain_db,
         final_label=vo_label,
     )
     chunks.extend(a_chunks)
 
-    if has_music:
-        m = scene_list.audio.music[0]
-        chunks.append(music_chunk(
-            input_label=f"[{music_input_idx}:a]", out_label="[music]",
-            volume_db=m.volume_db, fade_in_sec=m.fade_in_sec,
-            fade_out_sec=m.fade_out_sec,
-            total_duration_sec=scene_list.total_duration_sec,
-        ))
-        chunks.append("[vo_only][music]amix=inputs=2:duration=first:dropout_transition=0[aout]")
+    if n_music > 0:
+        music_labels: list[str] = []
+        for i, cue in enumerate(music_cues):
+            cue_input_idx = music_input_indices[i]
+            cue_label = f"[m_{i}]"
+            cue_total = cue.duration_sec if cue.duration_sec is not None else (
+                scene_list.total_duration_sec - cue.start_sec
+            )
+            chunks.append(music_chunk(
+                input_label=f"[{cue_input_idx}:a]",
+                out_label=cue_label,
+                volume_db=cue.volume_db,
+                fade_in_sec=cue.fade_in_sec,
+                fade_out_sec=cue.fade_out_sec,
+                total_duration_sec=cue_total,
+                start_sec=cue.start_sec,
+            ))
+            music_labels.append(cue_label)
+
+        if n_music == 1:
+            # Mix single cue with VO
+            chunks.append(
+                f"[vo_only]{music_labels[0]}amix=inputs=2:duration=first:dropout_transition=0[aout]"
+            )
+        else:
+            # Mix all cues into [music_mix] then with VO
+            mix_inputs = "".join(music_labels)
+            chunks.append(
+                f"{mix_inputs}amix=inputs={n_music}:duration=longest:dropout_transition=0[music_mix]"
+            )
+            chunks.append(
+                "[vo_only][music_mix]amix=inputs=2:duration=first:dropout_transition=0[aout]"
+            )
     a_label = "[aout]"
 
     cmd.extend(["-filter_complex", ";".join(chunks)])

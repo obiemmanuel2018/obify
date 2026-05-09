@@ -376,3 +376,86 @@ def test_unsupported_codec_raises_clear_error():
     )
     with pytest.raises(NotImplementedError, match="h265"):
         build_command(sl, Path("/out/v.mp4"))
+
+
+def test_two_music_cues_produce_two_inputs_and_amix():
+    scenes = [_scene(0, 60.0)]
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=scenes,
+        audio=AudioSettings(
+            voiceover_gain_db=0.0,
+            music=[
+                MusicSettings(path=Path("/abs/cue1.mp3"), volume_db=-8,
+                              fade_in_sec=2, fade_out_sec=3, start_sec=10,
+                              duration_sec=15),
+                MusicSettings(path=Path("/abs/cue2.mp3"), volume_db=-10,
+                              fade_in_sec=2, fade_out_sec=3, start_sec=40,
+                              duration_sec=15),
+            ],
+        ),
+        intro=None, outro=None,
+    )
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    assert "/abs/cue1.mp3" in cmd
+    assert "/abs/cue2.mp3" in cmd
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert fc.count("amix=inputs=") >= 2  # one for music_mix, one for VO+music
+    assert "amix=inputs=2:duration=longest" in fc
+    assert "amix=inputs=2:duration=first" in fc
+    assert "adelay=10000|10000" in fc
+    assert "adelay=40000|40000" in fc
+
+
+def test_three_music_cues_amix_inputs_three():
+    scenes = [_scene(0, 100.0)]
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=scenes,
+        audio=AudioSettings(
+            voiceover_gain_db=0.0,
+            music=[
+                MusicSettings(path=Path(f"/abs/c{i}.mp3"), volume_db=-8,
+                              fade_in_sec=1, fade_out_sec=1, start_sec=10 * i,
+                              duration_sec=15)
+                for i in range(3)
+            ],
+        ),
+        intro=None, outro=None,
+    )
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "amix=inputs=3:duration=longest" in fc
+
+
+def test_no_music_no_amix():
+    scenes = [_scene(0, 5.0)]
+    sl = _scene_list(scenes)  # default has music=[] (empty list)
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "amix" not in fc
+
+
+def test_single_music_cue_still_works_via_list_path():
+    """Single-cue list should produce same shape as the old single-music path:
+    one music input, one music_chunk, one amix=inputs=2 with VO."""
+    scenes = [_scene(0, 5.0)]
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=scenes,
+        audio=AudioSettings(
+            voiceover_gain_db=0.0,
+            music=[MusicSettings(path=Path("/abs/bed.mp3"), volume_db=-12,
+                                 fade_in_sec=1, fade_out_sec=2, start_sec=0,
+                                 duration_sec=None)],
+        ),
+        intro=None, outro=None,
+    )
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    assert "/abs/bed.mp3" in cmd
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "amix=inputs=2:duration=first" in fc
+    assert "amix=inputs=2:duration=longest" not in fc  # no music_mix needed for single cue

@@ -249,7 +249,7 @@ def doctor(ctx: click.Context) -> None:
 
 @cli.command()
 @click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
-@click.option("--model", default="base", show_default=True,
+@click.option("--model", default="small.en", show_default=True,
               help="Whisper model: tiny, base, small, medium, large (or .en variants for English-only)")
 @click.option("--force", is_flag=True, help="Re-transcribe even if cached.")
 @click.pass_context

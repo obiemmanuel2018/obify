@@ -50,7 +50,7 @@ class Transcription:
 # Module-level model cache: {model_name: model_object}
 _MODEL_CACHE: dict[str, Any] = {}
 
-_DEFAULT_MODEL = "base"
+_DEFAULT_MODEL = "small.en"
 
 
 # ---------------------------------------------------------------------------
@@ -115,7 +115,10 @@ def transcribe(
     audio:
         Path to the audio file to transcribe.
     model_name:
-        Whisper model size.  Defaults to ``"base"``.
+        Whisper model size. Defaults to ``"small.en"`` — noticeably more
+        accurate on proper nouns than ``base`` for English-only content,
+        at ~3× the transcription time. Cached per audio file so the cost
+        is one-time.
     force:
         If ``True``, bypass the cache and always run Whisper.
 

@@ -194,8 +194,11 @@ obify transcribe episode-01-shiphrah-puah
 ```
 
 Whisper is included as an obify dependency (~1 GB install with PyTorch).
-The model downloads on first use; default is `base` (fast, decent for English
-narration). Use `--model small.en` for better proper-noun accuracy.
+The model downloads on first use; default is `small.en` (244 MB, accurate
+on proper nouns and English-only narration). Use `--model base.en` for
+faster transcription if your script has no unusual proper nouns, or
+`--model medium.en` for the best accuracy if your content is dense with
+rare or foreign-language names.
 
 ## Settings
 

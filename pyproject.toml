@@ -13,6 +13,7 @@ dependencies = [
     "pyyaml>=6.0",
     "rich>=13.7",
     "openai-whisper>=20240930",
+    "anthropic>=0.40",
 ]
 
 [project.optional-dependencies]

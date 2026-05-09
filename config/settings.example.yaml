@@ -1,7 +1,8 @@
 # obify global settings (copy to settings.yaml and edit).
 # Loaded from $OBIFY_HOME/settings.yaml or --settings <path>.
 
-content_root: C:/Users/Emmanuel Obi/desktop/automation/content
+# Default: ~/obify/content  (expands to C:/Users/<you>/obify/content on Windows)
+# content_root: ~/obify/content
 
 renderer:
   default: ffmpeg          # one of: fake, ffmpeg
@@ -9,3 +10,9 @@ renderer:
 ffmpeg:
   # Optional: path to ffmpeg binary if not on PATH.
   # exe: 'C:\ffmpeg\bin\ffmpeg.exe'
+
+agent:
+  # Anthropic API credentials for `pace: agent` LLM-driven cue alignment.
+  # api_key falls back to the ANTHROPIC_API_KEY environment variable.
+  # api_key: sk-ant-...
+  model: claude-sonnet-4-6

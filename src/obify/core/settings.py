@@ -18,10 +18,21 @@ class RendererSettings:
 
 
 @dataclass(frozen=True)
+class AgentSettings:
+    api_key: str | None = None
+    model: str = "claude-sonnet-4-6"
+
+
+def _default_content_root() -> Path:
+    return Path.home() / "obify" / "content"
+
+
+@dataclass(frozen=True)
 class Settings:
-    content_root: Path | None = None
+    content_root: Path = field(default_factory=_default_content_root)
     renderer: RendererSettings = field(default_factory=RendererSettings)
     ffmpeg: FFmpegSettings = field(default_factory=FFmpegSettings)
+    agent: AgentSettings = field(default_factory=AgentSettings)
 
 
 def default_settings_path() -> Path:
@@ -47,7 +58,12 @@ def load_settings(path: Path | None = None) -> Settings:
     if path is None:
         path = default_settings_path()
     if not path.exists():
-        return Settings()
+        # Still check environment variable for agent API key even if config file missing
+        agent = AgentSettings(
+            api_key=os.environ.get("ANTHROPIC_API_KEY"),
+            model="claude-sonnet-4-6",
+        )
+        return Settings(agent=agent)
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as e:
@@ -58,11 +74,18 @@ def load_settings(path: Path | None = None) -> Settings:
     cr = raw.get("content_root")
     rd = raw.get("renderer", {}) or {}
     fm = raw.get("ffmpeg", {}) or {}
+    ag = raw.get("agent", {}) or {}
+
+    agent = AgentSettings(
+        api_key=ag.get("api_key") or os.environ.get("ANTHROPIC_API_KEY"),
+        model=ag.get("model", "claude-sonnet-4-6"),
+    )
 
     return Settings(
-        content_root=Path(cr) if cr else None,
+        content_root=Path(cr).expanduser() if cr else _default_content_root(),
         renderer=RendererSettings(default=rd.get("default", "ffmpeg")),
         ffmpeg=FFmpegSettings(exe=fm.get("exe")),
+        agent=agent,
     )
 
 

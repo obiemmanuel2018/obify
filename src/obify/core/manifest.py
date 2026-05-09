@@ -45,6 +45,7 @@ class StillVisualClipSpec(_Strict):
     ken_burns: Literal["slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right"] | None = None
     duration_sec: float | None = None
     cue: str | None = None
+    description: str | None = None
 
     @model_validator(mode="after")
     def _cue_xor_duration(self):
@@ -61,6 +62,7 @@ class MotionVisualClipSpec(_Strict):
     fit: Literal["loop", "trim", "stretch"] = "loop"
     duration_sec: float | None = None
     cue: str | None = None
+    description: str | None = None
 
     @model_validator(mode="after")
     def _cue_xor_duration(self):
@@ -88,6 +90,23 @@ class SceneSpec(_Strict):
     voiceover: str
     visuals: list[VisualClipSpec]
     transition_in: Literal["cut", "fade", "dissolve"] | None = None
+    pace: Literal["sentences", "agent"] | None = None
+
+    @model_validator(mode="after")
+    def _require_descriptions_for_agent_pace(self):
+        if self.pace != "agent":
+            return self
+        missing = [
+            clip.path
+            for clip in self.visuals
+            if clip.description is None and clip.duration_sec is None
+        ]
+        if missing:
+            raise ValueError(
+                f"pace='agent' requires every clip without duration_sec to have a "
+                f"description. Missing on: {missing}"
+            )
+        return self
 
     @model_validator(mode="before")
     @classmethod

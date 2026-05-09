@@ -33,10 +33,17 @@ class VisualClip:
     cue is a transcript word/phrase that marks the start of this clip;
     duration is resolved at alignment time (Task 4). Mutually exclusive
     with duration_sec.
+
+    description is a human-readable note about the clip's content,
+    required when the parent Scene uses pace="agent".
     """
     visual: Visual
     duration_sec: float | None = None
     cue: str | None = None
+    description: str | None = None
+
+
+PaceMode = Literal["sentences", "agent"]
 
 
 @dataclass(frozen=True)
@@ -47,6 +54,7 @@ class Scene:
     voiceover_path: Path
     visuals: list[VisualClip]
     transition_in: TransitionIn | None
+    pace: PaceMode | None = None
 
 
 @dataclass(frozen=True)

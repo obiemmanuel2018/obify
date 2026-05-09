@@ -311,6 +311,80 @@ scenes:
     assert spec.scenes[0].visuals[0].duration_sec is None
 
 
+def test_manifest_parses_clip_with_description(tmp_path: Path):
+    manifest_text = """
+version: 1
+title: T
+slug: t
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+scenes:
+  - id: s1
+    voiceover: vo.mp3
+    visuals:
+      - type: still
+        path: img.png
+        description: "A map of ancient Egypt"
+"""
+    p = tmp_path / "manifest.yaml"
+    p.write_text(manifest_text)
+    spec = load_manifest(p)
+    assert spec.scenes[0].visuals[0].description == "A map of ancient Egypt"
+
+
+def test_manifest_agent_pace_requires_description(tmp_path: Path):
+    manifest_text = """
+version: 1
+title: T
+slug: t
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+scenes:
+  - id: s1
+    voiceover: vo.mp3
+    pace: agent
+    visuals:
+      - type: still
+        path: img.png
+"""
+    p = tmp_path / "manifest.yaml"
+    p.write_text(manifest_text)
+    with pytest.raises(ValidationError, match="description"):
+        load_manifest(p)
+
+
+def test_manifest_agent_pace_accepts_clip_with_duration_sec_no_description(tmp_path: Path):
+    manifest_text = """
+version: 1
+title: T
+slug: t
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+scenes:
+  - id: s1
+    voiceover: vo.mp3
+    pace: agent
+    visuals:
+      - type: still
+        path: img.png
+        duration_sec: 5.0
+"""
+    p = tmp_path / "manifest.yaml"
+    p.write_text(manifest_text)
+    spec = load_manifest(p)
+    assert spec.scenes[0].pace == "agent"
+    assert spec.scenes[0].visuals[0].duration_sec == 5.0
+
+
 def test_manifest_motion_clip_rejects_cue_with_duration(tmp_path: Path):
     manifest_text = """
 version: 1

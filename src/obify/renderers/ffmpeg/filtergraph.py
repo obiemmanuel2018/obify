@@ -8,7 +8,7 @@ from typing import Iterable
 from obify.core.models import IntroOutro, MotionVisual, OutputSettings, Scene, SceneList, StillVisual, VisualClip
 from obify.renderers.ffmpeg.audio import music_chunk
 
-DEFAULT_TRANSITION_SEC = 0.5
+DEFAULT_TRANSITION_SEC = 1.0
 PIX_FMT = "yuv420p"
 CODEC_MAP = {"h264": "libx264"}
 
@@ -333,20 +333,43 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
             music_labels.append(cue_label)
 
         if n_music == 1:
-            # Mix single cue with VO
-            chunks.append(
-                f"[vo_only]{music_labels[0]}amix=inputs=2:duration=first:dropout_transition=0[aout]"
-            )
+            music_bus = music_labels[0]
         else:
-            # Mix all cues into [music_mix] then with VO
+            # Mix all cues into a single [music_pre_duck] bus
             mix_inputs = "".join(music_labels)
             chunks.append(
-                f"{mix_inputs}amix=inputs={n_music}:duration=longest:dropout_transition=0[music_mix]"
+                f"{mix_inputs}amix=inputs={n_music}:duration=longest:dropout_transition=0[music_pre_duck]"
             )
-            chunks.append(
-                "[vo_only][music_mix]amix=inputs=2:duration=first:dropout_transition=0[aout]"
-            )
+            music_bus = "[music_pre_duck]"
+
+        # Auto-duck music under VO using sidechaincompress. Whenever the VO
+        # bus exceeds threshold, the music bus is attenuated by ratio. Use a
+        # split of [vo_only] so the original VO can also be mixed straight in
+        # (sidechain consumes one copy as the trigger). Settings are the
+        # documentary-podcast standard (threshold -32dB, ratio 8:1, fast
+        # attack, slow release for natural recovery).
+        chunks.append("[vo_only]asplit=2[vo_mix][vo_key]")
+        chunks.append(
+            f"{music_bus}[vo_key]sidechaincompress="
+            f"threshold=0.04:ratio=8:attack=20:release=400:makeup=1[music_ducked]"
+        )
+        chunks.append(
+            "[vo_mix][music_ducked]amix=inputs=2:duration=first:dropout_transition=0[aout]"
+        )
     a_label = "[aout]"
+
+    # Master polish before mapping:
+    #   • subtle unsharp on the final video to compensate lanczos softness
+    #     (lx/ly = 5 is the kernel radius, la = 0.4 is a gentle amount)
+    #   • master audio fade-in 1s and fade-out 2s for clean start/end
+    total = scene_list.total_duration_sec
+    chunks.append(f"{v_label}unsharp=lx=5:ly=5:la=0.4[vout_master]")
+    fade_out_st = max(0.0, total - 2.0)
+    chunks.append(
+        f"{a_label}afade=t=in:st=0:d=1,afade=t=out:st={fade_out_st:g}:d=2[aout_master]"
+    )
+    v_label = "[vout_master]"
+    a_label = "[aout_master]"
 
     cmd.extend(["-filter_complex", ";".join(chunks)])
     cmd.extend(["-map", v_label, "-map", a_label])
@@ -358,11 +381,15 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
             f"FFmpegRenderer does not support codec {scene_list.output.codec!r}; "
             f"supported: {sorted(CODEC_MAP)}"
         ) from e
+    # Premium x264 settings: preset=slow trades encode time for ~30% smaller
+    # files at the same quality. CRF 18 is "visually lossless" (broadcast/master
+    # tier). Audio AAC at 192 kb/s is YouTube's recommended ceiling.
     cmd.extend([
-        "-c:v", codec, "-pix_fmt", PIX_FMT,
+        "-c:v", codec, "-preset", "slow", "-crf", "18", "-pix_fmt", PIX_FMT,
         "-r", str(scene_list.output.framerate),
         "-c:a", "aac", "-b:a", "192k",
-        "-t", _fmt(scene_list.total_duration_sec),
+        "-movflags", "+faststart",
+        "-t", _fmt(total),
         output_path.as_posix(),
     ])
     return cmd

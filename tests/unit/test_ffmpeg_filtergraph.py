@@ -43,11 +43,13 @@ def test_two_scene_cuts_only_command_shape():
     assert "concat=n=2:v=1:a=0" in fc
     assert "concat=n=2:v=0:a=1" in fc
     # final maps
+    # Inter-scene chain produces [vout]/[aout]; final master pass labels them
+    # [vout_master]/[aout_master] (unsharp + master fades) before mapping.
     assert "[vout]" in fc and "[aout]" in fc
     assert "-map" in cmd
     map_args = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-map"]
-    assert "[vout]" in map_args
-    assert "[aout]" in map_args
+    assert "[vout_master]" in map_args
+    assert "[aout_master]" in map_args
 
 
 def test_still_inputs_have_loop_and_explicit_duration():

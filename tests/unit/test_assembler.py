@@ -363,6 +363,8 @@ class TestPaceDispatch:
 
     def test_scene_with_pace_agent_calls_strategy(self, tmp_path, monkeypatch):
         """pace: agent → strategy lookup is called and its durations are used."""
+        from obify.core.pace import PaceResult
+
         base = self._make_scene_base(tmp_path)
         _write_manifest(base, {
             "version": 1, "title": "T", "slug": "t",
@@ -389,7 +391,7 @@ class TestPaceDispatch:
             called_with["transcription"] = transcription
             called_with["scene_duration"] = scene_duration
             called_with["settings"] = settings
-            return [3.0, 7.0]
+            return PaceResult(durations=[3.0, 7.0])
 
         def fake_get(name):
             assert name == "agent"

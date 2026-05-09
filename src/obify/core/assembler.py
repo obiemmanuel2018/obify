@@ -152,14 +152,8 @@ def _visual_clips(
         result = strategy(
             scene_for_strategy, transcription, scene_duration, settings,
         )
-        # Tolerate strategies that still return a bare list (defensive
-        # fallback) as well as the new PaceResult contract.
-        if hasattr(result, "durations"):
-            durations = list(result.durations)
-            suggested_kb = result.ken_burns
-        else:
-            durations = list(result)
-            suggested_kb = None
+        durations = list(result.durations)
+        suggested_kb = result.ken_burns
 
         # Per-clip duration_sec overrides the strategy's value
         for i, vc_spec in enumerate(raw_clips):

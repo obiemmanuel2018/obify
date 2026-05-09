@@ -163,6 +163,40 @@ audio:
 
 For the full schema, see `docs/superpowers/specs/2026-05-08-obify-design.md`.
 
+## Cue alignment (Whisper)
+
+Visual clips can be timed to specific spoken words instead of fixed
+durations. Add a `cue` field with a phrase from the voiceover script:
+
+```yaml
+visuals:
+  - path: assets/motion/shot-07.mp4
+    type: motion
+    cue: "Egypt"                    # appears when narrator says "Egypt"
+  - path: assets/motion/shot-08.mp4
+    type: motion
+    cue: "puts them in chains"
+```
+
+obify transcribes the voiceover with [Whisper](https://github.com/openai/whisper)
+once per audio file (cached on disk as a sidecar JSON) and aligns clip cuts
+to the resolved timestamps. Mix `cue` and `duration_sec` freely across clips
+in a scene; one or the other per clip, never both.
+
+Run `obify transcribe <video>` to pre-cache transcriptions or refresh them
+after editing audio:
+
+```bash
+obify transcribe episode-01-shiphrah-puah
+# transcribing 01-cold-open.mp3 ... 47 words
+# transcribing 02-ident.mp3 ... 12 words
+# ...
+```
+
+Whisper is included as an obify dependency (~1 GB install with PyTorch).
+The model downloads on first use; default is `base` (fast, decent for English
+narration). Use `--model small.en` for better proper-noun accuracy.
+
 ## Settings
 
 obify reads optional configuration from a YAML file on startup. Lookup order:

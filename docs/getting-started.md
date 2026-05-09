@@ -418,6 +418,39 @@ audio:
 
 `start_sec` is when the cue begins in the global video timeline. Cues can overlap or sit gap-apart.
 
+### Even better: line up cuts to spoken words (cue alignment)
+
+If you want a cut to land *exactly* when the narrator says a specific word
+(documentary-style precision), use the `cue` field instead of `duration_sec`:
+
+```yaml
+- id: section-04-the-order
+  voiceover: assets/voiceover/04-the-order.mp3
+  visuals:
+    - path: assets/motion/shot-15.mp4
+      type: motion
+      cue: "their names are Shiphrah"     # appears at this word
+    - path: assets/stills/shot-16.png
+      type: still
+      cue: "Pharaoh tells them"           # appears at this word
+    - path: assets/motion/shot-19.mp4
+      type: motion
+      cue: "first recorded order"         # appears at this word
+```
+
+obify will transcribe the voiceover with [Whisper](https://github.com/openai/whisper)
+(automatic on first build, then cached) and find each cue phrase in the
+transcription. The clip's start time becomes that word's timestamp.
+
+You can mix `cue` and `duration_sec` clips in the same scene — one or the
+other per clip, never both. Implicit clips (neither set) split the gap
+between two cues evenly.
+
+Whisper sometimes mishears proper nouns ("Shiphrah" might come back as
+"shifra"). obify uses fuzzy matching so reasonable approximations still
+align. If a cue can't be found at all, validation fails with a clear error
+naming the scene and missing cue.
+
 ---
 
 ## Step 7: Configure obify (one-time setup)

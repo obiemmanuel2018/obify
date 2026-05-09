@@ -129,17 +129,19 @@ def _per_input_video_filter_flat(
     # If you ever want letterbox-with-black-bars instead, swap `increase`→`decrease`
     # and replace the `crop` filter with the equivalent `pad` filter.
     if isinstance(visual, StillVisual) and visual.ken_burns is not None:
-        # Smooth Ken Burns chain:
-        #   1. Pre-scale to 2x output with lanczos, preserving aspect — fits
-        #      the source inside a 2x canvas (`decrease`) and pads any extra
-        #      with black. Sub-pixel headroom for zoompan, no cropping.
+        # Ken Burns chain at native output resolution:
+        #   1. Scale to fit inside output preserving aspect (`decrease` + pad
+        #      with black). No cropping.
         #   2. zoompan with d=<frames> + cosine ease-in-out generates all
         #      output frames from the single decoded input frame.
-        #   3. Final lanczos downscale to output resolution.
+        #
+        # Earlier versions pre-scaled to 2x output for zoompan's sub-pixel
+        # headroom, but for long videos with many inputs (60+ scene visuals
+        # in episode-length manifests) the 4x pixel count blew the filter
+        # graph memory budget. At 1x the per-frame zoom increment is still
+        # in the 2-3 source-pixel range, which is smooth enough.
         from obify.renderers.ffmpeg.kenburns import kenburns_filter
         frames = max(1, int(round(duration * output.framerate)))
-        upscale_w = output.width * 2
-        upscale_h = output.height * 2
         kb = kenburns_filter(
             visual.ken_burns,
             frames=frames, width=output.width, height=output.height,
@@ -147,11 +149,10 @@ def _per_input_video_filter_flat(
         )
         return (
             f"[{flat_idx}:v]"
-            f"scale={upscale_w}:{upscale_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
-            f"pad={upscale_w}:{upscale_h}:(ow-iw)/2:(oh-ih)/2:color=black,"
+            f"scale={output.width}:{output.height}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"pad={output.width}:{output.height}:(ow-iw)/2:(oh-ih)/2:color=black,"
             f"setsar=1,"
-            f"{kb},"
-            f"scale={output.width}:{output.height}:flags=lanczos"
+            f"{kb}"
             f"{out_label}"
         )
 

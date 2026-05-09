@@ -270,7 +270,7 @@ def test_multi_visual_scene_produces_separate_inputs():
 
 
 def test_multi_visual_scene_within_scene_concat():
-    """The filter graph contains a within-scene concat for the 3 visuals."""
+    """The filter graph contains a within-scene xfade chain for the 3 visuals."""
     scenes = [
         Scene(
             id="multi", start_sec=0.0, duration_sec=10.0,
@@ -286,12 +286,16 @@ def test_multi_visual_scene_within_scene_concat():
     sl = _scene_list(scenes)
     cmd = build_command(sl, Path("/out/v.mp4"))
     fc = cmd[cmd.index("-filter_complex") + 1]
-    # within-scene concat collapses 3 clips, then framerate/format are normalised
-    assert "concat=n=3:v=1:a=0,fps=30,format=yuv420p,settb=1/30,setpts=PTS-STARTPTS[v_scene_0]" in fc
+    # Within-scene xfade chain: 3 clips → 2 xfades (D=0.3 default)
+    # Boundary 1 at t=4.0 → offset=3.85; Boundary 2 at t=7.0 → offset=6.85
+    assert fc.count("xfade=transition=dissolve") == 2
+    assert "duration=0.3:offset=3.85" in fc
+    assert "duration=0.3:offset=6.85" in fc
+    assert "[v_scene_0]" in fc
 
 
 def test_per_clip_durations_in_input_args():
-    """Each visual input's -t flag reflects its assigned clip duration."""
+    """Each visual input's -t flag reflects its effective (extended) clip duration."""
     scenes = [
         Scene(
             id="m", start_sec=0.0, duration_sec=10.0,
@@ -305,8 +309,9 @@ def test_per_clip_durations_in_input_args():
     ]
     sl = _scene_list(scenes)
     cmd = build_command(sl, Path("/out/v.mp4"))
-    # Find each path; check the -t value immediately preceding -i
-    for path, expected_dur in [("/abs/a.png", "4"), ("/abs/b.png", "6")]:
+    # Find each path; check the -t value immediately preceding -i.
+    # With D=0.3 default: effective = [4.0+0.15, 6.0+0.15] = [4.15, 6.15]
+    for path, expected_dur in [("/abs/a.png", "4.15"), ("/abs/b.png", "6.15")]:
         i = cmd.index(path)
         assert cmd[i - 1] == "-i"
         assert cmd[i - 2] == expected_dur
@@ -340,14 +345,17 @@ def test_mixed_single_and_multi_visual_scenes():
     fc = cmd[cmd.index("-filter_complex") + 1]
     # vo offsets should be [3:a] and [4:a] (positions 3 and 4 in input list)
     assert "[3:a]" in fc and "[4:a]" in fc
-    # Within-scene concat for scene 1 (2 visuals); fps + format normalised after
-    assert "concat=n=2:v=1:a=0,fps=30,format=yuv420p,settb=1/30,setpts=PTS-STARTPTS[v_scene_1]" in fc
+    # Within-scene xfade chain for scene 1 (2 visuals, D=0.3):
+    # boundary at t=2.0 → offset=1.85; produces [v_scene_1]
+    assert fc.count("xfade=transition=dissolve") == 1
+    assert "duration=0.3:offset=1.85" in fc
+    assert "[v_scene_1]" in fc
     # Inter-scene chain output is [vout]
     assert "[vout]" in fc
 
 
 def test_ken_burns_uses_clip_duration_not_scene_duration():
-    """A 4s clip with ken_burns scales zoom over 120 frames (not the parent scene's 300)."""
+    """A 4s clip with ken_burns scales zoom over 125 frames (effective 4.15s @ 30fps, not the parent scene's 300)."""
     scenes = [
         Scene(
             id="s", start_sec=0.0, duration_sec=10.0,
@@ -365,12 +373,13 @@ def test_ken_burns_uses_clip_duration_not_scene_duration():
     sl = _scene_list(scenes)
     cmd = build_command(sl, Path("/out/v.mp4"))
     fc = cmd[cmd.index("-filter_complex") + 1]
-    # The cosine ease curve scales by per-clip frame count (4s @ 30fps = 120),
-    # not by the parent scene's duration (10s @ 30 = 300).
+    # The cosine ease curve scales by per-clip EFFECTIVE frame count.
+    # Logical=4.0s, D=0.3 → effective=4.15s @ 30fps = round(124.5000...01) = 125 frames.
+    # (Not 120 from logical, not 300 from scene duration.)
     assert "zoompan=" in fc
-    assert "cos(PI*on/120)" in fc
+    assert "cos(PI*on/125)" in fc
     assert "cos(PI*on/300)" not in fc
-    assert "d=120:" in fc
+    assert "d=125:" in fc
 
 
 def test_unsupported_codec_raises_clear_error():
@@ -576,3 +585,90 @@ def test_xfade_offsets_mixed_clamped_boundaries():
 def test_xfade_offsets_single_clip_returns_empty():
     from obify.renderers.ffmpeg.filtergraph import _xfade_offsets
     assert _xfade_offsets([5.0], boundary_durs=[]) == []
+
+
+# ---------------------------------------------------------------------------
+# Integration tests: within-scene xfade chain wiring
+# ---------------------------------------------------------------------------
+
+def _scene_with_visuals(idx, scene_dur, visuals, transition_in=None):
+    return Scene(
+        id=f"scene-{idx:02d}",
+        start_sec=float(idx) * scene_dur,
+        duration_sec=scene_dur,
+        voiceover_path=Path(f"/abs/vo-{idx}.mp3"),
+        visuals=visuals,
+        transition_in=transition_in,
+    )
+
+
+def test_within_scene_two_clips_emits_one_xfade():
+    """Two-still scene produces exactly one xfade chunk centered on the boundary."""
+    from obify.renderers.ffmpeg.filtergraph import build_command
+    visuals = [
+        VisualClip(visual=StillVisual(path=Path("/abs/a.png"), ken_burns=None), duration_sec=3.0),
+        VisualClip(visual=StillVisual(path=Path("/abs/b.png"), ken_burns=None), duration_sec=2.0),
+    ]
+    sl = _scene_list([_scene_with_visuals(0, 5.0, visuals)])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    # Exactly one xfade in the within-scene chain
+    assert fc.count("xfade=transition=dissolve") == 1
+    # Default D=0.3, boundary at logical t=3.0 → offset=3.0-0.15=2.85
+    assert "duration=0.3:offset=2.85" in fc
+    # Effective input durations: 3.0+0.15 and 2.0+0.15 → -t flags
+    a_idx = cmd.index("/abs/a.png")
+    b_idx = cmd.index("/abs/b.png")
+    assert cmd[a_idx - 2] == "3.15"
+    assert cmd[b_idx - 2] == "2.15"
+
+
+def test_within_scene_three_clips_chained_xfades():
+    from obify.renderers.ffmpeg.filtergraph import build_command
+    visuals = [
+        VisualClip(visual=StillVisual(path=Path("/abs/a.png"), ken_burns=None), duration_sec=4.0),
+        VisualClip(visual=StillVisual(path=Path("/abs/b.png"), ken_burns=None), duration_sec=5.0),
+        VisualClip(visual=StillVisual(path=Path("/abs/c.png"), ken_burns=None), duration_sec=6.0),
+    ]
+    sl = _scene_list([_scene_with_visuals(0, 15.0, visuals)])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    # Two xfades for three clips
+    assert fc.count("xfade=transition=dissolve") == 2
+    # Offsets: boundary 1 at t=4 (offset 3.85), boundary 2 at t=9 (offset 8.85)
+    assert "duration=0.3:offset=3.85" in fc
+    assert "duration=0.3:offset=8.85" in fc
+    # Middle clip's effective input duration = 5.0 + 0.3 (NOTE: may need pytest.approx
+    # comparison if the value comes out as 5.300000000000001 — check `_fmt` formatting)
+    b_idx = cmd.index("/abs/b.png")
+    assert cmd[b_idx - 2] == "5.3"
+
+
+def test_within_scene_single_clip_unchanged():
+    """Single-clip scenes must NOT emit any within-scene xfade chunks."""
+    from obify.renderers.ffmpeg.filtergraph import build_command
+    sl = _scene_list([_scene(0, 3.0)])  # _scene helper makes single-visual scenes
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    # No xfade in within-scene area (the inter-scene chain doesn't add one for N=1 scenes)
+    assert "xfade" not in fc
+    # Input -t equals logical scene duration (no extension)
+    img_idx = cmd.index("/abs/img-0.png")
+    assert cmd[img_idx - 2] == "3"
+
+
+def test_within_scene_xfade_preserves_total_duration():
+    """For any N and D, the within-scene chain output equals sum(d_i) seconds."""
+    from obify.renderers.ffmpeg.filtergraph import build_command
+    visuals = [
+        VisualClip(visual=StillVisual(path=Path(f"/abs/n{i}.png"), ken_burns=None),
+                   duration_sec=float(i + 2))
+        for i in range(4)  # durations 2, 3, 4, 5; total = 14
+    ]
+    sl = _scene_list([_scene_with_visuals(0, 14.0, visuals)])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    # Effective durations: D=0.3 → [2.15, 3.30, 4.30, 5.15]; sum = 14.90
+    expected = ["2.15", "3.3", "4.3", "5.15"]
+    for i, exp in enumerate(expected):
+        img_idx = cmd.index(f"/abs/n{i}.png")
+        assert cmd[img_idx - 2] == exp, f"clip {i} effective duration mismatch"

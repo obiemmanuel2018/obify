@@ -232,29 +232,67 @@ def _xfade_offsets(
     return out
 
 
-def _within_scene_chain(scene_idx: int, n_clips: int, framerate: int) -> list[str]:
-    """Produce a filter fragment that collapses N per-clip streams into one scene stream.
+def _within_scene_xfade_chain(
+    scene_idx: int, n_clips: int, framerate: int,
+    *, boundary_durs: list[float], xfade_offsets: list[float],
+) -> list[str]:
+    """Collapse N per-clip streams into one scene stream.
 
-    For 1 clip: [v_<sidx>_0]fps=R,format=yuv420p,settb=1/R,setpts=PTS-STARTPTS[v_scene_<sidx>]
-    For N clips: [v_<sidx>_0]...[v_<sidx>_{N-1}]concat=n=N:v=1:a=0,fps=R,format=yuv420p,settb=1/R,setpts=PTS-STARTPTS[v_scene_<sidx>]
+    For 1 clip: pass-through normalisation (identical to the legacy single-clip
+    concat-path output).
 
-    The trailing normalisation is required because the inter-scene xfade filter
-    rejects inputs whose frame rate, pixel format, OR timebase differ:
-      - fps=R          → constant frame rate
-      - format=yuv420p → matching pixel format
-      - settb=1/R      → matching timebase (concat outputs microsecond timebase
-                         1/1000000; single-clip path stays at 1/R; xfade refuses
-                         the mismatch with "First input link main timebase (1/1000000)
-                         do not match the corresponding second input link xfade
-                         timebase (1/R)")
-      - setpts=...     → reset PTS to start at zero so xfade's offset math works
+    For N>1 clips: emit N per-clip normalisation chunks, then N-1 chained
+    xfade-or-concat chunks left-to-right. Each step:
+      - if boundary_durs[k] > 0: xfade with duration=boundary_durs[k] and
+        offset=xfade_offsets[k]
+      - if boundary_durs[k] == 0: concat (sub-threshold fallback)
+    Each step's output is re-normalised because both xfade and concat rebase
+    to AV_TIME_BASE 1/1000000.
+
+    boundary_durs and xfade_offsets must each have length n_clips - 1.
     """
     out_label = f"[v_scene_{scene_idx}]"
     norm = f"fps={framerate},format={PIX_FMT},settb=1/{framerate},setpts=PTS-STARTPTS"
+
     if n_clips == 1:
         return [f"[v_{scene_idx}_0]{norm}{out_label}"]
-    refs = "".join(f"[v_{scene_idx}_{c}]" for c in range(n_clips))
-    return [f"{refs}concat=n={n_clips}:v=1:a=0,{norm}{out_label}"]
+
+    if len(boundary_durs) != n_clips - 1 or len(xfade_offsets) != n_clips - 1:
+        raise ValueError(
+            f"boundary_durs/xfade_offsets length must be n_clips-1; "
+            f"got {len(boundary_durs)}/{len(xfade_offsets)} for {n_clips} clips"
+        )
+
+    chunks: list[str] = []
+    # 1. Per-clip normalisation — required for xfade input matching.
+    norm_labels: list[str] = []
+    for i in range(n_clips):
+        nl = f"[v_{scene_idx}_{i}_n]"
+        chunks.append(f"[v_{scene_idx}_{i}]{norm}{nl}")
+        norm_labels.append(nl)
+
+    # 2. Chained xfade-or-concat, left-to-right.
+    prev_label = norm_labels[0]
+    for k in range(n_clips - 1):
+        next_label = norm_labels[k + 1]
+        is_last = (k == n_clips - 2)
+        step_out = out_label if is_last else f"[v_step_{scene_idx}_{k}]"
+        d = boundary_durs[k]
+        if d > 0.0:
+            tmp = f"[xf_{scene_idx}_{k}]"
+            chunks.append(
+                f"{prev_label}{next_label}"
+                f"xfade=transition=dissolve:duration={d:g}:offset={xfade_offsets[k]:g}"
+                f"{tmp}"
+            )
+            chunks.append(f"{tmp}{norm}{step_out}")
+        else:
+            tmp = f"[cc_{scene_idx}_{k}]"
+            chunks.append(f"{prev_label}{next_label}concat=n=2:v=1:a=0{tmp}")
+            chunks.append(f"{tmp}{norm}{step_out}")
+        prev_label = step_out
+
+    return chunks
 
 
 def _video_chain(scenes: list[Scene], framerate: int) -> tuple[list[str], str]:
@@ -329,18 +367,22 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     all_scenes = _all_scenes(scene_list)
     n = len(all_scenes)
 
-    # --- Video inputs: one per VisualClip across all scenes ---
-    # Also resolve implicit durations (None -> scene duration for single clips,
-    # or the remainder after explicit clips for multi-clip scenes).
-    # For filtergraph purposes, we need resolved durations for -t flags.
-    resolved_scenes: list[tuple[Scene, list[VisualClip]]] = []
+    # --- Compute per-scene effective input durations and xfade offsets ---
+    # These drive both the ffmpeg input -t flags and the within-scene xfade chain.
+    resolved_scenes: list[tuple[Scene, list[VisualClip], list[float], list[float], list[float]]] = []
     for scene in all_scenes:
         resolved_clips = _resolve_clip_durations(scene)
-        resolved_scenes.append((scene, resolved_clips))
-        for clip in resolved_clips:
-            cmd.extend(_video_input_args_for_clip(clip, duration=clip.duration_sec))
+        logical = [c.duration_sec for c in resolved_clips]
+        boundary = _clamped_xfade_durations(
+            logical, xfade_dur=scene_list.output.transition_dur_sec
+        )
+        offsets = _xfade_offsets(logical, boundary_durs=boundary)
+        effective = _effective_input_durations(logical, boundary_durs=boundary)
+        resolved_scenes.append((scene, resolved_clips, effective, boundary, offsets))
+        for clip, eff in zip(resolved_clips, effective):
+            cmd.extend(_video_input_args_for_clip(clip, duration=eff))
 
-    total_visual_inputs = sum(len(clips) for _, clips in resolved_scenes)
+    total_visual_inputs = sum(len(clips) for _, clips, _, _, _ in resolved_scenes)
     vo_offset = total_visual_inputs
 
     for scene in all_scenes:
@@ -355,21 +397,24 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
 
     chunks: list[str] = []
 
-    # 1. Per-clip video filters
+    # 1. Per-clip video filters (use EFFECTIVE durations so zoompan covers the full window)
     flat_idx = 0
-    for scene_idx, (scene, clips) in enumerate(resolved_scenes):
-        for clip_idx, clip in enumerate(clips):
+    for scene_idx, (scene, clips, effective, _, _) in enumerate(resolved_scenes):
+        for clip_idx, (clip, eff) in enumerate(zip(clips, effective)):
             chunks.append(
                 _per_input_video_filter_flat(
                     flat_idx, scene_idx, clip_idx, clip, scene_list.output,
-                    duration=clip.duration_sec,
+                    duration=eff,
                 )
             )
             flat_idx += 1
 
-    # 2. Within-scene chains (collapse multi-clip scenes into [v_scene_<sidx>])
-    for scene_idx, (scene, clips) in enumerate(resolved_scenes):
-        chunks.extend(_within_scene_chain(scene_idx, len(clips), scene_list.output.framerate))
+    # 2. Within-scene chains (xfade between visuals; concat fallback for sub-threshold boundaries)
+    for scene_idx, (scene, clips, _, boundary, offsets) in enumerate(resolved_scenes):
+        chunks.extend(_within_scene_xfade_chain(
+            scene_idx, len(clips), scene_list.output.framerate,
+            boundary_durs=boundary, xfade_offsets=offsets,
+        ))
 
     # 3. Inter-scene chain (operates on [v_scene_*] labels)
     v_chunks, v_label = _video_chain(all_scenes, scene_list.output.framerate)

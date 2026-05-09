@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess as _sp
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
@@ -234,7 +235,7 @@ def _xfade_offsets(
 
 def _within_scene_xfade_chain(
     scene_idx: int, n_clips: int, framerate: int,
-    *, boundary_durs: list[float], xfade_offsets: list[float],
+    *, boundary_durs: list[float], boundary_offsets: list[float],
 ) -> list[str]:
     """Collapse N per-clip streams into one scene stream.
 
@@ -244,12 +245,16 @@ def _within_scene_xfade_chain(
     For N>1 clips: emit N per-clip normalisation chunks, then N-1 chained
     xfade-or-concat chunks left-to-right. Each step:
       - if boundary_durs[k] > 0: xfade with duration=boundary_durs[k] and
-        offset=xfade_offsets[k]
+        offset=boundary_offsets[k]
       - if boundary_durs[k] == 0: concat (sub-threshold fallback)
     Each step's output is re-normalised because both xfade and concat rebase
     to AV_TIME_BASE 1/1000000.
 
-    boundary_durs and xfade_offsets must each have length n_clips - 1.
+    boundary_durs and boundary_offsets must each have length n_clips - 1.
+
+    `boundary_durs[k] == 0.0` is a sentinel produced by `_clamped_xfade_durations`
+    when the effective xfade duration would be below `_XFADE_MIN_DUR_SEC`; this
+    function detects it and uses concat instead of xfade for that boundary.
     """
     out_label = f"[v_scene_{scene_idx}]"
     norm = f"fps={framerate},format={PIX_FMT},settb=1/{framerate},setpts=PTS-STARTPTS"
@@ -257,10 +262,10 @@ def _within_scene_xfade_chain(
     if n_clips == 1:
         return [f"[v_{scene_idx}_0]{norm}{out_label}"]
 
-    if len(boundary_durs) != n_clips - 1 or len(xfade_offsets) != n_clips - 1:
+    if len(boundary_durs) != n_clips - 1 or len(boundary_offsets) != n_clips - 1:
         raise ValueError(
-            f"boundary_durs/xfade_offsets length must be n_clips-1; "
-            f"got {len(boundary_durs)}/{len(xfade_offsets)} for {n_clips} clips"
+            f"boundary_durs/boundary_offsets length must be n_clips-1; "
+            f"got {len(boundary_durs)}/{len(boundary_offsets)} for {n_clips} clips"
         )
 
     chunks: list[str] = []
@@ -275,14 +280,13 @@ def _within_scene_xfade_chain(
     prev_label = norm_labels[0]
     for k in range(n_clips - 1):
         next_label = norm_labels[k + 1]
-        is_last = (k == n_clips - 2)
-        step_out = out_label if is_last else f"[v_step_{scene_idx}_{k}]"
+        step_out = out_label if k == n_clips - 2 else f"[v_step_{scene_idx}_{k}]"
         d = boundary_durs[k]
         if d > 0.0:
             tmp = f"[xf_{scene_idx}_{k}]"
             chunks.append(
                 f"{prev_label}{next_label}"
-                f"xfade=transition=dissolve:duration={d:g}:offset={xfade_offsets[k]:g}"
+                f"xfade=transition=dissolve:duration={d:g}:offset={boundary_offsets[k]:g}"
                 f"{tmp}"
             )
             chunks.append(f"{tmp}{norm}{step_out}")
@@ -362,6 +366,18 @@ def _audio_chain(n_scenes: int, vo_input_offset: int,
     ], final_label
 
 
+@dataclass(frozen=True)
+class _ResolvedScene:
+    """Per-scene values computed once and reused across video-input, per-clip
+    filter, and within-scene chain construction in `build_command`.
+    """
+    scene: Scene
+    clips: list[VisualClip]
+    effective: list[float]   # per-clip effective ffmpeg input duration
+    boundary: list[float]    # per-boundary clamped xfade duration (0.0 = concat)
+    offsets: list[float]     # per-boundary xfade offset
+
+
 def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     cmd: list[str] = ["ffmpeg", "-y"]
     all_scenes = _all_scenes(scene_list)
@@ -369,7 +385,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
 
     # --- Compute per-scene effective input durations and xfade offsets ---
     # These drive both the ffmpeg input -t flags and the within-scene xfade chain.
-    resolved_scenes: list[tuple[Scene, list[VisualClip], list[float], list[float], list[float]]] = []
+    resolved_scenes: list[_ResolvedScene] = []
     for scene in all_scenes:
         resolved_clips = _resolve_clip_durations(scene)
         logical = [c.duration_sec for c in resolved_clips]
@@ -378,11 +394,14 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
         )
         offsets = _xfade_offsets(logical, boundary_durs=boundary)
         effective = _effective_input_durations(logical, boundary_durs=boundary)
-        resolved_scenes.append((scene, resolved_clips, effective, boundary, offsets))
+        resolved_scenes.append(_ResolvedScene(
+            scene=scene, clips=resolved_clips, effective=effective,
+            boundary=boundary, offsets=offsets,
+        ))
         for clip, eff in zip(resolved_clips, effective):
             cmd.extend(_video_input_args_for_clip(clip, duration=eff))
 
-    total_visual_inputs = sum(len(clips) for _, clips, _, _, _ in resolved_scenes)
+    total_visual_inputs = sum(len(rs.clips) for rs in resolved_scenes)
     vo_offset = total_visual_inputs
 
     for scene in all_scenes:
@@ -399,8 +418,8 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
 
     # 1. Per-clip video filters (use EFFECTIVE durations so zoompan covers the full window)
     flat_idx = 0
-    for scene_idx, (scene, clips, effective, _, _) in enumerate(resolved_scenes):
-        for clip_idx, (clip, eff) in enumerate(zip(clips, effective)):
+    for scene_idx, rs in enumerate(resolved_scenes):
+        for clip_idx, (clip, eff) in enumerate(zip(rs.clips, rs.effective)):
             chunks.append(
                 _per_input_video_filter_flat(
                     flat_idx, scene_idx, clip_idx, clip, scene_list.output,
@@ -410,10 +429,10 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
             flat_idx += 1
 
     # 2. Within-scene chains (xfade between visuals; concat fallback for sub-threshold boundaries)
-    for scene_idx, (scene, clips, _, boundary, offsets) in enumerate(resolved_scenes):
+    for scene_idx, rs in enumerate(resolved_scenes):
         chunks.extend(_within_scene_xfade_chain(
-            scene_idx, len(clips), scene_list.output.framerate,
-            boundary_durs=boundary, xfade_offsets=offsets,
+            scene_idx, len(rs.clips), scene_list.output.framerate,
+            boundary_durs=rs.boundary, boundary_offsets=rs.offsets,
         ))
 
     # 3. Inter-scene chain (operates on [v_scene_*] labels)

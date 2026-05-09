@@ -269,7 +269,7 @@ def test_multi_visual_scene_produces_separate_inputs():
     assert "/abs/c.png" in cmd
 
 
-def test_multi_visual_scene_within_scene_concat():
+def test_multi_visual_scene_within_scene_xfade():
     """The filter graph contains a within-scene xfade chain for the 3 visuals."""
     scenes = [
         Scene(

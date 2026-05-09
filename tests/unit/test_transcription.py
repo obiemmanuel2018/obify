@@ -30,11 +30,30 @@ def _reset_model_cache():
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _make_fake_whisper(segments: list[dict]) -> types.ModuleType:
-    """Return a fake whisper module whose load_model().transcribe() returns segments."""
+def _fake_whisper_result():
+    """Realistic Whisper output dict with segment-level words list."""
+    return {
+        "text": "Egypt the fourteenth century",
+        "segments": [
+            {
+                "start": 0.0, "end": 3.0,
+                "text": " Egypt the fourteenth century",
+                "words": [
+                    {"word": " Egypt", "start": 0.0, "end": 0.4, "probability": 0.9},
+                    {"word": " the", "start": 0.4, "end": 0.6, "probability": 0.9},
+                    {"word": " fourteenth", "start": 0.6, "end": 1.4, "probability": 0.9},
+                    {"word": " century", "start": 1.4, "end": 2.1, "probability": 0.9},
+                ],
+            },
+        ],
+    }
+
+
+def _make_fake_whisper_module(result: dict) -> types.ModuleType:
+    """Return a fake whisper module whose load_model().transcribe() returns result."""
     fake = types.ModuleType("whisper")
     model = MagicMock()
-    model.transcribe.return_value = {"segments": segments}
+    model.transcribe.return_value = result
     fake.load_model = MagicMock(return_value=model)
     return fake
 
@@ -46,29 +65,43 @@ def _make_fake_whisper(segments: list[dict]) -> types.ModuleType:
 class TestTranscribe:
 
     def test_returns_segments_list(self, tmp_path: Path):
-        """transcribe() returns a list of segment dicts with start/end/text."""
+        """transcribe() returns a Transcription with word-level start/end/text."""
+        from obify.core.transcription import Transcription
+
         audio = tmp_path / "vo.mp3"
         audio.write_bytes(b"fake-audio-bytes")
 
-        fake_whisper = _make_fake_whisper([
-            {"start": 0.0, "end": 1.5, "text": "Hello world"},
-        ])
+        fake_whisper = _make_fake_whisper_module(_fake_whisper_result())
 
         with patch.dict(sys.modules, {"whisper": fake_whisper}):
             from obify.core.transcription import transcribe
             result = transcribe(audio)
 
-        assert isinstance(result, list)
-        assert result[0]["text"] == "Hello world"
+        assert isinstance(result, Transcription)
+        assert len(result.words) == 4
+        assert result.words[0].start == pytest.approx(0.0)
+        assert result.words[0].text == "Egypt"  # leading space stripped
 
-    def test_cache_written_on_first_call(self, tmp_path: Path):
-        """After transcribe(), a <audio>.transcription.json file is created."""
+    def test_whisper_called_with_word_timestamps(self, tmp_path: Path):
+        """transcribe() must call model.transcribe(..., word_timestamps=True)."""
         audio = tmp_path / "vo.mp3"
         audio.write_bytes(b"fake-audio-bytes")
 
-        fake_whisper = _make_fake_whisper([
-            {"start": 0.0, "end": 2.0, "text": "Cached segment"},
-        ])
+        fake_whisper = _make_fake_whisper_module(_fake_whisper_result())
+
+        with patch.dict(sys.modules, {"whisper": fake_whisper}):
+            from obify.core.transcription import transcribe
+            transcribe(audio)
+
+        model = fake_whisper.load_model.return_value
+        model.transcribe.assert_called_once_with(str(audio), word_timestamps=True)
+
+    def test_cache_written_on_first_call(self, tmp_path: Path):
+        """After transcribe(), a <audio>.transcription.json file is created with word data."""
+        audio = tmp_path / "vo.mp3"
+        audio.write_bytes(b"fake-audio-bytes")
+
+        fake_whisper = _make_fake_whisper_module(_fake_whisper_result())
 
         with patch.dict(sys.modules, {"whisper": fake_whisper}):
             from obify.core.transcription import transcribe
@@ -77,16 +110,17 @@ class TestTranscribe:
         cache_file = tmp_path / "vo.mp3.transcription.json"
         assert cache_file.exists()
         data = json.loads(cache_file.read_text())
-        assert data["segments"][0]["text"] == "Cached segment"
+        assert "words" in data
+        assert data["words"][0]["text"] == "Egypt"
+        assert data["words"][0]["start"] == pytest.approx(0.0)
+        assert data["words"][2]["text"] == "fourteenth"
 
     def test_cache_hit_skips_model(self, tmp_path: Path):
         """Second call with unchanged audio reads from cache, model not called again."""
         audio = tmp_path / "vo.mp3"
         audio.write_bytes(b"fake-audio-bytes")
 
-        fake_whisper = _make_fake_whisper([
-            {"start": 0.0, "end": 1.0, "text": "From model"},
-        ])
+        fake_whisper = _make_fake_whisper_module(_fake_whisper_result())
 
         with patch.dict(sys.modules, {"whisper": fake_whisper}):
             from obify.core.transcription import transcribe
@@ -99,12 +133,26 @@ class TestTranscribe:
 
     def test_cache_invalidated_when_file_changes(self, tmp_path: Path):
         """Changing audio bytes after first call causes a fresh transcription."""
+        from obify.core.transcription import Transcription
+
         audio = tmp_path / "vo.mp3"
         audio.write_bytes(b"version-one")
 
-        fake_whisper = _make_fake_whisper([
-            {"start": 0.0, "end": 1.0, "text": "v1"},
-        ])
+        result_v2 = {
+            "text": "new content",
+            "segments": [
+                {
+                    "start": 0.0, "end": 1.0,
+                    "text": " new content",
+                    "words": [
+                        {"word": " new", "start": 0.0, "end": 0.5, "probability": 0.9},
+                        {"word": " content", "start": 0.5, "end": 1.0, "probability": 0.9},
+                    ],
+                }
+            ],
+        }
+
+        fake_whisper = _make_fake_whisper_module(_fake_whisper_result())
 
         with patch.dict(sys.modules, {"whisper": fake_whisper}):
             from obify.core.transcription import transcribe
@@ -112,14 +160,13 @@ class TestTranscribe:
 
         # Mutate the file
         audio.write_bytes(b"version-two")
-        fake_whisper.load_model.return_value.transcribe.return_value = {
-            "segments": [{"start": 0.0, "end": 1.0, "text": "v2"}]
-        }
+        fake_whisper.load_model.return_value.transcribe.return_value = result_v2
 
         with patch.dict(sys.modules, {"whisper": fake_whisper}):
             result = transcribe(audio)
 
-        assert result[0]["text"] == "v2"
+        assert isinstance(result, Transcription)
+        assert result.words[0].text == "new"
         assert fake_whisper.load_model.return_value.transcribe.call_count == 2
 
     def test_force_bypasses_cache(self, tmp_path: Path):
@@ -127,9 +174,7 @@ class TestTranscribe:
         audio = tmp_path / "vo.mp3"
         audio.write_bytes(b"audio")
 
-        fake_whisper = _make_fake_whisper([
-            {"start": 0.0, "end": 1.0, "text": "original"},
-        ])
+        fake_whisper = _make_fake_whisper_module(_fake_whisper_result())
 
         with patch.dict(sys.modules, {"whisper": fake_whisper}):
             from obify.core.transcription import transcribe
@@ -137,3 +182,19 @@ class TestTranscribe:
             transcribe(audio, force=True)  # must call model again
 
         assert fake_whisper.load_model.return_value.transcribe.call_count == 2
+
+    def test_transcribe_output_works_with_find_cue(self, tmp_path: Path):
+        """Integration test: transcribe()'s output is consumable by find_cue()."""
+        audio = tmp_path / "vo.mp3"
+        audio.write_bytes(b"fake")
+
+        fake_model = MagicMock()
+        fake_model.transcribe.return_value = _fake_whisper_result()
+
+        with patch("obify.core.transcription._load_model", return_value=fake_model):
+            from obify.core.transcription import transcribe
+            result = transcribe(audio)
+
+        from obify.core.cue_align import find_cue
+        assert find_cue(result, "Egypt") == pytest.approx(0.0)
+        assert find_cue(result, "fourteenth century") == pytest.approx(0.6)

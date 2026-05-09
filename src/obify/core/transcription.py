@@ -71,8 +71,8 @@ def _cache_path(audio: Path) -> Path:
     return audio.parent / (audio.name + ".transcription.json")
 
 
-def _read_cache(audio: Path, audio_hash: str) -> list[dict] | None:
-    """Return cached segments if the cache exists and the hash matches, else None."""
+def _read_cache(audio: Path, audio_hash: str) -> Transcription | None:
+    """Return cached Transcription if the cache exists and the hash matches, else None."""
     cache = _cache_path(audio)
     if not cache.exists():
         return None
@@ -82,13 +82,19 @@ def _read_cache(audio: Path, audio_hash: str) -> list[dict] | None:
         return None
     if data.get("audio_hash") != audio_hash:
         return None
-    return data.get("segments")
+    words = [Word(start=w["start"], end=w["end"], text=w["text"])
+             for w in data.get("words", [])]
+    return Transcription(words=words)
 
 
-def _write_cache(audio: Path, audio_hash: str, segments: list[dict]) -> None:
-    """Write segments to the sidecar cache file."""
+def _write_cache(audio: Path, audio_hash: str, transcription: Transcription) -> None:
+    """Write Transcription word data to the sidecar cache file."""
     cache = _cache_path(audio)
-    payload = {"audio_hash": audio_hash, "segments": segments}
+    payload = {
+        "audio_hash": audio_hash,
+        "words": [{"start": w.start, "end": w.end, "text": w.text}
+                  for w in transcription.words],
+    }
     cache.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -101,11 +107,8 @@ def transcribe(
     *,
     model_name: str = _DEFAULT_MODEL,
     force: bool = False,
-) -> list[dict]:
-    """Transcribe *audio* with Whisper and return a list of segment dicts.
-
-    Each segment dict contains at least ``start`` (float), ``end`` (float),
-    and ``text`` (str) keys — the raw output from Whisper.
+) -> Transcription:
+    """Transcribe *audio* with Whisper, returning a Transcription with word-level timing.
 
     Parameters
     ----------
@@ -118,8 +121,9 @@ def transcribe(
 
     Returns
     -------
-    list[dict]
-        Whisper segment dicts.
+    Transcription
+        A ``Transcription`` dataclass containing ``Word`` instances with
+        per-word ``start``, ``end``, and ``text`` fields.
     """
     audio = Path(audio)
     audio_hash = file_sha256(audio)
@@ -130,8 +134,15 @@ def transcribe(
             return cached
 
     model = _load_model(model_name)
-    result = model.transcribe(str(audio))
-    segments: list[dict] = result["segments"]
-
-    _write_cache(audio, audio_hash, segments)
-    return segments
+    raw = model.transcribe(str(audio), word_timestamps=True)
+    words: list[Word] = []
+    for seg in raw.get("segments", []):
+        for w in seg.get("words", []):
+            words.append(Word(
+                start=float(w["start"]),
+                end=float(w["end"]),
+                text=str(w["word"]).strip(),
+            ))
+    transcription = Transcription(words=words)
+    _write_cache(audio, audio_hash, transcription)
+    return transcription

@@ -209,3 +209,13 @@ class TestSceneList:
             outro=IntroOutro(visual_path=Path("/o"), duration_sec=4.0, voiceover_path=None),
         )
         assert sl.total_duration_sec == 10.0
+
+
+# ---------------------------------------------------------------------------
+# OutputSettings
+# ---------------------------------------------------------------------------
+
+def test_output_settings_default_transition_dur_sec():
+    from obify.core.models import OutputSettings
+    o = OutputSettings(width=1920, height=1080, framerate=30, codec="h264")
+    assert o.transition_dur_sec == 0.3

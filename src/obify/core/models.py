@@ -94,6 +94,7 @@ class OutputSettings:
     height: int
     framerate: int
     codec: str  # "h264" for now; future: "h265", "prores"
+    transition_dur_sec: float = 0.3
 
 
 @dataclass(frozen=True)

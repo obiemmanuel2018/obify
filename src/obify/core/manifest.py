@@ -206,6 +206,7 @@ class OutputSpec(_Strict):
     framerate: int
     format: Literal["mp4"]
     codec: Literal["h264"]
+    transition_dur_sec: float = 0.3
 
     @field_validator("resolution")
     @classmethod

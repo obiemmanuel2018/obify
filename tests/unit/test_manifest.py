@@ -336,6 +336,21 @@ scenes:
         load_manifest(p)
 
 
+def test_output_spec_transition_dur_sec_default():
+    from obify.core.manifest import OutputSpec
+    spec = OutputSpec(resolution="1920x1080", framerate=30, format="mp4", codec="h264")
+    assert spec.transition_dur_sec == 0.3
+
+
+def test_output_spec_transition_dur_sec_explicit():
+    from obify.core.manifest import OutputSpec
+    spec = OutputSpec(
+        resolution="1920x1080", framerate=30, format="mp4", codec="h264",
+        transition_dur_sec=0.5,
+    )
+    assert spec.transition_dur_sec == 0.5
+
+
 def test_manifest_with_cue_produces_migration_error(tmp_path):
     """The cue mechanism was removed in favor of pace: agent."""
     manifest_text = """

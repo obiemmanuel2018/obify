@@ -38,6 +38,7 @@ def _output_settings(spec) -> OutputSettings:
         height=int(h_str),
         framerate=spec.framerate,
         codec=spec.codec,
+        transition_dur_sec=spec.transition_dur_sec,
     )
 
 

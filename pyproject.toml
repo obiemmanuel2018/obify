@@ -12,6 +12,7 @@ dependencies = [
     "click>=8.1",
     "pyyaml>=6.0",
     "rich>=13.7",
+    "openai-whisper>=20240930",
 ]
 
 [project.optional-dependencies]

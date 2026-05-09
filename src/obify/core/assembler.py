@@ -22,6 +22,8 @@ from obify.core.models import (
     Visual,
     VisualClip,
 )
+from obify.core.pace import get_pace_strategy, UnknownPaceError
+from obify.core.settings import Settings
 from obify.core.transcription import transcribe  # Whisper itself is lazy-loaded inside transcription.py
 from obify.core.cue_align import find_cue, CueNotFoundError
 
@@ -157,24 +159,92 @@ def _compute_cued_durations(
     return durations
 
 
+def _spec_to_scene(scene_spec, *, base: Path, voiceover_path: Path,
+                    scene_duration: float) -> Scene:
+    """Build a Scene-shaped object suitable for passing to a pace strategy.
+
+    Pace strategies accept a Scene; we materialise one from the SceneSpec
+    *before* final durations are known. The returned Scene carries
+    ``duration_sec=None`` on each clip — strategies should rely on the
+    descriptions/paths/cues and the ``scene_duration`` argument, not on
+    per-clip durations from this transient object.
+    """
+    return Scene(
+        id=scene_spec.id,
+        start_sec=0.0,
+        duration_sec=scene_duration,
+        voiceover_path=voiceover_path,
+        visuals=[
+            VisualClip(
+                visual=_visual(vc, base=base),
+                duration_sec=vc.duration_sec,
+                cue=vc.cue,
+                description=getattr(vc, "description", None),
+            )
+            for vc in scene_spec.visuals
+        ],
+        transition_in=scene_spec.transition_in,
+        pace=scene_spec.pace,
+    )
+
+
 def _visual_clips(
     scene_spec,
     base: Path,
     scene_duration: float,
     voiceover_path: Path | None = None,
+    settings: Settings | None = None,
 ) -> list[VisualClip]:
     """Convert a list of VisualClipSpec (already normalised by the manifest layer)
     into VisualClip domain objects, distributing duration across implicit clips.
 
-    When any clip in the scene carries a ``cue`` string, the voiceover is
-    transcribed (via Whisper, with file-hash caching) and each cued clip's
-    start time is resolved from the transcript.  Durations are then computed
-    from the spacing between consecutive cue anchors.
-
-    When no clip has a cue the original ``_distribute_durations`` logic is
-    used unchanged.
+    Dispatch order (first match wins):
+      1. ``scene_spec.pace`` is set → look up the named pace strategy and use
+         it to compute clip durations from the voiceover transcript.
+      2. Any clip carries a ``cue`` string → resolve cue timestamps via Whisper
+         and compute durations from cue spacing (legacy path; removed in Task 7).
+      3. Otherwise → use ``_distribute_durations`` (equal split of remainder).
     """
     raw_clips = scene_spec.visuals  # always a list after manifest normalisation
+
+    if scene_spec.pace is not None:
+        if voiceover_path is None:
+            raise AssemblerError(
+                f"scene {scene_spec.id!r}: pace requires a voiceover path"
+            )
+        try:
+            strategy = get_pace_strategy(scene_spec.pace)
+        except UnknownPaceError as exc:
+            raise AssemblerError(
+                f"scene {scene_spec.id!r}: {exc}"
+            ) from exc
+
+        transcription = transcribe(voiceover_path)
+        scene_for_strategy = _spec_to_scene(
+            scene_spec,
+            base=base,
+            voiceover_path=voiceover_path,
+            scene_duration=scene_duration,
+        )
+        durations = list(strategy(
+            scene_for_strategy, transcription, scene_duration, settings,
+        ))
+
+        # Per-clip duration_sec overrides the strategy's value
+        for i, vc_spec in enumerate(raw_clips):
+            if vc_spec.duration_sec is not None:
+                durations[i] = vc_spec.duration_sec
+
+        return [
+            VisualClip(
+                visual=_visual(vc, base=base),
+                duration_sec=d,
+                cue=vc.cue,
+                description=getattr(vc, "description", None),
+            )
+            for vc, d in zip(raw_clips, durations)
+        ]
+
     has_cues = any(vc.cue is not None for vc in raw_clips)
 
     if has_cues:
@@ -225,9 +295,18 @@ def _intro_outro(spec, base: Path) -> IntroOutro | None:
     )
 
 
-def assemble(manifest_path: Path) -> SceneList:
+def assemble(manifest_path: Path, settings: Settings | None = None) -> SceneList:
     """Load + validate manifest, resolve assets, probe VO durations,
-    return a renderer-agnostic SceneList."""
+    return a renderer-agnostic SceneList.
+
+    ``settings`` is threaded down to pace strategies that need it (e.g. the
+    agent strategy reads ``settings.agent.api_key``). When ``None``, defaults
+    are loaded via ``load_settings()``.
+    """
+    if settings is None:
+        from obify.core.settings import load_settings  # local import avoids cycles
+        settings = load_settings()
+
     manifest: ManifestModel = load_manifest(manifest_path)
     base = manifest_path.parent
 
@@ -239,7 +318,13 @@ def assemble(manifest_path: Path) -> SceneList:
     for scene_spec in manifest.scenes:
         vo_path = resolve_asset(scene_spec.voiceover, base=base)
         duration = probe_duration_sec(vo_path)
-        clips = _visual_clips(scene_spec, base=base, scene_duration=duration, voiceover_path=vo_path)
+        clips = _visual_clips(
+            scene_spec,
+            base=base,
+            scene_duration=duration,
+            voiceover_path=vo_path,
+            settings=settings,
+        )
         scenes.append(Scene(
             id=scene_spec.id,
             start_sec=cursor,
@@ -247,6 +332,7 @@ def assemble(manifest_path: Path) -> SceneList:
             voiceover_path=vo_path,
             visuals=clips,
             transition_in=scene_spec.transition_in,
+            pace=scene_spec.pace,
         ))
         cursor += duration
 

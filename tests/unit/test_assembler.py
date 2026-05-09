@@ -452,3 +452,186 @@ class TestCueResolution:
         # interval [5, 10): clip 1 alone → 5s
         assert clips[0].duration_sec == pytest.approx(5.0)
         assert clips[1].duration_sec == pytest.approx(5.0)
+
+
+# ---------------------------------------------------------------------------
+# Task 6: pace dispatch tests
+# ---------------------------------------------------------------------------
+
+
+def _sentence_transcription(*end_times: float):
+    """Build a Transcription where each given timestamp is the end of a
+    sentence-terminating word (suffixed with '.')."""
+    from obify.core.transcription import Transcription, Word
+    words = [
+        Word(start=max(0.0, t - 0.2), end=t, text=f"word{i}.")
+        for i, t in enumerate(end_times)
+    ]
+    return Transcription(words=words)
+
+
+class TestPaceDispatch:
+    """Tests for the pace dispatch branch in _visual_clips() (Task 6)."""
+
+    def _make_scene_base(self, tmp_path: Path) -> Path:
+        base = tmp_path / "video"
+        (base / "assets" / "voiceover").mkdir(parents=True)
+        (base / "assets" / "stills").mkdir(parents=True)
+        (base / "assets" / "voiceover" / "s.mp3").write_bytes(b"x")
+        for name in ("a.png", "b.png", "c.png"):
+            (base / "assets" / "stills" / name).write_bytes(b"x")
+        return base
+
+    def test_scene_with_no_pace_uses_default_distribution(self, tmp_path, monkeypatch):
+        """No pace + no cues → equal split (legacy behavior preserved)."""
+        base = self._make_scene_base(tmp_path)
+        _write_manifest(base, {
+            "version": 1, "title": "T", "slug": "t",
+            "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+            "scenes": [{"id": "s1", "voiceover": "assets/voiceover/s.mp3",
+                        "visuals": [
+                            {"type": "still", "path": "assets/stills/a.png"},
+                            {"type": "still", "path": "assets/stills/b.png"},
+                        ]}],
+        })
+        monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 6.0)
+        transcribe_called = []
+        monkeypatch.setattr(
+            "obify.core.assembler.transcribe",
+            lambda *a, **kw: transcribe_called.append(True) or _fake_transcription(),
+        )
+
+        sl = assemble(base / "manifest.yaml")
+        clips = sl.scenes[0].visuals
+        assert transcribe_called == [], "transcribe() must not be called when pace is None and no cues"
+        assert clips[0].duration_sec == pytest.approx(3.0)
+        assert clips[1].duration_sec == pytest.approx(3.0)
+
+    def test_scene_with_pace_sentences_calls_strategy(self, tmp_path, monkeypatch):
+        """pace: sentences → durations come from sentences strategy."""
+        base = self._make_scene_base(tmp_path)
+        _write_manifest(base, {
+            "version": 1, "title": "T", "slug": "t",
+            "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+            "scenes": [{"id": "s1", "voiceover": "assets/voiceover/s.mp3",
+                        "pace": "sentences",
+                        "visuals": [
+                            {"type": "still", "path": "assets/stills/a.png"},
+                            {"type": "still", "path": "assets/stills/b.png"},
+                        ]}],
+        })
+        monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 2.0)
+        # Two sentence-end words at t=1.0 and t=2.0 → segments [0,1] and [1,2]
+        monkeypatch.setattr(
+            "obify.core.assembler.transcribe",
+            lambda *a, **kw: _sentence_transcription(1.0, 2.0),
+        )
+
+        sl = assemble(base / "manifest.yaml")
+        clips = sl.scenes[0].visuals
+        assert clips[0].duration_sec == pytest.approx(1.0)
+        assert clips[1].duration_sec == pytest.approx(1.0)
+
+    def test_scene_with_pace_agent_calls_strategy(self, tmp_path, monkeypatch):
+        """pace: agent → strategy lookup is called and its durations are used."""
+        base = self._make_scene_base(tmp_path)
+        _write_manifest(base, {
+            "version": 1, "title": "T", "slug": "t",
+            "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+            "scenes": [{"id": "s1", "voiceover": "assets/voiceover/s.mp3",
+                        "pace": "agent",
+                        "visuals": [
+                            {"type": "still", "path": "assets/stills/a.png",
+                             "description": "first clip description"},
+                            {"type": "still", "path": "assets/stills/b.png",
+                             "description": "second clip description"},
+                        ]}],
+        })
+        monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 10.0)
+        monkeypatch.setattr(
+            "obify.core.assembler.transcribe",
+            lambda *a, **kw: _fake_transcription(),
+        )
+
+        called_with = {}
+
+        def fake_strategy(scene, transcription, scene_duration, settings):
+            called_with["scene"] = scene
+            called_with["transcription"] = transcription
+            called_with["scene_duration"] = scene_duration
+            called_with["settings"] = settings
+            return [3.0, 7.0]
+
+        def fake_get(name):
+            assert name == "agent"
+            return fake_strategy
+
+        monkeypatch.setattr("obify.core.assembler.get_pace_strategy", fake_get, raising=False)
+
+        sl = assemble(base / "manifest.yaml")
+        clips = sl.scenes[0].visuals
+        assert "scene" in called_with, "strategy must be invoked"
+        assert called_with["scene_duration"] == pytest.approx(10.0)
+        assert clips[0].duration_sec == pytest.approx(3.0)
+        assert clips[1].duration_sec == pytest.approx(7.0)
+
+    def test_pace_unknown_raises(self, tmp_path, monkeypatch):
+        """An unregistered pace value raises AssemblerError naming the pace.
+
+        Note: SceneSpec.pace is constrained by Pydantic to Literal["sentences", "agent"],
+        so a manifest with `pace: bogus` would fail at the manifest layer. To reach the
+        assembler dispatch branch with an unknown pace we monkey-patch
+        get_pace_strategy in the assembler namespace to raise UnknownPaceError, which
+        is the same path the assembler hits if a registry lookup fails.
+        """
+        from obify.core.pace import UnknownPaceError
+        base = self._make_scene_base(tmp_path)
+        _write_manifest(base, {
+            "version": 1, "title": "T", "slug": "t",
+            "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+            "scenes": [{"id": "scene-bogus", "voiceover": "assets/voiceover/s.mp3",
+                        "pace": "sentences",
+                        "visuals": [
+                            {"type": "still", "path": "assets/stills/a.png"},
+                        ]}],
+        })
+        monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 6.0)
+        monkeypatch.setattr(
+            "obify.core.assembler.transcribe",
+            lambda *a, **kw: _fake_transcription(),
+        )
+
+        def raising_get(name):
+            raise UnknownPaceError(f"Unknown pace strategy: bogus")
+
+        monkeypatch.setattr("obify.core.assembler.get_pace_strategy", raising_get, raising=False)
+
+        with pytest.raises(AssemblerError, match="bogus"):
+            assemble(base / "manifest.yaml")
+
+    def test_per_clip_duration_sec_overrides_pace_result(self, tmp_path, monkeypatch):
+        """An explicit duration_sec on a clip overrides the strategy's value."""
+        base = self._make_scene_base(tmp_path)
+        _write_manifest(base, {
+            "version": 1, "title": "T", "slug": "t",
+            "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+            "scenes": [{"id": "s1", "voiceover": "assets/voiceover/s.mp3",
+                        "pace": "sentences",
+                        "visuals": [
+                            {"type": "still", "path": "assets/stills/a.png"},
+                            {"type": "still", "path": "assets/stills/b.png", "duration_sec": 99.0},
+                        ]}],
+        })
+        # Scene duration must accommodate the explicit 99.0 in the override check;
+        # but the override path bypasses the explicit-vs-scene check (it just
+        # writes the value into the durations list).
+        monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 200.0)
+        monkeypatch.setattr(
+            "obify.core.assembler.transcribe",
+            lambda *a, **kw: _sentence_transcription(50.0, 100.0),
+        )
+
+        sl = assemble(base / "manifest.yaml")
+        clips = sl.scenes[0].visuals
+        # Strategy would have produced [50, 50]; override forces clip 1 to 99.0.
+        assert clips[1].duration_sec == pytest.approx(99.0)

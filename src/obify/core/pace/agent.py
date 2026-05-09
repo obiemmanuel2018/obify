@@ -34,6 +34,14 @@ Call the `submit_alignment` tool with one entry per visual:
 - visuals are contiguous and non-overlapping (visual N's end equals visual N+1's start)
 - pick natural narrative beats from the transcript word timestamps as cut anchors
 
+Timing anchors in descriptions: when a visual's description includes a phrase
+in single quotes (e.g. "covers 'Without these two women'"), that phrase is the
+intended timing anchor — find it in the transcript and align the visual so its
+span covers those words. The visual's start should be at or just before the
+quoted phrase's first word; its end should land at the next visual's anchor (or
+the next natural beat). Visuals without an explicit quoted anchor (typically
+the last shot of a section) absorb the remaining time.
+
 For stills, choose a ken_burns preset that matches the emotional weight of the description.
 For motion clips, set ken_burns to null.
 

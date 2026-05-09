@@ -116,7 +116,7 @@ def validate(ctx: click.Context, video_path: Path) -> None:
         click.secho(f"error: no manifest.yaml at {manifest}", fg="red")
         raise SystemExit(2)
     try:
-        sl = assemble(manifest)
+        sl = assemble(manifest, settings=settings)
     except Exception as e:
         click.secho(f"validation error: {e}", fg="red")
         raise SystemExit(1)
@@ -136,25 +136,52 @@ def _select_renderer(name: str, *, ffmpeg_exe: str | None = None):
 _RENDERER_CHOICE = click.Choice(["fake", "ffmpeg"], case_sensitive=False)
 
 
+def _clear_agent_cache(video_dir: Path) -> int:
+    """Delete all `*.agent-*.json` cache files under the video's voiceover dir.
+
+    Returns the number of files removed. The Whisper transcription cache is
+    intentionally left alone — it's expensive to regenerate and rarely the
+    source of an alignment problem.
+    """
+    vo_dir = video_dir / "assets" / "voiceover"
+    if not vo_dir.exists():
+        return 0
+    count = 0
+    for f in vo_dir.glob("*.agent-*.json"):
+        f.unlink()
+        count += 1
+    return count
+
+
 @cli.command()
 @click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option("--force", is_flag=True, help="Re-render even if state says done.")
+@click.option("--reagent", is_flag=True,
+              help="Clear cached agent alignments and re-call the LLM. Implies --force.")
 @click.option("--renderer", type=_RENDERER_CHOICE, default=None,
               show_default=True, help="Renderer to use (default from settings or 'ffmpeg').")
 @click.pass_context
-def build(ctx: click.Context, video_path: Path, force: bool, renderer: str | None) -> None:
+def build(ctx: click.Context, video_path: Path, force: bool, reagent: bool,
+          renderer: str | None) -> None:
     """Render a single video."""
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
+    if reagent:
+        n = _clear_agent_cache(video_path)
+        click.secho(f"cleared {n} agent cache file(s)", fg="cyan")
+        force = True
     name = renderer or settings.renderer.default
     r = _select_renderer(name, ffmpeg_exe=settings.ffmpeg.exe)
 
-    with BuildProgress(video_name=video_path.name) as rp:
+    bp = BuildProgress(video_name=video_path.name)
+    with bp as rp:
         results = run_videos(
             [video_path],
             renderer=r,
             force=force,
             progress=lambda _vname: _NullCM(rp),
+            settings=settings,
+            status_cb=bp.set_status,
         )
     result = results[0]
     if result.outcome == JobOutcome.RENDERED:
@@ -169,10 +196,13 @@ def build(ctx: click.Context, video_path: Path, force: bool, renderer: str | Non
 @cli.command()
 @click.argument("channel_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option("--force", is_flag=True)
+@click.option("--reagent", is_flag=True,
+              help="Clear cached agent alignments for every video and re-call the LLM. Implies --force.")
 @click.option("--renderer", type=_RENDERER_CHOICE, default=None, show_default=True)
 @click.option("--fail-fast", is_flag=True)
 @click.pass_context
-def batch(ctx: click.Context, channel_path: Path, force: bool, renderer: str | None, fail_fast: bool) -> None:
+def batch(ctx: click.Context, channel_path: Path, force: bool, reagent: bool,
+          renderer: str | None, fail_fast: bool) -> None:
     """Render every video in a channel."""
     settings: Settings = ctx.obj["settings"]
     channel_path = _resolve_channel_path(channel_path, settings)
@@ -185,6 +215,11 @@ def batch(ctx: click.Context, channel_path: Path, force: bool, renderer: str | N
         click.secho("no videos found", fg="yellow")
         return
 
+    if reagent:
+        total = sum(_clear_agent_cache(v) for v in video_dirs)
+        click.secho(f"cleared {total} agent cache file(s) across {len(video_dirs)} videos", fg="cyan")
+        force = True
+
     name = renderer or settings.renderer.default
     r = _select_renderer(name, ffmpeg_exe=settings.ffmpeg.exe)
 
@@ -196,6 +231,8 @@ def batch(ctx: click.Context, channel_path: Path, force: bool, renderer: str | N
             fail_fast=fail_fast,
             progress=bp.start_video,
             on_video_done=bp.video_done,
+            settings=settings,
+            status_cb=bp.set_status,
         )
     failed = sum(1 for res in results if res.outcome == JobOutcome.FAILED)
     for res in results:

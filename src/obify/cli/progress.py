@@ -57,6 +57,20 @@ class BuildProgress:
         if self._progress is not None:
             self._progress.__exit__(exc_type, exc_val, exc_tb)
 
+    def set_status(self, label: str) -> None:
+        """Update the spinner's current-activity label.
+
+        In TTY mode, replaces the spinner text in place (no extra lines added).
+        In non-TTY mode, prints a single log line.
+        """
+        if self._progress is not None and self._task_id is not None:
+            self._progress.update(
+                self._task_id,
+                description=f"{self.video_name} · {label}",
+            )
+        else:
+            self.console.print(f"[obify] {label}")
+
 
 class BatchProgress:
     """Nested progress: outer batch counter + inner per-video bar.
@@ -78,6 +92,7 @@ class BatchProgress:
         self._video_task = None
         self._counts = {"rendered": 0, "skipped": 0, "failed": 0}
         self._is_tty = self.console.is_terminal
+        self._current_video_name: str | None = None
 
     def __enter__(self) -> "BatchProgress":
         if self._is_tty:
@@ -114,6 +129,7 @@ class BatchProgress:
 
     @contextmanager
     def start_video(self, video_name: str) -> Iterator[RenderProgress]:
+        self._current_video_name = video_name
         if self._is_tty and self._progress is not None:
             self._video_task = self._progress.add_task(
                 f"Rendering {video_name}", total=1.0
@@ -123,9 +139,28 @@ class BatchProgress:
             finally:
                 self._progress.remove_task(self._video_task)
                 self._video_task = None
+                self._current_video_name = None
         else:
             self.console.print(f"[obify] rendering {video_name}")
-            yield _LogProgress(self.console, video_name)
+            try:
+                yield _LogProgress(self.console, video_name)
+            finally:
+                self._current_video_name = None
+
+    def set_status(self, label: str) -> None:
+        """Update the active video's spinner label, or log if non-TTY/no active video."""
+        if (
+            self._is_tty
+            and self._progress is not None
+            and self._video_task is not None
+            and self._current_video_name is not None
+        ):
+            self._progress.update(
+                self._video_task,
+                description=f"{self._current_video_name} · {label}",
+            )
+        else:
+            self.console.print(f"[obify] {label}")
 
     def video_done(self, status: str) -> None:
         """Mark a video as completed with one of: rendered, skipped, failed."""

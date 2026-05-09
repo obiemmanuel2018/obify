@@ -11,6 +11,7 @@ from typing import Callable, ContextManager
 
 from obify.core.assembler import assemble
 from obify.core.hashing import compute_input_hash, file_sha256
+from obify.core.settings import Settings
 from obify.orchestration.state import (
     RenderStatus,
     VideoState,
@@ -68,6 +69,8 @@ def _render_one(
     force: bool,
     progress: Callable[[str], ContextManager] | None = None,
     on_video_done: Callable[[str], None] | None = None,
+    settings: Settings | None = None,
+    status_cb: Callable[[str], None] | None = None,
 ) -> JobResult:
     state_path = video_dir / ".state.json"
     state = load_state(state_path).recover_from_crash()
@@ -88,7 +91,11 @@ def _render_one(
 
         save_state(state_path, state.with_status(RenderStatus.RENDERING))
 
-        scene_list = assemble(manifest_path)
+        if status_cb:
+            status_cb("loading manifest and assembling scenes")
+        scene_list = assemble(manifest_path, settings=settings, status_cb=status_cb)
+        if status_cb:
+            status_cb("rendering with ffmpeg")
         output_dir = video_dir / "output"
         output_dir.mkdir(exist_ok=True)
         output_path = output_dir / f"{scene_list.slug}.mp4"
@@ -138,6 +145,8 @@ def run_videos(
     fail_fast: bool = False,
     progress: Callable[[str], ContextManager] | None = None,
     on_video_done: Callable[[str], None] | None = None,
+    settings: Settings | None = None,
+    status_cb: Callable[[str], None] | None = None,
 ) -> list[JobResult]:
     results: list[JobResult] = []
     for video_dir in video_dirs:
@@ -147,6 +156,8 @@ def run_videos(
             force=force,
             progress=progress,
             on_video_done=on_video_done,
+            settings=settings,
+            status_cb=status_cb,
         )
         results.append(result)
         if fail_fast and result.outcome == JobOutcome.FAILED:

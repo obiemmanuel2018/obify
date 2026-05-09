@@ -119,6 +119,7 @@ def _visual_clips(
     scene_duration: float,
     voiceover_path: Path | None = None,
     settings: Settings | None = None,
+    status_cb=None,
 ) -> list[VisualClip]:
     """Convert a list of VisualClipSpec (already normalised by the manifest layer)
     into VisualClip domain objects, distributing duration across implicit clips.
@@ -142,6 +143,8 @@ def _visual_clips(
                 f"scene {scene_spec.id!r}: {exc}"
             ) from exc
 
+        if status_cb:
+            status_cb(f"transcribing {scene_spec.id}")
         transcription = transcribe(voiceover_path)
         scene_for_strategy = _spec_to_scene(
             scene_spec,
@@ -149,6 +152,8 @@ def _visual_clips(
             voiceover_path=voiceover_path,
             scene_duration=scene_duration,
         )
+        if status_cb:
+            status_cb(f"aligning {scene_spec.id} with pace: {scene_spec.pace}")
         result = strategy(
             scene_for_strategy, transcription, scene_duration, settings,
         )
@@ -211,13 +216,22 @@ def _intro_outro(spec, base: Path) -> IntroOutro | None:
     )
 
 
-def assemble(manifest_path: Path, settings: Settings | None = None) -> SceneList:
+def assemble(
+    manifest_path: Path,
+    settings: Settings | None = None,
+    status_cb=None,
+) -> SceneList:
     """Load + validate manifest, resolve assets, probe VO durations,
     return a renderer-agnostic SceneList.
 
     ``settings`` is threaded down to pace strategies that need it (e.g. the
     agent strategy reads ``settings.agent.api_key``). When ``None``, defaults
     are loaded via ``load_settings()``.
+
+    ``status_cb`` is an optional ``Callable[[str], None]`` invoked with stage
+    labels at major boundaries (transcription, pace alignment). The CLI uses
+    it to surface what's happening inside a long-running build. When ``None``,
+    no status emissions happen — keeps tests and library callers silent.
     """
     if settings is None:
         from obify.core.settings import load_settings  # local import avoids cycles
@@ -240,6 +254,7 @@ def assemble(manifest_path: Path, settings: Settings | None = None) -> SceneList
             scene_duration=duration,
             voiceover_path=vo_path,
             settings=settings,
+            status_cb=status_cb,
         )
         scenes.append(Scene(
             id=scene_spec.id,

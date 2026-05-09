@@ -373,6 +373,51 @@ audio:
 > - Items in a list start with `- `
 > - If unsure, copy the example above exactly.
 
+### Going further: multiple cuts within a scene, or multiple music cues
+
+The manifest above gives each scene one image for the duration of its voiceover. If you want **multiple visual cuts** under a single voiceover (good for longer narration sections), use the plural `visuals:` form:
+
+```yaml
+scenes:
+  - id: scene-03
+    voiceover: assets/voiceover/scene-03.mp3
+    visuals:
+      - type: still
+        path: assets/stills/03a-landscape.png
+        duration_sec: 5
+        ken_burns: pan_right
+      - type: still
+        path: assets/stills/03b-people.png
+        duration_sec: 4
+      - type: still
+        path: assets/stills/03c-detail.png
+        # no duration_sec → fills remainder of the VO
+```
+
+Clips without an explicit `duration_sec` split the remaining time equally.
+
+For **multiple music cues** at different timecodes (intro music + climax cue + outro music, for example), use the plural list form for `music`:
+
+```yaml
+audio:
+  voiceover_gain_db: 0
+  music:
+    - path: assets/music/intro.mp3
+      start_sec: 0
+      duration_sec: 15
+      volume_db: -10
+      fade_in_sec: 1
+      fade_out_sec: 2
+    - path: assets/music/climax.mp3
+      start_sec: 180
+      duration_sec: 30
+      volume_db: -8
+      fade_in_sec: 2
+      fade_out_sec: 3
+```
+
+`start_sec` is when the cue begins in the global video timeline. Cues can overlap or sit gap-apart.
+
 ---
 
 ## Step 7: Configure obify (one-time setup)

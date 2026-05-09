@@ -116,9 +116,15 @@ def _per_input_video_filter_flat(
     out_label = f"[v_{scene_idx}_{clip_idx}]"
     visual = clip.visual
     duration = clip.duration_sec
+    # Scale-and-crop ("cover") — fills the output frame with no letterbox/pillarbox.
+    # Sources whose aspect ratio doesn't match output are scaled so the smaller
+    # dimension matches, then the overflow is cropped from the center. AI-generated
+    # square stills (1024x1024) lose some top/bottom; portraits lose more sides.
+    # If you ever want letterbox-with-black-bars instead, swap `increase`→`decrease`
+    # and replace the `crop` filter with the equivalent `pad` filter.
     base = (
-        f"[{flat_idx}:v]scale={output.width}:{output.height}:force_original_aspect_ratio=decrease,"
-        f"pad={output.width}:{output.height}:(ow-iw)/2:(oh-ih)/2,"
+        f"[{flat_idx}:v]scale={output.width}:{output.height}:force_original_aspect_ratio=increase,"
+        f"crop={output.width}:{output.height},"
         f"setsar=1,fps={output.framerate}"
     )
     if isinstance(visual, StillVisual) and visual.ken_burns is not None:

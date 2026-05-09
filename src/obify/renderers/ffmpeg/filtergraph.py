@@ -132,17 +132,24 @@ def _per_input_video_filter_flat(
     return f"{base}{out_label}"
 
 
-def _within_scene_chain(scene_idx: int, n_clips: int) -> list[str]:
+def _within_scene_chain(scene_idx: int, n_clips: int, framerate: int) -> list[str]:
     """Produce a filter fragment that collapses N per-clip streams into one scene stream.
 
-    For 1 clip: [v_<sidx>_0]null[v_scene_<sidx>]
-    For N clips: [v_<sidx>_0]...[v_<sidx>_{N-1}]concat=n=N:v=1:a=0[v_scene_<sidx>]
+    For 1 clip: [v_<sidx>_0]fps=R,format=yuv420p[v_scene_<sidx>]
+    For N clips: [v_<sidx>_0]...[v_<sidx>_{N-1}]concat=n=N:v=1:a=0,fps=R,format=yuv420p[v_scene_<sidx>]
+
+    The trailing fps + format normalisation is required because the inter-scene
+    xfade filter rejects inputs with non-constant frame rate or differing pixel
+    formats. Per-clip filters set fps individually but concat (and even null on
+    some ffmpeg builds) can drop the framerate metadata, causing xfade to fail
+    with "current rate of 1/0 is invalid".
     """
     out_label = f"[v_scene_{scene_idx}]"
+    norm = f"fps={framerate},format={PIX_FMT}"
     if n_clips == 1:
-        return [f"[v_{scene_idx}_0]null{out_label}"]
+        return [f"[v_{scene_idx}_0]{norm}{out_label}"]
     refs = "".join(f"[v_{scene_idx}_{c}]" for c in range(n_clips))
-    return [f"{refs}concat=n={n_clips}:v=1:a=0{out_label}"]
+    return [f"{refs}concat=n={n_clips}:v=1:a=0,{norm}{out_label}"]
 
 
 def _video_chain(scenes: list[Scene]) -> tuple[list[str], str]:
@@ -240,7 +247,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
 
     # 2. Within-scene chains (collapse multi-clip scenes into [v_scene_<sidx>])
     for scene_idx, (scene, clips) in enumerate(resolved_scenes):
-        chunks.extend(_within_scene_chain(scene_idx, len(clips)))
+        chunks.extend(_within_scene_chain(scene_idx, len(clips), scene_list.output.framerate))
 
     # 3. Inter-scene chain (operates on [v_scene_*] labels)
     v_chunks, v_label = _video_chain(all_scenes)

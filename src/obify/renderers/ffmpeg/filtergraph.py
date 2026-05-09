@@ -129,30 +129,34 @@ def _per_input_video_filter_flat(
     # If you ever want letterbox-with-black-bars instead, swap `increase`→`decrease`
     # and replace the `crop` filter with the equivalent `pad` filter.
     if isinstance(visual, StillVisual) and visual.ken_burns is not None:
-        # Ken Burns chain at native output resolution:
-        #   1. Scale to fit inside output preserving aspect (`decrease` + pad
-        #      with black). No cropping.
-        #   2. zoompan with d=<frames> + cosine ease-in-out generates all
-        #      output frames from the single decoded input frame.
-        #
-        # Earlier versions pre-scaled to 2x output for zoompan's sub-pixel
-        # headroom, but for long videos with many inputs (60+ scene visuals
-        # in episode-length manifests) the 4x pixel count blew the filter
-        # graph memory budget. At 1x the per-frame zoom increment is still
-        # in the 2-3 source-pixel range, which is smooth enough.
+        # Smooth Ken Burns chain at 1.5x working resolution:
+        #   1. lanczos scale to fit inside 1.5x output canvas, pad with black.
+        #   2. zoompan operates on the 2880x1620 canvas — each integer-pixel
+        #      rounding step represents 2/3 of an output pixel, giving sub-
+        #      pixel smoothness without zoompan needing real sub-pixel logic.
+        #   3. Final lanczos scale to output. Masks zoompan's internal bilinear
+        #      scaling, which is the worst quality option ffmpeg has and is
+        #      otherwise responsible for the soft, jittery feel of stock
+        #      zoompan output.
+        # 1.5x is the memory/quality sweet spot. 2x produced beautifully smooth
+        # motion but blew the filter graph budget on 60+ visual manifests.
+        # 1.5x = 2.25x pixel count vs 2x's 4x, ~half the memory cost.
         from obify.renderers.ffmpeg.kenburns import kenburns_filter
         frames = max(1, int(round(duration * output.framerate)))
+        upscale_w = int(output.width * 1.5)
+        upscale_h = int(output.height * 1.5)
         kb = kenburns_filter(
             visual.ken_burns,
-            frames=frames, width=output.width, height=output.height,
+            frames=frames, width=upscale_w, height=upscale_h,
             fps=output.framerate,
         )
         return (
             f"[{flat_idx}:v]"
-            f"scale={output.width}:{output.height}:force_original_aspect_ratio=decrease:flags=lanczos,"
-            f"pad={output.width}:{output.height}:(ow-iw)/2:(oh-ih)/2:color=black,"
+            f"scale={upscale_w}:{upscale_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"pad={upscale_w}:{upscale_h}:(ow-iw)/2:(oh-ih)/2:color=black,"
             f"setsar=1,"
-            f"{kb}"
+            f"{kb},"
+            f"scale={output.width}:{output.height}:flags=lanczos"
             f"{out_label}"
         )
 

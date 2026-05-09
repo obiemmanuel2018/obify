@@ -25,13 +25,18 @@ Visual = StillVisual | MotionVisual
 
 @dataclass(frozen=True)
 class VisualClip:
-    """A visual paired with an optional explicit display duration.
+    """A visual paired with an optional explicit display duration or cue.
 
     duration_sec=None means "fill the remaining scene duration after all
     explicit clips have been subtracted" (implicit duration).
+
+    cue is a transcript word/phrase that marks the start of this clip;
+    duration is resolved at alignment time (Task 4). Mutually exclusive
+    with duration_sec.
     """
     visual: Visual
-    duration_sec: float | None
+    duration_sec: float | None = None
+    cue: str | None = None
 
 
 @dataclass(frozen=True)

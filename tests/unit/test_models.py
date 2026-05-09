@@ -58,6 +58,18 @@ class TestVisualClip:
         with pytest.raises((AttributeError, TypeError)):
             vc.duration_sec = 1.0  # type: ignore[misc]
 
+    def test_visual_clip_accepts_cue(self):
+        clip = VisualClip(
+            visual=StillVisual(path=Path("/x.png")),
+            cue="Egypt",
+        )
+        assert clip.cue == "Egypt"
+        assert clip.duration_sec is None
+
+    def test_visual_clip_cue_defaults_to_none(self):
+        clip = VisualClip(visual=StillVisual(path=Path("/x.png")), duration_sec=5.0)
+        assert clip.cue is None
+
 
 # ---------------------------------------------------------------------------
 # Scene  (new visuals= API)

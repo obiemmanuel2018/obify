@@ -230,3 +230,107 @@ def test_intro_outro_optional(tmp_path: Path):
     m = load_manifest(p)
     assert m.intro.duration_sec == 3
     assert m.outro.duration_sec == 4
+
+
+# ---------------------------------------------------------------------------
+# Cue field on visual clips
+# ---------------------------------------------------------------------------
+
+def test_manifest_parses_clip_with_cue(tmp_path: Path):
+    manifest_text = """
+version: 1
+title: T
+slug: t
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+scenes:
+  - id: s1
+    voiceover: vo.mp3
+    visuals:
+      - type: still
+        path: img.png
+        cue: "Egypt"
+"""
+    p = tmp_path / "manifest.yaml"
+    p.write_text(manifest_text)
+    spec = load_manifest(p)
+    assert spec.scenes[0].visuals[0].cue == "Egypt"
+    assert spec.scenes[0].visuals[0].duration_sec is None
+
+
+def test_manifest_rejects_cue_with_duration(tmp_path: Path):
+    manifest_text = """
+version: 1
+title: T
+slug: t
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+scenes:
+  - id: s1
+    voiceover: vo.mp3
+    visuals:
+      - type: still
+        path: img.png
+        cue: "Egypt"
+        duration_sec: 5
+"""
+    p = tmp_path / "manifest.yaml"
+    p.write_text(manifest_text)
+    with pytest.raises((ValidationError, ValueError), match="both 'cue' and 'duration_sec'"):
+        load_manifest(p)
+
+
+def test_manifest_motion_clip_accepts_cue(tmp_path: Path):
+    manifest_text = """
+version: 1
+title: T
+slug: t
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+scenes:
+  - id: s1
+    voiceover: vo.mp3
+    visuals:
+      - type: motion
+        path: clip.mp4
+        cue: "Pharaoh"
+"""
+    p = tmp_path / "manifest.yaml"
+    p.write_text(manifest_text)
+    spec = load_manifest(p)
+    assert spec.scenes[0].visuals[0].cue == "Pharaoh"
+    assert spec.scenes[0].visuals[0].duration_sec is None
+
+
+def test_manifest_motion_clip_rejects_cue_with_duration(tmp_path: Path):
+    manifest_text = """
+version: 1
+title: T
+slug: t
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+scenes:
+  - id: s1
+    voiceover: vo.mp3
+    visuals:
+      - type: motion
+        path: clip.mp4
+        cue: "Pharaoh"
+        duration_sec: 3.0
+"""
+    p = tmp_path / "manifest.yaml"
+    p.write_text(manifest_text)
+    with pytest.raises((ValidationError, ValueError), match="both 'cue' and 'duration_sec'"):
+        load_manifest(p)

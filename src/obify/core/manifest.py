@@ -44,6 +44,15 @@ class StillVisualClipSpec(_Strict):
     path: str
     ken_burns: Literal["slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right"] | None = None
     duration_sec: float | None = None
+    cue: str | None = None
+
+    @model_validator(mode="after")
+    def _cue_xor_duration(self):
+        if self.cue is not None and self.duration_sec is not None:
+            raise ValueError(
+                "clip cannot have both 'cue' and 'duration_sec' — pick one"
+            )
+        return self
 
 
 class MotionVisualClipSpec(_Strict):
@@ -51,6 +60,15 @@ class MotionVisualClipSpec(_Strict):
     path: str
     fit: Literal["loop", "trim", "stretch"] = "loop"
     duration_sec: float | None = None
+    cue: str | None = None
+
+    @model_validator(mode="after")
+    def _cue_xor_duration(self):
+        if self.cue is not None and self.duration_sec is not None:
+            raise ValueError(
+                "clip cannot have both 'cue' and 'duration_sec' — pick one"
+            )
+        return self
 
 
 VisualClipSpec = Annotated[

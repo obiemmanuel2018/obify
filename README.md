@@ -163,42 +163,43 @@ audio:
 
 For the full schema, see `docs/superpowers/specs/2026-05-08-obify-design.md`.
 
-## Cue alignment (Whisper)
+## Pace modes
 
-Visual clips can be timed to specific spoken words instead of fixed
-durations. Add a `cue` field with a phrase from the voiceover script:
+A scene's `pace:` field selects how clip durations are computed from the
+voiceover. Per-clip `duration_sec` always overrides the algorithm.
 
 ```yaml
-visuals:
-  - path: assets/motion/shot-07.mp4
-    type: motion
-    cue: "Egypt"                    # appears when narrator says "Egypt"
-  - path: assets/motion/shot-08.mp4
-    type: motion
-    cue: "puts them in chains"
+- id: section-04-the-order
+  voiceover: assets/voiceover/04-the-order.mp3
+  pace: agent                # or "sentences"; omit for equal distribution
+  visuals:
+    - path: shot-15.mp4
+      type: motion
+      description: "Wide shot — Pharaoh on throne, two midwives below"
+    - path: shot-16.png
+      type: still
+      description: "Close-up of Shiphrah listening"
+      duration_sec: 4         # ← override; algorithm output discarded for this clip
+    ...
 ```
 
-obify transcribes the voiceover with [Whisper](https://github.com/openai/whisper)
-once per audio file (cached on disk as a sidecar JSON) and aligns clip cuts
-to the resolved timestamps. Mix `cue` and `duration_sec` freely across clips
-in a scene; one or the other per clip, never both.
+**Two modes:**
 
-Run `obify transcribe <video>` to pre-cache transcriptions or refresh them
-after editing audio:
+| Mode | How | Cost | Best for |
+|---|---|---|---|
+| `sentences` | Distributes clips on Whisper sentence boundaries | Free | Default — works for any narrated content |
+| `agent` | Claude reads transcript + descriptions, returns aligned spans | ~$0.05/render, cached on disk | Scenes where the *meaning* of each visual matters |
 
-```bash
-obify transcribe episode-01-shiphrah-puah
-# transcribing 01-cold-open.mp3 ... 47 words
-# transcribing 02-ident.mp3 ... 12 words
-# ...
-```
+**`pace: agent` requires:**
+- A `description: "..."` on every clip without `duration_sec`
+- An Anthropic API key in settings (`agent.api_key`) or the `ANTHROPIC_API_KEY` env var
 
-Whisper is included as an obify dependency (~1 GB install with PyTorch).
-The model downloads on first use; default is `small.en` (244 MB, accurate
-on proper nouns and English-only narration). Use `--model base.en` for
-faster transcription if your script has no unusual proper nouns, or
-`--model medium.en` for the best accuracy if your content is dense with
-rare or foreign-language names.
+Cached results live next to each VO at `assets/voiceover/<vo>.agent-<hash>.json`
+— editing a clip's description invalidates the cache and re-calls the LLM.
+
+**Migration from `cue:`** — the cue field was removed. Replace with:
+- `pace: sentences` for boundary-based distribution
+- `pace: agent` with a `description:` per clip for semantic alignment
 
 ## Settings
 

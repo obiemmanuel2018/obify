@@ -42,6 +42,9 @@ def compute_durations(
     for b in boundaries:
         segments.append((prev, b))
         prev = b
+    # Extend final segment to scene_duration so clip durations sum to VO length.
+    if prev < scene_duration and segments:
+        segments[-1] = (segments[-1][0], scene_duration)
 
     n_segments = len(segments)
     durations: list[float] = []

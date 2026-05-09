@@ -68,7 +68,10 @@ def test_pace_sentences_e2e(sentences_video):
 
     scene = scene_list.scenes[0]
     assert len(scene.visuals) == 3
-    # Sentence boundaries at 2.0, 5.0, 9.0 -> segment durations 2.0, 3.0, 4.0
+    # Sentence boundaries at 2.0, 5.0, 9.0 -> segment durations 2.0, 3.0, 5.0 (last extended to VO end)
     assert scene.visuals[0].duration_sec == pytest.approx(2.0)
     assert scene.visuals[1].duration_sec == pytest.approx(3.0)
-    assert scene.visuals[2].duration_sec == pytest.approx(4.0)
+    assert scene.visuals[2].duration_sec == pytest.approx(5.0)
+    # Total duration must equal the voiceover length
+    total = sum(v.duration_sec for v in scene.visuals)
+    assert total == pytest.approx(10.0)

@@ -46,13 +46,25 @@ def _scene(num_clips: int) -> Scene:
 
 
 def test_one_clip_per_sentence():
+    """3 sentences ending at 2, 5, 9; scene_duration=10; 3 clips → [2, 3, 5] (last extended to VO end)."""
     t = _t([
         (0.0, 1.0, "First"), (1.0, 2.0, "sentence."),
         (2.0, 4.0, "Second"), (4.0, 5.0, "sentence."),
         (5.0, 8.0, "Third"), (8.0, 9.0, "sentence."),
     ])
     durations = compute_durations(_scene(3), t, scene_duration=10.0, settings=None)
-    assert durations == pytest.approx([2.0, 3.0, 4.0])
+    assert durations == pytest.approx([2.0, 3.0, 5.0])
+
+
+def test_one_clip_per_sentence_sum_equals_scene_duration():
+    """When last sentence ends before VO, the final clip extends to scene end."""
+    t = _t([
+        (0.0, 1.0, "First"), (1.0, 2.0, "sentence."),
+        (2.0, 4.0, "Second"), (4.0, 5.0, "sentence."),
+        (5.0, 8.0, "Third"), (8.0, 9.0, "sentence."),
+    ])
+    durations = compute_durations(_scene(3), t, scene_duration=10.0, settings=None)
+    assert sum(durations) == pytest.approx(10.0)
 
 
 def test_fewer_clips_than_sentences_groups_consecutive():

@@ -39,14 +39,25 @@ class _NullCM:
     default=None,
     help="Path to settings.yaml. Defaults to $OBIFY_HOME/settings.yaml or ~/.config/obify/settings.yaml.",
 )
+@click.option(
+    "--content-root",
+    "content_root",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    default=None,
+    help="Override content_root from settings. Directory containing channels/videos.",
+)
 @click.pass_context
-def cli(ctx: click.Context, settings_path: Path | None) -> None:
+def cli(ctx: click.Context, settings_path: Path | None, content_root: Path | None) -> None:
     """obify — compile multi-channel story videos via FFmpeg."""
     ctx.ensure_object(dict)
     try:
-        ctx.obj["settings"] = load_settings(settings_path)
+        settings = load_settings(settings_path)
     except SettingsError as e:
         raise click.UsageError(str(e))
+    if content_root is not None:
+        from dataclasses import replace
+        settings = replace(settings, content_root=content_root)
+    ctx.obj["settings"] = settings
 
 
 def _resolve_video_path(raw: Path, settings: Settings) -> Path:
@@ -60,8 +71,6 @@ def _resolve_video_path(raw: Path, settings: Settings) -> Path:
          - Zero matches → fall through and let the caller error on the original.
     """
     if raw.exists():
-        return raw
-    if settings.content_root is None:
         return raw
     channels_dir = settings.content_root / "channels"
     if not channels_dir.exists():
@@ -88,8 +97,6 @@ def _resolve_channel_path(raw: Path, settings: Settings) -> Path:
       2. ``<content_root>/channels/<raw>``.
     """
     if raw.exists():
-        return raw
-    if settings.content_root is None:
         return raw
     candidate = settings.content_root / "channels" / raw
     if candidate.exists():
@@ -238,3 +245,27 @@ def doctor(ctx: click.Context) -> None:
         for f in failures:
             click.secho(f"FAIL {f}", fg="red")
         raise SystemExit(1)
+
+
+@cli.command()
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option("--model", default="base", show_default=True,
+              help="Whisper model: tiny, base, small, medium, large (or .en variants for English-only)")
+@click.option("--force", is_flag=True, help="Re-transcribe even if cached.")
+@click.pass_context
+def transcribe(ctx: click.Context, video_path: Path, model: str, force: bool) -> None:
+    """Transcribe all voiceovers for a video. Caches results next to each MP3."""
+    from obify.core.transcription import transcribe as transcribe_audio
+    settings = ctx.obj["settings"]
+    resolved = _resolve_video_path(video_path, settings)
+    vo_dir = resolved / "assets" / "voiceover"
+    if not vo_dir.exists():
+        raise click.ClickException(f"no assets/voiceover/ under {resolved}")
+    mp3s = sorted(vo_dir.glob("*.mp3"))
+    if not mp3s:
+        click.secho("no voiceover MP3s found", fg="yellow")
+        return
+    for mp3 in mp3s:
+        click.echo(f"transcribing {mp3.name} ...", nl=False)
+        result = transcribe_audio(mp3, model_name=model, force=force)
+        click.echo(f" {len(result.words)} words")

@@ -336,3 +336,41 @@ def test_batch_uses_batch_progress(tmp_path: Path, stub_duration):
     bp.assert_called_once()
     assert bp.call_args.kwargs.get("total_videos") == 2
     assert result.exit_code == 0, result.output
+
+
+def test_transcribe_command_runs_on_voiceover_files(tmp_path):
+    # Set up a video dir with assets/voiceover/ containing two fake MP3s
+    video_dir = tmp_path / "ep01"
+    vo_dir = video_dir / "assets" / "voiceover"
+    vo_dir.mkdir(parents=True)
+    (vo_dir / "01.mp3").write_bytes(b"fake1")
+    (vo_dir / "02.mp3").write_bytes(b"fake2")
+
+    # Mock transcribe_audio to return a fake Transcription
+    from obify.core.transcription import Transcription, Word
+    fake = Transcription(words=[Word(start=0.0, end=0.5, text="hi")])
+    with patch("obify.core.transcription.transcribe", return_value=fake) as mock_t:
+        runner = CliRunner()
+        result = runner.invoke(cli, ["transcribe", str(video_dir)])
+        assert result.exit_code == 0, result.output
+        # Both MP3s should have been processed
+        assert mock_t.call_count == 2
+        assert "01.mp3" in result.output and "02.mp3" in result.output
+
+
+def test_transcribe_command_errors_when_no_voiceover_dir(tmp_path):
+    video_dir = tmp_path / "ep01"
+    video_dir.mkdir()
+    runner = CliRunner()
+    result = runner.invoke(cli, ["transcribe", str(video_dir)])
+    assert result.exit_code != 0
+    assert "no assets/voiceover" in result.output
+
+
+def test_transcribe_command_warns_on_empty_voiceover_dir(tmp_path):
+    video_dir = tmp_path / "ep01"
+    (video_dir / "assets" / "voiceover").mkdir(parents=True)
+    runner = CliRunner()
+    result = runner.invoke(cli, ["transcribe", str(video_dir)])
+    assert result.exit_code == 0
+    assert "no voiceover" in result.output.lower()

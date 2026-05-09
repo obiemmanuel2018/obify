@@ -130,10 +130,10 @@ def test_still_with_ken_burns_inserts_zoompan():
     cmd = build_command(sl, Path("/out/v.mp4"))
     fc = cmd[cmd.index("-filter_complex") + 1]
     assert "zoompan=" in fc
-    # 2.0s @ 30fps = 60 frames; the zoom expression scales by total frame count,
-    # while `d=1` keeps zoompan emitting one output frame per input frame.
-    assert "*on/60" in fc
-    assert "d=1:" in fc
+    # 2.0s @ 30fps = 60 frames; cosine ease-in-out drives the zoom curve
+    # over <frames>, with d=<frames> for a single-cycle animation.
+    assert "cos(PI*on/60)" in fc
+    assert "d=60:" in fc
 
 
 def test_video_chain_all_cuts_uses_concat_only():
@@ -363,12 +363,12 @@ def test_ken_burns_uses_clip_duration_not_scene_duration():
     sl = _scene_list(scenes)
     cmd = build_command(sl, Path("/out/v.mp4"))
     fc = cmd[cmd.index("-filter_complex") + 1]
-    # The zoom expression scales by per-clip frame count (4s @ 30fps = 120),
-    # not by the parent scene's duration (10s @ 30 = 300). `d=1` always.
+    # The cosine ease curve scales by per-clip frame count (4s @ 30fps = 120),
+    # not by the parent scene's duration (10s @ 30 = 300).
     assert "zoompan=" in fc
-    assert "*on/120" in fc
-    assert "*on/300" not in fc
-    assert "d=1:" in fc
+    assert "cos(PI*on/120)" in fc
+    assert "cos(PI*on/300)" not in fc
+    assert "d=120:" in fc
 
 
 def test_unsupported_codec_raises_clear_error():

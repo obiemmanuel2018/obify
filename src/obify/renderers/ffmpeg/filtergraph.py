@@ -62,6 +62,12 @@ def _video_input_args_for_clip(clip: VisualClip) -> list[str]:
     duration = clip.duration_sec
     visual = clip.visual
     if isinstance(visual, StillVisual):
+        if visual.ken_burns is not None:
+            # ken_burns clips: single-frame input. zoompan owns the duration
+            # via d=<frames> + fps=<R>. -loop is omitted so ffmpeg decodes the
+            # PNG once; looping the input would multiply zoompan's per-cycle
+            # output and reintroduce the "forever zoom" bug.
+            return ["-i", visual.path.as_posix()]
         return ["-loop", "1", "-t", _fmt(duration),
                 "-i", visual.path.as_posix()]
     if isinstance(visual, MotionVisual):
@@ -122,20 +128,45 @@ def _per_input_video_filter_flat(
     # square stills (1024x1024) lose some top/bottom; portraits lose more sides.
     # If you ever want letterbox-with-black-bars instead, swap `increase`→`decrease`
     # and replace the `crop` filter with the equivalent `pad` filter.
-    base = (
-        f"[{flat_idx}:v]scale={output.width}:{output.height}:force_original_aspect_ratio=increase,"
-        f"crop={output.width}:{output.height},"
-        f"setsar=1,fps={output.framerate}"
-    )
     if isinstance(visual, StillVisual) and visual.ken_burns is not None:
+        # Smooth Ken Burns chain (canonical zoompan-on-stills pattern):
+        #   1. Pre-scale to 2x output with lanczos so zoompan has sub-pixel
+        #      headroom — its integer pixel snapping causes visible jitter
+        #      on tiny per-frame zoom increments at native source resolution.
+        #   2. zoompan with d=<frames> produces all output frames from the
+        #      single decoded input frame (input args avoid -loop for
+        #      ken_burns clips so zoompan owns the duration).
+        #   3. Final lanczos downscale to output resolution masks zoompan's
+        #      internal bilinear scaling.
+        # The kenburns_filter expressions use cosine ease-in-out on the
+        # zoom/pan curve so motion starts and ends gently.
         from obify.renderers.ffmpeg.kenburns import kenburns_filter
         frames = max(1, int(round(duration * output.framerate)))
+        upscale_w = output.width * 2
+        upscale_h = output.height * 2
         kb = kenburns_filter(
             visual.ken_burns,
             frames=frames, width=output.width, height=output.height,
             fps=output.framerate,
         )
-        return f"{base},{kb}{out_label}"
+        return (
+            f"[{flat_idx}:v]"
+            f"scale={upscale_w}:{upscale_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={upscale_w}:{upscale_h},"
+            f"setsar=1,"
+            f"{kb},"
+            f"scale={output.width}:{output.height}:flags=lanczos"
+            f"{out_label}"
+        )
+
+    # Non-ken-burns: scale-and-crop ("cover") fills the output frame; no
+    # letterbox/pillarbox. Square stills lose some top/bottom; portraits lose
+    # more sides. AI stills with centered subjects survive cleanly.
+    base = (
+        f"[{flat_idx}:v]scale={output.width}:{output.height}:force_original_aspect_ratio=increase,"
+        f"crop={output.width}:{output.height},"
+        f"setsar=1,fps={output.framerate}"
+    )
     return f"{base}{out_label}"
 
 

@@ -127,6 +127,7 @@ def _per_input_video_filter_flat(
         kb = kenburns_filter(
             visual.ken_burns,
             frames=frames, width=output.width, height=output.height,
+            fps=output.framerate,
         )
         return f"{base},{kb}{out_label}"
     return f"{base}{out_label}"

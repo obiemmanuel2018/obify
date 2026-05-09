@@ -30,6 +30,19 @@ def register_pace_strategy(name: str, strategy: PaceStrategy) -> None:
     _PACE_STRATEGIES[name] = strategy
 
 
+_BUILT_IN_LOADED = False
+
+
+def _ensure_built_in_strategies_loaded() -> None:
+    """Lazy-import built-in strategies on first lookup. Avoids circular imports."""
+    global _BUILT_IN_LOADED
+    if _BUILT_IN_LOADED:
+        return
+    _BUILT_IN_LOADED = True
+    from obify.core.pace import sentences  # noqa: F401
+    # Task 5 will add: from obify.core.pace import agent
+
+
 def get_pace_strategy(name: str) -> PaceStrategy:
     """Retrieve a registered pace strategy by name.
 
@@ -42,6 +55,7 @@ def get_pace_strategy(name: str) -> PaceStrategy:
     Raises:
         UnknownPaceError: If the strategy is not registered.
     """
+    _ensure_built_in_strategies_loaded()
     if name not in _PACE_STRATEGIES:
         raise UnknownPaceError(f"Unknown pace strategy: {name}")
     return _PACE_STRATEGIES[name]

@@ -171,6 +171,81 @@ def _per_input_video_filter_flat(
     return f"{base}{out_label}"
 
 
+# Boundaries with effective xfade duration < this threshold fall back to a
+# hard concat. Generous enough that only sub-100ms visuals trip it, which
+# shouldn't exist in practice.
+_XFADE_MIN_DUR_SEC = 0.05
+
+
+def _clamped_xfade_durations(logical_durs: list[float], *, xfade_dur: float) -> list[float]:
+    """Per-boundary effective xfade duration, with clamp + sub-threshold fallback.
+
+    For N logical durations, returns N-1 per-boundary values. Each boundary k
+    (between clips k and k+1) is clamped to `min(xfade_dur, d_k / 2, d_{k+1} / 2)`
+    so neither neighbor is more than 50% covered. If the clamped value falls
+    below `_XFADE_MIN_DUR_SEC`, the boundary uses concat instead — represented
+    as 0.0 in the returned list.
+    """
+    n = len(logical_durs)
+    if n < 2:
+        return []
+    out: list[float] = []
+    for k in range(n - 1):
+        left = logical_durs[k]
+        right = logical_durs[k + 1]
+        d = min(xfade_dur, left / 2.0, right / 2.0)
+        if d < _XFADE_MIN_DUR_SEC:
+            out.append(0.0)
+        else:
+            out.append(d)
+    return out
+
+
+def _effective_input_durations(
+    logical_durs: list[float], *, boundary_durs: list[float]
+) -> list[float]:
+    """Per-clip ffmpeg input duration after extending into adjacent crossfades.
+
+    Each clip extends by `boundary_dur / 2` into each neighboring boundary it
+    has. First clip has no left neighbor; last clip has no right neighbor;
+    single-clip scene returns logical durations unchanged.
+    """
+    n = len(logical_durs)
+    if n != len(boundary_durs) + 1:
+        raise ValueError(
+            f"boundary_durs length must be len(logical_durs) - 1; "
+            f"got {len(boundary_durs)} for {n} clips"
+        )
+    out: list[float] = []
+    for i in range(n):
+        left_ext = boundary_durs[i - 1] / 2.0 if i > 0 else 0.0
+        right_ext = boundary_durs[i] / 2.0 if i < n - 1 else 0.0
+        out.append(logical_durs[i] + left_ext + right_ext)
+    return out
+
+
+def _xfade_offsets(
+    logical_durs: list[float], *, boundary_durs: list[float]
+) -> list[float]:
+    """Offset (in seconds) at which each xfade starts, in the chained graph.
+
+    Returns one offset per boundary. Offset k = (sum of d_0..d_k) - D_k / 2.
+    Concat boundaries (D_k == 0.0) still get an offset entry but it's unused.
+    """
+    n = len(logical_durs)
+    if n != len(boundary_durs) + 1:
+        raise ValueError(
+            f"boundary_durs length must be len(logical_durs) - 1; "
+            f"got {len(boundary_durs)} for {n} clips"
+        )
+    out: list[float] = []
+    cumulative = 0.0
+    for k in range(len(boundary_durs)):
+        cumulative += logical_durs[k]
+        out.append(cumulative - boundary_durs[k] / 2.0)
+    return out
+
+
 def _within_scene_chain(scene_idx: int, n_clips: int, framerate: int) -> list[str]:
     """Produce a filter fragment that collapses N per-clip streams into one scene stream.
 

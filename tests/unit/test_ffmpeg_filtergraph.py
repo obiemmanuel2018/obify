@@ -466,3 +466,104 @@ def test_single_music_cue_still_works_via_list_path():
     fc = cmd[cmd.index("-filter_complex") + 1]
     assert "amix=inputs=2:duration=first" in fc
     assert "amix=inputs=2:duration=longest" not in fc  # no music_mix needed for single cue
+
+
+# ---------------------------------------------------------------------------
+# Pure helper tests: _clamped_xfade_durations
+# ---------------------------------------------------------------------------
+
+def test_clamped_xfade_durations_uniform():
+    from obify.renderers.ffmpeg.filtergraph import _clamped_xfade_durations
+    # Three clips of 5s each with D=0.3 → all boundaries get full 0.3
+    out = _clamped_xfade_durations([5.0, 5.0, 5.0], xfade_dur=0.3)
+    assert out == [0.3, 0.3]
+
+
+def test_clamped_xfade_durations_single_clip():
+    from obify.renderers.ffmpeg.filtergraph import _clamped_xfade_durations
+    assert _clamped_xfade_durations([5.0], xfade_dur=0.3) == []
+
+
+def test_clamped_xfade_durations_short_neighbor():
+    from obify.renderers.ffmpeg.filtergraph import _clamped_xfade_durations
+    # 0.4s clip next to 5s → boundary clamped to min(0.3, 0.2, 2.5) = 0.2
+    out = _clamped_xfade_durations([5.0, 0.4, 5.0], xfade_dur=0.3)
+    assert out == [0.2, 0.2]
+
+
+def test_clamped_xfade_durations_sub_threshold_falls_back_to_concat():
+    from obify.renderers.ffmpeg.filtergraph import _clamped_xfade_durations
+    # 0.05s clip → boundary effective 0.025 → below 0.05 threshold → 0.0 sentinel
+    out = _clamped_xfade_durations([5.0, 0.05, 5.0], xfade_dur=0.3)
+    assert out == [0.0, 0.0]
+
+
+def test_clamped_xfade_durations_two_clips():
+    from obify.renderers.ffmpeg.filtergraph import _clamped_xfade_durations
+    assert _clamped_xfade_durations([3.0, 4.0], xfade_dur=0.3) == [0.3]
+
+
+# ---------------------------------------------------------------------------
+# Pure helper tests: _effective_input_durations
+# ---------------------------------------------------------------------------
+
+def test_effective_input_durations_single_clip():
+    from obify.renderers.ffmpeg.filtergraph import _effective_input_durations
+    # Single clip, no boundaries, no extension
+    out = _effective_input_durations([5.0], boundary_durs=[])
+    assert out == [5.0]
+
+
+def test_effective_input_durations_two_clips_full_xfade():
+    from obify.renderers.ffmpeg.filtergraph import _effective_input_durations
+    # 5+5 with one 0.3 boundary → first gets +0.15 trailing, second +0.15 leading
+    out = _effective_input_durations([5.0, 5.0], boundary_durs=[0.3])
+    assert out == [5.15, 5.15]
+
+
+def test_effective_input_durations_three_clips_middle_extends_both_sides():
+    from obify.renderers.ffmpeg.filtergraph import _effective_input_durations
+    out = _effective_input_durations([4.0, 5.0, 6.0], boundary_durs=[0.3, 0.3])
+    assert out == pytest.approx([4.15, 5.30, 6.15])
+
+
+def test_effective_input_durations_concat_boundary_no_extension():
+    from obify.renderers.ffmpeg.filtergraph import _effective_input_durations
+    # Boundary 1 is concat (0.0) → no extension across that join
+    out = _effective_input_durations([5.0, 4.0, 6.0], boundary_durs=[0.3, 0.0])
+    # clip 0: +0.15 trailing (xfade with clip 1)
+    # clip 1: +0.15 leading (xfade with clip 0), +0.0 trailing (concat with clip 2)
+    # clip 2: +0.0 leading (concat with clip 1), no trailing
+    assert out == [5.15, 4.15, 6.0]
+
+
+# ---------------------------------------------------------------------------
+# Pure helper tests: _xfade_offsets
+# ---------------------------------------------------------------------------
+
+def test_xfade_offsets_two_clips():
+    from obify.renderers.ffmpeg.filtergraph import _xfade_offsets
+    # Boundary at logical t=5.0; xfade duration 0.3 → offset 5.0 - 0.15 = 4.85
+    out = _xfade_offsets([5.0, 4.0], boundary_durs=[0.3])
+    assert out == [4.85]
+
+
+def test_xfade_offsets_three_clips():
+    from obify.renderers.ffmpeg.filtergraph import _xfade_offsets
+    # Boundaries at logical t=5.0 and t=9.0
+    # Offsets: 5.0 - 0.15 = 4.85,  9.0 - 0.15 = 8.85
+    out = _xfade_offsets([5.0, 4.0, 6.0], boundary_durs=[0.3, 0.3])
+    assert out == pytest.approx([4.85, 8.85])
+
+
+def test_xfade_offsets_mixed_clamped_boundaries():
+    from obify.renderers.ffmpeg.filtergraph import _xfade_offsets
+    # First boundary: D=0.3 (offset = 5.0 - 0.15 = 4.85)
+    # Second boundary: D=0.2 (offset = 9.0 - 0.10 = 8.90)
+    out = _xfade_offsets([5.0, 4.0, 6.0], boundary_durs=[0.3, 0.2])
+    assert out == pytest.approx([4.85, 8.90])
+
+
+def test_xfade_offsets_single_clip_returns_empty():
+    from obify.renderers.ffmpeg.filtergraph import _xfade_offsets
+    assert _xfade_offsets([5.0], boundary_durs=[]) == []

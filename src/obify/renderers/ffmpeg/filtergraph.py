@@ -129,17 +129,13 @@ def _per_input_video_filter_flat(
     # If you ever want letterbox-with-black-bars instead, swap `increase`→`decrease`
     # and replace the `crop` filter with the equivalent `pad` filter.
     if isinstance(visual, StillVisual) and visual.ken_burns is not None:
-        # Smooth Ken Burns chain (canonical zoompan-on-stills pattern):
-        #   1. Pre-scale to 2x output with lanczos so zoompan has sub-pixel
-        #      headroom — its integer pixel snapping causes visible jitter
-        #      on tiny per-frame zoom increments at native source resolution.
-        #   2. zoompan with d=<frames> produces all output frames from the
-        #      single decoded input frame (input args avoid -loop for
-        #      ken_burns clips so zoompan owns the duration).
-        #   3. Final lanczos downscale to output resolution masks zoompan's
-        #      internal bilinear scaling.
-        # The kenburns_filter expressions use cosine ease-in-out on the
-        # zoom/pan curve so motion starts and ends gently.
+        # Smooth Ken Burns chain:
+        #   1. Pre-scale to 2x output with lanczos, preserving aspect — fits
+        #      the source inside a 2x canvas (`decrease`) and pads any extra
+        #      with black. Sub-pixel headroom for zoompan, no cropping.
+        #   2. zoompan with d=<frames> + cosine ease-in-out generates all
+        #      output frames from the single decoded input frame.
+        #   3. Final lanczos downscale to output resolution.
         from obify.renderers.ffmpeg.kenburns import kenburns_filter
         frames = max(1, int(round(duration * output.framerate)))
         upscale_w = output.width * 2
@@ -151,20 +147,20 @@ def _per_input_video_filter_flat(
         )
         return (
             f"[{flat_idx}:v]"
-            f"scale={upscale_w}:{upscale_h}:force_original_aspect_ratio=increase:flags=lanczos,"
-            f"crop={upscale_w}:{upscale_h},"
+            f"scale={upscale_w}:{upscale_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"pad={upscale_w}:{upscale_h}:(ow-iw)/2:(oh-ih)/2:color=black,"
             f"setsar=1,"
             f"{kb},"
             f"scale={output.width}:{output.height}:flags=lanczos"
             f"{out_label}"
         )
 
-    # Non-ken-burns: scale-and-crop ("cover") fills the output frame; no
-    # letterbox/pillarbox. Square stills lose some top/bottom; portraits lose
-    # more sides. AI stills with centered subjects survive cleanly.
+    # Non-ken-burns: letterbox-fit ("contain"). Image is scaled to fit inside
+    # the output frame preserving its aspect ratio; remaining canvas is black.
+    # No cropping — the entire source image is always visible.
     base = (
-        f"[{flat_idx}:v]scale={output.width}:{output.height}:force_original_aspect_ratio=increase,"
-        f"crop={output.width}:{output.height},"
+        f"[{flat_idx}:v]scale={output.width}:{output.height}:force_original_aspect_ratio=decrease,"
+        f"pad={output.width}:{output.height}:(ow-iw)/2:(oh-ih)/2:color=black,"
         f"setsar=1,fps={output.framerate}"
     )
     return f"{base}{out_label}"

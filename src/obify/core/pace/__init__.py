@@ -40,7 +40,7 @@ def _ensure_built_in_strategies_loaded() -> None:
         return
     _BUILT_IN_LOADED = True
     from obify.core.pace import sentences  # noqa: F401
-    # Task 5 will add: from obify.core.pace import agent
+    from obify.core.pace import agent      # noqa: F401
 
 
 def get_pace_strategy(name: str) -> PaceStrategy:

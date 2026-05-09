@@ -283,7 +283,7 @@ def test_multi_visual_scene_within_scene_concat():
     cmd = build_command(sl, Path("/out/v.mp4"))
     fc = cmd[cmd.index("-filter_complex") + 1]
     # within-scene concat collapses 3 clips, then framerate/format are normalised
-    assert "concat=n=3:v=1:a=0,fps=30,format=yuv420p[v_scene_0]" in fc
+    assert "concat=n=3:v=1:a=0,fps=30,format=yuv420p,settb=1/30,setpts=PTS-STARTPTS[v_scene_0]" in fc
 
 
 def test_per_clip_durations_in_input_args():
@@ -337,7 +337,7 @@ def test_mixed_single_and_multi_visual_scenes():
     # vo offsets should be [3:a] and [4:a] (positions 3 and 4 in input list)
     assert "[3:a]" in fc and "[4:a]" in fc
     # Within-scene concat for scene 1 (2 visuals); fps + format normalised after
-    assert "concat=n=2:v=1:a=0,fps=30,format=yuv420p[v_scene_1]" in fc
+    assert "concat=n=2:v=1:a=0,fps=30,format=yuv420p,settb=1/30,setpts=PTS-STARTPTS[v_scene_1]" in fc
     # Inter-scene chain output is [vout]
     assert "[vout]" in fc
 

@@ -135,17 +135,22 @@ def _per_input_video_filter_flat(
 def _within_scene_chain(scene_idx: int, n_clips: int, framerate: int) -> list[str]:
     """Produce a filter fragment that collapses N per-clip streams into one scene stream.
 
-    For 1 clip: [v_<sidx>_0]fps=R,format=yuv420p[v_scene_<sidx>]
-    For N clips: [v_<sidx>_0]...[v_<sidx>_{N-1}]concat=n=N:v=1:a=0,fps=R,format=yuv420p[v_scene_<sidx>]
+    For 1 clip: [v_<sidx>_0]fps=R,format=yuv420p,settb=1/R,setpts=PTS-STARTPTS[v_scene_<sidx>]
+    For N clips: [v_<sidx>_0]...[v_<sidx>_{N-1}]concat=n=N:v=1:a=0,fps=R,format=yuv420p,settb=1/R,setpts=PTS-STARTPTS[v_scene_<sidx>]
 
-    The trailing fps + format normalisation is required because the inter-scene
-    xfade filter rejects inputs with non-constant frame rate or differing pixel
-    formats. Per-clip filters set fps individually but concat (and even null on
-    some ffmpeg builds) can drop the framerate metadata, causing xfade to fail
-    with "current rate of 1/0 is invalid".
+    The trailing normalisation is required because the inter-scene xfade filter
+    rejects inputs whose frame rate, pixel format, OR timebase differ:
+      - fps=R          → constant frame rate
+      - format=yuv420p → matching pixel format
+      - settb=1/R      → matching timebase (concat outputs microsecond timebase
+                         1/1000000; single-clip path stays at 1/R; xfade refuses
+                         the mismatch with "First input link main timebase (1/1000000)
+                         do not match the corresponding second input link xfade
+                         timebase (1/R)")
+      - setpts=...     → reset PTS to start at zero so xfade's offset math works
     """
     out_label = f"[v_scene_{scene_idx}]"
-    norm = f"fps={framerate},format={PIX_FMT}"
+    norm = f"fps={framerate},format={PIX_FMT},settb=1/{framerate},setpts=PTS-STARTPTS"
     if n_clips == 1:
         return [f"[v_{scene_idx}_0]{norm}{out_label}"]
     refs = "".join(f"[v_{scene_idx}_{c}]" for c in range(n_clips))

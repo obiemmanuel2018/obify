@@ -25,11 +25,10 @@ from obify.core.models import (
 from obify.core.pace import get_pace_strategy, UnknownPaceError
 from obify.core.settings import Settings
 from obify.core.transcription import transcribe  # Whisper itself is lazy-loaded inside transcription.py
-from obify.core.cue_align import find_cue, CueNotFoundError
 
 
 class AssemblerError(RuntimeError):
-    """Raised when the assembler cannot resolve cues or build a scene."""
+    """Raised when the assembler cannot build a scene."""
 
 
 def _output_settings(spec) -> OutputSettings:
@@ -74,100 +73,16 @@ def _distribute_durations(raw_clips, scene_duration: float) -> list[float]:
     ]
 
 
-def _compute_cued_durations(
-    raw_clips,
-    scene_duration: float,
-    voiceover_path: Path,
-    scene_id: str,
-) -> list[float]:
-    """Resolve cue timestamps via Whisper and compute clip durations.
-
-    Algorithm
-    ---------
-    Each cued clip acts as a **start anchor** — its index and resolved
-    timestamp delimit an interval of the scene timeline.  Implicit and
-    explicit clips within each interval share that interval's time.
-
-    Given anchors derived from cued clips (plus an implicit anchor at the
-    scene end), the scene timeline is partitioned into intervals::
-
-        [anchor_0_start, anchor_1_start), [anchor_1_start, anchor_2_start), ...
-
-    Within each interval, the clips are distributed evenly unless a clip
-    carries an explicit ``duration_sec``, in which case that value is used
-    directly.  All clips in the interval (including the cued clip that opens
-    it) share the interval time evenly before explicit-duration overrides are
-    applied.
-
-    The rule for mixed cued + implicit clips
-    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Cued clip at index *i* opens an interval ``[t_cue_i, t_next_anchor)``.
-    Every clip between index *i* (inclusive) and the next cued clip's index
-    (exclusive) shares that interval evenly.  Explicit ``duration_sec`` values
-    override the share for individual clips *after* the equal split is computed.
-    """
-    transcription = transcribe(voiceover_path)
-
-    # Build anchor list: (clip_index, anchor_time_sec) for each cued clip.
-    # Anchors represent the start of an interval.  We also add a sentinel
-    # anchor at (len(clips), scene_duration) to close the final interval.
-    #
-    # Critical: each cue search is constrained to start AT OR AFTER the
-    # previous cue's timestamp. Without this, a generic cue like
-    # "Hebrew women" (which appears multiple times in a scene's VO) always
-    # matches the first occurrence even if it's earlier than the previous
-    # cue, breaking monotonicity and producing wildly wrong durations.
-    anchors: list[tuple[int, float]] = []
-    last_cue_time = 0.0
-    for i, vc in enumerate(raw_clips):
-        if vc.cue is not None:
-            try:
-                t = find_cue(transcription, vc.cue, after_sec=last_cue_time)
-            except CueNotFoundError as exc:
-                raise AssemblerError(
-                    f"scene {scene_id!r}: cue {vc.cue!r} not found in voiceover"
-                    f" (searching at/after {last_cue_time:.2f}s)"
-                ) from exc
-            anchors.append((i, t))
-            last_cue_time = t
-
-    # If the very first clip has no cue, open with an implicit anchor at t=0
-    # so the interval before the first real cue is also covered.
-    if not anchors or anchors[0][0] != 0:
-        anchors.insert(0, (0, 0.0))
-
-    # Sentinel: marks the end of the last interval
-    anchors.append((len(raw_clips), scene_duration))
-
-    # Distribute durations within each pair of consecutive anchors
-    durations = [0.0] * len(raw_clips)
-    for j in range(len(anchors) - 1):
-        start_idx, start_t = anchors[j]
-        end_idx, end_t = anchors[j + 1]
-        n_clips = end_idx - start_idx
-        if n_clips == 0:
-            continue
-        per_clip = (end_t - start_t) / n_clips
-        for k in range(start_idx, end_idx):
-            durations[k] = per_clip
-
-    # Override with any explicit duration_sec values
-    for i, vc in enumerate(raw_clips):
-        if vc.duration_sec is not None:
-            durations[i] = vc.duration_sec
-
-    return durations
-
-
 def _spec_to_scene(scene_spec, *, base: Path, voiceover_path: Path,
                     scene_duration: float) -> Scene:
     """Build a Scene-shaped object suitable for passing to a pace strategy.
 
     Pace strategies accept a Scene; we materialise one from the SceneSpec
-    *before* final durations are known. The returned Scene carries
-    ``duration_sec=None`` on each clip — strategies should rely on the
-    descriptions/paths/cues and the ``scene_duration`` argument, not on
-    per-clip durations from this transient object.
+    *before* final durations are known. The returned Scene carries the
+    spec-level ``duration_sec`` on each clip (which may be ``None``) —
+    strategies should rely on the descriptions/paths and the
+    ``scene_duration`` argument, not on per-clip durations from this
+    transient object.
     """
     return Scene(
         id=scene_spec.id,
@@ -178,7 +93,6 @@ def _spec_to_scene(scene_spec, *, base: Path, voiceover_path: Path,
             VisualClip(
                 visual=_visual(vc, base=base),
                 duration_sec=vc.duration_sec,
-                cue=vc.cue,
                 description=getattr(vc, "description", None),
             )
             for vc in scene_spec.visuals
@@ -201,9 +115,7 @@ def _visual_clips(
     Dispatch order (first match wins):
       1. ``scene_spec.pace`` is set → look up the named pace strategy and use
          it to compute clip durations from the voiceover transcript.
-      2. Any clip carries a ``cue`` string → resolve cue timestamps via Whisper
-         and compute durations from cue spacing (legacy path; removed in Task 7).
-      3. Otherwise → use ``_distribute_durations`` (equal split of remainder).
+      2. Otherwise → use ``_distribute_durations`` (equal split of remainder).
     """
     raw_clips = scene_spec.visuals  # always a list after manifest normalisation
 
@@ -239,35 +151,20 @@ def _visual_clips(
             VisualClip(
                 visual=_visual(vc, base=base),
                 duration_sec=d,
-                cue=vc.cue,
                 description=getattr(vc, "description", None),
             )
             for vc, d in zip(raw_clips, durations)
         ]
 
-    has_cues = any(vc.cue is not None for vc in raw_clips)
-
-    if has_cues:
-        if voiceover_path is None:
-            raise AssemblerError(
-                f"scene {scene_spec.id!r}: cues require a voiceover path"
-            )
-        durations = _compute_cued_durations(
-            raw_clips,
-            scene_duration=scene_duration,
-            voiceover_path=voiceover_path,
-            scene_id=scene_spec.id,
-        )
-    else:
-        try:
-            durations = _distribute_durations(raw_clips, scene_duration)
-        except ValueError as exc:
-            raise ValueError(
-                f"Scene '{scene_spec.id}': {exc}"
-            ) from exc
+    try:
+        durations = _distribute_durations(raw_clips, scene_duration)
+    except ValueError as exc:
+        raise ValueError(
+            f"Scene '{scene_spec.id}': {exc}"
+        ) from exc
 
     return [
-        VisualClip(visual=_visual(vc, base=base), duration_sec=d, cue=vc.cue)
+        VisualClip(visual=_visual(vc, base=base), duration_sec=d)
         for vc, d in zip(raw_clips, durations)
     ]
 

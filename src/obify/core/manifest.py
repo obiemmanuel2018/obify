@@ -44,16 +44,18 @@ class StillVisualClipSpec(_Strict):
     path: str
     ken_burns: Literal["slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right"] | None = None
     duration_sec: float | None = None
-    cue: str | None = None
     description: str | None = None
 
-    @model_validator(mode="after")
-    def _cue_xor_duration(self):
-        if self.cue is not None and self.duration_sec is not None:
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_cue_field(cls, data):
+        if isinstance(data, dict) and "cue" in data:
             raise ValueError(
-                "clip cannot have both 'cue' and 'duration_sec' — pick one"
+                "the 'cue' field has been removed. Use 'pace: agent' on the "
+                "scene with a 'description' on each clip, or 'pace: sentences' "
+                "for boundary-based distribution. See README §Pace."
             )
-        return self
+        return data
 
 
 class MotionVisualClipSpec(_Strict):
@@ -61,16 +63,18 @@ class MotionVisualClipSpec(_Strict):
     path: str
     fit: Literal["loop", "trim", "stretch"] = "loop"
     duration_sec: float | None = None
-    cue: str | None = None
     description: str | None = None
 
-    @model_validator(mode="after")
-    def _cue_xor_duration(self):
-        if self.cue is not None and self.duration_sec is not None:
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_cue_field(cls, data):
+        if isinstance(data, dict) and "cue" in data:
             raise ValueError(
-                "clip cannot have both 'cue' and 'duration_sec' — pick one"
+                "the 'cue' field has been removed. Use 'pace: agent' on the "
+                "scene with a 'description' on each clip, or 'pace: sentences' "
+                "for boundary-based distribution. See README §Pace."
             )
-        return self
+        return data
 
 
 VisualClipSpec = Annotated[

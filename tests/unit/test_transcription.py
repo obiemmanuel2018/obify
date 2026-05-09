@@ -182,19 +182,3 @@ class TestTranscribe:
             transcribe(audio, force=True)  # must call model again
 
         assert fake_whisper.load_model.return_value.transcribe.call_count == 2
-
-    def test_transcribe_output_works_with_find_cue(self, tmp_path: Path):
-        """Integration test: transcribe()'s output is consumable by find_cue()."""
-        audio = tmp_path / "vo.mp3"
-        audio.write_bytes(b"fake")
-
-        fake_model = MagicMock()
-        fake_model.transcribe.return_value = _fake_whisper_result()
-
-        with patch("obify.core.transcription._load_model", return_value=fake_model):
-            from obify.core.transcription import transcribe
-            result = transcribe(audio)
-
-        from obify.core.cue_align import find_cue
-        assert find_cue(result, "Egypt") == pytest.approx(0.0)
-        assert find_cue(result, "fourteenth century") == pytest.approx(0.6)

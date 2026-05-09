@@ -88,3 +88,47 @@ class TestFindCue:
         )
         with pytest.raises(CueNotFoundError):
             find_cue(t, "")
+
+
+class TestAfterSec:
+    """Cue search respects an after_sec floor for monotonic alignment."""
+
+    def test_after_sec_skips_earlier_occurrences(self):
+        """A cue that appears twice resolves to the second when after_sec excludes the first."""
+        t = _make_transcription(
+            (0.0, 0.4, "Hebrew"),
+            (0.4, 0.8, "women"),
+            (1.0, 2.0, "and"),
+            (2.0, 2.4, "elsewhere"),
+            (5.0, 5.4, "Hebrew"),
+            (5.4, 5.8, "women"),
+        )
+        # Without floor: matches first occurrence
+        assert find_cue(t, "Hebrew women") == pytest.approx(0.0)
+        # With floor past the first: matches second
+        assert find_cue(t, "Hebrew women", after_sec=2.0) == pytest.approx(5.0)
+
+    def test_after_sec_allows_match_at_exact_boundary(self):
+        """A cue at exactly after_sec is still a valid match."""
+        t = _make_transcription(
+            (0.0, 0.4, "first"),
+            (3.0, 3.4, "second"),
+        )
+        assert find_cue(t, "second", after_sec=3.0) == pytest.approx(3.0)
+
+    def test_after_sec_with_no_eligible_words_raises(self):
+        """When after_sec excludes all words, raises CueNotFoundError with the floor noted."""
+        t = _make_transcription(
+            (0.0, 0.4, "only"),
+            (0.4, 0.8, "early"),
+        )
+        with pytest.raises(CueNotFoundError, match="at/after"):
+            find_cue(t, "only", after_sec=10.0)
+
+    def test_after_sec_default_is_zero(self):
+        """Calling without after_sec is identical to after_sec=0.0 — backward compat."""
+        t = _make_transcription(
+            (0.0, 0.4, "hello"),
+            (1.0, 1.4, "world"),
+        )
+        assert find_cue(t, "hello") == find_cue(t, "hello", after_sec=0.0)

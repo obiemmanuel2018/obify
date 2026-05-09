@@ -109,16 +109,25 @@ def _compute_cued_durations(
     # Build anchor list: (clip_index, anchor_time_sec) for each cued clip.
     # Anchors represent the start of an interval.  We also add a sentinel
     # anchor at (len(clips), scene_duration) to close the final interval.
+    #
+    # Critical: each cue search is constrained to start AT OR AFTER the
+    # previous cue's timestamp. Without this, a generic cue like
+    # "Hebrew women" (which appears multiple times in a scene's VO) always
+    # matches the first occurrence even if it's earlier than the previous
+    # cue, breaking monotonicity and producing wildly wrong durations.
     anchors: list[tuple[int, float]] = []
+    last_cue_time = 0.0
     for i, vc in enumerate(raw_clips):
         if vc.cue is not None:
             try:
-                t = find_cue(transcription, vc.cue)
+                t = find_cue(transcription, vc.cue, after_sec=last_cue_time)
             except CueNotFoundError as exc:
                 raise AssemblerError(
                     f"scene {scene_id!r}: cue {vc.cue!r} not found in voiceover"
+                    f" (searching at/after {last_cue_time:.2f}s)"
                 ) from exc
             anchors.append((i, t))
+            last_cue_time = t
 
     # If the very first clip has no cue, open with an implicit anchor at t=0
     # so the interval before the first real cue is also covered.

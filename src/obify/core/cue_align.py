@@ -63,6 +63,7 @@ def find_cue(
     cue: str,
     *,
     fuzzy_threshold: float = 0.6,
+    after_sec: float = 0.0,
 ) -> float:
     """Return the start time (seconds) of *cue* within *transcription*.
 
@@ -75,17 +76,23 @@ def find_cue(
     fuzzy_threshold:
         Minimum average SequenceMatcher ratio (per word) accepted as a fuzzy
         match.  Lowering this value accepts more distant matches.
+    after_sec:
+        Only search at or after this timestamp. Critical for sequences of
+        cues — without it, a generic cue like "Hebrew women" matches the
+        first occurrence even if that's earlier than the previous cue,
+        breaking monotonicity and producing wildly wrong durations.
 
     Returns
     -------
     float
-        Start time of the **first** word of the matching span.
+        Start time of the **first** word of the matching span at or after
+        ``after_sec``.
 
     Raises
     ------
     CueNotFoundError
         If the cue is empty or cannot be found (exactly or fuzzily) in the
-        transcription.
+        transcription at or after ``after_sec``.
     """
     cue = cue.strip()
     if not cue:
@@ -96,17 +103,23 @@ def find_cue(
     n = len(cue_norm)
 
     words = transcription.words
+    # Restrict search to words at/after the floor. Use the global word list's
+    # indices internally so timestamps come from the original Word objects.
+    first_eligible = next(
+        (i for i, w in enumerate(words) if w.start >= after_sec),
+        len(words),
+    )
     transcript_norm = [_normalise(w.text) for w in words]
 
-    # --- Pass 1: exact match ---
-    for i in range(len(words) - n + 1):
+    # --- Pass 1: exact match (at or after first_eligible) ---
+    for i in range(first_eligible, len(words) - n + 1):
         if transcript_norm[i : i + n] == cue_norm:
             return words[i].start
 
-    # --- Pass 2: fuzzy match ---
+    # --- Pass 2: fuzzy match (at or after first_eligible) ---
     best_ratio = 0.0
     best_index = -1
-    for i in range(len(words) - n + 1):
+    for i in range(first_eligible, len(words) - n + 1):
         ratios = [
             _fuzzy_ratio(transcript_norm[i + j], cue_norm[j])
             for j in range(n)
@@ -116,10 +129,10 @@ def find_cue(
             best_ratio = avg
             best_index = i
 
-    if best_ratio >= fuzzy_threshold:
+    if best_index >= 0 and best_ratio >= fuzzy_threshold:
         return words[best_index].start
 
     raise CueNotFoundError(
-        f"Cue {cue!r} not found in transcription "
+        f"Cue {cue!r} not found in transcription at/after {after_sec:.2f}s "
         f"(best fuzzy ratio: {best_ratio:.2f}, threshold: {fuzzy_threshold})."
     )

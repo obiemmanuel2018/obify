@@ -11,14 +11,41 @@ Design decisions
   to the file bytes automatically invalidates the cache.
 * A module-level ``_MODEL_CACHE`` dict holds the loaded Whisper model between
   calls in the same process so it is not reloaded on every call.
+
+Data types
+----------
+``Word`` and ``Transcription`` are plain dataclasses used by downstream modules
+(e.g. ``obify.core.cue_align``) to work with word-level timing data without
+coupling to the raw Whisper dict format.
 """
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from obify.core.hashing import file_sha256
+
+
+# ---------------------------------------------------------------------------
+# Public data types
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Word:
+    """A single transcribed word with its start and end timestamps."""
+
+    start: float
+    end: float
+    text: str
+
+
+@dataclass(frozen=True)
+class Transcription:
+    """An ordered sequence of transcribed words with timing information."""
+
+    words: list[Word] = field(default_factory=list)
 
 # Module-level model cache: {model_name: model_object}
 _MODEL_CACHE: dict[str, Any] = {}

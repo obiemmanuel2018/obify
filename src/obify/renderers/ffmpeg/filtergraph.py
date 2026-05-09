@@ -157,16 +157,23 @@ def _within_scene_chain(scene_idx: int, n_clips: int, framerate: int) -> list[st
     return [f"{refs}concat=n={n_clips}:v=1:a=0,{norm}{out_label}"]
 
 
-def _video_chain(scenes: list[Scene]) -> tuple[list[str], str]:
+def _video_chain(scenes: list[Scene], framerate: int) -> tuple[list[str], str]:
     """Build a left-to-right video chain over [v_scene_*] labels.
 
     Each step is concat (cut) or xfade. Returns (chunks, final_label).
+
+    Both `concat` and `xfade` rebase their output to AV_TIME_BASE (1/1000000),
+    which then mismatches the next per-scene input still at 1/<framerate>.
+    Append `fps,format,settb,setpts` after every step in the chain so each
+    step's output goes back to the per-scene normalised form before being
+    consumed by the next operation.
     """
     from obify.renderers.ffmpeg.transitions import xfade_chunk
 
     if len(scenes) == 1:
         return ["[v_scene_0]null[vout]"], "[vout]"
 
+    norm = f"fps={framerate},format={PIX_FMT},settb=1/{framerate},setpts=PTS-STARTPTS"
     chunks: list[str] = []
     prev_label = "[v_scene_0]"
     accumulator_dur = scenes[0].duration_sec
@@ -176,15 +183,22 @@ def _video_chain(scenes: list[Scene]) -> tuple[list[str], str]:
         next_input = f"[v_scene_{i}]"
         out_label = "[vout]" if i == len(scenes) - 1 else f"[vstep{i}]"
         if scene.transition_in in (None, "cut"):
-            chunks.append(f"{prev_label}{next_input}concat=n=2:v=1:a=0{out_label}")
+            chunks.append(
+                f"{prev_label}{next_input}concat=n=2:v=1:a=0,{norm}{out_label}"
+            )
             accumulator_dur += scene.duration_sec
         else:
             tdur = DEFAULT_TRANSITION_SEC
+            # xfade_chunk produces "[a][b]xfade=...[label]". We need to insert
+            # the normalisation between the xfade and the label, so emit into a
+            # temporary label and then normalise to the real out_label.
+            tmp = f"[xf_{i}]"
             chunks.append(xfade_chunk(
                 prev_label=prev_label, next_input_label=next_input,
-                out_label=out_label, transition=scene.transition_in,
+                out_label=tmp, transition=scene.transition_in,
                 accumulator_dur=accumulator_dur, transition_dur=tdur,
             ))
+            chunks.append(f"{tmp}{norm}{out_label}")
             accumulator_dur += scene.duration_sec - tdur
         prev_label = out_label
 
@@ -255,7 +269,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
         chunks.extend(_within_scene_chain(scene_idx, len(clips), scene_list.output.framerate))
 
     # 3. Inter-scene chain (operates on [v_scene_*] labels)
-    v_chunks, v_label = _video_chain(all_scenes)
+    v_chunks, v_label = _video_chain(all_scenes, scene_list.output.framerate)
     chunks.extend(v_chunks)
 
     vo_label = "[vo_only]" if n_music > 0 else "[aout]"

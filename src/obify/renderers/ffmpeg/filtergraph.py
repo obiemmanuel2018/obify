@@ -57,16 +57,17 @@ def _all_scenes(scene_list: SceneList) -> list[Scene]:
     return out
 
 
-def _video_input_args_for_clip(clip: VisualClip) -> list[str]:
-    """ffmpeg input flags for a single VisualClip's video source."""
-    duration = clip.duration_sec
+def _video_input_args_for_clip(clip: VisualClip, *, duration: float) -> list[str]:
+    """ffmpeg input flags for a single VisualClip's video source.
+
+    `duration` is the effective ffmpeg input length (may exceed clip.duration_sec
+    when crossfades extend the clip past its logical boundaries). For ken_burns
+    stills, zoompan owns the duration via d=<frames>; for non-ken_burns stills,
+    -t sets the input length explicitly.
+    """
     visual = clip.visual
     if isinstance(visual, StillVisual):
         if visual.ken_burns is not None:
-            # ken_burns clips: single-frame input. zoompan owns the duration
-            # via d=<frames> + fps=<R>. -loop is omitted so ffmpeg decodes the
-            # PNG once; looping the input would multiply zoompan's per-cycle
-            # output and reintroduce the "forever zoom" bug.
             return ["-i", visual.path.as_posix()]
         return ["-loop", "1", "-t", _fmt(duration),
                 "-i", visual.path.as_posix()]
@@ -93,35 +94,20 @@ def _fmt(x: float) -> str:
     return f"{x:g}"
 
 
-def _per_input_video_filter(
-    scene_idx: int, clip_idx: int, clip: VisualClip, output: OutputSettings
-) -> str:
-    """Normalise size/SAR/fps and apply ken-burns if a still requests it.
-
-    Output label is [v_<scene_idx>_<clip_idx>].
-    """
-    # Determine the global input index for this clip. We can't know it here
-    # directly, but the filter still uses the per-stream index passed to us as
-    # a flat counter from build_command.
-    # Actually we need the flat input index — caller provides it via scene_idx
-    # repurposed as flat_idx when there's a 1:1 mapping. For multi-visual we
-    # need a flat counter. See build_command for how this is threaded.
-    raise NotImplementedError("Use _per_input_video_filter_flat instead")
-
-
 def _per_input_video_filter_flat(
-    flat_idx: int, scene_idx: int, clip_idx: int, clip: VisualClip, output: OutputSettings
+    flat_idx: int, scene_idx: int, clip_idx: int, clip: VisualClip,
+    output: OutputSettings, *, duration: float,
 ) -> str:
     """Normalise size/SAR/fps and apply ken-burns if a still requests it.
 
-    flat_idx  — the ffmpeg input stream number (0-based across ALL video inputs)
-    scene_idx — which scene this clip belongs to
-    clip_idx  — which clip within that scene (0-based)
+    `duration` is the effective ffmpeg input length — used to compute zoompan
+    `d=<frames>` so the Ken Burns curve covers the full extended window
+    (including any crossfade overhang on either side).
+
     Output label: [v_<scene_idx>_<clip_idx>]
     """
     out_label = f"[v_{scene_idx}_{clip_idx}]"
     visual = clip.visual
-    duration = clip.duration_sec
     # Scale-and-crop ("cover") — fills the output frame with no letterbox/pillarbox.
     # Sources whose aspect ratio doesn't match output are scaled so the smaller
     # dimension matches, then the overflow is cropped from the center. AI-generated
@@ -352,7 +338,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
         resolved_clips = _resolve_clip_durations(scene)
         resolved_scenes.append((scene, resolved_clips))
         for clip in resolved_clips:
-            cmd.extend(_video_input_args_for_clip(clip))
+            cmd.extend(_video_input_args_for_clip(clip, duration=clip.duration_sec))
 
     total_visual_inputs = sum(len(clips) for _, clips in resolved_scenes)
     vo_offset = total_visual_inputs
@@ -374,7 +360,10 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     for scene_idx, (scene, clips) in enumerate(resolved_scenes):
         for clip_idx, clip in enumerate(clips):
             chunks.append(
-                _per_input_video_filter_flat(flat_idx, scene_idx, clip_idx, clip, scene_list.output)
+                _per_input_video_filter_flat(
+                    flat_idx, scene_idx, clip_idx, clip, scene_list.output,
+                    duration=clip.duration_sec,
+                )
             )
             flat_idx += 1
 

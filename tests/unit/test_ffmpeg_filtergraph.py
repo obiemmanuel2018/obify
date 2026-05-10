@@ -508,10 +508,10 @@ def test_clamped_xfade_durations_sub_threshold_falls_back_to_concat():
 
 
 def test_clamped_xfade_durations_exact_threshold_keeps_xfade():
-    from obify.renderers.ffmpeg.filtergraph import _clamped_xfade_durations
     """A boundary effective xfade equal to _XFADE_MIN_DUR_SEC is kept (the
     fallback condition is strict less-than). 0.1s clip next to a long clip
     gives d = min(0.3, 0.05, 2.5) = 0.05 — exactly at the threshold."""
+    from obify.renderers.ffmpeg.filtergraph import _clamped_xfade_durations
     out = _clamped_xfade_durations([5.0, 0.1, 5.0], xfade_dur=0.3)
     assert out == [0.05, 0.05]
 

@@ -4,7 +4,6 @@ import subprocess as _sp
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
 
 from obify.core.models import IntroOutro, MotionVisual, OutputSettings, Scene, SceneList, StillVisual, VisualClip
 from obify.renderers.ffmpeg.audio import music_chunk

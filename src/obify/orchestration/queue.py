@@ -12,13 +12,14 @@ from typing import Callable, ContextManager
 from obify.core.assembler import assemble
 from obify.core.hashing import compute_input_hash, file_sha256
 from obify.core.settings import Settings
+from obify.core.quality import inspect_output
 from obify.orchestration.state import (
     RenderStatus,
     VideoState,
     load_state,
     save_state,
 )
-from obify.renderers.base import Renderer, RenderRequest
+from obify.renderers.base import FakeRenderer, Renderer, RenderRequest
 
 
 class JobOutcome(str, Enum):
@@ -107,6 +108,14 @@ def _render_one(
         else:
             renderer.render(RenderRequest(scene_list=scene_list, output_path=output_path))
         render_time = time.monotonic() - t0
+
+        if not isinstance(renderer, FakeRenderer):
+            quality = inspect_output(output_path, scene_list)
+            if not quality.ok:
+                failures = "; ".join(
+                    f"{check.name}: {check.detail}" for check in quality.failures()
+                )
+                raise RuntimeError(f"output quality checks failed: {failures}")
 
         size = output_path.stat().st_size if output_path.exists() else 0
         new_state = state.with_render_done(

@@ -3,8 +3,9 @@
 CLI to compile multi-channel story videos via FFmpeg from pre-produced assets
 (voiceovers, stills, motion clips, music).
 
-**New here?** Start with **[docs/getting-started.md](docs/getting-started.md)** — a step-by-step
-tutorial that takes you from a fresh computer to your first finished MP4.
+**New here?** Start with **[docs/index.md](docs/index.md)**. The docs are split
+into short guides for setup, content structure, manifests, rendering, quality
+review, troubleshooting, and command reference.
 
 For architecture details, see `docs/superpowers/specs/2026-05-08-obify-design.md`.
 
@@ -25,15 +26,41 @@ Tool repo is separate from your **content tree**. A content tree looks like:
 content/
   channels/
     horror-stories/
+      channel.yaml
       videos/
         2026-05-08-haunted-mansion/
           manifest.yaml
+          cache/
           assets/
             voiceover/
             stills/
             motion/
             music/
+          output/
 ```
+
+`channel.yaml` is optional. Use it for defaults that should apply to every
+video in a channel, while keeping each video manifest focused on the episode
+itself:
+
+```yaml
+name: Horror Stories
+defaults:
+  output:
+    resolution: 1920x1080
+    framerate: 30
+    format: mp4
+    codec: h264
+    style: cinematic
+    default_ken_burns: subtle_zoom_in
+    transition_dur_sec: 0.4
+  audio:
+    voiceover_gain_db: 0
+```
+
+Per-video values in `manifest.yaml` override channel defaults. Generated
+analysis caches are written under each video's `cache/` directory, so
+`assets/` stays reserved for source media.
 
 ## Commands
 
@@ -43,7 +70,20 @@ obify build    <video>          # render one video
 obify batch    <channel>        # render every video in a channel
 obify list     <channel-path>   # show videos and their state
 obify doctor                    # preflight diagnostics
+obify inspect  <video>          # fast structure/readiness check, no transcription or render
+obify qa       <video>          # inspect the rendered MP4 against manifest expectations
 ```
+
+Use `inspect` while preparing an episode. It checks manifest structure, missing
+assets, common still/motion mismatches, semantic pacing setup, music references,
+manual overlays, and output readiness without calling Whisper, an agent, or
+FFmpeg.
+
+`build` runs the same MP4 QA checks before marking an FFmpeg render done. Use
+`qa` when you want to inspect an already-rendered output. The report checks
+container properties, expected timing, black-frame sections, and audio peak
+level; black-frame sections are reported as warnings because dark frames can be
+intentional creative content.
 
 `<video>` and `<channel>` can be:
 - a full or relative path to the directory, or
@@ -96,6 +136,19 @@ structured log lines instead of a live bar:
 Each video has a `manifest.yaml` describing its scenes and audio. Both singular
 and plural forms are supported for visuals and music.
 
+**Output style and motion defaults:**
+
+```yaml
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+  style: cinematic               # standard | cinematic | documentary | shorts
+  default_ken_burns: subtle_zoom_in
+  transition_dur_sec: 0.4
+```
+
 **Single visual per scene** (most common):
 
 ```yaml
@@ -105,8 +158,9 @@ scenes:
     visual:
       type: still
       path: assets/stills/scene-01.png
+      fit: cover                  # cover fills the frame; contain preserves the whole image with bars
       ken_burns: slow_zoom_in
-    transition_in: fade
+    transition_in: wipe_left
 ```
 
 **Multiple visuals within one scene** (cuts under a single voiceover):
@@ -171,7 +225,7 @@ voiceover. Per-clip `duration_sec` always overrides the algorithm.
 ```yaml
 - id: section-04-the-order
   voiceover: assets/voiceover/04-the-order.mp3
-  pace: agent                # or "sentences"; omit for equal distribution
+  pace: agent                # or "sentences"; omit to use sentence pacing by default
   visuals:
     - path: shot-15.mp4
       type: motion
@@ -190,9 +244,20 @@ voiceover. Per-clip `duration_sec` always overrides the algorithm.
 | `sentences` | Distributes clips on Whisper sentence boundaries | Free | Default — works for any narrated content |
 | `agent` | Claude reads transcript + descriptions, returns aligned spans | ~$0.05/render, cached on disk | Scenes where the *meaning* of each visual matters |
 
+If a scene has multiple visuals, no `pace`, and no manual `duration_sec`
+values, obify uses sentence pacing automatically. If `pace: agent` fails during
+rendering, obify falls back to sentence pacing so the render can continue.
+
 **`pace: agent` requires:**
 - A `description: "..."` on every clip without `duration_sec`
 - An Anthropic API key in settings (`agent.api_key`) or the `ANTHROPIC_API_KEY` env var
+
+For best sync, descriptions should include the visual meaning and a quoted
+voiceover anchor:
+
+```yaml
+description: "The midwives' eyes meet on the silent decision; covers 'looking him in the face when he gives it'."
+```
 
 Cached results live next to each VO at `assets/voiceover/<vo>.agent-<hash>.json`
 — editing a clip's description invalidates the cache and re-calls the LLM.
@@ -201,14 +266,52 @@ Cached results live next to each VO at `assets/voiceover/<vo>.agent-<hash>.json`
 - `pace: sentences` for boundary-based distribution
 - `pace: agent` with a `description:` per clip for semantic alignment
 
+## Render Style
+
+`output.style` applies a final visual treatment:
+- `standard` — neutral sharpening only
+- `cinematic` — subtle contrast, saturation, brightness, vignette, and sharpening
+- `documentary` — restrained contrast and sharpening
+- `shorts` — stronger contrast, saturation, and sharpening
+
+`output.default_ken_burns` applies motion to stills that do not declare their
+own `ken_burns`. Explicit per-visual `ken_burns` still wins.
+
+Scene transitions support `cut`, `fade`, `dissolve`, `wipe_left`, `wipe_right`,
+`slide_left`, and `slide_right`.
+
+## Text Overlays
+
+Scenes can draw manual title cards, captions, and labels over the video:
+
+```yaml
+scenes:
+  - id: scene-01
+    voiceover: assets/voiceover/scene-01.mp3
+    visual:
+      type: still
+      path: assets/stills/scene-01.png
+    title_card: Opening Hook
+    text_overlays:
+      - text: First manual caption
+        start_sec: 1.0
+        duration_sec: 1.5
+        kind: caption          # title | caption | label
+        position: lower        # upper | center | lower
+```
+
+Overlay timings are relative to the start of their scene. `title_card` is a
+convenience shortcut for a centered scene-opening title.
+
 ## Settings
 
 obify reads optional configuration from a YAML file on startup. Lookup order:
 
 1. `--settings <path>` flag (must come *before* the subcommand)
 2. `$OBIFY_HOME/settings.yaml` (if `OBIFY_HOME` env var is set)
-3. `~/.config/obify/settings.yaml` (XDG fallback)
-4. Built-in defaults (no file required)
+3. `obify.settings.yaml` in the current directory or one of its parents
+4. `~/.config/obify/settings.yaml` (XDG fallback)
+5. Built-in defaults (no file required)
 
 For one-off use without a settings file, pass `--content-root <dir>` directly:
 

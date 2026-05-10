@@ -20,6 +20,7 @@ class _Strict(BaseModel):
 class StillVisualSpec(_Strict):
     type: Literal["still"]
     path: str
+    fit: Literal["cover", "contain"] = "cover"
     ken_burns: Literal[
         "slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right",
         "subtle_zoom_in", "dramatic_zoom_in", "subtle_zoom_out", "dramatic_zoom_out",
@@ -48,6 +49,7 @@ VisualSpec = Annotated[
 class StillVisualClipSpec(_Strict):
     type: Literal["still"]
     path: str
+    fit: Literal["cover", "contain"] = "cover"
     ken_burns: Literal[
         "slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right",
         "subtle_zoom_in", "dramatic_zoom_in", "subtle_zoom_out", "dramatic_zoom_out",
@@ -95,6 +97,29 @@ VisualClipSpec = Annotated[
 ]
 
 
+class TextOverlaySpec(_Strict):
+    text: str
+    start_sec: float = 0.0
+    duration_sec: float | None = None
+    kind: Literal["title", "caption", "label"] = "caption"
+    position: Literal["center", "lower", "upper"] = "lower"
+
+    @field_validator("text")
+    @classmethod
+    def _text_not_empty(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("text overlay must not be empty")
+        return v
+
+    @model_validator(mode="after")
+    def _duration_positive(self):
+        if self.start_sec < 0:
+            raise ValueError("text overlay start_sec must be >= 0")
+        if self.duration_sec is not None and self.duration_sec <= 0:
+            raise ValueError("text overlay duration_sec must be > 0")
+        return self
+
+
 # ---------------------------------------------------------------------------
 # Scene spec — accepts singular visual OR plural visuals; normalizes to visuals.
 # We use a mode="before" validator on the raw dict so we can mutate before
@@ -105,8 +130,13 @@ class SceneSpec(_Strict):
     id: str
     voiceover: str
     visuals: list[VisualClipSpec]
-    transition_in: Literal["cut", "fade", "dissolve"] | None = None
+    transition_in: Literal[
+        "cut", "fade", "dissolve",
+        "wipe_left", "wipe_right", "slide_left", "slide_right",
+    ] | None = None
     pace: Literal["sentences", "agent"] | None = None
+    title_card: str | TextOverlaySpec | None = None
+    text_overlays: list[TextOverlaySpec] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _require_descriptions_for_agent_pace(self):
@@ -207,6 +237,14 @@ class OutputSpec(_Strict):
     format: Literal["mp4"]
     codec: Literal["h264"]
     transition_dur_sec: float = 0.3
+    style: Literal["standard", "cinematic", "documentary", "shorts"] = "standard"
+    default_ken_burns: Literal[
+        "slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right",
+        "subtle_zoom_in", "dramatic_zoom_in", "subtle_zoom_out", "dramatic_zoom_out",
+        "subtle_pan_left", "dramatic_pan_left", "subtle_pan_right", "dramatic_pan_right",
+        "zoom_in_hold", "zoom_out_hold", "pan_left_settle", "pan_right_settle",
+        "pan_up", "pan_down", "hold",
+    ] | None = None
 
     @field_validator("resolution")
     @classmethod
@@ -238,4 +276,6 @@ def load_manifest(path: Path) -> ManifestModel:
     """Load and validate a manifest YAML file. Raises ValidationError on invalid input."""
     with path.open("r", encoding="utf-8") as f:
         data = yaml.safe_load(f)
+    from obify.core.channel import load_channel_defaults, merge_manifest_with_channel_defaults
+    data = merge_manifest_with_channel_defaults(data, load_channel_defaults(path.parent))
     return ManifestModel.model_validate(data)

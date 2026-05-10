@@ -1,4 +1,5 @@
 from pathlib import Path
+from dataclasses import replace
 
 from obify.core.asset_resolver import resolve_asset
 from obify.core.duration import probe_duration_sec
@@ -19,6 +20,7 @@ from obify.core.models import (
     Scene,
     SceneList,
     StillVisual,
+    TextOverlay,
     Visual,
     VisualClip,
 )
@@ -39,14 +41,18 @@ def _output_settings(spec) -> OutputSettings:
         framerate=spec.framerate,
         codec=spec.codec,
         transition_dur_sec=spec.transition_dur_sec,
+        style=spec.style,
+        default_ken_burns=spec.default_ken_burns,
     )
 
 
-def _visual(spec, base: Path, ken_burns_override=None) -> Visual:
+def _visual(spec, base: Path, ken_burns_override=None, default_ken_burns=None) -> Visual:
     abs_path = resolve_asset(spec.path, base=base)
     if isinstance(spec, (StillVisualSpec, StillVisualClipSpec)):
         kb = ken_burns_override if ken_burns_override is not None else spec.ken_burns
-        return StillVisual(path=abs_path, ken_burns=kb)
+        if kb is None:
+            kb = default_ken_burns
+        return StillVisual(path=abs_path, ken_burns=kb, fit=spec.fit)
     if isinstance(spec, (MotionVisualSpec, MotionVisualClipSpec)):
         return MotionVisual(path=abs_path, fit=spec.fit)
     raise TypeError(f"unknown visual spec: {spec!r}")
@@ -60,6 +66,40 @@ def _resolve_ken_burns(spec, suggestion):
     if spec.ken_burns is not None:
         return spec.ken_burns
     return suggestion
+
+
+def _text_overlay(spec) -> TextOverlay:
+    return TextOverlay(
+        text=spec.text,
+        start_sec=spec.start_sec,
+        duration_sec=spec.duration_sec,
+        kind=spec.kind,
+        position=spec.position,
+    )
+
+
+def _text_overlays(scene_spec) -> list[TextOverlay]:
+    overlays = [_text_overlay(spec) for spec in scene_spec.text_overlays]
+    if scene_spec.title_card is None:
+        return overlays
+    if isinstance(scene_spec.title_card, str):
+        overlays.insert(0, TextOverlay(
+            text=scene_spec.title_card,
+            start_sec=0.0,
+            duration_sec=3.0,
+            kind="title",
+            position="center",
+        ))
+    else:
+        title = _text_overlay(scene_spec.title_card)
+        overlays.insert(0, TextOverlay(
+            text=title.text,
+            start_sec=title.start_sec,
+            duration_sec=title.duration_sec or 3.0,
+            kind="title",
+            position=title.position,
+        ))
+    return overlays
 
 
 def _distribute_durations(raw_clips, scene_duration: float) -> list[float]:
@@ -83,6 +123,22 @@ def _distribute_durations(raw_clips, scene_duration: float) -> list[float]:
         vc.duration_sec if vc.duration_sec is not None else implicit_dur
         for vc in raw_clips
     ]
+
+
+def _should_default_to_sentence_pace(raw_clips, explicit_pace) -> bool:
+    return (
+        explicit_pace is None
+        and len(raw_clips) > 1
+        and all(vc.duration_sec is None for vc in raw_clips)
+    )
+
+
+def _apply_duration_overrides(durations: list[float], raw_clips) -> list[float]:
+    durations = list(durations)
+    for i, vc_spec in enumerate(raw_clips):
+        if vc_spec.duration_sec is not None:
+            durations[i] = vc_spec.duration_sec
+    return durations
 
 
 def _spec_to_scene(scene_spec, *, base: Path, voiceover_path: Path,
@@ -111,6 +167,7 @@ def _spec_to_scene(scene_spec, *, base: Path, voiceover_path: Path,
         ],
         transition_in=scene_spec.transition_in,
         pace=scene_spec.pace,
+        text_overlays=_text_overlays(scene_spec),
     )
 
 
@@ -120,6 +177,7 @@ def _visual_clips(
     scene_duration: float,
     voiceover_path: Path | None = None,
     settings: Settings | None = None,
+    default_ken_burns=None,
     status_cb=None,
 ) -> list[VisualClip]:
     """Convert a list of VisualClipSpec (already normalised by the manifest layer)
@@ -131,14 +189,17 @@ def _visual_clips(
       2. Otherwise → use ``_distribute_durations`` (equal split of remainder).
     """
     raw_clips = scene_spec.visuals  # always a list after manifest normalisation
+    effective_pace = scene_spec.pace
+    if _should_default_to_sentence_pace(raw_clips, scene_spec.pace):
+        effective_pace = "sentences"
 
-    if scene_spec.pace is not None:
+    if effective_pace is not None:
         if voiceover_path is None:
             raise AssemblerError(
                 f"scene {scene_spec.id!r}: pace requires a voiceover path"
             )
         try:
-            strategy = get_pace_strategy(scene_spec.pace)
+            strategy = get_pace_strategy(effective_pace)
         except UnknownPaceError as exc:
             raise AssemblerError(
                 f"scene {scene_spec.id!r}: {exc}"
@@ -146,7 +207,10 @@ def _visual_clips(
 
         if status_cb:
             status_cb(f"transcribing {scene_spec.id}")
-        transcription = transcribe(voiceover_path)
+        transcription = transcribe(
+            voiceover_path,
+            cache_dir=getattr(settings, "whisper_cache_dir", None),
+        )
         scene_for_strategy = _spec_to_scene(
             scene_spec,
             base=base,
@@ -154,17 +218,30 @@ def _visual_clips(
             scene_duration=scene_duration,
         )
         if status_cb:
-            status_cb(f"aligning {scene_spec.id} with pace: {scene_spec.pace}")
-        result = strategy(
-            scene_for_strategy, transcription, scene_duration, settings,
-        )
-        durations = list(result.durations)
+            status_cb(f"aligning {scene_spec.id} with pace: {effective_pace}")
+        try:
+            result = strategy(
+                scene_for_strategy, transcription, scene_duration, settings,
+            )
+        except Exception as exc:
+            if effective_pace != "agent":
+                raise
+            if status_cb:
+                status_cb(
+                    f"pace: agent failed for {scene_spec.id}; falling back to sentences"
+                )
+            try:
+                fallback_strategy = get_pace_strategy("sentences")
+            except UnknownPaceError as fallback_exc:
+                raise AssemblerError(
+                    f"scene {scene_spec.id!r}: agent pace failed ({exc}); "
+                    "sentence fallback is unavailable"
+                ) from fallback_exc
+            result = fallback_strategy(
+                scene_for_strategy, transcription, scene_duration, settings,
+            )
+        durations = _apply_duration_overrides(list(result.durations), raw_clips)
         suggested_kb = result.ken_burns
-
-        # Per-clip duration_sec overrides the strategy's value
-        for i, vc_spec in enumerate(raw_clips):
-            if vc_spec.duration_sec is not None:
-                durations[i] = vc_spec.duration_sec
 
         return [
             VisualClip(
@@ -174,6 +251,7 @@ def _visual_clips(
                     ken_burns_override=_resolve_ken_burns(
                         vc, suggested_kb[i] if suggested_kb else None
                     ),
+                    default_ken_burns=default_ken_burns,
                 ),
                 duration_sec=d,
                 description=getattr(vc, "description", None),
@@ -189,7 +267,10 @@ def _visual_clips(
         ) from exc
 
     return [
-        VisualClip(visual=_visual(vc, base=base), duration_sec=d)
+        VisualClip(
+            visual=_visual(vc, base=base, default_ken_burns=default_ken_burns),
+            duration_sec=d,
+        )
         for vc, d in zip(raw_clips, durations)
     ]
 
@@ -203,6 +284,7 @@ def _audio(spec, base: Path) -> AudioSettings:
             fade_in_sec=ms.fade_in_sec,
             fade_out_sec=ms.fade_out_sec,
             start_sec=ms.start_sec,
+            duration_sec=ms.duration_sec,
         ))
     return AudioSettings(music=music, voiceover_gain_db=spec.voiceover_gain_db)
 
@@ -240,6 +322,13 @@ def assemble(
 
     manifest: ManifestModel = load_manifest(manifest_path)
     base = manifest_path.parent
+    cache_root = base / "cache"
+    settings = replace(
+        settings,
+        whisper_cache_dir=cache_root / "whisper",
+        agent_cache_dir=cache_root / "agent",
+    )
+    output = _output_settings(manifest.output)
 
     scenes: list[Scene] = []
     cursor = 0.0
@@ -255,6 +344,7 @@ def assemble(
             scene_duration=duration,
             voiceover_path=vo_path,
             settings=settings,
+            default_ken_burns=output.default_ken_burns,
             status_cb=status_cb,
         )
         scenes.append(Scene(
@@ -265,13 +355,14 @@ def assemble(
             visuals=clips,
             transition_in=scene_spec.transition_in,
             pace=scene_spec.pace,
+            text_overlays=_text_overlays(scene_spec),
         ))
         cursor += duration
 
     return SceneList(
         title=manifest.title,
         slug=manifest.slug,
-        output=_output_settings(manifest.output),
+        output=output,
         scenes=scenes,
         audio=_audio(manifest.audio, base=base),
         intro=_intro_outro(manifest.intro, base=base),

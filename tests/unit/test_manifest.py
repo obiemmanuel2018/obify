@@ -139,6 +139,31 @@ def test_music_start_sec_explicit(tmp_path: Path):
     assert m.audio.music[0].start_sec == 5.5
 
 
+def test_music_duration_sec_explicit(tmp_path: Path):
+    data = yaml.safe_load(VALID_YAML)
+    data["audio"]["music"]["duration_sec"] = 12.5
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data))
+    m = load_manifest(p)
+    assert m.audio.music[0].duration_sec == 12.5
+
+
+def test_still_fit_defaults_to_cover(tmp_path: Path):
+    p = tmp_path / "manifest.yaml"
+    p.write_text(VALID_YAML)
+    m = load_manifest(p)
+    assert m.scenes[0].visuals[0].fit == "cover"
+
+
+def test_still_fit_can_be_contain(tmp_path: Path):
+    data = yaml.safe_load(VALID_YAML)
+    data["scenes"][0]["visual"]["fit"] = "contain"
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data))
+    m = load_manifest(p)
+    assert m.scenes[0].visuals[0].fit == "contain"
+
+
 def test_music_list_form_explicit(tmp_path: Path):
     data = yaml.safe_load(VALID_YAML)
     data["audio"]["music"] = [
@@ -349,6 +374,63 @@ def test_output_spec_transition_dur_sec_explicit():
         transition_dur_sec=0.5,
     )
     assert spec.transition_dur_sec == 0.5
+
+
+def test_output_spec_style_default_and_explicit():
+    from obify.core.manifest import OutputSpec
+    default = OutputSpec(resolution="1920x1080", framerate=30, format="mp4", codec="h264")
+    assert default.style == "standard"
+    explicit = OutputSpec(
+        resolution="1920x1080", framerate=30, format="mp4", codec="h264",
+        style="cinematic",
+    )
+    assert explicit.style == "cinematic"
+
+
+def test_output_spec_default_ken_burns_explicit():
+    from obify.core.manifest import OutputSpec
+    spec = OutputSpec(
+        resolution="1920x1080", framerate=30, format="mp4", codec="h264",
+        default_ken_burns="subtle_zoom_in",
+    )
+    assert spec.default_ken_burns == "subtle_zoom_in"
+
+
+def test_manifest_accepts_richer_transition_names(tmp_path):
+    data = yaml.safe_load(VALID_YAML)
+    data["scenes"][1]["transition_in"] = "wipe_left"
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data))
+    spec = load_manifest(p)
+    assert spec.scenes[1].transition_in == "wipe_left"
+
+
+def test_manifest_parses_title_card_and_text_overlays(tmp_path):
+    data = yaml.safe_load(VALID_YAML)
+    data["scenes"][0]["title_card"] = "Opening Hook"
+    data["scenes"][0]["text_overlays"] = [
+        {
+            "text": "A lower caption",
+            "start_sec": 1.0,
+            "duration_sec": 2.0,
+            "kind": "caption",
+            "position": "lower",
+        }
+    ]
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data))
+    spec = load_manifest(p)
+    assert spec.scenes[0].title_card == "Opening Hook"
+    assert spec.scenes[0].text_overlays[0].text == "A lower caption"
+
+
+def test_manifest_rejects_empty_text_overlay(tmp_path):
+    data = yaml.safe_load(VALID_YAML)
+    data["scenes"][0]["text_overlays"] = [{"text": "   "}]
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data))
+    with pytest.raises(ValidationError, match="text overlay"):
+        load_manifest(p)
 
 
 def test_manifest_with_cue_produces_migration_error(tmp_path):

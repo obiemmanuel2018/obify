@@ -52,12 +52,13 @@ def _tool_use_response(visuals: list[dict]) -> MagicMock:
 
 def test_build_prompt_includes_descriptions_and_transcript():
     scene = _scene(["Pharaoh on throne", "Shiphrah listening"])
-    transcription = _t([(0.0, 0.4, "Pharaoh"), (0.4, 0.8, "spoke")])
+    transcription = _t([(0.0, 0.4, "Pharaoh"), (0.4, 0.8, "spoke.")])
     prompt = _build_prompt(scene, transcription, scene_duration=10.0)
     assert "Pharaoh on throne" in prompt
     assert "Shiphrah listening" in prompt
     assert "Pharaoh" in prompt
     assert "0.0" in prompt or "0.00" in prompt
+    assert "Sentence / narration beats" in prompt
 
 
 def test_parse_response_returns_durations():
@@ -87,7 +88,27 @@ def test_parse_response_raises_on_non_monotonic():
         {"start": 5, "end": 10, "ken_burns": None},
         {"start": 0, "end": 5, "ken_burns": None},
     ]}
-    with pytest.raises(AgentResponseError, match="not monotonic|out of order"):
+    with pytest.raises(AgentResponseError, match="first visual|contiguous"):
+        _parse_response(data, scene, scene_duration=10.0)
+
+
+def test_parse_response_raises_on_gap():
+    scene = _scene(["a", "b"])
+    data = {"visuals": [
+        {"start": 0, "end": 4, "ken_burns": None},
+        {"start": 5, "end": 10, "ken_burns": None},
+    ]}
+    with pytest.raises(AgentResponseError, match="not contiguous"):
+        _parse_response(data, scene, scene_duration=10.0)
+
+
+def test_parse_response_raises_when_last_clip_does_not_cover_scene():
+    scene = _scene(["a", "b"])
+    data = {"visuals": [
+        {"start": 0, "end": 4, "ken_burns": None},
+        {"start": 4, "end": 9, "ken_burns": None},
+    ]}
+    with pytest.raises(AgentResponseError, match="last visual"):
         _parse_response(data, scene, scene_duration=10.0)
 
 

@@ -1,6 +1,22 @@
 from __future__ import annotations
 
-VALID_XFADE_TRANSITIONS = {"fade", "dissolve"}
+VALID_XFADE_TRANSITIONS = {
+    "fade",
+    "dissolve",
+    "wipe_left",
+    "wipe_right",
+    "slide_left",
+    "slide_right",
+}
+
+_XFADE_MAP = {
+    "fade": "fade",
+    "dissolve": "dissolve",
+    "wipe_left": "wipeleft",
+    "wipe_right": "wiperight",
+    "slide_left": "slideleft",
+    "slide_right": "slideright",
+}
 
 
 def xfade_chunk(*, prev_label: str, next_input_label: str, out_label: str,
@@ -15,8 +31,9 @@ def xfade_chunk(*, prev_label: str, next_input_label: str, out_label: str,
     if transition not in VALID_XFADE_TRANSITIONS:
         raise ValueError(f"unsupported xfade transition: {transition!r}")
     offset = accumulator_dur - transition_dur
+    ffmpeg_transition = _XFADE_MAP[transition]
     return (
         f"{prev_label}{next_input_label}"
-        f"xfade=transition={transition}:duration={transition_dur:g}:offset={offset:g}"
+        f"xfade=transition={ffmpeg_transition}:duration={transition_dur:g}:offset={offset:g}"
         f"{out_label}"
     )

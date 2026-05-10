@@ -17,14 +17,22 @@ KenBurns = Literal[
     "zoom_in_hold", "zoom_out_hold", "pan_left_settle", "pan_right_settle",
     "pan_up", "pan_down", "hold",
 ]
-TransitionIn = Literal["cut", "fade", "dissolve"]
+TransitionIn = Literal[
+    "cut", "fade", "dissolve",
+    "wipe_left", "wipe_right", "slide_left", "slide_right",
+]
 MotionFit = Literal["loop", "trim", "stretch"]
+StillFit = Literal["cover", "contain"]
+RenderStyle = Literal["standard", "cinematic", "documentary", "shorts"]
+TextKind = Literal["title", "caption", "label"]
+TextPosition = Literal["center", "lower", "upper"]
 
 
 @dataclass(frozen=True)
 class StillVisual:
     path: Path
     ken_burns: KenBurns | None = None
+    fit: StillFit = "cover"
 
 
 @dataclass(frozen=True)
@@ -55,6 +63,15 @@ PaceMode = Literal["sentences", "agent"]
 
 
 @dataclass(frozen=True)
+class TextOverlay:
+    text: str
+    start_sec: float = 0.0
+    duration_sec: float | None = None
+    kind: TextKind = "caption"
+    position: TextPosition = "lower"
+
+
+@dataclass(frozen=True)
 class Scene:
     id: str
     start_sec: float
@@ -63,6 +80,7 @@ class Scene:
     visuals: list[VisualClip]
     transition_in: TransitionIn | None
     pace: PaceMode | None = None
+    text_overlays: list[TextOverlay] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -95,6 +113,8 @@ class OutputSettings:
     framerate: int
     codec: str  # "h264" for now; future: "h265", "prores"
     transition_dur_sec: float = 0.3
+    style: RenderStyle = "standard"
+    default_ken_burns: KenBurns | None = None
 
 
 @dataclass(frozen=True)

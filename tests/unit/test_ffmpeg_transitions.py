@@ -17,6 +17,13 @@ def test_xfade_dissolve():
     assert chunk == "[vacc][v2]xfade=transition=dissolve:duration=0.5:offset=4[vstep2]"
 
 
+def test_xfade_maps_manifest_transition_names():
+    chunk = xfade_chunk(prev_label="[vacc]", next_input_label="[v2]",
+                        out_label="[vstep2]", transition="wipe_right",
+                        accumulator_dur=4.5, transition_dur=0.5)
+    assert chunk == "[vacc][v2]xfade=transition=wiperight:duration=0.5:offset=4[vstep2]"
+
+
 def test_unknown_transition_raises():
     with pytest.raises(ValueError):
         xfade_chunk(prev_label="[v0]", next_input_label="[v1]",

@@ -2,7 +2,8 @@ import pytest
 from pathlib import Path
 
 from obify.core.models import (
-    AudioSettings, IntroOutro, MotionVisual, MusicSettings, OutputSettings, Scene, SceneList, StillVisual, VisualClip,
+    AudioSettings, IntroOutro, MotionVisual, MusicSettings, OutputSettings,
+    Scene, SceneList, StillVisual, TextOverlay, VisualClip,
 )
 from obify.renderers.ffmpeg.filtergraph import build_command
 
@@ -62,6 +63,31 @@ def test_still_inputs_have_loop_and_explicit_duration():
     assert cmd[i - 3] == "-t"
     assert cmd[i - 4] == "1"
     assert cmd[i - 5] == "-loop"
+
+
+def test_still_cover_fit_crops_to_fill_frame():
+    sl = _scene_list([_scene(0, 3.5)])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "force_original_aspect_ratio=increase" in fc
+    assert "crop=1920:1080" in fc
+
+
+def test_still_contain_fit_pads_inside_frame():
+    scene = Scene(
+        id="s0", start_sec=0.0, duration_sec=3.0,
+        voiceover_path=Path("/abs/vo.mp3"),
+        visuals=[VisualClip(
+            visual=StillVisual(path=Path("/abs/img.png"), ken_burns=None, fit="contain"),
+            duration_sec=None,
+        )],
+        transition_in=None,
+    )
+    sl = _scene_list([scene])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "force_original_aspect_ratio=decrease" in fc
+    assert "pad=1920:1080" in fc
 
 
 def test_output_codec_and_framerate():
@@ -166,7 +192,105 @@ def test_video_chain_mixed_transitions():
     fc = cmd[cmd.index("-filter_complex") + 1]
     assert "transition=fade" in fc
     assert "transition=dissolve" in fc
+    assert "duration=0.3" in fc
     assert fc.count("concat=n=2:v=1:a=0") == 1  # the single cut between s2 and s1+xfade-output
+
+
+def test_inter_scene_transition_uses_manifest_duration():
+    scenes = [
+        _scene(0, 2.0),
+        Scene(id="s1", start_sec=2.0, duration_sec=2.0,
+              voiceover_path=Path("/abs/vo-1.mp3"),
+              visuals=[VisualClip(visual=StillVisual(path=Path("/abs/img-1.png")), duration_sec=None)],
+              transition_in="fade"),
+    ]
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(
+            width=1920, height=1080, framerate=30, codec="h264",
+            transition_dur_sec=0.5,
+        ),
+        scenes=scenes,
+        audio=AudioSettings(music=[], voiceover_gain_db=0.0),
+        intro=None, outro=None,
+    )
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "transition=fade:duration=0.5:offset=1.5" in fc
+
+
+def test_richer_transition_names_map_to_ffmpeg_xfade():
+    scenes = [
+        _scene(0, 2.0),
+        Scene(id="s1", start_sec=2.0, duration_sec=2.0,
+              voiceover_path=Path("/abs/vo-1.mp3"),
+              visuals=[VisualClip(visual=StillVisual(path=Path("/abs/img-1.png")), duration_sec=None)],
+              transition_in="wipe_left"),
+        Scene(id="s2", start_sec=4.0, duration_sec=2.0,
+              voiceover_path=Path("/abs/vo-2.mp3"),
+              visuals=[VisualClip(visual=StillVisual(path=Path("/abs/img-2.png")), duration_sec=None)],
+              transition_in="slide_right"),
+    ]
+    sl = _scene_list(scenes)
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "transition=wipeleft" in fc
+    assert "transition=slideright" in fc
+
+
+def test_cinematic_style_adds_color_and_vignette_master_filter():
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(
+            width=1920, height=1080, framerate=30, codec="h264",
+            style="cinematic",
+        ),
+        scenes=[_scene(0, 2.0)],
+        audio=AudioSettings(music=[], voiceover_gain_db=0.0),
+        intro=None, outro=None,
+    )
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "eq=contrast=1.06:saturation=1.08:brightness=-0.015" in fc
+    assert "vignette=PI/5" in fc
+
+
+def test_scene_text_overlays_emit_drawtext_before_scene_chain():
+    scene = Scene(
+        id="s0", start_sec=0.0, duration_sec=5.0,
+        voiceover_path=Path("/abs/vo.mp3"),
+        visuals=[VisualClip(visual=StillVisual(path=Path("/abs/img.png")), duration_sec=None)],
+        transition_in=None,
+        text_overlays=[
+            TextOverlay(
+                text="Opening Hook",
+                start_sec=0.0,
+                duration_sec=2.5,
+                kind="title",
+                position="center",
+            )
+        ],
+    )
+    sl = _scene_list([scene])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "text='Opening Hook'" in fc
+    assert "enable='between(t,0,2.5)'" in fc
+    assert "[v_scene_0_text_0]null[vout]" in fc
+
+
+def test_drawtext_escapes_special_characters():
+    scene = Scene(
+        id="s0", start_sec=0.0, duration_sec=5.0,
+        voiceover_path=Path("/abs/vo.mp3"),
+        visuals=[VisualClip(visual=StillVisual(path=Path("/abs/img.png")), duration_sec=None)],
+        transition_in=None,
+        text_overlays=[TextOverlay(text="Don't miss: 100%", duration_sec=1.0)],
+    )
+    sl = _scene_list([scene])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "Don\\'t miss\\: 100\\%" in fc
 
 
 def test_voiceover_gain_applied_when_nonzero():

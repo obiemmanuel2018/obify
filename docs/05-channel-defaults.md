@@ -1,0 +1,84 @@
+# Create Channel Defaults
+
+`channel.yaml` stores settings that should apply to every video in a channel.
+
+This keeps episode manifests shorter and more consistent.
+
+## Location
+
+Place it in the channel folder:
+
+```text
+content/
+  channels/
+    the-footnoted/
+      channel.yaml
+      videos/
+```
+
+## Recommended Starting Point
+
+```yaml
+name: The Footnoted
+defaults:
+  output:
+    resolution: 1920x1080
+    framerate: 30
+    format: mp4
+    codec: h264
+    style: cinematic
+    default_ken_burns: subtle_zoom_in
+    transition_dur_sec: 0.4
+  audio:
+    voiceover_gain_db: 0
+```
+
+## What This Means
+
+`resolution`
+
+The final video size. `1920x1080` is standard landscape YouTube.
+
+`framerate`
+
+Frames per second. `30` is a good default.
+
+`format`
+
+The output container. Use `mp4`.
+
+`codec`
+
+The video codec. Use `h264` for wide compatibility.
+
+`style`
+
+The final visual treatment. `cinematic` adds subtle polish.
+
+`default_ken_burns`
+
+The default still-image motion when a visual does not set its own movement.
+
+`transition_dur_sec`
+
+How long transitions last. `0.4` seconds is short enough to feel smooth without
+becoming distracting.
+
+`voiceover_gain_db`
+
+Voiceover volume adjustment. Start with `0`.
+
+## Episode Manifests Can Override Defaults
+
+If one episode needs different settings, put those values in that episode's
+`manifest.yaml`. The manifest wins over `channel.yaml`.
+
+Example:
+
+```yaml
+output:
+  resolution: 1080x1920
+```
+
+That episode would render as vertical video while the rest of the channel can
+stay landscape.

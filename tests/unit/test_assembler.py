@@ -89,6 +89,118 @@ def test_assemble_includes_intro_outro_in_total(tmp_path: Path, monkeypatch):
     assert sl.total_duration_sec == 10.0  # 2 + 5 + 3
 
 
+def test_assemble_preserves_music_duration(tmp_path: Path, monkeypatch):
+    base = _make_video(tmp_path)
+    (base / "assets" / "music").mkdir(parents=True)
+    (base / "assets" / "music" / "cue.mp3").write_bytes(b"x")
+    _write_manifest(base, {
+        "version": 1,
+        "title": "T", "slug": "t",
+        "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+        "scenes": [
+            {"id": "s1",
+             "voiceover": "assets/voiceover/scene-01.mp3",
+             "visual": {"type": "still", "path": "assets/stills/scene-01.png"}},
+        ],
+        "audio": {
+            "music": {
+                "path": "assets/music/cue.mp3",
+                "start_sec": 5,
+                "duration_sec": 12.5,
+                "volume_db": -12,
+            },
+        },
+    })
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 20.0)
+
+    sl = assemble(base / "manifest.yaml")
+    assert sl.audio.music[0].duration_sec == pytest.approx(12.5)
+
+
+def test_assemble_applies_default_ken_burns_to_stills(tmp_path: Path, monkeypatch):
+    base = _make_video(tmp_path)
+    _write_manifest(base, {
+        "version": 1,
+        "title": "T", "slug": "t",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+            "default_ken_burns": "subtle_zoom_in",
+        },
+        "scenes": [
+            {"id": "s1",
+             "voiceover": "assets/voiceover/scene-01.mp3",
+             "visual": {"type": "still", "path": "assets/stills/scene-01.png"}},
+        ],
+    })
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 5.0)
+
+    sl = assemble(base / "manifest.yaml")
+    assert sl.output.default_ken_burns == "subtle_zoom_in"
+    assert sl.scenes[0].visuals[0].visual.ken_burns == "subtle_zoom_in"
+
+
+def test_explicit_ken_burns_wins_over_default(tmp_path: Path, monkeypatch):
+    base = _make_video(tmp_path)
+    _write_manifest(base, {
+        "version": 1,
+        "title": "T", "slug": "t",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+            "default_ken_burns": "subtle_zoom_in",
+        },
+        "scenes": [
+            {"id": "s1",
+             "voiceover": "assets/voiceover/scene-01.mp3",
+             "visual": {
+                 "type": "still",
+                 "path": "assets/stills/scene-01.png",
+                 "ken_burns": "pan_right",
+             }},
+        ],
+    })
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 5.0)
+
+    sl = assemble(base / "manifest.yaml")
+    assert sl.scenes[0].visuals[0].visual.ken_burns == "pan_right"
+
+
+def test_assemble_text_overlays_and_title_card(tmp_path: Path, monkeypatch):
+    base = _make_video(tmp_path)
+    _write_manifest(base, {
+        "version": 1,
+        "title": "T", "slug": "t",
+        "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+        "scenes": [
+            {"id": "s1",
+             "voiceover": "assets/voiceover/scene-01.mp3",
+             "visual": {"type": "still", "path": "assets/stills/scene-01.png"},
+             "title_card": "Opening Hook",
+             "text_overlays": [
+                 {
+                     "text": "Manual caption",
+                     "start_sec": 1,
+                     "duration_sec": 2,
+                     "kind": "caption",
+                     "position": "lower",
+                 }
+             ]},
+        ],
+    })
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 5.0)
+
+    sl = assemble(base / "manifest.yaml")
+    overlays = sl.scenes[0].text_overlays
+    assert [overlay.text for overlay in overlays] == ["Opening Hook", "Manual caption"]
+    assert overlays[0].kind == "title"
+    assert overlays[0].duration_sec == pytest.approx(3.0)
+
+
 def test_assemble_missing_asset_raises(tmp_path: Path):
     base = tmp_path / "video"
     base.mkdir()
@@ -139,8 +251,8 @@ class TestVisualDurationDistribution:
         assert len(clips) == 1
         assert clips[0].duration_sec == pytest.approx(6.0)
 
-    def test_two_implicit_clips_split_evenly(self, tmp_path, monkeypatch):
-        """Two implicit clips each get half the scene duration."""
+    def test_two_implicit_clips_default_to_sentence_pace(self, tmp_path, monkeypatch):
+        """Multiple implicit clips with no pace use sentence pacing by default."""
         base = self._make_scene_base(tmp_path)
         _write_manifest(base, {
             "version": 1, "title": "T", "slug": "t",
@@ -152,12 +264,16 @@ class TestVisualDurationDistribution:
                         ]}],
         })
         monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 6.0)
+        monkeypatch.setattr(
+            "obify.core.assembler.transcribe",
+            lambda *a, **kw: _sentence_transcription(2.0, 6.0),
+        )
 
         sl = assemble(base / "manifest.yaml")
         clips = sl.scenes[0].visuals
         assert len(clips) == 2
-        assert clips[0].duration_sec == pytest.approx(3.0)
-        assert clips[1].duration_sec == pytest.approx(3.0)
+        assert clips[0].duration_sec == pytest.approx(2.0)
+        assert clips[1].duration_sec == pytest.approx(4.0)
 
     def test_all_explicit_durations_preserved(self, tmp_path, monkeypatch):
         """When all clips have explicit durations they are preserved as-is."""
@@ -311,8 +427,8 @@ class TestPaceDispatch:
             (base / "assets" / "stills" / name).write_bytes(b"x")
         return base
 
-    def test_scene_with_no_pace_uses_default_distribution(self, tmp_path, monkeypatch):
-        """No pace → equal split (legacy behavior preserved)."""
+    def test_scene_with_no_pace_defaults_to_sentences_for_implicit_clips(self, tmp_path, monkeypatch):
+        """No pace on multiple implicit clips uses sentence pacing."""
         base = self._make_scene_base(tmp_path)
         _write_manifest(base, {
             "version": 1, "title": "T", "slug": "t",
@@ -332,7 +448,7 @@ class TestPaceDispatch:
 
         sl = assemble(base / "manifest.yaml")
         clips = sl.scenes[0].visuals
-        assert transcribe_called == [], "transcribe() must not be called when pace is None"
+        assert transcribe_called == [True]
         assert clips[0].duration_sec == pytest.approx(3.0)
         assert clips[1].duration_sec == pytest.approx(3.0)
 
@@ -405,6 +521,45 @@ class TestPaceDispatch:
         assert called_with["scene_duration"] == pytest.approx(10.0)
         assert clips[0].duration_sec == pytest.approx(3.0)
         assert clips[1].duration_sec == pytest.approx(7.0)
+
+    def test_pace_agent_failure_falls_back_to_sentences(self, tmp_path, monkeypatch):
+        """pace: agent failures should not block rendering when sentence fallback works."""
+        from obify.core.pace import PaceResult
+
+        base = self._make_scene_base(tmp_path)
+        _write_manifest(base, {
+            "version": 1, "title": "T", "slug": "t",
+            "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+            "scenes": [{"id": "s1", "voiceover": "assets/voiceover/s.mp3",
+                        "pace": "agent",
+                        "visuals": [
+                            {"type": "still", "path": "assets/stills/a.png",
+                             "description": "first beat description"},
+                            {"type": "still", "path": "assets/stills/b.png",
+                             "description": "second beat description"},
+                        ]}],
+        })
+        monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 10.0)
+        monkeypatch.setattr(
+            "obify.core.assembler.transcribe",
+            lambda *a, **kw: _sentence_transcription(4.0, 10.0),
+        )
+
+        def agent_strategy(scene, transcription, scene_duration, settings):
+            raise RuntimeError("agent unavailable")
+
+        def sentence_strategy(scene, transcription, scene_duration, settings):
+            return PaceResult(durations=[4.0, 6.0])
+
+        def fake_get(name):
+            return agent_strategy if name == "agent" else sentence_strategy
+
+        monkeypatch.setattr("obify.core.assembler.get_pace_strategy", fake_get, raising=False)
+
+        sl = assemble(base / "manifest.yaml")
+        clips = sl.scenes[0].visuals
+        assert clips[0].duration_sec == pytest.approx(4.0)
+        assert clips[1].duration_sec == pytest.approx(6.0)
 
     def test_pace_unknown_raises(self, tmp_path, monkeypatch):
         """An unregistered pace value raises AssemblerError naming the pace.

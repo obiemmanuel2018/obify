@@ -66,14 +66,27 @@ def _load_model(model_name: str = _DEFAULT_MODEL) -> Any:
     return _MODEL_CACHE[model_name]
 
 
-def _cache_path(audio: Path) -> Path:
+def _cache_path(audio: Path, cache_dir: Path | None = None) -> Path:
     """Return the sidecar cache file path for *audio*."""
+    if cache_dir is not None:
+        return cache_dir / (audio.name + ".transcription.json")
     return audio.parent / (audio.name + ".transcription.json")
 
 
-def _read_cache(audio: Path, audio_hash: str) -> Transcription | None:
+def _read_cache(audio: Path, audio_hash: str, cache_dir: Path | None = None) -> Transcription | None:
     """Return cached Transcription if the cache exists and the hash matches, else None."""
-    cache = _cache_path(audio)
+    paths = [_cache_path(audio, cache_dir)]
+    legacy = _cache_path(audio)
+    if legacy not in paths:
+        paths.append(legacy)
+    for cache in paths:
+        result = _read_cache_file(cache, audio_hash)
+        if result is not None:
+            return result
+    return None
+
+
+def _read_cache_file(cache: Path, audio_hash: str) -> Transcription | None:
     if not cache.exists():
         return None
     try:
@@ -87,9 +100,15 @@ def _read_cache(audio: Path, audio_hash: str) -> Transcription | None:
     return Transcription(words=words)
 
 
-def _write_cache(audio: Path, audio_hash: str, transcription: Transcription) -> None:
+def _write_cache(
+    audio: Path,
+    audio_hash: str,
+    transcription: Transcription,
+    cache_dir: Path | None = None,
+) -> None:
     """Write Transcription word data to the sidecar cache file."""
-    cache = _cache_path(audio)
+    cache = _cache_path(audio, cache_dir)
+    cache.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "audio_hash": audio_hash,
         "words": [{"start": w.start, "end": w.end, "text": w.text}
@@ -107,6 +126,7 @@ def transcribe(
     *,
     model_name: str = _DEFAULT_MODEL,
     force: bool = False,
+    cache_dir: Path | None = None,
 ) -> Transcription:
     """Transcribe *audio* with Whisper, returning a Transcription with word-level timing.
 
@@ -132,7 +152,7 @@ def transcribe(
     audio_hash = file_sha256(audio)
 
     if not force:
-        cached = _read_cache(audio, audio_hash)
+        cached = _read_cache(audio, audio_hash, cache_dir)
         if cached is not None:
             return cached
 
@@ -147,5 +167,5 @@ def transcribe(
                 text=str(w["word"]).strip(),
             ))
     transcription = Transcription(words=words)
-    _write_cache(audio, audio_hash, transcription)
+    _write_cache(audio, audio_hash, transcription, cache_dir)
     return transcription

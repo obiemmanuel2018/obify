@@ -33,6 +33,8 @@ class Settings:
     renderer: RendererSettings = field(default_factory=RendererSettings)
     ffmpeg: FFmpegSettings = field(default_factory=FFmpegSettings)
     agent: AgentSettings = field(default_factory=AgentSettings)
+    whisper_cache_dir: Path | None = None
+    agent_cache_dir: Path | None = None
 
 
 def default_settings_path() -> Path:
@@ -45,6 +47,11 @@ def default_settings_path() -> Path:
     home = os.environ.get("OBIFY_HOME")
     if home:
         return Path(home) / "settings.yaml"
+    cwd = Path.cwd().resolve()
+    for parent in (cwd, *cwd.parents):
+        candidate = parent / "obify.settings.yaml"
+        if candidate.exists():
+            return candidate
     return Path.home() / ".config" / "obify" / "settings.yaml"
 
 

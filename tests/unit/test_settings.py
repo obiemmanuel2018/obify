@@ -77,10 +77,21 @@ def test_default_path_uses_obify_home(monkeypatch, tmp_path: Path):
     assert default_settings_path() == tmp_path / "settings.yaml"
 
 
-def test_default_path_falls_back_to_home_config(monkeypatch):
+def test_default_path_falls_back_to_home_config(monkeypatch, tmp_path: Path):
     monkeypatch.delenv("OBIFY_HOME", raising=False)
+    monkeypatch.chdir(tmp_path)
     p = default_settings_path()
     assert p.parts[-3:] == (".config", "obify", "settings.yaml")
+
+
+def test_default_path_discovers_parent_obify_settings(monkeypatch, tmp_path):
+    monkeypatch.delenv("OBIFY_HOME", raising=False)
+    settings = tmp_path / "obify.settings.yaml"
+    settings.write_text("content_root: C:/content\n", encoding="utf-8")
+    child = tmp_path / "project" / "sub"
+    child.mkdir(parents=True)
+    monkeypatch.chdir(child)
+    assert default_settings_path() == settings
 
 
 def test_agent_settings_default_no_api_key(monkeypatch):

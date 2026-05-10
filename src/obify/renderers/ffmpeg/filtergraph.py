@@ -8,7 +8,6 @@ from pathlib import Path
 from obify.core.models import IntroOutro, MotionVisual, OutputSettings, Scene, SceneList, StillVisual, VisualClip
 from obify.renderers.ffmpeg.audio import music_chunk
 
-DEFAULT_TRANSITION_SEC = 1.0
 PIX_FMT = "yuv420p"
 CODEC_MAP = {"h264": "libx264"}
 
@@ -136,10 +135,17 @@ def _per_input_video_filter_flat(
             frames=frames, width=upscale_w, height=upscale_h,
             fps=output.framerate,
         )
-        return (
-            f"[{flat_idx}:v]"
+        fit_filter = (
+            f"scale={upscale_w}:{upscale_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={upscale_w}:{upscale_h},"
+            if visual.fit == "cover"
+            else
             f"scale={upscale_w}:{upscale_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
             f"pad={upscale_w}:{upscale_h}:(ow-iw)/2:(oh-ih)/2:color=black,"
+        )
+        return (
+            f"[{flat_idx}:v]"
+            f"{fit_filter}"
             f"setsar=1,"
             f"{kb},"
             f"scale={output.width}:{output.height}:flags=lanczos"
@@ -149,11 +155,18 @@ def _per_input_video_filter_flat(
     # Non-ken-burns: letterbox-fit ("contain"). Image is scaled to fit inside
     # the output frame preserving its aspect ratio; remaining canvas is black.
     # No cropping — the entire source image is always visible.
-    base = (
-        f"[{flat_idx}:v]scale={output.width}:{output.height}:force_original_aspect_ratio=decrease,"
-        f"pad={output.width}:{output.height}:(ow-iw)/2:(oh-ih)/2:color=black,"
-        f"setsar=1,fps={output.framerate}"
-    )
+    if isinstance(visual, StillVisual) and visual.fit == "cover":
+        base = (
+            f"[{flat_idx}:v]scale={output.width}:{output.height}:force_original_aspect_ratio=increase,"
+            f"crop={output.width}:{output.height},"
+            f"setsar=1,fps={output.framerate}"
+        )
+    else:
+        base = (
+            f"[{flat_idx}:v]scale={output.width}:{output.height}:force_original_aspect_ratio=decrease,"
+            f"pad={output.width}:{output.height}:(ow-iw)/2:(oh-ih)/2:color=black,"
+            f"setsar=1,fps={output.framerate}"
+        )
     return f"{base}{out_label}"
 
 
@@ -298,7 +311,13 @@ def _within_scene_xfade_chain(
     return chunks
 
 
-def _video_chain(scenes: list[Scene], framerate: int) -> tuple[list[str], str]:
+def _video_chain(
+    scenes: list[Scene],
+    framerate: int,
+    *,
+    transition_dur_sec: float,
+    scene_labels: list[str] | None = None,
+) -> tuple[list[str], str]:
     """Build a left-to-right video chain over [v_scene_*] labels.
 
     Each step is concat (cut) or xfade. Returns (chunks, final_label).
@@ -312,16 +331,18 @@ def _video_chain(scenes: list[Scene], framerate: int) -> tuple[list[str], str]:
     from obify.renderers.ffmpeg.transitions import xfade_chunk
 
     if len(scenes) == 1:
-        return ["[v_scene_0]null[vout]"], "[vout]"
+        first = scene_labels[0] if scene_labels else "[v_scene_0]"
+        return [f"{first}null[vout]"], "[vout]"
 
     norm = f"fps={framerate},format={PIX_FMT},settb=1/{framerate},setpts=PTS-STARTPTS"
     chunks: list[str] = []
-    prev_label = "[v_scene_0]"
+    labels = scene_labels or [f"[v_scene_{i}]" for i in range(len(scenes))]
+    prev_label = labels[0]
     accumulator_dur = scenes[0].duration_sec
 
     for i in range(1, len(scenes)):
         scene = scenes[i]
-        next_input = f"[v_scene_{i}]"
+        next_input = labels[i]
         out_label = "[vout]" if i == len(scenes) - 1 else f"[vstep{i}]"
         if scene.transition_in in (None, "cut"):
             chunks.append(
@@ -329,7 +350,14 @@ def _video_chain(scenes: list[Scene], framerate: int) -> tuple[list[str], str]:
             )
             accumulator_dur += scene.duration_sec
         else:
-            tdur = DEFAULT_TRANSITION_SEC
+            tdur = min(transition_dur_sec, accumulator_dur / 2.0, scene.duration_sec / 2.0)
+            if tdur < _XFADE_MIN_DUR_SEC:
+                chunks.append(
+                    f"{prev_label}{next_input}concat=n=2:v=1:a=0,{norm}{out_label}"
+                )
+                accumulator_dur += scene.duration_sec
+                prev_label = out_label
+                continue
             # xfade_chunk produces "[a][b]xfade=...[label]". We need to insert
             # the normalisation between the xfade and the label, so emit into a
             # temporary label and then normalise to the real out_label.
@@ -363,6 +391,103 @@ def _audio_chain(n_scenes: int, vo_input_offset: int,
         f"{refs}concat=n={n_scenes}:v=0:a=1[vo_concat]",
         f"[vo_concat]volume={voiceover_gain_db:g}dB{final_label}",
     ], final_label
+
+
+def _style_video_filter(style: str) -> str:
+    if style == "cinematic":
+        return "eq=contrast=1.06:saturation=1.08:brightness=-0.015,vignette=PI/5,unsharp=lx=5:ly=5:la=0.35"
+    if style == "documentary":
+        return "eq=contrast=1.03:saturation=0.98,unsharp=lx=5:ly=5:la=0.3"
+    if style == "shorts":
+        return "eq=contrast=1.08:saturation=1.12,unsharp=lx=5:ly=5:la=0.45"
+    return "unsharp=lx=5:ly=5:la=0.4"
+
+
+def _escape_drawtext_text(text: str) -> str:
+    return (
+        text.replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace("'", "\\'")
+        .replace("%", "\\%")
+        .replace("\n", "\\n")
+    )
+
+
+def _text_position_expr(position: str, kind: str) -> tuple[str, str]:
+    x = "(w-text_w)/2"
+    if position == "center":
+        return x, "(h-text_h)/2"
+    if position == "upper":
+        return x, "h*0.12"
+    if kind == "caption":
+        return x, "h-text_h-h*0.08"
+    return x, "h*0.72"
+
+
+def _text_style(output: OutputSettings, kind: str) -> tuple[int, str, str, str]:
+    if kind == "title":
+        return (
+            max(36, int(output.height * 0.062)),
+            "white",
+            "black@0.55",
+            f"{int(output.width * 0.10)}:y={int(output.height * 0.24)}:"
+            f"w={int(output.width * 0.80)}:h={int(output.height * 0.52)}",
+        )
+    if kind == "label":
+        return (
+            max(26, int(output.height * 0.036)),
+            "white",
+            "black@0.45",
+            f"{int(output.width * 0.08)}:y={int(output.height * 0.08)}:"
+            f"w={int(output.width * 0.84)}:h={int(output.height * 0.14)}",
+        )
+    return (
+        max(28, int(output.height * 0.044)),
+        "white",
+        "black@0.55",
+        f"{int(output.width * 0.08)}:y={int(output.height * 0.76)}:"
+        f"w={int(output.width * 0.84)}:h={int(output.height * 0.17)}",
+    )
+
+
+def _fontfile_option() -> str:
+    font = Path("C:/Windows/Fonts/arial.ttf")
+    if not font.exists():
+        return ""
+    return "fontfile='C\\:/Windows/Fonts/arial.ttf':"
+
+
+def _scene_text_overlay_chunks(scene_idx: int, scene: Scene, output: OutputSettings) -> tuple[list[str], str]:
+    """Apply scene-relative text overlays to [v_scene_N] and return final label."""
+    if not scene.text_overlays:
+        return [], f"[v_scene_{scene_idx}]"
+
+    chunks: list[str] = []
+    current = f"[v_scene_{scene_idx}]"
+    for overlay_idx, overlay in enumerate(scene.text_overlays):
+        out_label = f"[v_scene_{scene_idx}_text_{overlay_idx}]"
+        end = (
+            scene.duration_sec
+            if overlay.duration_sec is None
+            else min(scene.duration_sec, overlay.start_sec + overlay.duration_sec)
+        )
+        if end <= overlay.start_sec:
+            continue
+        font_size, font_color, box_color, box = _text_style(output, overlay.kind)
+        x, y = _text_position_expr(overlay.position, overlay.kind)
+        text = _escape_drawtext_text(overlay.text)
+        chunks.append(
+            f"{current}"
+            f"drawbox=x={box}:color={box_color}:t=fill:"
+            f"enable='between(t,{overlay.start_sec:g},{end:g})',"
+            f"drawtext={_fontfile_option()}text='{text}':x={x}:y={y}:fontsize={font_size}:"
+            f"fontcolor={font_color}:line_spacing={max(6, int(font_size * 0.18))}:"
+            f"box=0:shadowcolor=black@0.8:shadowx=2:shadowy=2:"
+            f"enable='between(t,{overlay.start_sec:g},{end:g})'"
+            f"{out_label}"
+        )
+        current = out_label
+    return chunks, current
 
 
 @dataclass(frozen=True)
@@ -434,8 +559,21 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
             boundary_durs=rs.boundary, boundary_offsets=rs.offsets,
         ))
 
+    scene_video_labels: list[str] = []
+    for scene_idx, scene in enumerate(all_scenes):
+        overlay_chunks, final_label = _scene_text_overlay_chunks(
+            scene_idx, scene, scene_list.output
+        )
+        chunks.extend(overlay_chunks)
+        scene_video_labels.append(final_label)
+
     # 3. Inter-scene chain (operates on [v_scene_*] labels)
-    v_chunks, v_label = _video_chain(all_scenes, scene_list.output.framerate)
+    v_chunks, v_label = _video_chain(
+        all_scenes,
+        scene_list.output.framerate,
+        transition_dur_sec=scene_list.output.transition_dur_sec,
+        scene_labels=scene_video_labels,
+    )
     chunks.extend(v_chunks)
 
     vo_label = "[vo_only]" if n_music > 0 else "[aout]"
@@ -495,7 +633,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     #     (lx/ly = 5 is the kernel radius, la = 0.4 is a gentle amount)
     #   • master audio fade-in 1s and fade-out 2s for clean start/end
     total = scene_list.total_duration_sec
-    chunks.append(f"{v_label}unsharp=lx=5:ly=5:la=0.4[vout_master]")
+    chunks.append(f"{v_label}{_style_video_filter(scene_list.output.style)}[vout_master]")
     fade_out_st = max(0.0, total - 2.0)
     chunks.append(
         f"{a_label}afade=t=in:st=0:d=1,afade=t=out:st={fade_out_st:g}:d=2[aout_master]"

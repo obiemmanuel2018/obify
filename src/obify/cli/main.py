@@ -124,6 +124,32 @@ def validate(ctx: click.Context, video_path: Path) -> None:
                 f"{sl.total_duration_sec:.2f}s total", fg="green")
 
 
+@cli.command(name="inspect")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.pass_context
+def inspect_cmd(ctx: click.Context, video_path: Path) -> None:
+    """Fast readiness check without transcription, agent calls, or rendering."""
+    from obify.core.inspect import inspect_video
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    report = inspect_video(video_path, agent_available=bool(settings.agent.api_key))
+    color = "green" if report.ok else "red"
+    click.secho(
+        f"Inspect: {video_path} - {report.scenes} scenes, "
+        f"{report.referenced_assets} referenced assets",
+        fg=color,
+    )
+    if not report.issues:
+        click.secho("OK: no readiness issues found", fg="green")
+        return
+    for issue in report.issues:
+        fg = "red" if issue.level == "error" else "yellow"
+        click.secho(f"{issue.level.upper()}: {issue.message}", fg=fg)
+    if not report.ok:
+        raise SystemExit(1)
+
+
 def _select_renderer(name: str, *, ffmpeg_exe: str | None = None):
     if name == "fake":
         return FakeRenderer()
@@ -190,6 +216,36 @@ def build(ctx: click.Context, video_path: Path, force: bool, reagent: bool,
         click.secho(f"skipped (already done): {video_path}", fg="yellow")
     else:
         click.secho(f"failed: {result.error}", fg="red")
+        raise SystemExit(1)
+
+
+@cli.command()
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.pass_context
+def qa(ctx: click.Context, video_path: Path) -> None:
+    """Inspect the rendered MP4 against the manifest's YouTube-ready basics."""
+    from obify.core.quality import inspect_output
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    manifest = video_path / "manifest.yaml"
+    if not manifest.exists():
+        click.secho(f"error: no manifest.yaml at {manifest}", fg="red")
+        raise SystemExit(2)
+    try:
+        scene_list = assemble(manifest, settings=settings)
+        output_path = video_path / "output" / f"{scene_list.slug}.mp4"
+        report = inspect_output(output_path, scene_list)
+    except Exception as e:
+        click.secho(f"qa error: {e}", fg="red")
+        raise SystemExit(1)
+
+    color = "green" if report.ok else "red"
+    click.secho(f"QA {report.summary()}: {report.output_path}", fg=color)
+    for check in report.checks:
+        mark = "OK" if check.ok else "FAIL"
+        click.secho(f"{mark:<4} {check.name:<14} {check.detail}", fg="green" if check.ok else "red")
+    if not report.ok:
         raise SystemExit(1)
 
 

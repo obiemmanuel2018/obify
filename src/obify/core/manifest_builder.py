@@ -133,13 +133,13 @@ def generate_manifest(
     _ensure_transcripts(video_dir, status_cb=status_cb)
     _emit("building prompt")
     prompt = build_manifest_prompt(video_dir)
-    payload = _call_manifest_agent(prompt, settings=settings, status_cb=status_cb)
+    model = _agent_round_trip(prompt, settings=settings, status_cb=status_cb)
     _emit("validating manifest")
     output_path = video_dir / output_name
     draft_path = output_path.with_name(
         f"{output_path.stem}.draft{output_path.suffix}"
     )
-    _validate_and_write(payload, draft_path)
+    _write_manifest(model, draft_path)
     _emit("auditing manifest")
     _audit_draft_or_raise(draft_path)
     draft_path.replace(output_path)
@@ -309,18 +309,67 @@ _MANIFEST_TOOL_DESCRIPTION = (
     "this is the canonical record of the producer's decisions for this episode."
 )
 _STATUS_CHAR_STEP = 1000  # emit a progress update every ~N streamed JSON chars
+_MAX_VALIDATION_RETRIES = 2  # initial call + this many corrective follow-ups
 
 
 def _manifest_tool_schema() -> dict:
     return ManifestModel.model_json_schema()
 
 
-def _call_manifest_agent(
+def _agent_round_trip(
     prompt: str,
     *,
     settings: Settings,
     status_cb: StatusCallback | None = None,
-) -> dict:
+    max_retries: int = _MAX_VALIDATION_RETRIES,
+) -> ManifestModel:
+    """Call Claude with the manifest tool, validate the response, and on
+    Pydantic failure send a corrective tool_result back so Claude can fix
+    its own output. Up to ``max_retries`` follow-up turns.
+    """
+    def _emit(label: str) -> None:
+        if status_cb is not None:
+            status_cb(label)
+
+    messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
+    last_error: ValidationError | None = None
+
+    for attempt in range(max_retries + 1):
+        tool_use_block, payload = _call_manifest_agent(
+            messages, settings=settings, status_cb=status_cb
+        )
+        try:
+            return ManifestModel.model_validate(payload)
+        except ValidationError as exc:
+            last_error = exc
+            if attempt >= max_retries:
+                break
+            _emit(
+                f"validation failed (attempt {attempt + 1}/{max_retries + 1}); "
+                f"requesting correction"
+            )
+            messages = _retry_messages_for_validation_error(
+                prompt, tool_use_block, payload, exc
+            )
+
+    raise ManifestBuilderError(
+        f"generated manifest did not validate after "
+        f"{max_retries + 1} attempts: {last_error}"
+    )
+
+
+def _call_manifest_agent(
+    messages: list[dict[str, Any]],
+    *,
+    settings: Settings,
+    status_cb: StatusCallback | None = None,
+) -> tuple[Any, dict]:
+    """Send ``messages`` to Claude with the submit_manifest tool pinned.
+
+    Returns ``(tool_use_block, payload_dict)``. The block exposes ``id``,
+    ``name``, and ``input`` — the caller needs ``id`` to build a
+    ``tool_result`` if it wants to send a corrective follow-up turn.
+    """
     try:
         import anthropic
     except ImportError as exc:
@@ -346,7 +395,7 @@ def _call_manifest_agent(
                 "input_schema": _manifest_tool_schema(),
             }],
             tool_choice={"type": "tool", "name": _MANIFEST_TOOL_NAME},
-            messages=[{"role": "user", "content": prompt}],
+            messages=messages,
         ) as stream:
             chars = 0
             next_milestone = _STATUS_CHAR_STEP
@@ -375,18 +424,74 @@ def _call_manifest_agent(
             raise ManifestBuilderError(
                 "manifest agent tool_use block had no input dict"
             )
-        return payload
+        return block, payload
 
     raise ManifestBuilderError("manifest agent did not return a tool_use block")
 
 
-def _validate_and_write(payload: dict, output_path: Path) -> None:
-    try:
-        model = ManifestModel.model_validate(payload)
-    except ValidationError as exc:
-        raise ManifestBuilderError(
-            f"generated manifest did not validate: {exc}"
-        ) from exc
+def _retry_messages_for_validation_error(
+    original_prompt: str,
+    tool_use_block: Any,
+    payload: dict,
+    error: ValidationError,
+) -> list[dict[str, Any]]:
+    """Build the message list for a retry turn. The assistant message
+    replays the original tool_use call so Anthropic accepts the
+    tool_result that follows."""
+    tool_use_id = getattr(tool_use_block, "id", None) or "submit_manifest_call"
+    tool_name = getattr(tool_use_block, "name", None) or _MANIFEST_TOOL_NAME
+    return [
+        {"role": "user", "content": original_prompt},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": tool_use_id,
+                    "name": tool_name,
+                    "input": payload,
+                }
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": tool_use_id,
+                    "is_error": True,
+                    "content": _format_validation_error(error),
+                }
+            ],
+        },
+    ]
+
+
+def _format_validation_error(error: ValidationError) -> str:
+    """Render a Pydantic ValidationError as actionable feedback for Claude."""
+    errors = error.errors()
+    lines = [
+        f"Your submit_manifest call had {len(errors)} validation "
+        f"error{'s' if len(errors) != 1 else ''}:",
+        "",
+    ]
+    for err in errors:
+        loc = ".".join(str(p) for p in err.get("loc", []))
+        msg = err.get("msg", "")
+        bad_input = err.get("input")
+        lines.append(f"- {loc}: {msg} (received: {bad_input!r})")
+    lines.extend(
+        [
+            "",
+            "Call submit_manifest again with corrected values that match the "
+            "tool's input schema exactly. Keep the rest of the manifest "
+            "unchanged unless a correction requires touching it.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _write_manifest(model: ManifestModel, output_path: Path) -> None:
     output_path.write_text(
         yaml.safe_dump(
             model.model_dump(mode="json", exclude_none=True),

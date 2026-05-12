@@ -119,12 +119,31 @@ def _install_fake_audit(monkeypatch, *, errors: list[str] | None = None):
     monkeypatch.setattr("obify.core.manifest_audit.audit_manifest", fake_audit)
 
 
-def _tool_use_block(payload: dict) -> Mock:
+def _tool_use_block(payload: dict, *, block_id: str = "toolu_test") -> Mock:
     block = Mock()
     block.type = "tool_use"
+    block.id = block_id
     block.name = "submit_manifest"
     block.input = payload
     return block
+
+
+def _install_fake_anthropic_sequence(monkeypatch, *, content_block_lists):
+    """Make `messages.stream(...)` return a different fake stream per call.
+
+    Each item in ``content_block_lists`` becomes the ``content`` of one
+    streamed response, in order.
+    """
+    streams = [
+        _FakeStream(events=[], final_message=Mock(content=list(blocks)))
+        for blocks in content_block_lists
+    ]
+    fake_client = Mock()
+    fake_client.messages.stream.side_effect = streams
+    fake_module = Mock()
+    fake_module.Anthropic.return_value = fake_client
+    monkeypatch.setitem(sys.modules, "anthropic", fake_module)
+    return fake_client
 
 
 def _input_json_delta_event(chunk: str) -> Mock:
@@ -277,6 +296,79 @@ def test_generate_manifest_auto_transcribes_each_voiceover(tmp_path: Path, monke
     assert audio_names == ["scene-01.mp3", "scene-02.mp3"]
     expected_cache_dir = video / "cache" / "whisper"
     assert all(call[1] == expected_cache_dir for call in transcribe_calls)
+
+
+def test_generate_manifest_retries_on_validation_error(tmp_path: Path, monkeypatch):
+    """If Pydantic rejects the first tool_use payload, generate_manifest
+    replays the failed call as a tool_use turn, sends back a tool_result
+    with the validation error, and uses the corrected second response."""
+    video = _make_episode(tmp_path)
+    _install_fake_transcribe(monkeypatch)
+    _install_fake_audit(monkeypatch)
+
+    invalid_payload = _valid_payload()
+    # subtle_pan_up is not in the ken_burns enum — Claude invented it.
+    invalid_payload["scenes"][0]["visuals"][0]["ken_burns"] = "subtle_pan_up"
+
+    fake_client = _install_fake_anthropic_sequence(
+        monkeypatch,
+        content_block_lists=[
+            [_tool_use_block(invalid_payload, block_id="toolu_001")],
+            [_tool_use_block(_valid_payload(), block_id="toolu_002")],
+        ],
+    )
+
+    settings = Settings(agent=AgentSettings(api_key="test-key", model="test-model"))
+    statuses: list[str] = []
+    result = generate_manifest(video, settings, status_cb=statuses.append)
+
+    assert result.output_path.exists()
+    assert fake_client.messages.stream.call_count == 2
+
+    retry_messages = fake_client.messages.stream.call_args_list[1].kwargs["messages"]
+    assert len(retry_messages) == 3
+    assert retry_messages[1]["role"] == "assistant"
+    assert retry_messages[1]["content"][0]["type"] == "tool_use"
+    assert retry_messages[1]["content"][0]["id"] == "toolu_001"
+    assert retry_messages[2]["role"] == "user"
+    tool_result = retry_messages[2]["content"][0]
+    assert tool_result["type"] == "tool_result"
+    assert tool_result["tool_use_id"] == "toolu_001"
+    assert tool_result["is_error"] is True
+    assert "ken_burns" in tool_result["content"]
+    assert "subtle_pan_up" in tool_result["content"]
+
+    assert any("validation failed" in s for s in statuses)
+
+
+def test_generate_manifest_raises_after_max_retries(tmp_path: Path, monkeypatch):
+    """If every attempt (initial + retries) returns an invalid payload,
+    surface a single ManifestBuilderError after the cap."""
+    video = _make_episode(tmp_path)
+    _install_fake_transcribe(monkeypatch)
+    _install_fake_audit(monkeypatch)
+
+    invalid_payload = _valid_payload()
+    invalid_payload["scenes"][0]["visuals"][0]["ken_burns"] = "subtle_pan_up"
+
+    fake_client = _install_fake_anthropic_sequence(
+        monkeypatch,
+        content_block_lists=[
+            [_tool_use_block(invalid_payload, block_id=f"toolu_{i:03d}")]
+            for i in range(3)  # initial + 2 retries
+        ],
+    )
+
+    settings = Settings(agent=AgentSettings(api_key="test-key", model="test-model"))
+    try:
+        generate_manifest(video, settings)
+    except ManifestBuilderError as exc:
+        assert "did not validate" in str(exc)
+        assert "3 attempts" in str(exc)
+    else:
+        raise AssertionError("expected ManifestBuilderError")
+
+    assert fake_client.messages.stream.call_count == 3
 
 
 def test_generate_manifest_raises_on_audit_failure(tmp_path: Path, monkeypatch):

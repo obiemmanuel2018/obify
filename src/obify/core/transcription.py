@@ -15,7 +15,7 @@ Design decisions
 Data types
 ----------
 ``Word`` and ``Transcription`` are plain dataclasses used by downstream modules
-(e.g. ``obify.core.pace`` strategies) to work with word-level timing data
+(e.g. ``obify.core.sentence_timing``) to work with word-level timing data
 without coupling to the raw Whisper dict format.
 """
 from __future__ import annotations

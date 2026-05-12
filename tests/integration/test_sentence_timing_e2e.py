@@ -1,7 +1,6 @@
-"""End-to-end test: pace: sentences manifest -> assembled SceneList."""
+"""End-to-end: a manifest with implicit visual durations -> assembled SceneList."""
 import shutil
 import subprocess
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -40,7 +39,6 @@ output:
 scenes:
   - id: scene-01
     voiceover: assets/voiceover/scene-01.mp3
-    pace: sentences
     visuals:
       - type: still
         path: assets/stills/a.png
@@ -52,7 +50,7 @@ scenes:
     return video
 
 
-def test_pace_sentences_e2e(sentences_video):
+def test_inferred_visual_timing_distributes_across_sentences(sentences_video):
     """Sentence boundaries from a fake transcription drive 3-clip distribution."""
     fake_transcription = Transcription(words=[
         Word(start=0.0, end=1.0, text="First"),

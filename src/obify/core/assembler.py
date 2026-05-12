@@ -1,4 +1,4 @@
-from pathlib import Path
+﻿from pathlib import Path
 from dataclasses import replace
 
 from obify.core.asset_resolver import resolve_asset
@@ -23,8 +23,9 @@ from obify.core.models import (
     TextOverlay,
     Visual,
     VisualClip,
+    VoiceoverCleanupSettings,
 )
-from obify.core.pace import get_pace_strategy, UnknownPaceError
+from obify.core.sentence_timing import infer_visual_durations
 from obify.core.settings import Settings
 from obify.core.transcription import transcribe  # Whisper itself is lazy-loaded inside transcription.py
 
@@ -43,29 +44,39 @@ def _output_settings(spec) -> OutputSettings:
         transition_dur_sec=spec.transition_dur_sec,
         style=spec.style,
         default_ken_burns=spec.default_ken_burns,
+        ken_burns_quality=spec.ken_burns_quality,
     )
 
 
-def _visual(spec, base: Path, ken_burns_override=None, default_ken_burns=None) -> Visual:
-    abs_path = resolve_asset(spec.path, base=base)
+def _asset_root_for_manifest_base(base: Path) -> Path:
+    """Return the trusted asset root for a manifest directory.
+
+    Channel videos live at `<channel>/videos/<slug>`. Those manifests may
+    reference shared channel assets such as `../../brand/ident-card.png`.
+    Standalone manifests keep the narrower video-folder root.
+    """
+    if base.parent.name == "videos":
+        return base.parent.parent
+    return base
+
+
+def _resolve_asset(rel_path: str, *, base: Path, asset_root: Path) -> Path:
+    return resolve_asset(rel_path, base=base, allowed_base=asset_root)
+
+
+def _visual(
+    spec,
+    base: Path,
+    asset_root: Path,
+    default_ken_burns=None,
+) -> Visual:
+    abs_path = _resolve_asset(spec.path, base=base, asset_root=asset_root)
     if isinstance(spec, (StillVisualSpec, StillVisualClipSpec)):
-        kb = ken_burns_override if ken_burns_override is not None else spec.ken_burns
-        if kb is None:
-            kb = default_ken_burns
+        kb = spec.ken_burns if spec.ken_burns is not None else default_ken_burns
         return StillVisual(path=abs_path, ken_burns=kb, fit=spec.fit)
     if isinstance(spec, (MotionVisualSpec, MotionVisualClipSpec)):
         return MotionVisual(path=abs_path, fit=spec.fit)
     raise TypeError(f"unknown visual spec: {spec!r}")
-
-
-def _resolve_ken_burns(spec, suggestion):
-    """Explicit ken_burns in the manifest wins; otherwise use the agent's
-    suggestion. Motion clips never receive a ken_burns."""
-    if not isinstance(spec, StillVisualClipSpec):
-        return None
-    if spec.ken_burns is not None:
-        return spec.ken_burns
-    return suggestion
 
 
 def _text_overlay(spec) -> TextOverlay:
@@ -125,14 +136,6 @@ def _distribute_durations(raw_clips, scene_duration: float) -> list[float]:
     ]
 
 
-def _should_default_to_sentence_pace(raw_clips, explicit_pace) -> bool:
-    return (
-        explicit_pace is None
-        and len(raw_clips) > 1
-        and all(vc.duration_sec is None for vc in raw_clips)
-    )
-
-
 def _apply_duration_overrides(durations: list[float], raw_clips) -> list[float]:
     durations = list(durations)
     for i, vc_spec in enumerate(raw_clips):
@@ -141,39 +144,10 @@ def _apply_duration_overrides(durations: list[float], raw_clips) -> list[float]:
     return durations
 
 
-def _spec_to_scene(scene_spec, *, base: Path, voiceover_path: Path,
-                    scene_duration: float) -> Scene:
-    """Build a Scene-shaped object suitable for passing to a pace strategy.
-
-    Pace strategies accept a Scene; we materialise one from the SceneSpec
-    *before* final durations are known. The returned Scene carries the
-    spec-level ``duration_sec`` on each clip (which may be ``None``) —
-    strategies should rely on the descriptions/paths and the
-    ``scene_duration`` argument, not on per-clip durations from this
-    transient object.
-    """
-    return Scene(
-        id=scene_spec.id,
-        start_sec=0.0,
-        duration_sec=scene_duration,
-        voiceover_path=voiceover_path,
-        visuals=[
-            VisualClip(
-                visual=_visual(vc, base=base),
-                duration_sec=vc.duration_sec,
-                description=getattr(vc, "description", None),
-            )
-            for vc in scene_spec.visuals
-        ],
-        transition_in=scene_spec.transition_in,
-        pace=scene_spec.pace,
-        text_overlays=_text_overlays(scene_spec),
-    )
-
-
 def _visual_clips(
     scene_spec,
     base: Path,
+    asset_root: Path,
     scene_duration: float,
     voiceover_path: Path | None = None,
     settings: Settings | None = None,
@@ -183,80 +157,42 @@ def _visual_clips(
     """Convert a list of VisualClipSpec (already normalised by the manifest layer)
     into VisualClip domain objects, distributing duration across implicit clips.
 
-    Dispatch order (first match wins):
-      1. ``scene_spec.pace`` is set → look up the named pace strategy and use
-         it to compute clip durations from the voiceover transcript.
-      2. Otherwise → use ``_distribute_durations`` (equal split of remainder).
+    Explicit durations are used as written. In multi-visual scenes with any
+    missing duration, Obify infers timing from Whisper sentence boundaries
+    and then reapplies any explicit per-clip duration overrides.
     """
     raw_clips = scene_spec.visuals  # always a list after manifest normalisation
-    effective_pace = scene_spec.pace
-    if _should_default_to_sentence_pace(raw_clips, scene_spec.pace):
-        effective_pace = "sentences"
-
-    if effective_pace is not None:
+    needs_inferred_timing = any(vc.duration_sec is None for vc in raw_clips)
+    if needs_inferred_timing and len(raw_clips) > 1:
         if voiceover_path is None:
             raise AssemblerError(
-                f"scene {scene_spec.id!r}: pace requires a voiceover path"
+                f"scene {scene_spec.id!r}: inferred timing requires a voiceover path"
             )
-        try:
-            strategy = get_pace_strategy(effective_pace)
-        except UnknownPaceError as exc:
-            raise AssemblerError(
-                f"scene {scene_spec.id!r}: {exc}"
-            ) from exc
-
         if status_cb:
             status_cb(f"transcribing {scene_spec.id}")
         transcription = transcribe(
             voiceover_path,
             cache_dir=getattr(settings, "whisper_cache_dir", None),
         )
-        scene_for_strategy = _spec_to_scene(
-            scene_spec,
-            base=base,
-            voiceover_path=voiceover_path,
-            scene_duration=scene_duration,
-        )
         if status_cb:
-            status_cb(f"aligning {scene_spec.id} with pace: {effective_pace}")
-        try:
-            result = strategy(
-                scene_for_strategy, transcription, scene_duration, settings,
-            )
-        except Exception as exc:
-            if effective_pace != "agent":
-                raise
-            if status_cb:
-                status_cb(
-                    f"pace: agent failed for {scene_spec.id}; falling back to sentences"
-                )
-            try:
-                fallback_strategy = get_pace_strategy("sentences")
-            except UnknownPaceError as fallback_exc:
-                raise AssemblerError(
-                    f"scene {scene_spec.id!r}: agent pace failed ({exc}); "
-                    "sentence fallback is unavailable"
-                ) from fallback_exc
-            result = fallback_strategy(
-                scene_for_strategy, transcription, scene_duration, settings,
-            )
-        durations = _apply_duration_overrides(list(result.durations), raw_clips)
-        suggested_kb = result.ken_burns
+            status_cb(f"inferring visual timing for {scene_spec.id}")
+        durations = infer_visual_durations(
+            len(raw_clips), transcription, scene_duration
+        )
+        durations = _apply_duration_overrides(durations, raw_clips)
 
         return [
             VisualClip(
                 visual=_visual(
                     vc,
                     base=base,
-                    ken_burns_override=_resolve_ken_burns(
-                        vc, suggested_kb[i] if suggested_kb else None
-                    ),
+                    asset_root=asset_root,
                     default_ken_burns=default_ken_burns,
                 ),
                 duration_sec=d,
                 description=getattr(vc, "description", None),
             )
-            for i, (vc, d) in enumerate(zip(raw_clips, durations))
+            for vc, d in zip(raw_clips, durations)
         ]
 
     try:
@@ -268,34 +204,69 @@ def _visual_clips(
 
     return [
         VisualClip(
-            visual=_visual(vc, base=base, default_ken_burns=default_ken_burns),
+            visual=_visual(
+                vc,
+                base=base,
+                asset_root=asset_root,
+                default_ken_burns=default_ken_burns,
+            ),
             duration_sec=d,
         )
         for vc, d in zip(raw_clips, durations)
     ]
 
 
-def _audio(spec, base: Path) -> AudioSettings:
+def _audio(
+    spec,
+    base: Path,
+    asset_root: Path,
+    total_duration_sec: float,
+) -> AudioSettings:
     music: list[MusicSettings] = []
     for ms in spec.music:
+        path = _resolve_asset(ms.path, base=base, asset_root=asset_root)
+        duration_sec = ms.duration_sec
+        start_sec = ms.start_sec
+        if ms.align == "end":
+            duration_sec = duration_sec if duration_sec is not None else probe_duration_sec(path)
+            end_at = max(0.0, total_duration_sec - ms.end_offset_sec)
+            start_sec = max(0.0, end_at - duration_sec)
+            duration_sec = max(0.0, end_at - start_sec)
         music.append(MusicSettings(
-            path=resolve_asset(ms.path, base=base),
+            path=path,
             volume_db=ms.volume_db,
             fade_in_sec=ms.fade_in_sec,
             fade_out_sec=ms.fade_out_sec,
-            start_sec=ms.start_sec,
-            duration_sec=ms.duration_sec,
+            align=ms.align,
+            extend_to=ms.extend_to,
+            loop=ms.loop,
+            loop_count=ms.loop_count,
+            start_sec=start_sec,
+            end_offset_sec=ms.end_offset_sec,
+            duration_sec=duration_sec,
         ))
-    return AudioSettings(music=music, voiceover_gain_db=spec.voiceover_gain_db)
+    cleanup = VoiceoverCleanupSettings(
+        enabled=spec.voiceover_cleanup.enabled,
+        highpass_hz=spec.voiceover_cleanup.highpass_hz,
+        noise_floor_db=spec.voiceover_cleanup.noise_floor_db,
+    )
+    return AudioSettings(
+        music=music,
+        voiceover_gain_db=spec.voiceover_gain_db,
+        voiceover_cleanup=cleanup,
+    )
 
 
-def _intro_outro(spec, base: Path) -> IntroOutro | None:
+def _intro_outro(spec, base: Path, asset_root: Path) -> IntroOutro | None:
     if spec is None:
         return None
     return IntroOutro(
-        visual_path=resolve_asset(spec.visual, base=base),
+        visual_path=_resolve_asset(spec.visual, base=base, asset_root=asset_root),
         duration_sec=spec.duration_sec,
-        voiceover_path=resolve_asset(spec.voiceover, base=base) if spec.voiceover else None,
+        voiceover_path=(
+            _resolve_asset(spec.voiceover, base=base, asset_root=asset_root)
+            if spec.voiceover else None
+        ),
     )
 
 
@@ -307,14 +278,14 @@ def assemble(
     """Load + validate manifest, resolve assets, probe VO durations,
     return a renderer-agnostic SceneList.
 
-    ``settings`` is threaded down to pace strategies that need it (e.g. the
-    agent strategy reads ``settings.agent.api_key``). When ``None``, defaults
-    are loaded via ``load_settings()``.
+    ``settings`` is threaded down to inferred-timing readers (e.g. for the
+    Whisper cache directory). When ``None``, defaults are loaded via
+    ``load_settings()``.
 
     ``status_cb`` is an optional ``Callable[[str], None]`` invoked with stage
-    labels at major boundaries (transcription, pace alignment). The CLI uses
+    labels at major boundaries (transcription, timing inference). The CLI uses
     it to surface what's happening inside a long-running build. When ``None``,
-    no status emissions happen — keeps tests and library callers silent.
+    no status emissions happen â€” keeps tests and library callers silent.
     """
     if settings is None:
         from obify.core.settings import load_settings  # local import avoids cycles
@@ -322,6 +293,7 @@ def assemble(
 
     manifest: ManifestModel = load_manifest(manifest_path)
     base = manifest_path.parent
+    asset_root = _asset_root_for_manifest_base(base)
     cache_root = base / "cache"
     settings = replace(
         settings,
@@ -336,11 +308,12 @@ def assemble(
         cursor += manifest.intro.duration_sec
 
     for scene_spec in manifest.scenes:
-        vo_path = resolve_asset(scene_spec.voiceover, base=base)
+        vo_path = _resolve_asset(scene_spec.voiceover, base=base, asset_root=asset_root)
         duration = probe_duration_sec(vo_path)
         clips = _visual_clips(
             scene_spec,
             base=base,
+            asset_root=asset_root,
             scene_duration=duration,
             voiceover_path=vo_path,
             settings=settings,
@@ -354,17 +327,27 @@ def assemble(
             voiceover_path=vo_path,
             visuals=clips,
             transition_in=scene_spec.transition_in,
-            pace=scene_spec.pace,
             text_overlays=_text_overlays(scene_spec),
         ))
         cursor += duration
+
+    intro = _intro_outro(manifest.intro, base=base, asset_root=asset_root)
+    outro = _intro_outro(manifest.outro, base=base, asset_root=asset_root)
+    total_duration_sec = cursor
+    if outro:
+        total_duration_sec += outro.duration_sec
 
     return SceneList(
         title=manifest.title,
         slug=manifest.slug,
         output=output,
         scenes=scenes,
-        audio=_audio(manifest.audio, base=base),
-        intro=_intro_outro(manifest.intro, base=base),
-        outro=_intro_outro(manifest.outro, base=base),
+        audio=_audio(
+            manifest.audio,
+            base=base,
+            asset_root=asset_root,
+            total_duration_sec=total_duration_sec,
+        ),
+        intro=intro,
+        outro=outro,
     )

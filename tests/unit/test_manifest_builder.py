@@ -174,6 +174,7 @@ def test_build_manifest_prompt_collects_episode_inputs(tmp_path: Path):
     assert "Music prompt" in prompt
     assert "assets/stills/shot-01.png" in prompt
     assert "0.00-0.50: Hello." in prompt
+    assert "audio total:" in prompt
     assert "Response format" in prompt
 
 

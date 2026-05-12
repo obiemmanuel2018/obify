@@ -68,13 +68,16 @@ def _hard_constraints_section() -> str:
 - Set `duration_sec` on every visual.
 - Set `ken_burns` on every still visual.
 - For each scene, the sum of every visual's `duration_sec` MUST equal
-  that scene's voiceover duration from the Whisper timing summary, to
-  within 0.05s. This rule overrides any aesthetic preference. For
+  the voiceover **audio total** shown on that scene's Whisper summary
+  header — the parenthesised value, e.g. `## 02-ident.mp3 (audio total:
+  5.64s)` means the budget is 5.64s. This is the rendered file
+  duration including any trailing silence after the last word, NOT the
+  end-time of the last spoken word. Match the audio total to within
+  0.05s. This rule overrides any aesthetic preference. For
   single-visual scenes — including short idents, phrase reveals, and
-  buttons — `duration_sec` equals the voiceover duration exactly. Never
-  pad to make a short scene feel longer; never trim to make a long
-  scene tighter. A 3-second ident is correct if the voiceover is 3
-  seconds.
+  buttons — `duration_sec` equals the audio total exactly. Never pad
+  to make a short scene feel longer; never trim to make a long scene
+  tighter.
 - Do not include `pace` fields.
 - Do not include `cue` fields.
 - Use only file paths from the asset inventory. Do not invent assets,
@@ -244,22 +247,37 @@ def _asset_inventory(video_dir: Path) -> str:
 
 
 def _whisper_summary(video_dir: Path) -> str:
+    from obify.core.duration import FFprobeError, probe_duration_sec
+
     cache_dir = video_dir / "cache" / "whisper"
     if not cache_dir.exists():
         return "(no cache/whisper directory found)"
 
+    voiceover_dir = video_dir / "assets" / "voiceover"
+    suffix = ".transcription.json"
+
     blocks: list[str] = []
     for cache_file in sorted(cache_dir.glob("*.transcription.json")):
+        audio_name = cache_file.name[: -len(suffix)]
+        mp3_path = voiceover_dir / audio_name
+        total_label = "audio total: unknown"
+        if mp3_path.exists():
+            try:
+                total_label = f"audio total: {probe_duration_sec(mp3_path):.2f}s"
+            except FFprobeError:
+                pass
+
+        header = f"## {cache_file.name} ({total_label})"
         try:
             data = json.loads(cache_file.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError) as exc:
-            blocks.append(f"## {cache_file.name}\n(unreadable: {exc})")
+            blocks.append(f"{header}\n(unreadable: {exc})")
             continue
         words = data.get("words", [])
         if not words:
-            blocks.append(f"## {cache_file.name}\n(no words)")
+            blocks.append(f"{header}\n(no words)")
             continue
-        blocks.append(f"## {cache_file.name}\n{_sentence_lines(words)}")
+        blocks.append(f"{header}\n{_sentence_lines(words)}")
     return "\n\n".join(blocks) if blocks else "(no Whisper cache files found)"
 
 

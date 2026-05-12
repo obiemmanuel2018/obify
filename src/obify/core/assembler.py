@@ -113,38 +113,41 @@ def _text_overlays(scene_spec) -> list[TextOverlay]:
     return overlays
 
 
-_DURATION_TOLERANCE_SEC = 0.05
-
-
 def _distribute_durations(raw_clips, scene_duration: float) -> list[float]:
-    """Return a duration for each clip using the legacy implicit-fill logic.
+    """Return per-visual durations whose sum equals ``scene_duration``.
 
-    All clips with ``duration_sec=None`` share the remaining time equally.
-    Explicit-only scenes that overshoot the voiceover by less than
-    ``_DURATION_TOLERANCE_SEC`` get the last visual trimmed silently so
-    the sum matches exactly — this absorbs sub-50ms rounding noise from
-    ffprobe and the manifest agent. Overshoots beyond the tolerance
-    raise ``ValueError``.
+    When every clip has an explicit ``duration_sec``, the durations are
+    scaled proportionally so they sum to ``scene_duration`` exactly —
+    preserving the relative rhythm the producer intended (short-short-
+    long stays short-short-long) while absorbing any sum mismatch with
+    the voiceover.
+
+    When some clips have ``duration_sec=None``, the explicit ones keep
+    their declared duration and the implicit ones split the remaining
+    time equally. If the explicit sum already exceeds the scene, the
+    explicit ones are scaled down proportionally and the implicit ones
+    get zero (the producer over-specified; we fit what we can).
     """
-    explicit_durations = [
+    explicit_total = sum(
         vc.duration_sec for vc in raw_clips if vc.duration_sec is not None
-    ]
-    explicit_total = sum(explicit_durations)
-    overshoot = explicit_total - scene_duration
-    if overshoot > _DURATION_TOLERANCE_SEC:
-        raise ValueError(
-            f"sum of explicit visual durations ({explicit_total:.3f}s) "
-            f"exceeds scene duration ({scene_duration:.3f}s) by "
-            f"{overshoot:.3f}s (tolerance {_DURATION_TOLERANCE_SEC:.2f}s)."
-        )
+    )
     implicit_count = sum(1 for vc in raw_clips if vc.duration_sec is None)
-    if implicit_count == 0 and overshoot > 0:
-        # All explicit + small overshoot: trim the last visual to fit.
-        durations = [vc.duration_sec for vc in raw_clips]
-        durations[-1] -= overshoot
-        return durations
+
+    if implicit_count == 0:
+        if explicit_total <= 0:
+            return [scene_duration / len(raw_clips)] * len(raw_clips)
+        scale = scene_duration / explicit_total
+        return [vc.duration_sec * scale for vc in raw_clips]
+
+    if explicit_total > scene_duration and explicit_total > 0:
+        scale = scene_duration / explicit_total
+        return [
+            (vc.duration_sec * scale) if vc.duration_sec is not None else 0.0
+            for vc in raw_clips
+        ]
+
     remaining = scene_duration - explicit_total
-    implicit_dur = remaining / implicit_count if implicit_count > 0 else 0.0
+    implicit_dur = remaining / implicit_count
     return [
         vc.duration_sec if vc.duration_sec is not None else implicit_dur
         for vc in raw_clips
@@ -210,13 +213,7 @@ def _visual_clips(
             for vc, d in zip(raw_clips, durations)
         ]
 
-    try:
-        durations = _distribute_durations(raw_clips, scene_duration)
-    except ValueError as exc:
-        raise ValueError(
-            f"Scene '{scene_spec.id}': {exc}"
-        ) from exc
-
+    durations = _distribute_durations(raw_clips, scene_duration)
     return [
         VisualClip(
             visual=_visual(

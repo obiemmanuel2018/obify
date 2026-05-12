@@ -515,8 +515,9 @@ class TestVisualDurationDistribution:
         sl = assemble(base / "manifest.yaml")
         assert len(sl.scenes[0].visuals) == 1
 
-    def test_exceed_scene_duration_raises(self, tmp_path, monkeypatch):
-        """Explicit durations summing past scene duration raise ValueError."""
+    def test_explicit_overshoot_scales_proportionally(self, tmp_path, monkeypatch):
+        """Explicit durations summing past scene duration are scaled down
+        proportionally — relative rhythm preserved, sum matches exactly."""
         base = self._make_scene_base(tmp_path)
         _write_manifest(base, {
             "version": 1, "title": "T", "slug": "t",
@@ -527,14 +528,42 @@ class TestVisualDurationDistribution:
                             {"type": "still", "path": "assets/stills/b.png", "duration_sec": 3.0},
                         ]}],
         })
+        # voiceover is 6.0s; visuals sum to 8.0s — overshoot by 33%.
         monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 6.0)
 
-        with pytest.raises(ValueError, match="exceeds scene duration"):
-            assemble(base / "manifest.yaml")
+        sl = assemble(base / "manifest.yaml")
+        clips = sl.scenes[0].visuals
+        # scale = 6 / 8 = 0.75 → durations 5*0.75=3.75, 3*0.75=2.25
+        assert clips[0].duration_sec == pytest.approx(3.75)
+        assert clips[1].duration_sec == pytest.approx(2.25)
+        assert sum(c.duration_sec for c in clips) == pytest.approx(6.0)
 
-    def test_tiny_overshoot_within_tolerance_trims_last_visual(self, tmp_path, monkeypatch):
-        """Explicit-only overshoot under 50ms trims the last visual silently
-        so the assembler accepts what the audit already passed."""
+    def test_explicit_undershoot_scales_proportionally(self, tmp_path, monkeypatch):
+        """Explicit durations summing under scene duration are scaled up
+        proportionally so the visuals cover the full voiceover."""
+        base = self._make_scene_base(tmp_path)
+        _write_manifest(base, {
+            "version": 1, "title": "T", "slug": "t",
+            "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+            "scenes": [{"id": "s1", "voiceover": "assets/voiceover/s.mp3",
+                        "visuals": [
+                            {"type": "still", "path": "assets/stills/a.png", "duration_sec": 2.0},
+                            {"type": "still", "path": "assets/stills/b.png", "duration_sec": 1.0},
+                        ]}],
+        })
+        # voiceover is 6.0s; visuals sum to 3.0s — undershoot by 50%.
+        monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 6.0)
+
+        sl = assemble(base / "manifest.yaml")
+        clips = sl.scenes[0].visuals
+        # scale = 6 / 3 = 2.0 → durations 2*2=4, 1*2=2
+        assert clips[0].duration_sec == pytest.approx(4.0)
+        assert clips[1].duration_sec == pytest.approx(2.0)
+        assert sum(c.duration_sec for c in clips) == pytest.approx(6.0)
+
+    def test_tiny_drift_scales_imperceptibly(self, tmp_path, monkeypatch):
+        """A 3ms overshoot — the audit-vs-assembler bug from earlier —
+        gets absorbed by proportional scaling, well under perception."""
         base = self._make_scene_base(tmp_path)
         _write_manifest(base, {
             "version": 1, "title": "T", "slug": "t",
@@ -545,14 +574,14 @@ class TestVisualDurationDistribution:
                             {"type": "still", "path": "assets/stills/b.png", "duration_sec": 2.003},
                         ]}],
         })
-        # voiceover is 6.000s; visuals sum to 6.003s — 3ms overshoot.
         monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 6.0)
 
         sl = assemble(base / "manifest.yaml")
         clips = sl.scenes[0].visuals
-        assert clips[0].duration_sec == pytest.approx(4.0)
-        assert clips[1].duration_sec == pytest.approx(2.0)  # trimmed by 0.003
         assert sum(c.duration_sec for c in clips) == pytest.approx(6.0)
+        # Both durations shifted by < 0.005s — imperceptible.
+        assert clips[0].duration_sec == pytest.approx(4.0, abs=0.005)
+        assert clips[1].duration_sec == pytest.approx(2.0, abs=0.005)
 
     def test_multi_implicit_clips_with_one_explicit(self, tmp_path, monkeypatch):
         """Two implicit clips share remaining time equally after one explicit clip."""

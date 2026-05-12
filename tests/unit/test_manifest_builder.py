@@ -181,7 +181,8 @@ def test_build_manifest_prompt_collects_episode_inputs(tmp_path: Path):
 
 def test_build_manifest_prompt_lists_all_allowed_enum_values(tmp_path: Path):
     """Every allowed value from KEN_BURNS_VARIANTS must appear in the prompt,
-    so Claude doesn't extrapolate to invented variants like `subtle_pan_up`."""
+    and the section must explicitly warn against the two failure modes we've
+    seen — invented variants and cross-field value confusion."""
     video = _make_episode(tmp_path)
 
     prompt = build_manifest_prompt(video)
@@ -189,7 +190,13 @@ def test_build_manifest_prompt_lists_all_allowed_enum_values(tmp_path: Path):
     assert "Allowed enum values" in prompt
     for value in KEN_BURNS_VARIANTS:
         assert f"`{value}`" in prompt
-    assert "Do not\ninvent variants" in prompt or "Do not invent variants" in prompt
+    # No-invent rule (the `subtle_pan_up` failure mode)
+    assert "Do not invent" in prompt
+    # No-cross-field rule (the `cut` in `ken_burns` failure mode)
+    assert "Common mistakes" in prompt
+    assert "transition_in" in prompt and "ken_burns" in prompt
+    # Pre-submit verification reminder
+    assert "Before calling `submit_manifest`" in prompt
 
 
 def test_generate_manifest_requires_agent_key(tmp_path: Path):

@@ -58,19 +58,55 @@ def _allowed_values_section() -> str:
     def _enum(values) -> str:
         return ", ".join(f"`{v}`" for v in values)
 
-    return f"""Allowed enum values — use ONLY values from these lists. Do not
-invent variants (no `subtle_pan_up`, no `slow_pan_left`, no `gentle_fade`).
-If a motion you want isn't listed, pick the closest one from below.
+    return f"""Allowed enum values — STRICT field-level constraints.
 
-- `ken_burns` (still visuals): {_enum(KEN_BURNS_VARIANTS)}
-- `transition_in` (scenes): {_enum(get_args(TransitionIn))}
-- `fit` (still visuals): {_enum(get_args(StillFit))}
-- `fit` (motion visuals): {_enum(get_args(MotionFit))}
-- `output.style`: {_enum(get_args(RenderStyle))}
-- `text_overlays[].kind`: {_enum(get_args(TextKind))}
-- `text_overlays[].position`: {_enum(get_args(TextPosition))}
-- `audio.music[].align`: `start`, `end`
-- `audio.music[].extend_to`: `duration`, `end`"""
+Each list below is the COMPLETE set of values for that ONE specific field.
+A value listed under one field is INVALID for any other field. Do not
+copy values across fields. Do not invent new values. If a motion or
+transition you want isn't listed, pick the closest one from the correct
+field's list.
+
+For `ken_burns` (used ONLY on `still` visuals), the ONLY valid values are:
+{_enum(KEN_BURNS_VARIANTS)}
+
+For `transition_in` (used ONLY on scenes), the ONLY valid values are:
+{_enum(get_args(TransitionIn))}
+
+For `fit` on `still` visuals, the ONLY valid values are:
+{_enum(get_args(StillFit))}
+
+For `fit` on `motion` visuals, the ONLY valid values are:
+{_enum(get_args(MotionFit))}
+
+For `output.style`, the ONLY valid values are:
+{_enum(get_args(RenderStyle))}
+
+For `text_overlays[].kind`, the ONLY valid values are:
+{_enum(get_args(TextKind))}
+
+For `text_overlays[].position`, the ONLY valid values are:
+{_enum(get_args(TextPosition))}
+
+For `audio.music[].align`: `start` or `end`. For `audio.music[].extend_to`:
+`duration` or `end`.
+
+Common mistakes to avoid:
+- Do NOT put a `transition_in` value (`cut`, `fade`, `dissolve`, ...) into
+  the `ken_burns` field. `ken_burns` is camera motion ON a still image;
+  `transition_in` is the scene-to-scene transition. Different fields,
+  different value sets, no overlap.
+- Do NOT invent `subtle_*` / `slow_*` / `dramatic_*` variants for vertical
+  pans. The only vertical motions are `pan_up` and `pan_down` — there is
+  no `subtle_pan_up`, no `slow_pan_down`.
+- Do NOT use a still `fit` value (`cover`, `contain`) on a motion clip,
+  or a motion `fit` value (`loop`, `trim`, `stretch`) on a still.
+- Do NOT use a `text_overlays[].kind` value as a `transition_in`, or vice
+  versa.
+
+For every visual you write, check: is `type: still`? Then `fit` must come
+from the still-fit list AND `ken_burns` must come from the ken_burns list.
+Is `type: motion`? Then `fit` must come from the motion-fit list AND there
+is no `ken_burns` at all."""
 
 
 def _producer_direction_section() -> str:
@@ -139,7 +175,14 @@ def _music_rules_section() -> str:
 def _response_format_section() -> str:
     return """Response format — call the `submit_manifest` tool with a single
 JSON object that matches its input schema. The tool call IS the response;
-do not return any text content."""
+do not return any text content.
+
+Before calling `submit_manifest`, do one final pass: for every enum field
+in the payload (`ken_burns`, `transition_in`, `fit`, `style`, `kind`,
+`position`, `align`, `extend_to`), confirm the value comes from that
+field's specific list in the Allowed enum values section. If any value
+isn't on the right list, fix it now — Pydantic will reject the tool call
+otherwise and the whole generation has to retry."""
 
 
 def generate_manifest(

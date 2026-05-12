@@ -1,12 +1,21 @@
 from __future__ import annotations
 
 import subprocess
+import sys
+import tempfile
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
 from obify.renderers.base import RenderRequest
-from obify.renderers.ffmpeg.filtergraph import build_command
+from obify.renderers.ffmpeg.filtergraph import (
+    _all_scenes,
+    build_chunked_stitch_command,
+    build_command,
+    build_scene_video_command,
+    should_render_chunked,
+)
 
 
 ProgressCallback = Callable[[float], None]
@@ -25,18 +34,133 @@ class FFmpegRenderer:
         progress_cb: ProgressCallback | None = None,
     ) -> Path:
         request.output_path.parent.mkdir(parents=True, exist_ok=True)
+        if should_render_chunked(request.scene_list):
+            return self._render_chunked(request, progress_cb=progress_cb)
+
         cmd = build_command(request.scene_list, request.output_path)
         if self.ffmpeg_exe:
             cmd[0] = self.ffmpeg_exe
 
-        if progress_cb is None:
-            return self._render_buffered(cmd, request.output_path)
-        return self._render_streaming(
-            cmd,
-            request.output_path,
-            request.scene_list.total_duration_sec,
-            progress_cb,
-        )
+        try:
+            return self._render_command(
+                cmd,
+                request.output_path,
+                total_duration_sec=request.scene_list.total_duration_sec,
+                progress_cb=progress_cb,
+            )
+        except RuntimeError as exc:
+            if not _looks_like_ffmpeg_memory_error(str(exc)):
+                raise
+            return self._render_chunked(request, progress_cb=progress_cb)
+
+    def _render_command(
+        self,
+        cmd: list[str],
+        output_path: Path,
+        *,
+        total_duration_sec: float,
+        progress_cb: ProgressCallback | None,
+    ) -> Path:
+        cmd, script_path = _externalize_filter_complex(cmd)
+        try:
+            if progress_cb is None:
+                return self._render_buffered(cmd, output_path)
+            return self._render_streaming(
+                cmd,
+                output_path,
+                total_duration_sec,
+                progress_cb,
+            )
+        except Exception:
+            if script_path is not None and script_path.exists():
+                kept = output_path.with_name(
+                    f"{output_path.stem}.failed.ffgraph"
+                )
+                try:
+                    import shutil
+                    shutil.copy2(script_path, kept)
+                    sys.stderr.write(
+                        f"[obify] preserved filter graph at: {kept}\n"
+                    )
+                except OSError:
+                    pass
+            raise
+        finally:
+            if script_path is not None:
+                script_path.unlink(missing_ok=True)
+
+    def _render_chunked(
+        self,
+        request: RenderRequest,
+        *,
+        progress_cb: ProgressCallback | None,
+    ) -> Path:
+        all_scenes = _all_scenes(request.scene_list)
+        with tempfile.TemporaryDirectory(prefix="obify_chunks_") as tmp:
+            tmp_dir = Path(tmp)
+            chunk_paths: list[Path] = []
+            chunk_weight = 0.85
+            per_chunk = chunk_weight / max(1, len(all_scenes))
+
+            for idx, scene in enumerate(all_scenes):
+                chunk_path = tmp_dir / f"scene_{idx:03d}.mp4"
+                cmd = build_scene_video_command(scene, request.scene_list.output, chunk_path)
+                if self.ffmpeg_exe:
+                    cmd[0] = self.ffmpeg_exe
+                base = idx * per_chunk
+                cb = (
+                    (lambda fraction, base=base: _safe_progress(
+                        progress_cb, base + fraction * per_chunk
+                    ))
+                    if progress_cb is not None else None
+                )
+                try:
+                    self._render_command(
+                        cmd,
+                        chunk_path,
+                        total_duration_sec=scene.duration_sec,
+                        progress_cb=cb,
+                    )
+                except RuntimeError as exc:
+                    if (
+                        request.scene_list.output.ken_burns_quality != "premium"
+                        or not _looks_like_ffmpeg_memory_error(str(exc))
+                    ):
+                        raise
+                    standard_output = replace(
+                        request.scene_list.output,
+                        ken_burns_quality="standard",
+                    )
+                    retry_cmd = build_scene_video_command(scene, standard_output, chunk_path)
+                    if self.ffmpeg_exe:
+                        retry_cmd[0] = self.ffmpeg_exe
+                    self._render_command(
+                        retry_cmd,
+                        chunk_path,
+                        total_duration_sec=scene.duration_sec,
+                        progress_cb=cb,
+                    )
+                chunk_paths.append(chunk_path)
+
+            final_cmd = build_chunked_stitch_command(
+                request.scene_list,
+                chunk_paths,
+                request.output_path,
+            )
+            if self.ffmpeg_exe:
+                final_cmd[0] = self.ffmpeg_exe
+            final_cb = (
+                (lambda fraction: _safe_progress(
+                    progress_cb, chunk_weight + fraction * (1.0 - chunk_weight)
+                ))
+                if progress_cb is not None else None
+            )
+            return self._render_command(
+                final_cmd,
+                request.output_path,
+                total_duration_sec=request.scene_list.total_duration_sec,
+                progress_cb=final_cb,
+            )
 
     def _render_buffered(self, cmd: list[str], output_path: Path) -> Path:
         """Original codepath: subprocess.run, capture all output, return on exit."""
@@ -86,9 +210,9 @@ class FFmpegRenderer:
                         continue
                     if total_duration_sec > 0:
                         fraction = max(0.0, min(1.0, seconds / total_duration_sec))
-                        progress_cb(fraction)
+                        _safe_progress(progress_cb, fraction)
                 elif key == "progress" and value == "end":
-                    progress_cb(1.0)
+                    _safe_progress(progress_cb, 1.0)
                     break
 
             # Drain remaining stdout and join stderr-drain thread.
@@ -114,3 +238,52 @@ def _drain_stream(stream, buffer: list[str]) -> None:
     """Read all lines from `stream` into `buffer`. Used in a daemon thread."""
     for line in stream:
         buffer.append(line)
+
+
+def _safe_progress(progress_cb: ProgressCallback, fraction: float) -> None:
+    """Best-effort progress reporting; rendering must not depend on UI output."""
+    try:
+        progress_cb(fraction)
+    except Exception:
+        pass
+
+
+def _looks_like_ffmpeg_memory_error(message: str) -> bool:
+    lowered = message.lower()
+    return (
+        "malloc" in lowered
+        or "cannot allocate memory" in lowered
+        or "not enough memory" in lowered
+        or "error while opening encoder" in lowered
+    )
+
+
+def _externalize_filter_complex(cmd: list[str]) -> tuple[list[str], Path | None]:
+    """Move a large filtergraph into a script file.
+
+    Windows has a much lower process command-line length limit than Linux/macOS.
+    Real episodes can produce very large filtergraphs because every visual,
+    transition, title, caption, music cue, and style pass becomes part of one
+    `-filter_complex` argument. `-filter_complex_script` keeps the launched
+    command short while preserving the exact same FFmpeg graph.
+    """
+    try:
+        idx = cmd.index("-filter_complex")
+    except ValueError:
+        return cmd, None
+    if idx + 1 >= len(cmd):
+        return cmd, None
+
+    graph = cmd[idx + 1]
+    with tempfile.NamedTemporaryFile(
+        "w",
+        suffix=".ffgraph",
+        prefix="obify_",
+        encoding="utf-8",
+        delete=False,
+    ) as fh:
+        fh.write(graph)
+        script_path = Path(fh.name)
+
+    new_cmd = [*cmd[:idx], "-filter_complex_script", script_path.as_posix(), *cmd[idx + 2:]]
+    return new_cmd, script_path

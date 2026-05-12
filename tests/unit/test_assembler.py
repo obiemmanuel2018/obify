@@ -532,6 +532,28 @@ class TestVisualDurationDistribution:
         with pytest.raises(ValueError, match="exceeds scene duration"):
             assemble(base / "manifest.yaml")
 
+    def test_tiny_overshoot_within_tolerance_trims_last_visual(self, tmp_path, monkeypatch):
+        """Explicit-only overshoot under 50ms trims the last visual silently
+        so the assembler accepts what the audit already passed."""
+        base = self._make_scene_base(tmp_path)
+        _write_manifest(base, {
+            "version": 1, "title": "T", "slug": "t",
+            "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+            "scenes": [{"id": "s1", "voiceover": "assets/voiceover/s.mp3",
+                        "visuals": [
+                            {"type": "still", "path": "assets/stills/a.png", "duration_sec": 4.0},
+                            {"type": "still", "path": "assets/stills/b.png", "duration_sec": 2.003},
+                        ]}],
+        })
+        # voiceover is 6.000s; visuals sum to 6.003s — 3ms overshoot.
+        monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 6.0)
+
+        sl = assemble(base / "manifest.yaml")
+        clips = sl.scenes[0].visuals
+        assert clips[0].duration_sec == pytest.approx(4.0)
+        assert clips[1].duration_sec == pytest.approx(2.0)  # trimmed by 0.003
+        assert sum(c.duration_sec for c in clips) == pytest.approx(6.0)
+
     def test_multi_implicit_clips_with_one_explicit(self, tmp_path, monkeypatch):
         """Two implicit clips share remaining time equally after one explicit clip."""
         base = self._make_scene_base(tmp_path)

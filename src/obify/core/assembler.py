@@ -113,21 +113,36 @@ def _text_overlays(scene_spec) -> list[TextOverlay]:
     return overlays
 
 
+_DURATION_TOLERANCE_SEC = 0.05
+
+
 def _distribute_durations(raw_clips, scene_duration: float) -> list[float]:
     """Return a duration for each clip using the legacy implicit-fill logic.
 
     All clips with ``duration_sec=None`` share the remaining time equally.
-    Raises ``ValueError`` if explicit durations exceed *scene_duration*.
+    Explicit-only scenes that overshoot the voiceover by less than
+    ``_DURATION_TOLERANCE_SEC`` get the last visual trimmed silently so
+    the sum matches exactly — this absorbs sub-50ms rounding noise from
+    ffprobe and the manifest agent. Overshoots beyond the tolerance
+    raise ``ValueError``.
     """
-    explicit_total = sum(
+    explicit_durations = [
         vc.duration_sec for vc in raw_clips if vc.duration_sec is not None
-    )
-    if explicit_total > scene_duration + 1e-9:
+    ]
+    explicit_total = sum(explicit_durations)
+    overshoot = explicit_total - scene_duration
+    if overshoot > _DURATION_TOLERANCE_SEC:
         raise ValueError(
             f"sum of explicit visual durations ({explicit_total:.3f}s) "
-            f"exceeds scene duration ({scene_duration:.3f}s)."
+            f"exceeds scene duration ({scene_duration:.3f}s) by "
+            f"{overshoot:.3f}s (tolerance {_DURATION_TOLERANCE_SEC:.2f}s)."
         )
     implicit_count = sum(1 for vc in raw_clips if vc.duration_sec is None)
+    if implicit_count == 0 and overshoot > 0:
+        # All explicit + small overshoot: trim the last visual to fit.
+        durations = [vc.duration_sec for vc in raw_clips]
+        durations[-1] -= overshoot
+        return durations
     remaining = scene_duration - explicit_total
     implicit_dur = remaining / implicit_count if implicit_count > 0 else 0.0
     return [

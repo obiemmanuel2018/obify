@@ -120,6 +120,7 @@ def generate_manifest(
         if status_cb is not None:
             status_cb(label)
 
+    _ensure_transcripts(video_dir, status_cb=status_cb)
     _emit("building prompt")
     prompt = build_manifest_prompt(video_dir)
     payload = _call_manifest_agent(prompt, settings=settings, status_cb=status_cb)
@@ -130,6 +131,42 @@ def generate_manifest(
         output_path=output_path,
         notes=[f"wrote generated manifest: {output_path.name}"],
     )
+
+
+def _ensure_transcripts(
+    video_dir: Path,
+    *,
+    status_cb: StatusCallback | None = None,
+) -> None:
+    """Make sure every voiceover MP3 has a Whisper transcript cached.
+
+    Files with a valid hash-keyed cache return instantly; missing or stale
+    ones are re-transcribed. This is what lets `obify manifest generate`
+    run without first calling `obify transcribe`.
+    """
+    from obify.core.transcription import transcribe
+
+    vo_dir = video_dir / "assets" / "voiceover"
+    if not vo_dir.exists():
+        return
+    mp3s = sorted(vo_dir.glob("*.mp3"))
+    if not mp3s:
+        return
+
+    cache_dir = video_dir / "cache" / "whisper"
+    for i, mp3 in enumerate(mp3s, start=1):
+        if status_cb is not None:
+            status_cb(f"transcribing {mp3.name} ({i}/{len(mp3s)})")
+        try:
+            transcribe(mp3, cache_dir=cache_dir)
+        except ImportError as exc:
+            raise ManifestBuilderError(
+                f"transcription requires the openai-whisper package: {exc}"
+            ) from exc
+        except Exception as exc:
+            raise ManifestBuilderError(
+                f"transcription failed for {mp3.name}: {exc}"
+            ) from exc
 
 
 def _read_prompt_sections(video_dir: Path) -> str:

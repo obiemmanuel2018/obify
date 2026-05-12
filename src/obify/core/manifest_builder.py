@@ -155,10 +155,26 @@ def _timing_rules_section() -> str:
   longer holds for emotional, reflective, or revelatory lines.
 - Bias toward shorter cuts for lists, tension, movement, or quick
   factual turns.
-- Distribute visuals across the full voiceover; do not under-cover.
-  Tally your visuals as you go — every scene's durations sum to the
-  voiceover total, no exceptions.
-- Small rounding is acceptable; target exact scene totals."""
+- Small rounding is acceptable; target exact scene totals.
+
+Multi-visual scene arithmetic — REQUIRED procedure for every scene with
+2 or more visuals:
+
+  1. Pick the duration for each visual.
+  2. Sum the durations.
+  3. Compare the sum to the scene's audio total (the parenthesised
+     value on the Whisper summary header).
+  4. If the sum is short or long by ANY amount, adjust one or more
+     visual durations until the sum equals the audio total exactly.
+     The easiest fix is to lengthen or shorten the longest hold by
+     the delta. Re-tally after adjusting.
+  5. Only then move to the next scene.
+
+Past failure pattern (do not repeat): a scene with 7-9 visuals where
+each duration is individually plausible (~5-15s) but the collective
+sum is 10-20 seconds short of the audio total. Local plausibility is
+not enough — the scene total is what matters. Tally explicitly per
+scene; do not eyeball it."""
 
 
 def _music_rules_section() -> str:

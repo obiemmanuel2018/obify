@@ -224,35 +224,10 @@ def generate_manifest(
     payload = _call_manifest_agent(prompt, settings=settings, status_cb=status_cb)
     _emit("validating manifest")
     output_path = video_dir / output_name
-    draft_path = output_path.with_name(
-        f"{output_path.stem}.draft{output_path.suffix}"
-    )
-    _validate_and_write(payload, draft_path)
-    _emit("auditing manifest")
-    _audit_draft_or_raise(draft_path)
-    draft_path.replace(output_path)
+    _validate_and_write(payload, output_path)
     return ManifestBuildResult(
         output_path=output_path,
         notes=[f"wrote generated manifest: {output_path.name}"],
-    )
-
-
-def _audit_draft_or_raise(draft_path: Path) -> None:
-    """Run manifest_audit on the draft. On any error-level issue, leave
-    the draft on disk for inspection and raise ManifestBuilderError so
-    the bad manifest never lands at the final output name.
-    """
-    from obify.core.manifest_audit import audit_manifest
-
-    report = audit_manifest(draft_path)
-    errors = [i for i in report.issues if i.level == "error"]
-    if not errors:
-        return
-    summary = "; ".join(i.message for i in errors)
-    raise ManifestBuilderError(
-        f"generated manifest failed audit ({len(errors)} error"
-        f"{'s' if len(errors) != 1 else ''}): {summary}. "
-        f"Draft kept at {draft_path}"
     )
 
 

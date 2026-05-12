@@ -146,3 +146,25 @@ def test_generate_manifest_writes_valid_generated_manifest(tmp_path: Path, monke
     assert call.kwargs["tool_choice"] == {"type": "tool", "name": "submit_manifest"}
     assert call.kwargs["tools"][0]["name"] == "submit_manifest"
     assert "input_schema" in call.kwargs["tools"][0]
+
+
+def test_generate_manifest_raises_when_tool_use_missing(tmp_path: Path, monkeypatch):
+    video = _make_episode(tmp_path)
+
+    fake_text_block = Mock()
+    fake_text_block.type = "text"
+    fake_text_block.text = "I refuse to use the tool."
+    fake_response = Mock(content=[fake_text_block])
+    fake_client = Mock()
+    fake_client.messages.create.return_value = fake_response
+    fake_module = Mock()
+    fake_module.Anthropic.return_value = fake_client
+    monkeypatch.setitem(__import__("sys").modules, "anthropic", fake_module)
+
+    settings = Settings(agent=AgentSettings(api_key="test-key", model="test-model"))
+    try:
+        generate_manifest(video, settings)
+    except ManifestBuilderError as exc:
+        assert "tool_use" in str(exc)
+    else:
+        raise AssertionError("expected ManifestBuilderError")

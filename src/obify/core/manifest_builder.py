@@ -90,8 +90,8 @@ def _creative_direction_section() -> str:
 
 def _manifest_contract_section() -> str:
     return """Non-negotiable output contract:
-- Return ONLY valid YAML. No markdown fences, explanations, comments, or notes.
-- The YAML must validate as an Obify manifest and be saveable as manifest.yaml.
+- Call the `submit_manifest` tool with a fully populated payload — the tool's
+  JSON schema is the canonical shape of an Obify manifest.
 - Do not include `pace` fields.
 - Do not include `cue` fields.
 - Use only file paths from the asset inventory. Do not invent assets.
@@ -121,7 +121,7 @@ def _schema_reference_section() -> str:
 Scene fields:
 - `id`: stable scene identifier.
 - `voiceover`: path to the scene voiceover asset.
-- `visual` OR `visuals`: use `visuals` for multiple cuts under one voiceover.
+- `visuals`: list of visual clips under this scene's voiceover.
 - `transition_in`: optional, one of {_inline_values(TRANSITION_IN_VALUES)}.
 - `title_card`: string or timed text overlay object.
 - `text_overlays`: list of timed overlays.
@@ -187,52 +187,15 @@ def _quality_bar_section() -> str:
 - Asset reuse must be intentional and story-driven.
 - No invalid enum values.
 - No missing visual durations unless absolutely unavoidable.
-- No `pace` or `cue` fields.
-- Return only YAML."""
+- No `pace` or `cue` fields."""
 
 
 def _response_format_section() -> str:
-    return """Response format — return YAML matching this exact structure:
-
-```yaml
-version: 1
-title: "Episode Title"
-slug: episode-title
-output:
-  resolution: 1920x1080
-  framerate: 30
-  format: mp4
-  codec: h264
-  style: documentary          # standard | cinematic | documentary | shorts
-  transition_dur_sec: 0.3
-
-scenes:
-  - id: scene-1
-    voiceover: assets/voiceover/scene-1.mp3
-    transition_in: fade        # cut | fade | dissolve | wipe_left | wipe_right | slide_left | slide_right
-    visuals:
-      - type: still
-        path: assets/stills/example.png
-        ken_burns: slow_zoom_in  # slow_zoom_in | slow_zoom_out | pan_left | pan_right | subtle_zoom_in | dramatic_zoom_in | hold | etc.
-        duration_sec: 5.0
-      - type: motion
-        path: assets/motion/clip.mp4
-        fit: trim                # loop | trim | stretch
-        duration_sec: 3.0
-
-audio:
-  voiceover_gain_db: 0
-  music:
-    - path: assets/music/track.mp3
-      volume_db: -18
-      fade_in_sec: 2.0
-      fade_out_sec: 3.0
-      start_sec: 0.0
-      extend_to: end           # duration | end
-      loop: true
-```
-
-Build a complete manifest following this structure using the assets and timing above."""
+    return """Response format — call the `submit_manifest` tool with a single
+JSON object that matches the tool's input schema (an Obify manifest). Do not
+return any text content; the tool call IS the response. The schema's nested
+shapes (scenes, visuals, audio, intro/outro) follow the field definitions
+listed in the schema reference above."""
 
 
 def _inline_values(values) -> str:
@@ -364,8 +327,8 @@ def _call_manifest_agent(prompt: str, *, settings: Settings) -> dict:
             "the anthropic package is required for manifest generation"
         ) from exc
 
-    client = anthropic.Anthropic(api_key=settings.agent.api_key)
     try:
+        client = anthropic.Anthropic(api_key=settings.agent.api_key)
         # tool_choice pins to one tool, so the SDK returns exactly one tool_use block.
         response = client.messages.create(
             model=settings.agent.model,

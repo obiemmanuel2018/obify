@@ -5,14 +5,9 @@ import yaml
 
 from obify.core.manifest_builder import (
     ManifestBuilderError,
-    MOTION_FIT_VALUES,
-    MUSIC_EXTEND_TO_VALUES,
-    STILL_FIT_VALUES,
-    TRANSITION_IN_VALUES,
     build_manifest_prompt,
     generate_manifest,
 )
-from obify.core.models import KEN_BURNS_VARIANTS
 from obify.core.settings import AgentSettings, Settings
 
 
@@ -70,27 +65,6 @@ def test_build_manifest_prompt_collects_episode_inputs(tmp_path: Path):
     assert "assets/stills/shot-01.png" in prompt
     assert "0.00-0.50: Hello." in prompt
     assert "Response format" in prompt
-
-
-def test_build_manifest_prompt_includes_schema_enums(tmp_path: Path):
-    video = _make_episode(tmp_path)
-
-    prompt = build_manifest_prompt(video)
-
-    for value in TRANSITION_IN_VALUES:
-        assert f"`{value}`" in prompt
-    for value in KEN_BURNS_VARIANTS:
-        assert f"`{value}`" in prompt
-    for value in STILL_FIT_VALUES:
-        assert f"`{value}`" in prompt
-    for value in MOTION_FIT_VALUES:
-        assert f"`{value}`" in prompt
-    for value in MUSIC_EXTEND_TO_VALUES:
-        assert f"`{value}`" in prompt
-    assert "Root fields" in prompt
-    assert "Still visual fields" in prompt
-    assert "Motion visual fields" in prompt
-    assert "Music and audio rules" in prompt
 
 
 def test_generate_manifest_requires_agent_key(tmp_path: Path):

@@ -10,7 +10,6 @@ import yaml
 from pydantic import ValidationError
 
 from obify.core.manifest import ManifestModel
-from obify.core.models import KEN_BURNS_VARIANTS
 from obify.core.settings import Settings
 
 
@@ -24,24 +23,6 @@ class ManifestBuilderError(RuntimeError):
     pass
 
 
-TRANSITION_IN_VALUES = (
-    "cut",
-    "fade",
-    "dissolve",
-    "wipe_left",
-    "wipe_right",
-    "slide_left",
-    "slide_right",
-)
-STILL_FIT_VALUES = ("cover", "contain")
-MOTION_FIT_VALUES = ("loop", "trim", "stretch")
-OUTPUT_STYLE_VALUES = ("standard", "cinematic", "documentary", "shorts")
-MUSIC_ALIGN_VALUES = ("start", "end")
-MUSIC_EXTEND_TO_VALUES = ("duration", "end")
-TEXT_KIND_VALUES = ("title", "caption", "label")
-TEXT_POSITION_VALUES = ("center", "lower", "upper")
-
-
 def build_manifest_prompt(video_dir: Path) -> str:
     video_dir = Path(video_dir)
     prompt_sections = _read_prompt_sections(video_dir)
@@ -49,13 +30,10 @@ def build_manifest_prompt(video_dir: Path) -> str:
     whisper_summary = _whisper_summary(video_dir)
 
     return "\n\n".join([
-        _producer_role_section(),
-        _creative_direction_section(),
-        _manifest_contract_section(),
-        _schema_reference_section(),
+        _producer_direction_section(),
+        _hard_constraints_section(),
         _timing_rules_section(),
         _music_rules_section(),
-        _quality_bar_section(),
         f"Episode source prompts:\n{prompt_sections}",
         f"Asset inventory:\n{asset_inventory}",
         f"Whisper timing summary:\n{whisper_summary}",
@@ -63,143 +41,63 @@ def build_manifest_prompt(video_dir: Path) -> str:
     ]) + "\n"
 
 
-def _producer_role_section() -> str:
-    return """You are the senior producer, story editor, and post-production lead for an
-Obify documentary storytelling video. The manifest is the production blueprint:
-it decides how voiceover, stills, motion clips, transitions, overlays, and music
-combine into the final film.
+def _producer_direction_section() -> str:
+    return """You are the senior producer, story editor, and post-production
+lead for an Obify documentary storytelling video. Build a cinematic,
+emotionally coherent manifest that renders into a strong film — not a
+template fill-in.
 
-Your job is not to fill a template mechanically. Your job is to produce a
-cinematic, emotionally coherent manifest that can render directly into a strong
-video."""
-
-
-def _creative_direction_section() -> str:
-    return """Producer/editor direction:
-- Emotional arc: open with a hook, build curiosity or tension, and land the
-  ending with emotional weight.
+Direction:
+- Emotional arc: open with a hook, build curiosity or tension, land the
+  ending with weight.
 - Visual rhythm: match shot length and Ken Burns motion to the narration's
-  energy. Let important moments breathe; tighten cuts when momentum rises.
+  energy. Hold meaningful moments; tighten cuts when momentum rises.
 - Continuity and motifs: reuse meaningful visuals when they strengthen the
-  story thread. Do not reuse visuals lazily.
-- Transitions: use mostly `cut`, `fade`, and `dissolve`; reserve wipes/slides
-  for deliberate chapter-like shifts.
-- Text overlays: use title cards, chapter cards, captions, or labels only when
-  they clarify structure or meaning."""
+  story thread. Avoid lazy repetition.
+- Transitions: mostly `cut`, `fade`, `dissolve`; reserve wipes/slides for
+  deliberate chapter-like shifts.
+- Overlays: title cards, captions, or labels only when they clarify
+  structure or meaning."""
 
 
-def _manifest_contract_section() -> str:
-    return """Non-negotiable output contract:
-- Call the `submit_manifest` tool with a fully populated payload — the tool's
-  JSON schema is the canonical shape of an Obify manifest.
+def _hard_constraints_section() -> str:
+    return """Hard constraints:
+- Set `duration_sec` on every visual.
+- Set `ken_burns` on every still visual.
+- For each scene, visual durations must sum to that scene's voiceover
+  duration from the Whisper timing summary.
 - Do not include `pace` fields.
 - Do not include `cue` fields.
-- Use only file paths from the asset inventory. Do not invent assets.
-- Do not invent scenes or voiceover files.
-- Fill every required field defined by the schema (including those a channel
-  would normally default — `output.resolution`, `output.framerate`,
-  `output.format`, `output.codec`). Channel defaults still merge at render
-  time; explicit values here are harmless and make the manifest self-contained.
-- Prefer a render-ready manifest: every visual should have `duration_sec`.
-- Set `ken_burns` on every still visual."""
-
-
-def _schema_reference_section() -> str:
-    return f"""Obify manifest schema reference:
-- Root fields: `version`, `title`, `slug`, `output`, `scenes`, `audio`, `intro`, `outro`.
-- `version`: must be `1`.
-- `slug`: lowercase kebab case.
-- `output.resolution`: format like `1920x1080`.
-- `output.framerate`: integer.
-- `output.format`: `mp4`.
-- `output.codec`: `h264`.
-- `output.style`: one of {_inline_values(OUTPUT_STYLE_VALUES)}.
-- `output.transition_dur_sec`: seconds, usually 0.3-0.6.
-- `output.default_ken_burns`: optional, one of {_inline_values(KEN_BURNS_VARIANTS)}.
-- `output.ken_burns_quality`: `standard` or `premium`.
-
-Scene fields:
-- `id`: stable scene identifier.
-- `voiceover`: path to the scene voiceover asset.
-- `visuals`: list of visual clips under this scene's voiceover.
-- `transition_in`: optional, one of {_inline_values(TRANSITION_IN_VALUES)}.
-- `title_card`: string or timed text overlay object.
-- `text_overlays`: list of timed overlays.
-
-Still visual fields:
-- `type: still`
-- `path`
-- `fit`: one of {_inline_values(STILL_FIT_VALUES)}
-- `ken_burns`: one of {_inline_values(KEN_BURNS_VARIANTS)}
-- `duration_sec`
-- `description`: optional edit note.
-
-Motion visual fields:
-- `type: motion`
-- `path`
-- `fit`: one of {_inline_values(MOTION_FIT_VALUES)}
-- `duration_sec`
-- `description`: optional edit note.
-
-Text overlay fields:
-- `text`
-- `start_sec`
-- `duration_sec`
-- `kind`: one of {_inline_values(TEXT_KIND_VALUES)}
-- `position`: one of {_inline_values(TEXT_POSITION_VALUES)}."""
+- Use only file paths from the asset inventory. Do not invent assets,
+  scenes, or voiceover files."""
 
 
 def _timing_rules_section() -> str:
-    return """Visual timing rules:
-- Set `duration_sec` on every visual whenever possible.
-- For each scene, visual durations must sum to that scene's voiceover duration
-  from the Whisper timing summary.
-- Small rounding is acceptable, but target exact scene totals.
+    return """Timing heuristics:
 - Use longer holds for emotional, reflective, or revelatory lines.
 - Use shorter cuts for lists, tension, movement, or quick factual turns.
-- Avoid very short still-image durations unless the narration is moving quickly.
-- If a scene has a single visual, its `duration_sec` should equal the scene
+- Avoid very short still-image durations unless the narration is moving
+  quickly.
+- If a scene has a single visual, its `duration_sec` equals the scene
   voiceover duration.
-- Timing belongs on visuals; never use `pace`."""
+- Small rounding is acceptable; target exact scene totals."""
 
 
 def _music_rules_section() -> str:
-    return f"""Music and audio rules:
+    return """Music heuristics:
 - Music should support the emotional arc, not fill silence.
-- Every music cue should include `path`, `start_sec`, `volume_db`, `fade_in_sec`,
-  and `fade_out_sec`.
-- Use `duration_sec` for finite cues.
-- Use `extend_to: end` when a cue should continue to the final frame.
-- Use `loop: true` for final or long cues when the source may be shorter than
-  the requested playback window.
-- Omit `loop_count` for open-ended looping to the trimmed playback window.
-- Use `loop_count` only when finite looping is intentional.
-- `align`: one of {_inline_values(MUSIC_ALIGN_VALUES)}.
-- `extend_to`: one of {_inline_values(MUSIC_EXTEND_TO_VALUES)}.
-- Typical music volume under narration is around -8 to -18 dB depending on cue
-  density; choose for intelligibility first."""
-
-
-def _quality_bar_section() -> str:
-    return """Final quality bar before answering:
-- The manifest should feel like a professional edit decision list.
-- Voiceover, visuals, transitions, music, and overlays should work together.
-- Asset reuse must be intentional and story-driven.
-- No invalid enum values.
-- No missing visual durations unless absolutely unavoidable.
-- No `pace` or `cue` fields."""
+- Use `extend_to: end` when a cue should run to the final frame; pair with
+  `loop: true` if the source is shorter than the playback window.
+- Use `loop_count` only when finite looping is intentional; otherwise omit
+  it and let the cue loop open-ended within the playback window.
+- Typical music volume under narration is -8 to -18 dB; bias toward
+  voiceover intelligibility first."""
 
 
 def _response_format_section() -> str:
     return """Response format — call the `submit_manifest` tool with a single
-JSON object that matches the tool's input schema (an Obify manifest). Do not
-return any text content; the tool call IS the response. The schema's nested
-shapes (scenes, visuals, audio, intro/outro) follow the field definitions
-listed in the schema reference above."""
-
-
-def _inline_values(values) -> str:
-    return ", ".join(f"`{value}`" for value in values)
+JSON object that matches its input schema. The tool call IS the response;
+do not return any text content."""
 
 
 def generate_manifest(

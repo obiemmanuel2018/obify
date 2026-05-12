@@ -96,8 +96,10 @@ def _manifest_contract_section() -> str:
 - Do not include `cue` fields.
 - Use only file paths from the asset inventory. Do not invent assets.
 - Do not invent scenes or voiceover files.
-- Preserve channel defaults by omitting fields the channel already owns unless
-  this episode needs a specific override.
+- Fill every required field defined by the schema (including those a channel
+  would normally default — `output.resolution`, `output.framerate`,
+  `output.format`, `output.codec`). Channel defaults still merge at render
+  time; explicit values here are harmless and make the manifest self-contained.
 - Prefer a render-ready manifest: every visual should have `duration_sec`.
 - Set `ken_burns` on every still visual."""
 

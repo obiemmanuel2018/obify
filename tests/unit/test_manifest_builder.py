@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -50,6 +51,78 @@ def _make_episode(base: Path) -> Path:
     return base
 
 
+class _FakeStream:
+    """Minimal stand-in for `anthropic.Messages.stream(...)`'s context manager."""
+
+    def __init__(self, events, final_message):
+        self._events = events
+        self._final = final_message
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def __iter__(self):
+        return iter(self._events)
+
+    def get_final_message(self):
+        return self._final
+
+
+def _install_fake_anthropic(monkeypatch, *, content_blocks, events=()):
+    fake_response = Mock(content=list(content_blocks))
+    fake_stream = _FakeStream(events=list(events), final_message=fake_response)
+    fake_client = Mock()
+    fake_client.messages.stream.return_value = fake_stream
+    fake_module = Mock()
+    fake_module.Anthropic.return_value = fake_client
+    monkeypatch.setitem(sys.modules, "anthropic", fake_module)
+    return fake_client
+
+
+def _tool_use_block(payload: dict) -> Mock:
+    block = Mock()
+    block.type = "tool_use"
+    block.name = "submit_manifest"
+    block.input = payload
+    return block
+
+
+def _input_json_delta_event(chunk: str) -> Mock:
+    delta = Mock()
+    delta.type = "input_json_delta"
+    delta.partial_json = chunk
+    event = Mock()
+    event.type = "content_block_delta"
+    event.delta = delta
+    return event
+
+
+def _valid_payload() -> dict:
+    return {
+        "version": 1,
+        "title": "Test",
+        "slug": "test",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "scenes": [
+            {
+                "id": "scene-01",
+                "voiceover": "assets/voiceover/scene-01.mp3",
+                "visuals": [
+                    {"type": "still", "path": "assets/stills/shot-01.png"},
+                ],
+            },
+        ],
+    }
+
+
 def test_build_manifest_prompt_collects_episode_inputs(tmp_path: Path):
     video = _make_episode(tmp_path)
 
@@ -77,46 +150,20 @@ def test_generate_manifest_requires_agent_key(tmp_path: Path):
     else:
         raise AssertionError("expected ManifestBuilderError")
 
+
 def test_generate_manifest_writes_valid_generated_manifest(tmp_path: Path, monkeypatch):
     video = _make_episode(tmp_path)
-    payload = {
-        "version": 1,
-        "title": "Test",
-        "slug": "test",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "scenes": [
-            {
-                "id": "scene-01",
-                "voiceover": "assets/voiceover/scene-01.mp3",
-                "visuals": [
-                    {"type": "still", "path": "assets/stills/shot-01.png"},
-                ],
-            },
-        ],
-    }
-
-    fake_tool_use = Mock()
-    fake_tool_use.type = "tool_use"
-    fake_tool_use.name = "submit_manifest"
-    fake_tool_use.input = payload
-    fake_response = Mock(content=[fake_tool_use])
-    fake_client = Mock()
-    fake_client.messages.create.return_value = fake_response
-    fake_module = Mock()
-    fake_module.Anthropic.return_value = fake_client
-    monkeypatch.setitem(__import__("sys").modules, "anthropic", fake_module)
+    fake_client = _install_fake_anthropic(
+        monkeypatch,
+        content_blocks=[_tool_use_block(_valid_payload())],
+    )
 
     settings = Settings(agent=AgentSettings(api_key="test-key", model="test-model"))
     result = generate_manifest(video, settings)
 
     assert result.output_path == video / "manifest.generated.yaml"
     assert result.output_path.exists()
-    call = fake_client.messages.create.call_args
+    call = fake_client.messages.stream.call_args
     assert call.kwargs["tool_choice"] == {"type": "tool", "name": "submit_manifest"}
     assert call.kwargs["tools"][0]["name"] == "submit_manifest"
     assert "input_schema" in call.kwargs["tools"][0]
@@ -124,16 +171,10 @@ def test_generate_manifest_writes_valid_generated_manifest(tmp_path: Path, monke
 
 def test_generate_manifest_raises_when_tool_use_missing(tmp_path: Path, monkeypatch):
     video = _make_episode(tmp_path)
-
     fake_text_block = Mock()
     fake_text_block.type = "text"
     fake_text_block.text = "I refuse to use the tool."
-    fake_response = Mock(content=[fake_text_block])
-    fake_client = Mock()
-    fake_client.messages.create.return_value = fake_response
-    fake_module = Mock()
-    fake_module.Anthropic.return_value = fake_client
-    monkeypatch.setitem(__import__("sys").modules, "anthropic", fake_module)
+    _install_fake_anthropic(monkeypatch, content_blocks=[fake_text_block])
 
     settings = Settings(agent=AgentSettings(api_key="test-key", model="test-model"))
     try:
@@ -142,3 +183,28 @@ def test_generate_manifest_raises_when_tool_use_missing(tmp_path: Path, monkeypa
         assert "tool_use" in str(exc)
     else:
         raise AssertionError("expected ManifestBuilderError")
+
+
+def test_generate_manifest_emits_status_stages(tmp_path: Path, monkeypatch):
+    """status_cb receives the producer/agent/validating stages in order, and
+    receives streamed-char milestones during the Claude call."""
+    video = _make_episode(tmp_path)
+    events = [
+        _input_json_delta_event("x" * 1200),  # crosses the 1000-char milestone
+        _input_json_delta_event("y" * 1200),  # crosses the 2000-char milestone
+    ]
+    _install_fake_anthropic(
+        monkeypatch,
+        content_blocks=[_tool_use_block(_valid_payload())],
+        events=events,
+    )
+
+    settings = Settings(agent=AgentSettings(api_key="test-key", model="test-model"))
+    statuses: list[str] = []
+    generate_manifest(video, settings, status_cb=statuses.append)
+
+    assert statuses[0] == "building prompt"
+    assert any(s.startswith("calling Claude") for s in statuses)
+    drafting = [s for s in statuses if "drafting" in s]
+    assert len(drafting) >= 2  # one milestone per accumulated 1000 chars
+    assert any("validating" in s for s in statuses)

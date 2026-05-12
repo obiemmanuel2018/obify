@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
@@ -11,6 +11,9 @@ from pydantic import ValidationError
 
 from obify.core.manifest import ManifestModel
 from obify.core.settings import Settings
+
+
+StatusCallback = Callable[[str], None]
 
 
 @dataclass(frozen=True)
@@ -105,6 +108,7 @@ def generate_manifest(
     settings: Settings,
     *,
     output_name: str = "manifest.generated.yaml",
+    status_cb: StatusCallback | None = None,
 ) -> ManifestBuildResult:
     video_dir = Path(video_dir)
     if settings.agent.api_key is None:
@@ -112,8 +116,14 @@ def generate_manifest(
             "manifest agent requires settings.agent.api_key or ANTHROPIC_API_KEY"
         )
 
+    def _emit(label: str) -> None:
+        if status_cb is not None:
+            status_cb(label)
+
+    _emit("building prompt")
     prompt = build_manifest_prompt(video_dir)
-    payload = _call_manifest_agent(prompt, settings=settings)
+    payload = _call_manifest_agent(prompt, settings=settings, status_cb=status_cb)
+    _emit("validating manifest")
     output_path = video_dir / output_name
     _validate_and_write(payload, output_path)
     return ManifestBuildResult(
@@ -211,13 +221,19 @@ _MANIFEST_TOOL_DESCRIPTION = (
     "Submit the completed Obify video manifest. Provide every required field — "
     "this is the canonical record of the producer's decisions for this episode."
 )
+_STATUS_CHAR_STEP = 1000  # emit a progress update every ~N streamed JSON chars
 
 
 def _manifest_tool_schema() -> dict:
     return ManifestModel.model_json_schema()
 
 
-def _call_manifest_agent(prompt: str, *, settings: Settings) -> dict:
+def _call_manifest_agent(
+    prompt: str,
+    *,
+    settings: Settings,
+    status_cb: StatusCallback | None = None,
+) -> dict:
     try:
         import anthropic
     except ImportError as exc:
@@ -225,10 +241,16 @@ def _call_manifest_agent(prompt: str, *, settings: Settings) -> dict:
             "the anthropic package is required for manifest generation"
         ) from exc
 
+    def _emit(label: str) -> None:
+        if status_cb is not None:
+            status_cb(label)
+
+    _emit(f"calling Claude ({settings.agent.model})")
+
     try:
         client = anthropic.Anthropic(api_key=settings.agent.api_key)
         # tool_choice pins to one tool, so the SDK returns exactly one tool_use block.
-        response = client.messages.create(
+        with client.messages.stream(
             model=settings.agent.model,
             max_tokens=12000,
             tools=[{
@@ -238,7 +260,21 @@ def _call_manifest_agent(prompt: str, *, settings: Settings) -> dict:
             }],
             tool_choice={"type": "tool", "name": _MANIFEST_TOOL_NAME},
             messages=[{"role": "user", "content": prompt}],
-        )
+        ) as stream:
+            chars = 0
+            next_milestone = _STATUS_CHAR_STEP
+            for event in stream:
+                if getattr(event, "type", None) != "content_block_delta":
+                    continue
+                delta = getattr(event, "delta", None)
+                if getattr(delta, "type", None) != "input_json_delta":
+                    continue
+                partial = getattr(delta, "partial_json", "") or ""
+                chars += len(partial)
+                if chars >= next_milestone:
+                    _emit(f"Claude drafting manifest ({chars:,} chars)")
+                    next_milestone += _STATUS_CHAR_STEP
+            response = stream.get_final_message()
     except Exception as exc:
         raise ManifestBuilderError(f"manifest agent call failed: {exc}") from exc
 

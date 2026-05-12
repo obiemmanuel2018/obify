@@ -4,6 +4,7 @@ import shutil
 from pathlib import Path
 
 import click
+import yaml
 
 from obify.cli.progress import BatchProgress, BuildProgress
 from obify.core.assembler import assemble
@@ -150,6 +151,93 @@ def inspect_cmd(ctx: click.Context, video_path: Path) -> None:
         raise SystemExit(1)
 
 
+@cli.group(name="manifest")
+def manifest_cmd() -> None:
+    """Inspect and maintain video manifests."""
+
+
+@manifest_cmd.command(name="audit")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option(
+    "--write-report",
+    is_flag=True,
+    help="Write manifest.audit.md inside the video folder.",
+)
+@click.pass_context
+def manifest_audit_cmd(ctx: click.Context, video_path: Path, write_report: bool) -> None:
+    """Audit transcript anchors, music timing, and referenced assets."""
+    from obify.core.manifest_audit import audit_manifest
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    manifest = video_path / "manifest.yaml"
+    if not manifest.exists():
+        click.secho(f"error: no manifest.yaml at {manifest}", fg="red")
+        raise SystemExit(2)
+
+    report = audit_manifest(manifest)
+    if write_report:
+        report_path = video_path / "manifest.audit.md"
+        report_path.write_text(report.to_markdown(), encoding="utf-8")
+        click.echo(f"wrote: {report_path}")
+
+    color = "green" if report.ok else "red"
+    click.secho(
+        f"Manifest audit: {video_path.name} - "
+        f"{len(report.visual_anchors)} anchors, {len(report.music_cues)} music cues, "
+        f"{report.total_duration_sec:.2f}s estimated",
+        fg=color,
+    )
+    if not report.issues:
+        click.secho("OK: no manifest audit issues found", fg="green")
+        return
+    for issue in report.issues:
+        fg = "red" if issue.level == "error" else "yellow"
+        click.secho(f"{issue.level.upper()}: {issue.message}", fg=fg)
+    if not report.ok:
+        raise SystemExit(1)
+
+
+@manifest_cmd.command(name="generate")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option(
+    "--output-name",
+    default="manifest.generated.yaml",
+    show_default=True,
+    help="Generated manifest filename.",
+)
+@click.pass_context
+def manifest_generate_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    output_name: str,
+) -> None:
+    """Generate a candidate manifest with the configured Claude/Anthropic agent."""
+    from obify.cli.progress import GenerateProgress
+    from obify.core.manifest_builder import ManifestBuilderError, generate_manifest
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not video_path.exists():
+        click.secho(f"error: video folder not found: {video_path}", fg="red")
+        raise SystemExit(2)
+    try:
+        with GenerateProgress(video_name=video_path.name) as gp:
+            result = generate_manifest(
+                video_path,
+                settings,
+                output_name=output_name,
+                status_cb=gp.set_status,
+            )
+    except ManifestBuilderError as exc:
+        click.secho(f"manifest generate error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    click.secho(f"generated: {result.output_path}", fg="green")
+    for note in result.notes:
+        click.echo(f"- {note}")
+
+
 def _select_renderer(name: str, *, ffmpeg_exe: str | None = None):
     if name == "fake":
         return FakeRenderer()
@@ -160,6 +248,147 @@ def _select_renderer(name: str, *, ffmpeg_exe: str | None = None):
 
 
 _RENDERER_CHOICE = click.Choice(["fake", "ffmpeg"], case_sensitive=False)
+_KEN_BURNS_QUALITY_CHOICE = click.Choice(["standard", "premium"], case_sensitive=False)
+
+
+def _ensure_slug(value: str, *, label: str) -> str:
+    import re
+    if not re.match(r"^[a-z0-9][a-z0-9-]*$", value):
+        raise click.UsageError(f"{label} must be lowercase-kebab-case, got {value!r}")
+    return value
+
+
+def _title_from_slug(slug: str) -> str:
+    return " ".join(part.capitalize() for part in slug.split("-") if part)
+
+
+def _write_yaml_new(path: Path, data: dict) -> None:
+    if path.exists():
+        raise click.ClickException(f"already exists: {path}")
+    path.write_text(
+        yaml.safe_dump(data, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+
+
+@cli.command(name="init")
+@click.argument("workspace", type=click.Path(file_okay=False, path_type=Path))
+def init_workspace(workspace: Path) -> None:
+    """Create an obify workspace in a directory."""
+    workspace.mkdir(parents=True, exist_ok=True)
+    settings_path = workspace / "obify.settings.yaml"
+    content_dir = workspace / "content"
+    (content_dir / "channels").mkdir(parents=True, exist_ok=True)
+    _write_yaml_new(settings_path, {
+        "content_root": "./content",
+        "renderer": {"default": "ffmpeg"},
+    })
+    click.secho(f"created workspace: {workspace.resolve()}", fg="green")
+    click.echo(f"settings: {settings_path}")
+    click.echo(f"content: {content_dir}")
+
+
+@cli.group()
+def create() -> None:
+    """Create channel and video skeletons."""
+
+
+@create.command(name="channel")
+@click.argument("channel_slug")
+@click.option("--name", default=None, help="Human-readable channel name.")
+@click.option(
+    "--ken-burns-quality",
+    type=_KEN_BURNS_QUALITY_CHOICE,
+    default="standard",
+    show_default=True,
+    help="Ken Burns render quality for this channel.",
+)
+@click.pass_context
+def create_channel(
+    ctx: click.Context,
+    channel_slug: str,
+    name: str | None,
+    ken_burns_quality: str,
+) -> None:
+    """Create a channel skeleton under content_root."""
+    settings: Settings = ctx.obj["settings"]
+    channel_slug = _ensure_slug(channel_slug, label="channel slug")
+    channel_dir = settings.content_root / "channels" / channel_slug
+    if channel_dir.exists():
+        raise click.ClickException(f"channel already exists: {channel_dir}")
+
+    (channel_dir / "brand").mkdir(parents=True)
+    (channel_dir / "videos").mkdir()
+    _write_yaml_new(channel_dir / "channel.yaml", {
+        "name": name or _title_from_slug(channel_slug),
+        "defaults": {
+            "output": {
+                "resolution": "1920x1080",
+                "framerate": 30,
+                "format": "mp4",
+                "codec": "h264",
+                "style": "cinematic",
+                "default_ken_burns": "subtle_zoom_in",
+                "ken_burns_quality": ken_burns_quality,
+                "transition_dur_sec": 0.4,
+            },
+            "audio": {"voiceover_gain_db": 0},
+        },
+    })
+    click.secho(f"created channel: {channel_dir}", fg="green")
+
+
+@create.command(name="video")
+@click.argument("channel_slug")
+@click.argument("video_slug")
+@click.option("--title", default=None, help="Human-readable video title.")
+@click.pass_context
+def create_video(
+    ctx: click.Context,
+    channel_slug: str,
+    video_slug: str,
+    title: str | None,
+) -> None:
+    """Create a video skeleton under a channel."""
+    settings: Settings = ctx.obj["settings"]
+    channel_slug = _ensure_slug(channel_slug, label="channel slug")
+    video_slug = _ensure_slug(video_slug, label="video slug")
+    channel_dir = _resolve_channel_path(Path(channel_slug), settings)
+    if not channel_dir.exists():
+        raise click.ClickException(
+            f"channel not found: {channel_slug}. Create it first with "
+            f"`obify create channel {channel_slug}`."
+        )
+    video_dir = channel_dir / "videos" / video_slug
+    if video_dir.exists():
+        raise click.ClickException(f"video already exists: {video_dir}")
+
+    for subdir in (
+        "assets/voiceover",
+        "assets/stills",
+        "assets/motion",
+        "assets/music",
+        "output",
+        "cache",
+    ):
+        (video_dir / subdir).mkdir(parents=True, exist_ok=True)
+    _write_yaml_new(video_dir / "manifest.yaml", {
+        "version": 1,
+        "title": title or _title_from_slug(video_slug),
+        "slug": video_slug,
+        "scenes": [
+            {
+                "id": "scene-01",
+                "voiceover": "assets/voiceover/01-scene.mp3",
+                "visual": {
+                    "type": "still",
+                    "path": "assets/stills/shot-01.png",
+                    "fit": "cover",
+                },
+            },
+        ],
+    })
+    click.secho(f"created video: {video_dir}", fg="green")
 
 
 def _clear_agent_cache(video_dir: Path) -> int:

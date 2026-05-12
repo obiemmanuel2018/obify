@@ -67,8 +67,14 @@ def _hard_constraints_section() -> str:
     return """Hard constraints:
 - Set `duration_sec` on every visual.
 - Set `ken_burns` on every still visual.
-- For each scene, visual durations must sum to that scene's voiceover
-  duration from the Whisper timing summary.
+- For each scene, the sum of every visual's `duration_sec` MUST equal
+  that scene's voiceover duration from the Whisper timing summary, to
+  within 0.05s. This rule overrides any aesthetic preference. For
+  single-visual scenes — including short idents, phrase reveals, and
+  buttons — `duration_sec` equals the voiceover duration exactly. Never
+  pad to make a short scene feel longer; never trim to make a long
+  scene tighter. A 3-second ident is correct if the voiceover is 3
+  seconds.
 - Do not include `pace` fields.
 - Do not include `cue` fields.
 - Use only file paths from the asset inventory. Do not invent assets,
@@ -76,13 +82,14 @@ def _hard_constraints_section() -> str:
 
 
 def _timing_rules_section() -> str:
-    return """Timing heuristics:
-- Use longer holds for emotional, reflective, or revelatory lines.
-- Use shorter cuts for lists, tension, movement, or quick factual turns.
-- Avoid very short still-image durations unless the narration is moving
-  quickly.
-- If a scene has a single visual, its `duration_sec` equals the scene
-  voiceover duration.
+    return """Timing heuristics (subordinate to the sum rule above):
+- Within a scene's voiceover-duration budget, bias toward slightly
+  longer holds for emotional, reflective, or revelatory lines.
+- Bias toward shorter cuts for lists, tension, movement, or quick
+  factual turns.
+- Distribute visuals across the full voiceover; do not under-cover.
+  Tally your visuals as you go — every scene's durations sum to the
+  voiceover total, no exceptions.
 - Small rounding is acceptable; target exact scene totals."""
 
 
@@ -126,10 +133,35 @@ def generate_manifest(
     payload = _call_manifest_agent(prompt, settings=settings, status_cb=status_cb)
     _emit("validating manifest")
     output_path = video_dir / output_name
-    _validate_and_write(payload, output_path)
+    draft_path = output_path.with_name(
+        f"{output_path.stem}.draft{output_path.suffix}"
+    )
+    _validate_and_write(payload, draft_path)
+    _emit("auditing manifest")
+    _audit_draft_or_raise(draft_path)
+    draft_path.replace(output_path)
     return ManifestBuildResult(
         output_path=output_path,
         notes=[f"wrote generated manifest: {output_path.name}"],
+    )
+
+
+def _audit_draft_or_raise(draft_path: Path) -> None:
+    """Run manifest_audit on the draft. On any error-level issue, leave
+    the draft on disk for inspection and raise ManifestBuilderError so
+    the bad manifest never lands at the final output name.
+    """
+    from obify.core.manifest_audit import audit_manifest
+
+    report = audit_manifest(draft_path)
+    errors = [i for i in report.issues if i.level == "error"]
+    if not errors:
+        return
+    summary = "; ".join(i.message for i in errors)
+    raise ManifestBuilderError(
+        f"generated manifest failed audit ({len(errors)} error"
+        f"{'s' if len(errors) != 1 else ''}): {summary}. "
+        f"Draft kept at {draft_path}"
     )
 
 

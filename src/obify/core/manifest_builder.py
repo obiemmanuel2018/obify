@@ -20,6 +20,10 @@ class ManifestBuildResult:
     notes: list[str]
 
 
+class ManifestBuilderError(RuntimeError):
+    pass
+
+
 TRANSITION_IN_VALUES = (
     "cut",
     "fade",
@@ -185,36 +189,6 @@ def _quality_bar_section() -> str:
 - Return only YAML."""
 
 
-def _inline_values(values) -> str:
-    return ", ".join(f"`{value}`" for value in values)
-
-
-def generate_manifest(
-    video_dir: Path,
-    settings: Settings,
-    *,
-    output_name: str = "manifest.generated.yaml",
-) -> ManifestBuildResult:
-    video_dir = Path(video_dir)
-    if settings.agent.api_key is None:
-        raise ManifestBuilderError(
-            "manifest agent requires settings.agent.api_key or ANTHROPIC_API_KEY"
-        )
-
-    prompt = build_manifest_prompt(video_dir)
-    payload = _call_manifest_agent(prompt, settings=settings)
-    output_path = video_dir / output_name
-    _validate_and_write(payload, output_path)
-    return ManifestBuildResult(
-        output_path=output_path,
-        notes=[f"wrote generated manifest: {output_path.name}"],
-    )
-
-
-class ManifestBuilderError(RuntimeError):
-    pass
-
-
 def _response_format_section() -> str:
     return """Response format — return YAML matching this exact structure:
 
@@ -257,6 +231,32 @@ audio:
 ```
 
 Build a complete manifest following this structure using the assets and timing above."""
+
+
+def _inline_values(values) -> str:
+    return ", ".join(f"`{value}`" for value in values)
+
+
+def generate_manifest(
+    video_dir: Path,
+    settings: Settings,
+    *,
+    output_name: str = "manifest.generated.yaml",
+) -> ManifestBuildResult:
+    video_dir = Path(video_dir)
+    if settings.agent.api_key is None:
+        raise ManifestBuilderError(
+            "manifest agent requires settings.agent.api_key or ANTHROPIC_API_KEY"
+        )
+
+    prompt = build_manifest_prompt(video_dir)
+    payload = _call_manifest_agent(prompt, settings=settings)
+    output_path = video_dir / output_name
+    _validate_and_write(payload, output_path)
+    return ManifestBuildResult(
+        output_path=output_path,
+        notes=[f"wrote generated manifest: {output_path.name}"],
+    )
 
 
 def _read_prompt_sections(video_dir: Path) -> str:
@@ -364,6 +364,7 @@ def _call_manifest_agent(prompt: str, *, settings: Settings) -> dict:
 
     client = anthropic.Anthropic(api_key=settings.agent.api_key)
     try:
+        # tool_choice pins to one tool, so the SDK returns exactly one tool_use block.
         response = client.messages.create(
             model=settings.agent.model,
             max_tokens=12000,

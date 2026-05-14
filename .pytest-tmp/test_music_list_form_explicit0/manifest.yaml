@@ -1,0 +1,34 @@
+audio:
+  music:
+  - fade_in_sec: 1.0
+    fade_out_sec: 2.0
+    path: assets/music/a.mp3
+    start_sec: 10.0
+    volume_db: -12
+  - fade_in_sec: 0.0
+    fade_out_sec: 0.0
+    path: assets/music/b.mp3
+    volume_db: -18
+  voiceover_gain_db: 0
+output:
+  codec: h264
+  format: mp4
+  framerate: 30
+  resolution: 1920x1080
+scenes:
+- id: scene-01
+  transition_in: fade
+  visual:
+    ken_burns: slow_zoom_in
+    path: assets/stills/scene-01.png
+    type: still
+  voiceover: assets/voiceover/scene-01.mp3
+- id: scene-02
+  visual:
+    fit: loop
+    path: assets/motion/scene-02.mp4
+    type: motion
+  voiceover: assets/voiceover/scene-02.mp3
+slug: haunted-mansion
+title: The Haunted Mansion
+version: 1

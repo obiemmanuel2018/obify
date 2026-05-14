@@ -18,6 +18,20 @@ If you are new to obify, read these in order:
 
 ## Daily Workflow
 
+For a new workspace, start here:
+
+```powershell
+mkdir "C:\Users\YourName\Desktop\Automation"
+cd "C:\Users\YourName\Desktop\Automation"
+obify init .
+obify create channel the-footnoted --name "The Footnoted"
+obify create video the-footnoted episode-01-shiphrah-puah --title "Episode 01"
+```
+
+That creates `obify.settings.yaml`, `content/channels/`, a channel folder, and
+an episode folder with the expected `assets/`, `output/`, `cache/`, and
+`manifest.yaml` files.
+
 Most days, the work looks like this:
 
 ```powershell
@@ -49,6 +63,11 @@ Automation/
     channels/
       the-footnoted/
         channel.yaml
+        assets/
+          brand/
+          stills/
+          motion/
+          music/
         videos/
           episode-01-shiphrah-puah/
             manifest.yaml
@@ -67,6 +86,7 @@ The simple rule:
 - `content/` is your media and episodes.
 - `obify.settings.yaml` tells obify where the content lives.
 - `channel.yaml` stores shared channel defaults.
+- Channel-level `assets/` stores reusable brand, still, motion, and music files.
 - Each episode has its own `manifest.yaml`.
 
 ## What To Read Later

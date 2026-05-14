@@ -31,6 +31,34 @@ def test_traversal_outside_base_rejected(tmp_path: Path):
     assert "outside" in str(ei.value).lower()
 
 
+def test_traversal_within_explicit_allowed_base_is_accepted(tmp_path: Path):
+    channel = tmp_path / "channel"
+    base = channel / "videos" / "episode"
+    brand = channel / "brand"
+    brand.mkdir(parents=True)
+    base.mkdir(parents=True)
+    (brand / "ident-card.png").write_bytes(b"x")
+
+    result = resolve_asset(
+        "../../brand/ident-card.png",
+        base=base,
+        allowed_base=channel,
+    )
+
+    assert result == (brand / "ident-card.png").resolve()
+
+
+def test_traversal_outside_explicit_allowed_base_rejected(tmp_path: Path):
+    channel = tmp_path / "channel"
+    base = channel / "videos" / "episode"
+    outside = tmp_path / "outside.png"
+    base.mkdir(parents=True)
+    outside.write_bytes(b"x")
+
+    with pytest.raises(AssetResolutionError):
+        resolve_asset("../../../outside.png", base=base, allowed_base=channel)
+
+
 def test_absolute_path_in_manifest_rejected(tmp_path: Path):
     base = tmp_path / "video"
     base.mkdir()

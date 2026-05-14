@@ -1,0 +1,5 @@
+defaults:
+  output:
+    style: cinematic
+    default_ken_burns: subtle_zoom_in
+    ken_burns_quality: premium

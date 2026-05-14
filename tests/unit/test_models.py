@@ -58,17 +58,6 @@ class TestVisualClip:
         with pytest.raises((AttributeError, TypeError)):
             vc.duration_sec = 1.0  # type: ignore[misc]
 
-    def test_visual_clip_accepts_description(self):
-        clip = VisualClip(
-            visual=StillVisual(path=Path("/x.png")),
-            description="A map of ancient Egypt",
-        )
-        assert clip.description == "A map of ancient Egypt"
-
-    def test_visual_clip_description_defaults_to_none(self):
-        clip = VisualClip(visual=StillVisual(path=Path("/x.png")), duration_sec=5.0)
-        assert clip.description is None
-
 
 # ---------------------------------------------------------------------------
 # Scene  (new visuals= API)
@@ -102,23 +91,6 @@ class TestScene:
     def test_transition_in_stored(self):
         scene = _scene(transition_in="fade")
         assert scene.transition_in == "fade"
-
-    def test_scene_accepts_pace(self):
-        scene = Scene(
-            id="s1",
-            start_sec=0.0,
-            duration_sec=3.0,
-            voiceover_path=Path("/abs/vo.mp3"),
-            visuals=[VisualClip(visual=_still(), duration_sec=None)],
-            transition_in=None,
-            pace="sentences",
-        )
-        assert scene.pace == "sentences"
-
-    def test_scene_pace_defaults_to_none(self):
-        scene = _scene()
-        assert scene.pace is None
-
 
 # ---------------------------------------------------------------------------
 # MusicSettings  (new start_sec field)

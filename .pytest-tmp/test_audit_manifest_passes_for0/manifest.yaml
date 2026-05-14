@@ -1,0 +1,14 @@
+version: 1
+title: Test
+slug: test
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+scenes:
+- id: scene-01
+  voiceover: assets/voiceover/scene-01.mp3
+  visuals:
+  - type: still
+    path: assets/stills/shot-01.png

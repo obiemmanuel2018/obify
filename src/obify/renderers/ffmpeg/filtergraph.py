@@ -5,11 +5,16 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from obify.core.models import IntroOutro, MotionVisual, OutputSettings, Scene, SceneList, StillVisual, VisualClip
-from obify.renderers.ffmpeg.audio import music_chunk
+from obify.core.models import (
+    IntroOutro, MotionVisual, OutputSettings, Scene, SceneList, StillVisual,
+    VisualClip, VoiceoverCleanupSettings,
+)
+from obify.renderers.ffmpeg.audio import music_chunk, voiceover_cleanup_filter
 
 PIX_FMT = "yuv420p"
 CODEC_MAP = {"h264": "libx264"}
+CHUNKED_RENDER_VISUAL_INPUTS = 40
+PREMIUM_CHUNKED_RENDER_VISUAL_INPUTS = 8
 
 _SILENT_AUDIO_PATH: Path | None = None
 
@@ -88,9 +93,24 @@ def _audio_input_args(scene: Scene) -> list[str]:
     return ["-i", scene.voiceover_path.as_posix()]
 
 
+def _music_input_args(cue) -> list[str]:
+    args: list[str] = []
+    if cue.loop:
+        stream_loop = "-1" if cue.loop_count is None else str(cue.loop_count)
+        args.extend(["-stream_loop", stream_loop])
+    args.extend(["-i", cue.path.as_posix()])
+    return args
+
+
 def _fmt(x: float) -> str:
     """Compact float formatting for ffmpeg args."""
     return f"{x:g}"
+
+
+def _ken_burns_scale(output: OutputSettings) -> float:
+    if output.ken_burns_quality == "premium":
+        return 2.0
+    return 1.5
 
 
 def _per_input_video_filter_flat(
@@ -128,8 +148,9 @@ def _per_input_video_filter_flat(
         # 1.5x = 2.25x pixel count vs 2x's 4x, ~half the memory cost.
         from obify.renderers.ffmpeg.kenburns import kenburns_filter
         frames = max(1, int(round(duration * output.framerate)))
-        upscale_w = int(output.width * 1.5)
-        upscale_h = int(output.height * 1.5)
+        scale = _ken_burns_scale(output)
+        upscale_w = int(output.width * scale)
+        upscale_h = int(output.height * scale)
         kb = kenburns_filter(
             visual.ken_burns,
             frames=frames, width=upscale_w, height=upscale_h,
@@ -376,21 +397,86 @@ def _video_chain(
 
 def _audio_chain(n_scenes: int, vo_input_offset: int,
                  voiceover_gain_db: float,
+                 voiceover_cleanup: VoiceoverCleanupSettings | None = None,
                  *, final_label: str = "[aout]") -> tuple[list[str], str]:
     """Concat VO audio streams and apply optional gain. Returns chunks and final label."""
-    if n_scenes == 1:
-        ref = f"[{vo_input_offset}:a]"
-        if voiceover_gain_db == 0.0:
-            return [f"{ref}anull{final_label}"], final_label
-        return [f"{ref}volume={voiceover_gain_db:g}dB{final_label}"], final_label
+    cleanup = voiceover_cleanup or VoiceoverCleanupSettings()
+    chunks: list[str] = []
+    refs = [f"[{vo_input_offset + i}:a]" for i in range(n_scenes)]
+    if cleanup.enabled:
+        cleanup_filter = voiceover_cleanup_filter(
+            highpass_hz=cleanup.highpass_hz,
+            noise_floor_db=cleanup.noise_floor_db,
+        )
+        cleaned_refs = []
+        for i, ref in enumerate(refs):
+            label = f"[vo_clean_{i}]"
+            chunks.append(f"{ref}{cleanup_filter}{label}")
+            cleaned_refs.append(label)
+        refs = cleaned_refs
 
-    refs = "".join(f"[{vo_input_offset + i}:a]" for i in range(n_scenes))
+    if n_scenes == 1:
+        ref = refs[0]
+        if voiceover_gain_db == 0.0:
+            chunks.append(f"{ref}anull{final_label}")
+            return chunks, final_label
+        chunks.append(f"{ref}volume={voiceover_gain_db:g}dB{final_label}")
+        return chunks, final_label
+
+    concat_refs = "".join(refs)
     if voiceover_gain_db == 0.0:
-        return [f"{refs}concat=n={n_scenes}:v=0:a=1{final_label}"], final_label
-    return [
-        f"{refs}concat=n={n_scenes}:v=0:a=1[vo_concat]",
+        chunks.append(f"{concat_refs}concat=n={n_scenes}:v=0:a=1{final_label}")
+        return chunks, final_label
+    chunks.extend([
+        f"{concat_refs}concat=n={n_scenes}:v=0:a=1[vo_concat]",
         f"[vo_concat]volume={voiceover_gain_db:g}dB{final_label}",
-    ], final_label
+    ])
+    return chunks, final_label
+
+
+def _music_playback_duration(cue, total_duration_sec: float) -> float:
+    if cue.extend_to == "end":
+        return max(0.0, total_duration_sec - cue.start_sec - cue.end_offset_sec)
+    if cue.duration_sec is not None:
+        return cue.duration_sec
+    return max(0.0, total_duration_sec - cue.start_sec)
+
+
+def should_render_chunked(scene_list: SceneList) -> bool:
+    visual_inputs = sum(len(scene.visuals) for scene in _all_scenes(scene_list))
+    threshold = (
+        PREMIUM_CHUNKED_RENDER_VISUAL_INPUTS
+        if scene_list.output.ken_burns_quality == "premium"
+        else CHUNKED_RENDER_VISUAL_INPUTS
+    )
+    return visual_inputs >= threshold
+
+
+def _x264_output_args(
+    output: OutputSettings,
+    output_path: Path,
+    *,
+    duration_sec: float,
+    crf: str = "18",
+    audio: bool = True,
+) -> list[str]:
+    try:
+        codec = CODEC_MAP[output.codec]
+    except KeyError as e:
+        raise NotImplementedError(
+            f"FFmpegRenderer does not support codec {output.codec!r}; "
+            f"supported: {sorted(CODEC_MAP)}"
+        ) from e
+    args = [
+        "-c:v", codec, "-preset", "slow", "-crf", crf, "-pix_fmt", PIX_FMT,
+        "-r", str(output.framerate),
+    ]
+    if audio:
+        args.extend(["-c:a", "aac", "-b:a", "192k"])
+    else:
+        args.append("-an")
+    args.extend(["-movflags", "+faststart", "-t", _fmt(duration_sec), output_path.as_posix()])
+    return args
 
 
 def _style_video_filter(style: str) -> str:
@@ -404,10 +490,19 @@ def _style_video_filter(style: str) -> str:
 
 
 def _escape_drawtext_text(text: str) -> str:
+    """Escape user text for inclusion inside ffmpeg's `text='...'` argument.
+
+    The apostrophe uses the close-escape-reopen pattern `'\\''` rather than
+    the legacy `\\'`. Newer libavfilter (11.x, 2026+ builds) treats `\\'`
+    inside a single-quoted arg as a string terminator instead of a literal
+    apostrophe, which causes the rest of the value to be mis-parsed as
+    further filter syntax and produces `No such filter: '<garbage>'`.
+    `'\\''` works on both the new and old parsers.
+    """
     return (
         text.replace("\\", "\\\\")
         .replace(":", "\\:")
-        .replace("'", "\\'")
+        .replace("'", "'\\''")
         .replace("%", "\\%")
         .replace("\n", "\\n")
     )
@@ -418,35 +513,26 @@ def _text_position_expr(position: str, kind: str) -> tuple[str, str]:
     if position == "center":
         return x, "(h-text_h)/2"
     if position == "upper":
-        return x, "h*0.12"
+        return x, "h*0.16" if kind == "caption" else "h*0.12"
     if kind == "caption":
-        return x, "h-text_h-h*0.08"
+        return x, "h-text_h-h*0.18"
     return x, "h*0.72"
 
 
-def _text_style(output: OutputSettings, kind: str) -> tuple[int, str, str, str]:
+def _text_style(output: OutputSettings, kind: str) -> tuple[int, str]:
     if kind == "title":
         return (
             max(36, int(output.height * 0.062)),
             "white",
-            "black@0.55",
-            f"{int(output.width * 0.10)}:y={int(output.height * 0.24)}:"
-            f"w={int(output.width * 0.80)}:h={int(output.height * 0.52)}",
         )
     if kind == "label":
         return (
             max(26, int(output.height * 0.036)),
             "white",
-            "black@0.45",
-            f"{int(output.width * 0.08)}:y={int(output.height * 0.08)}:"
-            f"w={int(output.width * 0.84)}:h={int(output.height * 0.14)}",
         )
     return (
         max(28, int(output.height * 0.044)),
         "white",
-        "black@0.55",
-        f"{int(output.width * 0.08)}:y={int(output.height * 0.76)}:"
-        f"w={int(output.width * 0.84)}:h={int(output.height * 0.17)}",
     )
 
 
@@ -473,21 +559,68 @@ def _scene_text_overlay_chunks(scene_idx: int, scene: Scene, output: OutputSetti
         )
         if end <= overlay.start_sec:
             continue
-        font_size, font_color, box_color, box = _text_style(output, overlay.kind)
+        font_size, font_color = _text_style(output, overlay.kind)
         x, y = _text_position_expr(overlay.position, overlay.kind)
         text = _escape_drawtext_text(overlay.text)
-        chunks.append(
-            f"{current}"
-            f"drawbox=x={box}:color={box_color}:t=fill:"
-            f"enable='between(t,{overlay.start_sec:g},{end:g})',"
-            f"drawtext={_fontfile_option()}text='{text}':x={x}:y={y}:fontsize={font_size}:"
-            f"fontcolor={font_color}:line_spacing={max(6, int(font_size * 0.18))}:"
-            f"box=0:shadowcolor=black@0.8:shadowx=2:shadowy=2:"
-            f"enable='between(t,{overlay.start_sec:g},{end:g})'"
-            f"{out_label}"
-        )
+        if overlay.kind == "caption":
+            chunks.append(
+                f"{current}"
+                f"drawtext={_fontfile_option()}text='{text}':x={x}:y={y}:fontsize={font_size}:"
+                f"fontcolor={font_color}:line_spacing={max(6, int(font_size * 0.18))}:"
+                f"enable='between(t,{overlay.start_sec:g},{end:g})'"
+                f"{out_label}"
+            )
+        else:
+            chunks.append(
+                f"{current}"
+                f"drawtext={_fontfile_option()}text='{text}':x={x}:y={y}:fontsize={font_size}:"
+                f"fontcolor={font_color}:line_spacing={max(6, int(font_size * 0.18))}:"
+                f"box=0:borderw={max(2, int(font_size * 0.05))}:bordercolor=black@0.75:"
+                f"shadowcolor=black@0.8:shadowx=2:shadowy=2:"
+                f"enable='between(t,{overlay.start_sec:g},{end:g})'"
+                f"{out_label}"
+            )
         current = out_label
     return chunks, current
+
+
+def build_scene_video_command(scene: Scene, output: OutputSettings, output_path: Path) -> list[str]:
+    """Render one scene's video only.
+
+    Chunked rendering uses this to keep each Ken Burns/xfade graph small while
+    preserving the original 1.5x Ken Burns path. Audio and global music are
+    assembled in the final stitch command.
+    """
+    cmd: list[str] = ["ffmpeg", "-y"]
+    resolved_clips = _resolve_clip_durations(scene)
+    logical = [c.duration_sec for c in resolved_clips]
+    boundary = _clamped_xfade_durations(logical, xfade_dur=output.transition_dur_sec)
+    offsets = _xfade_offsets(logical, boundary_durs=boundary)
+    effective = _effective_input_durations(logical, boundary_durs=boundary)
+
+    for clip, eff in zip(resolved_clips, effective):
+        cmd.extend(_video_input_args_for_clip(clip, duration=eff))
+
+    chunks: list[str] = []
+    for clip_idx, (clip, eff) in enumerate(zip(resolved_clips, effective)):
+        chunks.append(
+            _per_input_video_filter_flat(
+                clip_idx, 0, clip_idx, clip, output, duration=eff,
+            )
+        )
+    chunks.extend(_within_scene_xfade_chain(
+        0, len(resolved_clips), output.framerate,
+        boundary_durs=boundary, boundary_offsets=offsets,
+    ))
+    overlay_chunks, final_label = _scene_text_overlay_chunks(0, scene, output)
+    chunks.extend(overlay_chunks)
+
+    cmd.extend(["-filter_complex_threads", "1", "-filter_complex", ";".join(chunks)])
+    cmd.extend(["-map", final_label])
+    cmd.extend(_x264_output_args(
+        output, output_path, duration_sec=scene.duration_sec, crf="16", audio=False,
+    ))
+    return cmd
 
 
 @dataclass(frozen=True)
@@ -536,7 +669,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     music_input_indices: list[int] = []
     for cue in music_cues:
         music_input_indices.append(vo_offset + n + len(music_input_indices))
-        cmd.extend(["-i", cue.path.as_posix()])
+        cmd.extend(_music_input_args(cue))
 
     chunks: list[str] = []
 
@@ -579,6 +712,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     vo_label = "[vo_only]" if n_music > 0 else "[aout]"
     a_chunks, _ = _audio_chain(
         n, vo_offset, scene_list.audio.voiceover_gain_db,
+        scene_list.audio.voiceover_cleanup,
         final_label=vo_label,
     )
     chunks.extend(a_chunks)
@@ -588,9 +722,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
         for i, cue in enumerate(music_cues):
             cue_input_idx = music_input_indices[i]
             cue_label = f"[m_{i}]"
-            cue_total = cue.duration_sec if cue.duration_sec is not None else (
-                scene_list.total_duration_sec - cue.start_sec
-            )
+            cue_total = _music_playback_duration(cue, scene_list.total_duration_sec)
             chunks.append(music_chunk(
                 input_label=f"[{cue_input_idx}:a]",
                 out_label=cue_label,
@@ -608,23 +740,23 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
             # Mix all cues into a single [music_pre_duck] bus
             mix_inputs = "".join(music_labels)
             chunks.append(
-                f"{mix_inputs}amix=inputs={n_music}:duration=longest:dropout_transition=0[music_pre_duck]"
+                f"{mix_inputs}amix=inputs={n_music}:duration=longest:dropout_transition=0:"
+                f"normalize=0[music_pre_duck]"
             )
             music_bus = "[music_pre_duck]"
 
-        # Auto-duck music under VO using sidechaincompress. Whenever the VO
-        # bus exceeds threshold, the music bus is attenuated by ratio. Use a
-        # split of [vo_only] so the original VO can also be mixed straight in
-        # (sidechain consumes one copy as the trigger). Settings are the
-        # documentary-podcast standard (threshold -32dB, ratio 8:1, fast
-        # attack, slow release for natural recovery).
+        # Auto-duck music under VO, but keep it present. FFmpeg's amix defaults
+        # to normalize=1, which was reducing the music bed again at every mix.
+        # Preserve cue levels here and use a moderate duck so score accents
+        # remain audible under narration.
         chunks.append("[vo_only]asplit=2[vo_mix][vo_key]")
         chunks.append(
             f"{music_bus}[vo_key]sidechaincompress="
-            f"threshold=0.04:ratio=8:attack=20:release=400:makeup=1[music_ducked]"
+            f"threshold=0.08:ratio=3:attack=30:release=650:makeup=1.5[music_ducked]"
         )
         chunks.append(
-            "[vo_mix][music_ducked]amix=inputs=2:duration=first:dropout_transition=0[aout]"
+            "[vo_mix][music_ducked]amix=inputs=2:duration=first:dropout_transition=0:"
+            "normalize=0[aout]"
         )
     a_label = "[aout]"
 
@@ -636,32 +768,137 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     chunks.append(f"{v_label}{_style_video_filter(scene_list.output.style)}[vout_master]")
     fade_out_st = max(0.0, total - 2.0)
     chunks.append(
-        f"{a_label}afade=t=in:st=0:d=1,afade=t=out:st={fade_out_st:g}:d=2[aout_master]"
+        f"{a_label}afade=t=in:st=0:d=1,afade=t=out:st={fade_out_st:g}:d=2,"
+        f"alimiter=limit=0.89:level=disabled[aout_master]"
     )
     v_label = "[vout_master]"
     a_label = "[aout_master]"
 
-    cmd.extend(["-filter_complex", ";".join(chunks)])
+    # Long episodes fan out into many still-image, zoompan, xfade, drawtext, and
+    # audio filters. FFmpeg's default filtergraph threading can initialize too
+    # much of that graph at once on Windows, exhausting memory before the first
+    # frame is emitted. Keep graph execution serial; encoding still uses its
+    # normal codec threading.
+    cmd.extend(["-filter_complex_threads", "1", "-filter_complex", ";".join(chunks)])
     cmd.extend(["-map", v_label, "-map", a_label])
 
-    try:
-        codec = CODEC_MAP[scene_list.output.codec]
-    except KeyError as e:
-        raise NotImplementedError(
-            f"FFmpegRenderer does not support codec {scene_list.output.codec!r}; "
-            f"supported: {sorted(CODEC_MAP)}"
-        ) from e
     # Premium x264 settings: preset=slow trades encode time for ~30% smaller
     # files at the same quality. CRF 18 is "visually lossless" (broadcast/master
     # tier). Audio AAC at 192 kb/s is YouTube's recommended ceiling.
-    cmd.extend([
-        "-c:v", codec, "-preset", "slow", "-crf", "18", "-pix_fmt", PIX_FMT,
-        "-r", str(scene_list.output.framerate),
-        "-c:a", "aac", "-b:a", "192k",
-        "-movflags", "+faststart",
-        "-t", _fmt(total),
-        output_path.as_posix(),
-    ])
+    cmd.extend(_x264_output_args(
+        scene_list.output, output_path, duration_sec=total, crf="18", audio=True,
+    ))
+    return cmd
+
+
+def build_chunked_stitch_command(
+    scene_list: SceneList,
+    scene_video_paths: list[Path],
+    output_path: Path,
+) -> list[str]:
+    """Build the final command for pre-rendered scene video chunks.
+
+    The final graph is small: it consumes one video stream per scene, applies
+    inter-scene transitions, then builds the same VO/music master as the normal
+    one-shot command.
+    """
+    cmd: list[str] = ["ffmpeg", "-y"]
+    all_scenes = _all_scenes(scene_list)
+    if len(scene_video_paths) != len(all_scenes):
+        raise ValueError(
+            f"expected {len(all_scenes)} scene chunks, got {len(scene_video_paths)}"
+        )
+
+    for path in scene_video_paths:
+        cmd.extend(["-i", path.as_posix()])
+
+    vo_offset = len(scene_video_paths)
+    for scene in all_scenes:
+        cmd.extend(_audio_input_args(scene))
+
+    music_cues = scene_list.audio.music
+    n_music = len(music_cues)
+    music_input_indices: list[int] = []
+    for cue in music_cues:
+        music_input_indices.append(vo_offset + len(all_scenes) + len(music_input_indices))
+        cmd.extend(_music_input_args(cue))
+
+    chunks: list[str] = []
+    scene_labels: list[str] = []
+    norm = (
+        f"fps={scene_list.output.framerate},format={PIX_FMT},"
+        f"settb=1/{scene_list.output.framerate},setpts=PTS-STARTPTS"
+    )
+    for i in range(len(scene_video_paths)):
+        label = f"[v_scene_{i}]"
+        chunks.append(f"[{i}:v]{norm}{label}")
+        scene_labels.append(label)
+
+    v_chunks, v_label = _video_chain(
+        all_scenes,
+        scene_list.output.framerate,
+        transition_dur_sec=scene_list.output.transition_dur_sec,
+        scene_labels=scene_labels,
+    )
+    chunks.extend(v_chunks)
+
+    vo_label = "[vo_only]" if n_music > 0 else "[aout]"
+    a_chunks, _ = _audio_chain(
+        len(all_scenes), vo_offset, scene_list.audio.voiceover_gain_db,
+        scene_list.audio.voiceover_cleanup,
+        final_label=vo_label,
+    )
+    chunks.extend(a_chunks)
+
+    if n_music > 0:
+        music_labels: list[str] = []
+        for i, cue in enumerate(music_cues):
+            cue_total = _music_playback_duration(cue, scene_list.total_duration_sec)
+            cue_label = f"[m_{i}]"
+            chunks.append(music_chunk(
+                input_label=f"[{music_input_indices[i]}:a]",
+                out_label=cue_label,
+                volume_db=cue.volume_db,
+                fade_in_sec=cue.fade_in_sec,
+                fade_out_sec=cue.fade_out_sec,
+                total_duration_sec=cue_total,
+                start_sec=cue.start_sec,
+            ))
+            music_labels.append(cue_label)
+
+        if n_music == 1:
+            music_bus = music_labels[0]
+        else:
+            mix_inputs = "".join(music_labels)
+            chunks.append(
+                f"{mix_inputs}amix=inputs={n_music}:duration=longest:dropout_transition=0:"
+                f"normalize=0[music_pre_duck]"
+            )
+            music_bus = "[music_pre_duck]"
+
+        chunks.append("[vo_only]asplit=2[vo_mix][vo_key]")
+        chunks.append(
+            f"{music_bus}[vo_key]sidechaincompress="
+            f"threshold=0.08:ratio=3:attack=30:release=650:makeup=1.5[music_ducked]"
+        )
+        chunks.append(
+            "[vo_mix][music_ducked]amix=inputs=2:duration=first:dropout_transition=0:"
+            "normalize=0[aout]"
+        )
+
+    total = scene_list.total_duration_sec
+    chunks.append(f"{v_label}{_style_video_filter(scene_list.output.style)}[vout_master]")
+    fade_out_st = max(0.0, total - 2.0)
+    chunks.append(
+        f"[aout]afade=t=in:st=0:d=1,afade=t=out:st={fade_out_st:g}:d=2,"
+        f"alimiter=limit=0.89:level=disabled[aout_master]"
+    )
+
+    cmd.extend(["-filter_complex_threads", "1", "-filter_complex", ";".join(chunks)])
+    cmd.extend(["-map", "[vout_master]", "-map", "[aout_master]"])
+    cmd.extend(_x264_output_args(
+        scene_list.output, output_path, duration_sec=total, crf="18", audio=True,
+    ))
     return cmd
 
 

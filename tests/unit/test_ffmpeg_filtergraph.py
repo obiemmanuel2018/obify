@@ -4,8 +4,14 @@ from pathlib import Path
 from obify.core.models import (
     AudioSettings, IntroOutro, MotionVisual, MusicSettings, OutputSettings,
     Scene, SceneList, StillVisual, TextOverlay, VisualClip,
+    VoiceoverCleanupSettings,
 )
-from obify.renderers.ffmpeg.filtergraph import build_command
+from obify.renderers.ffmpeg.filtergraph import (
+    build_chunked_stitch_command,
+    build_command,
+    build_scene_video_command,
+    should_render_chunked,
+)
 
 
 def _scene(idx: int, duration: float) -> Scene:
@@ -51,6 +57,29 @@ def test_two_scene_cuts_only_command_shape():
     map_args = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-map"]
     assert "[vout_master]" in map_args
     assert "[aout_master]" in map_args
+
+
+def test_voiceover_cleanup_filters_each_voiceover_before_concat():
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=[_scene(0, 3.0), _scene(1, 2.0)],
+        audio=AudioSettings(
+            music=[],
+            voiceover_gain_db=0.0,
+            voiceover_cleanup=VoiceoverCleanupSettings(
+                enabled=True,
+                highpass_hz=90,
+                noise_floor_db=-22,
+            ),
+        ),
+        intro=None, outro=None,
+    )
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "[2:a]highpass=f=90,afftdn=nf=-22[vo_clean_0]" in fc
+    assert "[3:a]highpass=f=90,afftdn=nf=-22[vo_clean_1]" in fc
+    assert "[vo_clean_0][vo_clean_1]concat=n=2:v=0:a=1[aout]" in fc
 
 
 def test_still_inputs_have_loop_and_explicit_duration():
@@ -162,6 +191,126 @@ def test_still_with_ken_burns_inserts_zoompan():
     # over <frames>, with d=<frames> for a single-cycle animation.
     assert "cos(PI*on/60)" in fc
     assert "d=60:" in fc
+
+
+def test_large_ken_burns_episode_uses_chunked_rendering():
+    scenes = [
+        Scene(
+            id=f"s{i}", start_sec=float(i), duration_sec=1.0,
+            voiceover_path=Path(f"/abs/vo-{i}.mp3"),
+            visuals=[
+                VisualClip(
+                    visual=StillVisual(
+                        path=Path(f"/abs/img-{i}.png"),
+                        ken_burns="subtle_zoom_in",
+                    ),
+                    duration_sec=None,
+                )
+            ],
+            transition_in=None if i == 0 else "cut",
+        )
+        for i in range(40)
+    ]
+    sl = _scene_list(scenes)
+
+    assert should_render_chunked(sl)
+
+
+def test_x264_command_keeps_slow_preset():
+    sl = _scene_list([_scene(0, 1.0)])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+
+    assert cmd[cmd.index("-preset") + 1] == "slow"
+    assert "-x264-params" not in cmd
+
+
+def test_scene_video_chunk_keeps_15x_ken_burns_canvas():
+    scene = Scene(
+        id="s0", start_sec=0.0, duration_sec=2.0,
+        voiceover_path=Path("/abs/vo.mp3"),
+        visuals=[
+            VisualClip(
+                visual=StillVisual(path=Path("/abs/img.png"), ken_burns="subtle_zoom_in"),
+                duration_sec=None,
+            )
+        ],
+        transition_in=None,
+    )
+
+    cmd = build_scene_video_command(
+        scene,
+        OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        Path("/out/chunk.mp4"),
+    )
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    assert "scale=2880:1620:force_original_aspect_ratio=increase" in fc
+    assert "-an" in cmd
+
+
+def test_scene_video_chunk_uses_2x_canvas_for_premium_ken_burns():
+    scene = Scene(
+        id="s0", start_sec=0.0, duration_sec=2.0,
+        voiceover_path=Path("/abs/vo.mp3"),
+        visuals=[
+            VisualClip(
+                visual=StillVisual(path=Path("/abs/img.png"), ken_burns="subtle_zoom_in"),
+                duration_sec=None,
+            )
+        ],
+        transition_in=None,
+    )
+
+    cmd = build_scene_video_command(
+        scene,
+        OutputSettings(
+            width=1920,
+            height=1080,
+            framerate=30,
+            codec="h264",
+            ken_burns_quality="premium",
+        ),
+        Path("/out/chunk.mp4"),
+    )
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    assert "scale=3840:2160:force_original_aspect_ratio=increase" in fc
+
+
+def test_premium_ken_burns_quality_chunks_earlier():
+    scenes = [_scene(i, 1.0) for i in range(8)]
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(
+            width=1920,
+            height=1080,
+            framerate=30,
+            codec="h264",
+            ken_burns_quality="premium",
+        ),
+        scenes=scenes,
+        audio=AudioSettings(music=[], voiceover_gain_db=0.0),
+        intro=None, outro=None,
+    )
+
+    assert should_render_chunked(sl)
+
+
+def test_chunked_stitch_command_uses_scene_videos_and_original_audio():
+    sl = _scene_list([_scene(0, 2.0), _scene(1, 3.0)])
+    cmd = build_chunked_stitch_command(
+        sl,
+        [Path("/tmp/scene0.mp4"), Path("/tmp/scene1.mp4")],
+        Path("/out/v.mp4"),
+    )
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    assert "/tmp/scene0.mp4" in cmd
+    assert "/tmp/scene1.mp4" in cmd
+    assert "/abs/vo-0.mp3" in cmd
+    assert "/abs/vo-1.mp3" in cmd
+    assert "concat=n=2:v=1:a=0" in fc
+    assert "concat=n=2:v=0:a=1" in fc
 
 
 def test_video_chain_all_cuts_uses_concat_only():
@@ -276,6 +425,8 @@ def test_scene_text_overlays_emit_drawtext_before_scene_chain():
     fc = cmd[cmd.index("-filter_complex") + 1]
     assert "text='Opening Hook'" in fc
     assert "enable='between(t,0,2.5)'" in fc
+    title_chunk = fc[fc.index("text='Opening Hook'") - 80:fc.index("[v_scene_0_text_0]")]
+    assert "drawbox" not in title_chunk
     assert "[v_scene_0_text_0]null[vout]" in fc
 
 
@@ -290,7 +441,59 @@ def test_drawtext_escapes_special_characters():
     sl = _scene_list([scene])
     cmd = build_command(sl, Path("/out/v.mp4"))
     fc = cmd[cmd.index("-filter_complex") + 1]
-    assert "Don\\'t miss\\: 100\\%" in fc
+    # Apostrophe uses the close-escape-reopen pattern `'\''` so the value
+    # stays inside its outer single quotes even on libavfilter 11.x parsers.
+    assert "Don'\\''t miss\\: 100\\%" in fc
+
+
+def test_caption_overlays_use_bottom_white_text_without_background_box():
+    scene = Scene(
+        id="s0", start_sec=0.0, duration_sec=5.0,
+        voiceover_path=Path("/abs/vo.mp3"),
+        visuals=[VisualClip(visual=StillVisual(path=Path("/abs/img.png")), duration_sec=None)],
+        transition_in=None,
+        text_overlays=[
+            TextOverlay(
+                text="Bottom caption",
+                duration_sec=1.0,
+                kind="caption",
+                position="lower",
+            )
+        ],
+    )
+    sl = _scene_list([scene])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    caption_chunk = fc[fc.index("text='Bottom caption'") - 80:fc.index("[v_scene_0_text_0]")]
+    assert "drawbox" not in caption_chunk
+    assert "box=" not in caption_chunk
+    assert "borderw=" not in caption_chunk
+    assert "bordercolor=" not in caption_chunk
+    assert "shadowcolor=" not in caption_chunk
+    assert "fontcolor=white" in caption_chunk
+    assert "y=h-text_h-h*0.18" in caption_chunk
+
+
+def test_caption_overlay_position_is_controlled_by_manifest_position():
+    scene = Scene(
+        id="s0", start_sec=0.0, duration_sec=5.0,
+        voiceover_path=Path("/abs/vo.mp3"),
+        visuals=[VisualClip(visual=StillVisual(path=Path("/abs/img.png")), duration_sec=None)],
+        transition_in=None,
+        text_overlays=[
+            TextOverlay(
+                text="Centered caption",
+                duration_sec=1.0,
+                kind="caption",
+                position="center",
+            )
+        ],
+    )
+    sl = _scene_list([scene])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    caption_chunk = fc[fc.index("text='Centered caption'") - 80:fc.index("[v_scene_0_text_0]")]
+    assert "y=(h-text_h)/2" in caption_chunk
 
 
 def test_voiceover_gain_applied_when_nonzero():
@@ -336,6 +539,7 @@ def test_music_input_added_and_amixed():
     assert "volume=-12dB" in fc
     assert "afade=t=in:st=0:d=1" in fc
     assert "afade=t=out:st=3:d=2" in fc  # 5 - 2 = 3
+    assert "alimiter=limit=0.89:level=disabled" in fc
 
 
 def test_intro_and_outro_added_as_pseudo_scenes(monkeypatch):
@@ -542,8 +746,9 @@ def test_two_music_cues_produce_two_inputs_and_amix():
     assert "/abs/cue2.mp3" in cmd
     fc = cmd[cmd.index("-filter_complex") + 1]
     assert fc.count("amix=inputs=") >= 2  # one for music_mix, one for VO+music
-    assert "amix=inputs=2:duration=longest" in fc
-    assert "amix=inputs=2:duration=first" in fc
+    assert "amix=inputs=2:duration=longest:dropout_transition=0:normalize=0" in fc
+    assert "amix=inputs=2:duration=first:dropout_transition=0:normalize=0" in fc
+    assert "sidechaincompress=threshold=0.08:ratio=3" in fc
     assert "adelay=10000|10000" in fc
     assert "adelay=40000|40000" in fc
 
@@ -567,7 +772,7 @@ def test_three_music_cues_amix_inputs_three():
     )
     cmd = build_command(sl, Path("/out/v.mp4"))
     fc = cmd[cmd.index("-filter_complex") + 1]
-    assert "amix=inputs=3:duration=longest" in fc
+    assert "amix=inputs=3:duration=longest:dropout_transition=0:normalize=0" in fc
 
 
 def test_no_music_no_amix():
@@ -597,8 +802,63 @@ def test_single_music_cue_still_works_via_list_path():
     cmd = build_command(sl, Path("/out/v.mp4"))
     assert "/abs/bed.mp3" in cmd
     fc = cmd[cmd.index("-filter_complex") + 1]
-    assert "amix=inputs=2:duration=first" in fc
+    assert "amix=inputs=2:duration=first:dropout_transition=0:normalize=0" in fc
     assert "amix=inputs=2:duration=longest" not in fc  # no music_mix needed for single cue
+
+
+def test_music_cue_can_loop_and_extend_to_end():
+    scenes = [_scene(0, 100.0)]
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=scenes,
+        audio=AudioSettings(
+            voiceover_gain_db=0.0,
+            music=[MusicSettings(
+                path=Path("/abs/final.mp3"),
+                volume_db=-8,
+                fade_in_sec=5,
+                fade_out_sec=10,
+                start_sec=40,
+                extend_to="end",
+                loop=True,
+            )],
+        ),
+        intro=None, outro=None,
+    )
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    music_i = cmd.index("/abs/final.mp3")
+    assert cmd[music_i - 3:music_i + 1] == ["-stream_loop", "-1", "-i", "/abs/final.mp3"]
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "atrim=0:60" in fc
+    assert "afade=t=out:st=50:d=10" in fc
+    assert "adelay=40000|40000" in fc
+
+
+def test_music_cue_loop_count_is_passed_to_ffmpeg():
+    scenes = [_scene(0, 20.0)]
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=scenes,
+        audio=AudioSettings(
+            voiceover_gain_db=0.0,
+            music=[MusicSettings(
+                path=Path("/abs/bed.mp3"),
+                volume_db=-8,
+                fade_in_sec=0,
+                fade_out_sec=0,
+                start_sec=5,
+                duration_sec=10,
+                loop=True,
+                loop_count=2,
+            )],
+        ),
+        intro=None, outro=None,
+    )
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    music_i = cmd.index("/abs/bed.mp3")
+    assert cmd[music_i - 3:music_i + 1] == ["-stream_loop", "2", "-i", "/abs/bed.mp3"]
 
 
 # ---------------------------------------------------------------------------

@@ -54,6 +54,10 @@ The finished file appears in:
 episode-folder/output/
 ```
 
+For large visual-heavy episodes, obify may render scene chunks first and then
+stitch them into the final MP4. This is expected. It keeps FFmpeg memory usage
+lower while preserving the configured Ken Burns quality.
+
 ## 5. Run MP4 QA
 
 ```powershell

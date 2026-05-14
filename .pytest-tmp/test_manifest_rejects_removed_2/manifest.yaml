@@ -1,0 +1,16 @@
+
+version: 1
+title: T
+slug: t
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+scenes:
+  - id: s1
+    voiceover: vo.mp3
+    pace: manual
+    visuals:
+      - type: still
+        path: img.png

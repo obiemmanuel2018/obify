@@ -29,7 +29,7 @@ def test_inspect_output_passes_expected_media(monkeypatch, tmp_path: Path):
     out = tmp_path / "out.mp4"
     out.write_bytes(b"x" * 2048)
 
-    def fake_run(cmd, capture_output, text):
+    def fake_run(cmd, capture_output, text, **kwargs):
         class Result:
             returncode = 0
             if cmd[0] == "ffprobe":
@@ -62,7 +62,7 @@ def test_inspect_output_reports_resolution_failure(monkeypatch, tmp_path: Path):
     out = tmp_path / "out.mp4"
     out.write_bytes(b"x" * 2048)
 
-    def fake_run(cmd, capture_output, text):
+    def fake_run(cmd, capture_output, text, **kwargs):
         class Result:
             returncode = 0
             if cmd[0] == "ffprobe":
@@ -96,7 +96,7 @@ def test_inspect_output_warns_about_black_frames(monkeypatch, tmp_path: Path):
     out = tmp_path / "out.mp4"
     out.write_bytes(b"x" * 2048)
 
-    def fake_run(cmd, capture_output, text):
+    def fake_run(cmd, capture_output, text, **kwargs):
         class Result:
             returncode = 0
             if cmd[0] == "ffprobe":
@@ -134,7 +134,7 @@ def test_inspect_output_reports_clipped_audio(monkeypatch, tmp_path: Path):
     out = tmp_path / "out.mp4"
     out.write_bytes(b"x" * 2048)
 
-    def fake_run(cmd, capture_output, text):
+    def fake_run(cmd, capture_output, text, **kwargs):
         class Result:
             returncode = 0
             if cmd[0] == "ffprobe":

@@ -1,0 +1,16 @@
+{
+  "asset_hashes": {
+    "assets/stills/img.png": "sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+    "assets/voiceover/vo.mp3": "sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+  },
+  "duration_cache": {},
+  "input_hash": "sha256:886ae5729d438a39b211cef0e8cd9267fa7cdd94908f5e95a9bd381bba1c15f4",
+  "last_error": null,
+  "last_run": "2026-05-13T05:57:31Z",
+  "output_duration_sec": 2.0,
+  "output_path": "output/video-a.mp4",
+  "output_size_bytes": 70,
+  "render_time_sec": 0.01600000000325963,
+  "status": "done",
+  "version": 1
+}

@@ -1,0 +1,14 @@
+output:
+  codec: h264
+  format: mp4
+  framerate: 30
+  resolution: 1920x1080
+scenes:
+- id: s1
+  visual:
+    path: assets/stills/img.png
+    type: still
+  voiceover: assets/voiceover/vo.mp3
+slug: video-a
+title: video-a
+version: 1

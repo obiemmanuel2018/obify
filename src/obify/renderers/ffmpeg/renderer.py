@@ -60,6 +60,8 @@ class FFmpegRenderer:
         *,
         total_duration_sec: float,
         progress_cb: ProgressCallback | None,
+        preservation_dir: Path | None = None,
+        preservation_label: str | None = None,
     ) -> Path:
         cmd, script_path = _externalize_filter_complex(cmd)
         try:
@@ -73,10 +75,11 @@ class FFmpegRenderer:
             )
         except Exception:
             if script_path is not None and script_path.exists():
-                kept = output_path.with_name(
-                    f"{output_path.stem}.failed.ffgraph"
-                )
+                kept_dir = preservation_dir if preservation_dir is not None else output_path.parent
+                label = preservation_label or output_path.stem
+                kept = kept_dir / f"{label}.failed.ffgraph"
                 try:
+                    kept_dir.mkdir(parents=True, exist_ok=True)
                     import shutil
                     shutil.copy2(script_path, kept)
                     sys.stderr.write(
@@ -96,6 +99,11 @@ class FFmpegRenderer:
         progress_cb: ProgressCallback | None,
     ) -> Path:
         all_scenes = _all_scenes(request.scene_list)
+        # Chunk outputs live in a temp dir that vanishes on exit; preserve
+        # any failed filter graphs in the stable final-output directory so
+        # the user can inspect them after a mid-render failure.
+        preservation_dir = request.output_path.parent
+        final_stem = request.output_path.stem
         with tempfile.TemporaryDirectory(prefix="obify_chunks_") as tmp:
             tmp_dir = Path(tmp)
             chunk_paths: list[Path] = []
@@ -114,12 +122,15 @@ class FFmpegRenderer:
                     ))
                     if progress_cb is not None else None
                 )
+                preservation_label = f"{final_stem}.scene_{idx:03d}"
                 try:
                     self._render_command(
                         cmd,
                         chunk_path,
                         total_duration_sec=scene.duration_sec,
                         progress_cb=cb,
+                        preservation_dir=preservation_dir,
+                        preservation_label=preservation_label,
                     )
                 except RuntimeError as exc:
                     if (
@@ -139,6 +150,8 @@ class FFmpegRenderer:
                         chunk_path,
                         total_duration_sec=scene.duration_sec,
                         progress_cb=cb,
+                        preservation_dir=preservation_dir,
+                        preservation_label=f"{preservation_label}.retry",
                     )
                 chunk_paths.append(chunk_path)
 
@@ -160,6 +173,8 @@ class FFmpegRenderer:
                 request.output_path,
                 total_duration_sec=request.scene_list.total_duration_sec,
                 progress_cb=final_cb,
+                preservation_dir=preservation_dir,
+                preservation_label=f"{final_stem}.stitch",
             )
 
     def _render_buffered(self, cmd: list[str], output_path: Path) -> Path:
@@ -264,8 +279,11 @@ def _externalize_filter_complex(cmd: list[str]) -> tuple[list[str], Path | None]
     Windows has a much lower process command-line length limit than Linux/macOS.
     Real episodes can produce very large filtergraphs because every visual,
     transition, title, caption, music cue, and style pass becomes part of one
-    `-filter_complex` argument. `-filter_complex_script` keeps the launched
-    command short while preserving the exact same FFmpeg graph.
+    `-filter_complex` argument. The generic `-/<option>` syntax tells ffmpeg
+    to read the option's value from a file, keeping the launched command short
+    while preserving the exact graph. (Replaces the legacy
+    `-filter_complex_script` flag, which newer ffmpeg builds — 2026+ — emit a
+    deprecation warning for and parse incorrectly in some configurations.)
     """
     try:
         idx = cmd.index("-filter_complex")
@@ -285,5 +303,5 @@ def _externalize_filter_complex(cmd: list[str]) -> tuple[list[str], Path | None]
         fh.write(graph)
         script_path = Path(fh.name)
 
-    new_cmd = [*cmd[:idx], "-filter_complex_script", script_path.as_posix(), *cmd[idx + 2:]]
+    new_cmd = [*cmd[:idx], "-/filter_complex", script_path.as_posix(), *cmd[idx + 2:]]
     return new_cmd, script_path

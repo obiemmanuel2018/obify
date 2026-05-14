@@ -18,9 +18,29 @@ class RendererSettings:
 
 
 @dataclass(frozen=True)
+class AgentApiKeyEnvSettings:
+    openai: str = "OPENAI_API_KEY"
+    anthropic: str = "ANTHROPIC_API_KEY"
+
+
+@dataclass(frozen=True)
 class AgentSettings:
-    api_key: str | None = None
-    model: str = "claude-sonnet-4-6"
+    model: str = "anthropic:claude-sonnet-4-6"
+    api_key_env: AgentApiKeyEnvSettings = field(default_factory=AgentApiKeyEnvSettings)
+
+
+@dataclass(frozen=True)
+class ManifestModelSettings:
+    episode_analysis: str | None = None
+    shot_plan: str | None = None
+    music_plan: str | None = None
+
+
+@dataclass(frozen=True)
+class ManifestSettings:
+    asset_coverage: str = "flexible"
+    min_fit_score: float = 0.8
+    models: ManifestModelSettings = field(default_factory=ManifestModelSettings)
 
 
 def _default_content_root() -> Path:
@@ -33,6 +53,7 @@ class Settings:
     renderer: RendererSettings = field(default_factory=RendererSettings)
     ffmpeg: FFmpegSettings = field(default_factory=FFmpegSettings)
     agent: AgentSettings = field(default_factory=AgentSettings)
+    manifest: ManifestSettings = field(default_factory=ManifestSettings)
     whisper_cache_dir: Path | None = None
     agent_cache_dir: Path | None = None
 
@@ -64,11 +85,10 @@ def load_settings(path: Path | None = None) -> Settings:
     """
     if path is None:
         path = default_settings_path()
+    _load_dotenv_for_settings(path)
     if not path.exists():
-        # Still check environment variable for agent API key even if config file missing
         agent = AgentSettings(
-            api_key=os.environ.get("ANTHROPIC_API_KEY"),
-            model="claude-sonnet-4-6",
+            model="anthropic:claude-sonnet-4-6",
         )
         return Settings(agent=agent)
     try:
@@ -82,18 +102,147 @@ def load_settings(path: Path | None = None) -> Settings:
     rd = raw.get("renderer", {}) or {}
     fm = raw.get("ffmpeg", {}) or {}
     ag = raw.get("agent", {}) or {}
+    mf = raw.get("manifest", {}) or {}
+    if not isinstance(ag, dict):
+        raise SettingsError("agent must be a mapping")
+    if "api_key" in ag:
+        raise SettingsError(
+            "agent.api_key is not supported; store secrets in .env and configure agent.api_key_env"
+        )
+    agent_api_key_env = _agent_api_key_env_settings(ag.get("api_key_env", {}) or {})
 
     agent = AgentSettings(
-        api_key=ag.get("api_key") or os.environ.get("ANTHROPIC_API_KEY"),
-        model=ag.get("model", "claude-sonnet-4-6"),
+        model=ag.get("model", "anthropic:claude-sonnet-4-6"),
+        api_key_env=agent_api_key_env,
     )
+
+    if not isinstance(mf, dict):
+        raise SettingsError("manifest must be a mapping")
+    manifest_min_fit_score = _manifest_min_fit_score(mf.get("min_fit_score", 0.8))
+    manifest_models = _manifest_model_settings(mf.get("models", {}) or {})
 
     return Settings(
         content_root=Path(cr).expanduser() if cr else _default_content_root(),
         renderer=RendererSettings(default=rd.get("default", "ffmpeg")),
         ffmpeg=FFmpegSettings(exe=fm.get("exe")),
         agent=agent,
+        manifest=ManifestSettings(
+            asset_coverage=mf.get("asset_coverage", "flexible"),
+            min_fit_score=manifest_min_fit_score,
+            models=manifest_models,
+        ),
     )
+
+
+def _manifest_min_fit_score(value) -> float:
+    try:
+        score = float(value)
+    except (TypeError, ValueError) as exc:
+        raise SettingsError("manifest.min_fit_score must be a number between 0.0 and 1.0") from exc
+    if score < 0.0 or score > 1.0:
+        raise SettingsError("manifest.min_fit_score must be between 0.0 and 1.0")
+    return score
+
+
+def _manifest_model_settings(value) -> ManifestModelSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("manifest.models must be a mapping")
+    allowed = {"episode_analysis", "shot_plan", "music_plan"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "manifest.models contains unsupported stage(s): "
+            + ", ".join(unknown)
+        )
+    return ManifestModelSettings(
+        episode_analysis=_optional_model(value.get("episode_analysis")),
+        shot_plan=_optional_model(value.get("shot_plan")),
+        music_plan=_optional_model(value.get("music_plan")),
+    )
+
+
+def _optional_model(value) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise SettingsError("manifest.models values must be non-empty strings")
+    return value.strip()
+
+
+def _agent_api_key_env_settings(value) -> AgentApiKeyEnvSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("agent.api_key_env must be a mapping")
+    allowed = {"openai", "anthropic"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "agent.api_key_env contains unsupported provider(s): "
+            + ", ".join(unknown)
+        )
+    return AgentApiKeyEnvSettings(
+        openai=_env_var_name(value.get("openai"), default="OPENAI_API_KEY"),
+        anthropic=_env_var_name(value.get("anthropic"), default="ANTHROPIC_API_KEY"),
+    )
+
+
+def _env_var_name(value, *, default: str) -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str) or not value.strip():
+        raise SettingsError("agent.api_key_env values must be non-empty strings")
+    return value.strip()
+
+
+def _load_dotenv_for_settings(settings_path: Path) -> None:
+    candidates: list[Path] = []
+    if settings_path.exists():
+        candidates.append(settings_path.parent / ".env")
+    cwd_env = Path.cwd() / ".env"
+    if cwd_env not in candidates:
+        candidates.append(cwd_env)
+    for dotenv_path in candidates:
+        _load_dotenv_file(dotenv_path)
+
+
+def _load_dotenv_file(path: Path) -> None:
+    if not path.exists():
+        return
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        key, sep, value = line.partition("=")
+        if not sep:
+            continue
+        key = key.strip()
+        if not key or key in os.environ:
+            continue
+        os.environ[key] = _parse_dotenv_value(value.strip())
+
+
+def _parse_dotenv_value(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        return value[1:-1]
+    return value
+
+
+def agent_api_key_from_env(
+    model: str,
+    api_key_env: AgentApiKeyEnvSettings | None = None,
+) -> str | None:
+    api_key_env = api_key_env or AgentApiKeyEnvSettings()
+    provider = model.split(":", 1)[0].lower() if ":" in model else ""
+    if provider == "openai":
+        return os.environ.get(api_key_env.openai)
+    if provider == "anthropic" or model.lower().startswith("claude"):
+        return os.environ.get(api_key_env.anthropic)
+    return os.environ.get(api_key_env.anthropic) or os.environ.get(api_key_env.openai)
 
 
 class SettingsError(Exception):

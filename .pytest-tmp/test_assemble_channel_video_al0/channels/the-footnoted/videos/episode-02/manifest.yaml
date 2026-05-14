@@ -1,0 +1,14 @@
+output:
+  codec: h264
+  format: mp4
+  framerate: 30
+  resolution: 1920x1080
+scenes:
+- id: scene-01
+  visual:
+    path: ../../brand/ident-card.png
+    type: still
+  voiceover: assets/voiceover/scene-01.mp3
+slug: test
+title: Test
+version: 1

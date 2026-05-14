@@ -47,6 +47,31 @@ If FFmpeg is missing, make sure `C:\ffmpeg\bin` is in your Windows `Path`.
 
 Close PowerShell and open a fresh window after changing `Path`.
 
+## FFmpeg Runs Out of Memory
+
+Symptoms may include messages like:
+
+```text
+x264 [error]: malloc ... failed
+Error while opening encoder
+```
+
+Cause:
+
+Long episodes with many stills, Ken Burns motion, transitions, and overlays can
+create a large FFmpeg graph.
+
+Fix:
+
+- Keep `ken_burns_quality: standard` for normal renders.
+- Use `ken_burns_quality: premium` only when you want the extra smoothness.
+- Let obify use chunked rendering for large episodes. This is automatic.
+- Close other heavy apps before rendering.
+
+If a one-shot render hits a memory-style FFmpeg failure, obify retries with
+chunked rendering. If a premium scene chunk still fails, obify retries that
+scene at standard Ken Burns quality so the build can continue.
+
 ## No Manifest Found
 
 Error usually means obify found the episode folder, but there is no
@@ -110,6 +135,24 @@ volume_db: -18
 ```
 
 If still too loud, try `-22`.
+
+## Voiceover Has Light Background Noise
+
+For small steady noise in voiceover files, enable voiceover cleanup:
+
+```yaml
+audio:
+  voiceover_cleanup:
+    enabled: true
+    highpass_hz: 80
+    noise_floor_db: -25
+```
+
+This applies a light FFmpeg high-pass filter and denoise pass before music is
+mixed in.
+
+If the voice starts sounding watery or metallic, the cleanup is too strong. Try
+`noise_floor_db: -20`, or disable cleanup and regenerate the voiceover.
 
 ## Image Looks Stretched or Cropped
 

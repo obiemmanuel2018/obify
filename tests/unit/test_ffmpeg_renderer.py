@@ -28,6 +28,31 @@ def _scene_list(tmp_path: Path) -> SceneList:
     )
 
 
+def _large_scene_list(tmp_path: Path) -> SceneList:
+    img = tmp_path / "img.png"; img.write_bytes(b"fake-png")
+    scenes = []
+    for i in range(40):
+        vo = tmp_path / f"vo-{i}.mp3"; vo.write_bytes(b"fake-mp3")
+        scenes.append(Scene(
+            id=f"s{i}", start_sec=float(i), duration_sec=1.0,
+            voiceover_path=vo,
+            visuals=[
+                VisualClip(
+                    visual=StillVisual(path=img, ken_burns="subtle_zoom_in"),
+                    duration_sec=None,
+                )
+            ],
+            transition_in=None if i == 0 else "cut",
+        ))
+    return SceneList(
+        title="T", slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=scenes,
+        audio=AudioSettings(music=[], voiceover_gain_db=0.0),
+        intro=None, outro=None,
+    )
+
+
 def test_renderer_invokes_ffmpeg_with_built_command(tmp_path: Path):
     out = tmp_path / "out" / "v.mp4"
     sl = _scene_list(tmp_path)
@@ -47,7 +72,54 @@ def test_renderer_invokes_ffmpeg_with_built_command(tmp_path: Path):
     assert out.exists() and out.stat().st_size > 1024
     cmd = run.call_args.args[0]
     assert cmd[0] == "ffmpeg"
+    assert cmd[cmd.index("-filter_complex_threads") + 1] == "1"
+    assert "-/filter_complex" in cmd
+    assert "-filter_complex" not in cmd
     assert str(out) in cmd or out.as_posix() in cmd
+
+
+def test_renderer_uses_chunked_mode_for_large_scene_lists(tmp_path: Path):
+    out = tmp_path / "out" / "v.mp4"
+    sl = _large_scene_list(tmp_path)
+    req = RenderRequest(scene_list=sl, output_path=out)
+
+    with patch("obify.renderers.ffmpeg.renderer.subprocess.run") as run:
+        def fake_run(cmd, *a, **kw):
+            output = Path(cmd[-1])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(b"\x00" * 2048)
+            return MagicMock(returncode=0, stderr="")
+        run.side_effect = fake_run
+
+        FFmpegRenderer().render(req)
+
+    assert run.call_count == 41
+    first_cmd = run.call_args_list[0].args[0]
+    final_cmd = run.call_args_list[-1].args[0]
+    assert "-an" in first_cmd
+    assert "-/filter_complex" in final_cmd
+    assert out.exists()
+
+
+def test_renderer_retries_chunked_after_ffmpeg_memory_failure(tmp_path: Path):
+    out = tmp_path / "out" / "v.mp4"
+    sl = _scene_list(tmp_path)
+    req = RenderRequest(scene_list=sl, output_path=out)
+
+    with patch("obify.renderers.ffmpeg.renderer.subprocess.run") as run:
+        def fake_run(cmd, *a, **kw):
+            if run.call_count == 1:
+                return MagicMock(returncode=1, stderr="x264 [error]: malloc of size 123 failed")
+            output = Path(cmd[-1])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(b"\x00" * 2048)
+            return MagicMock(returncode=0, stderr="")
+        run.side_effect = fake_run
+
+        FFmpegRenderer().render(req)
+
+    assert run.call_count == 3
+    assert out.exists()
 
 
 def test_renderer_raises_on_nonzero_exit(tmp_path: Path):
@@ -142,6 +214,30 @@ def test_render_streaming_propagates_stderr_on_failure(tmp_path: Path):
             FFmpegRenderer().render(req, progress_cb=lambda f: None)
 
 
+def test_render_streaming_ignores_progress_callback_errors(tmp_path: Path):
+    out = tmp_path / "out" / "v.mp4"
+    sl = _scene_list(tmp_path)
+    req = RenderRequest(scene_list=sl, output_path=out)
+
+    fake_stdout = io.StringIO("out_time_us=500000\nprogress=end\n")
+    fake_stderr = io.StringIO("")
+
+    class FakeProc:
+        returncode = 0
+        stdout = fake_stdout
+        stderr = fake_stderr
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def wait(self): pass
+
+    with patch("obify.renderers.ffmpeg.renderer.subprocess.Popen") as popen:
+        popen.return_value = FakeProc()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"\x00" * 2048)
+
+        FFmpegRenderer().render(req, progress_cb=lambda _f: (_ for _ in ()).throw(OSError("bad console")))
+
+
 def test_render_buffered_path_unchanged_when_no_callback(tmp_path: Path):
     """Without progress_cb, render() uses subprocess.run and DOES NOT add -progress flags."""
     out = tmp_path / "out" / "v.mp4"
@@ -160,3 +256,25 @@ def test_render_buffered_path_unchanged_when_no_callback(tmp_path: Path):
     cmd = run.call_args.args[0]
     assert "-progress" not in cmd
     assert "-nostats" not in cmd
+
+
+def test_renderer_removes_filter_script_after_run(tmp_path: Path):
+    out = tmp_path / "out" / "v.mp4"
+    sl = _scene_list(tmp_path)
+    req = RenderRequest(scene_list=sl, output_path=out)
+    script_seen: Path | None = None
+
+    with patch("obify.renderers.ffmpeg.renderer.subprocess.run") as run:
+        def fake_run(cmd, *a, **kw):
+            nonlocal script_seen
+            script_seen = Path(cmd[cmd.index("-/filter_complex") + 1])
+            assert script_seen.exists()
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"\x00" * 2048)
+            return MagicMock(returncode=0, stderr="")
+        run.side_effect = fake_run
+
+        FFmpegRenderer().render(req)
+
+    assert script_seen is not None
+    assert not script_seen.exists()

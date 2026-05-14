@@ -1,0 +1,13 @@
+{
+  "asset_hashes": {},
+  "duration_cache": {},
+  "input_hash": "sha256:abc",
+  "last_error": null,
+  "last_run": "2026-05-08T00:00:00Z",
+  "output_duration_sec": 1.0,
+  "output_path": "output/x.mp4",
+  "output_size_bytes": 1,
+  "render_time_sec": 1.0,
+  "status": "done",
+  "version": 1
+}

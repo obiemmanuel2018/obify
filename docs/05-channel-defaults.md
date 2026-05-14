@@ -28,9 +28,14 @@ defaults:
     codec: h264
     style: cinematic
     default_ken_burns: subtle_zoom_in
+    ken_burns_quality: standard
     transition_dur_sec: 0.4
   audio:
     voiceover_gain_db: 0
+    voiceover_cleanup:
+      enabled: false
+      highpass_hz: 80
+      noise_floor_db: -25
 ```
 
 ## What This Means
@@ -59,6 +64,18 @@ The final visual treatment. `cinematic` adds subtle polish.
 
 The default still-image motion when a visual does not set its own movement.
 
+`ken_burns_quality`
+
+Controls the internal working canvas used for Ken Burns still-image motion.
+
+- `standard` uses a `1.5x` working canvas. This is the recommended default for
+  most 1920x1080 videos.
+- `premium` uses a `2x` working canvas. This can look smoother during slow
+  zooms and pans, but it renders slower and uses more memory.
+
+When `premium` is used, obify automatically uses chunked rendering earlier so
+large episodes do not need one huge FFmpeg graph.
+
 `transition_dur_sec`
 
 How long transitions last. `0.4` seconds is short enough to feel smooth without
@@ -67,6 +84,23 @@ becoming distracting.
 `voiceover_gain_db`
 
 Voiceover volume adjustment. Start with `0`.
+
+`voiceover_cleanup`
+
+Optional light voiceover denoise. Leave `enabled: false` when source voiceovers
+are clean. Turn it on for small steady background noise:
+
+```yaml
+audio:
+  voiceover_cleanup:
+    enabled: true
+    highpass_hz: 80
+    noise_floor_db: -25
+```
+
+The cleanup runs before scene audio is concatenated and before music is mixed.
+If the voice sounds watery or metallic, reduce the strength by using
+`noise_floor_db: -20`.
 
 ## Episode Manifests Can Override Defaults
 

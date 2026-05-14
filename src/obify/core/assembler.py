@@ -52,7 +52,7 @@ def _asset_root_for_manifest_base(base: Path) -> Path:
     """Return the trusted asset root for a manifest directory.
 
     Channel videos live at `<channel>/videos/<slug>`. Those manifests may
-    reference shared channel assets such as `../../brand/ident-card.png`.
+    reference shared channel assets such as `../../assets/stills/ident-card.png`.
     Standalone manifests keep the narrower video-folder root.
     """
     if base.parent.name == "videos":
@@ -155,10 +155,42 @@ def _distribute_durations(raw_clips, scene_duration: float) -> list[float]:
 
 
 def _apply_duration_overrides(durations: list[float], raw_clips) -> list[float]:
+    """Apply explicit duration_sec overrides while preserving the original total.
+
+    Inferred durations sum to scene_duration. When the producer pins specific
+    clips with explicit durations, the implicit slots are rescaled so the
+    overall total still matches the voiceover. Without this rescale, explicit
+    overrides silently shift the visual track relative to the audio.
+    """
     durations = list(durations)
+    target_total = sum(durations)
+    implicit_indices = [i for i, vc in enumerate(raw_clips) if vc.duration_sec is None]
+
+    explicit_total = 0.0
     for i, vc_spec in enumerate(raw_clips):
         if vc_spec.duration_sec is not None:
             durations[i] = vc_spec.duration_sec
+            explicit_total += vc_spec.duration_sec
+
+    if not implicit_indices:
+        return durations
+
+    remaining = target_total - explicit_total
+    if remaining <= 0:
+        for i in implicit_indices:
+            durations[i] = 0.0
+        return durations
+
+    implicit_total = sum(durations[i] for i in implicit_indices)
+    if implicit_total <= 0:
+        per = remaining / len(implicit_indices)
+        for i in implicit_indices:
+            durations[i] = per
+        return durations
+
+    scale = remaining / implicit_total
+    for i in implicit_indices:
+        durations[i] *= scale
     return durations
 
 
@@ -208,7 +240,6 @@ def _visual_clips(
                     default_ken_burns=default_ken_burns,
                 ),
                 duration_sec=d,
-                description=getattr(vc, "description", None),
             )
             for vc, d in zip(raw_clips, durations)
         ]

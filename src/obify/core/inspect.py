@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-import re
 
 import yaml
 
@@ -35,22 +34,7 @@ def _load_raw_manifest(path: Path) -> dict[str, Any]:
     return merge_manifest_with_channel_defaults(data, load_channel_defaults(path.parent))
 
 
-def _description_quality_issue(description: Any) -> str | None:
-    if not isinstance(description, str) or not description.strip():
-        return "missing description"
-    words = [word for word in description.strip().split() if word]
-    if len(words) < 4 or len(description.strip()) < 24:
-        return "description is too short to guide semantic pacing"
-    generic = {"image", "picture", "photo", "scene", "visual", "shot"}
-    meaningful = [word.strip(".,;:!?\"'()[]{}").lower() for word in words]
-    if meaningful and all(word in generic for word in meaningful):
-        return "description is too generic to guide semantic pacing"
-    if re.search(r"'[^']{4,}'", description) is None:
-        return "description has no quoted transcript anchor"
-    return None
-
-
-def inspect_video(video_dir: Path, *, agent_available: bool = False) -> InspectReport:
+def inspect_video(video_dir: Path) -> InspectReport:
     video_dir = Path(video_dir)
     issues: list[InspectIssue] = []
     manifest_path = video_dir / "manifest.yaml"
@@ -73,7 +57,6 @@ def inspect_video(video_dir: Path, *, agent_available: bool = False) -> InspectR
         issues.append(InspectIssue("error", "manifest has no scenes"))
 
     referenced = 0
-    pace_agent_count = 0
     overlay_count = 0
     for scene in scenes:
         scene_id = scene.get("id", "<unknown>")
@@ -85,33 +68,22 @@ def inspect_video(video_dir: Path, *, agent_available: bool = False) -> InspectR
         else:
             issues.append(InspectIssue("error", f"{scene_id}: missing voiceover field"))
 
-        if scene.get("pace") == "agent":
-            pace_agent_count += 1
-            visuals_for_desc = scene.get("visuals") or ([scene["visual"]] if scene.get("visual") else [])
-            if len(visuals_for_desc) <= 1:
-                issues.append(InspectIssue(
-                    "warning",
-                    f"{scene_id}: pace agent is unnecessary with only one visual",
-                ))
-            for visual in visuals_for_desc:
-                issue = _description_quality_issue(visual.get("description"))
-                if visual.get("duration_sec") is None and issue:
-                    issues.append(InspectIssue(
-                        "warning",
-                        f"{scene_id}: pace agent visual {issue}: {visual.get('path')}",
-                    ))
+        if "pace" in scene:
+            issues.append(InspectIssue(
+                "error",
+                f"{scene_id}: pace field has been removed; use visual duration_sec or omit it",
+            ))
 
         visuals = scene.get("visuals") or ([scene["visual"]] if scene.get("visual") else [])
         if not visuals:
             issues.append(InspectIssue("error", f"{scene_id}: no visual or visuals"))
         elif (
             len(visuals) > 1
-            and scene.get("pace") is None
             and all(visual.get("duration_sec") is None for visual in visuals)
         ):
             issues.append(InspectIssue(
                 "warning",
-                f"{scene_id}: multiple visuals have no pace; obify will use sentence pacing",
+                f"{scene_id}: multiple visuals have no durations; obify will infer timing",
             ))
         for visual in visuals:
             path = visual.get("path")
@@ -142,11 +114,6 @@ def inspect_video(video_dir: Path, *, agent_available: bool = False) -> InspectR
             if not (video_dir / path).exists():
                 issues.append(InspectIssue("error", f"missing music cue {path}"))
 
-    if pace_agent_count and not agent_available:
-        issues.append(InspectIssue(
-            "warning",
-            f"{pace_agent_count} scenes use pace: agent; configure agent.api_key or rely on cache",
-        ))
     if overlay_count == 0:
         issues.append(InspectIssue("warning", "no title_card or text_overlays configured"))
     if not (video_dir / "output").exists():

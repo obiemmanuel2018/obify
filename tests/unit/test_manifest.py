@@ -258,10 +258,13 @@ def test_intro_outro_optional(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# Description field on visual clips
+# Removed field rejection
 # ---------------------------------------------------------------------------
 
-def test_manifest_parses_clip_with_description(tmp_path: Path):
+def test_manifest_rejects_visual_description_field(tmp_path: Path):
+    """`description` was a free-text note about each visual used for the old
+    anchor-checking audit. It was removed — the manifest should now reject
+    extra fields on visual clips so stale producer files surface clearly."""
     manifest_text = """
 version: 1
 title: T
@@ -281,11 +284,11 @@ scenes:
 """
     p = tmp_path / "manifest.yaml"
     p.write_text(manifest_text)
-    spec = load_manifest(p)
-    assert spec.scenes[0].visuals[0].description == "A map of ancient Egypt"
+    with pytest.raises(ValidationError, match="(?i)description"):
+        load_manifest(p)
 
 
-def test_manifest_agent_pace_requires_description(tmp_path: Path):
+def test_manifest_rejects_removed_pace_field(tmp_path: Path):
     manifest_text = """
 version: 1
 title: T
@@ -305,11 +308,11 @@ scenes:
 """
     p = tmp_path / "manifest.yaml"
     p.write_text(manifest_text)
-    with pytest.raises(ValidationError, match="description"):
+    with pytest.raises((ValueError, ValidationError), match="pace.*removed"):
         load_manifest(p)
 
 
-def test_manifest_agent_pace_accepts_clip_with_duration_sec_no_description(tmp_path: Path):
+def test_manifest_rejects_removed_pace_field_even_with_duration_sec(tmp_path: Path):
     manifest_text = """
 version: 1
 title: T
@@ -330,13 +333,11 @@ scenes:
 """
     p = tmp_path / "manifest.yaml"
     p.write_text(manifest_text)
-    spec = load_manifest(p)
-    assert spec.scenes[0].pace == "agent"
-    assert spec.scenes[0].visuals[0].duration_sec == 5.0
+    with pytest.raises((ValueError, ValidationError), match="pace.*removed"):
+        load_manifest(p)
 
 
-def test_manifest_agent_pace_rejects_empty_string_description(tmp_path):
-    """Empty string description is treated the same as missing — pace: agent needs real text."""
+def test_manifest_rejects_removed_manual_pace_field(tmp_path: Path):
     manifest_text = """
 version: 1
 title: T
@@ -349,15 +350,43 @@ output:
 scenes:
   - id: s1
     voiceover: vo.mp3
-    pace: agent
+    pace: manual
     visuals:
       - type: still
         path: img.png
-        description: ""
 """
     p = tmp_path / "manifest.yaml"
+    (tmp_path / "vo.mp3").write_bytes(b"x")
+    (tmp_path / "img.png").write_bytes(b"x")
     p.write_text(manifest_text)
-    with pytest.raises((ValueError, ValidationError), match="have a description"):
+    with pytest.raises((ValueError, ValidationError), match="pace.*removed"):
+        load_manifest(p)
+
+
+def test_manifest_rejects_removed_manual_pace_field_even_with_duration_sec(tmp_path: Path):
+    manifest_text = """
+version: 1
+title: T
+slug: t
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+scenes:
+  - id: s1
+    voiceover: vo.mp3
+    pace: manual
+    visuals:
+      - type: still
+        path: img.png
+        duration_sec: 5
+"""
+    p = tmp_path / "manifest.yaml"
+    (tmp_path / "vo.mp3").write_bytes(b"x")
+    (tmp_path / "img.png").write_bytes(b"x")
+    p.write_text(manifest_text)
+    with pytest.raises((ValueError, ValidationError), match="pace.*removed"):
         load_manifest(p)
 
 
@@ -394,6 +423,17 @@ def test_output_spec_default_ken_burns_explicit():
         default_ken_burns="subtle_zoom_in",
     )
     assert spec.default_ken_burns == "subtle_zoom_in"
+
+
+def test_output_spec_ken_burns_quality_default_and_explicit():
+    from obify.core.manifest import OutputSpec
+    default = OutputSpec(resolution="1920x1080", framerate=30, format="mp4", codec="h264")
+    explicit = OutputSpec(
+        resolution="1920x1080", framerate=30, format="mp4", codec="h264",
+        ken_burns_quality="premium",
+    )
+    assert default.ken_burns_quality == "standard"
+    assert explicit.ken_burns_quality == "premium"
 
 
 def test_manifest_accepts_richer_transition_names(tmp_path):
@@ -455,5 +495,5 @@ scenes:
     p = tmp_path / "manifest.yaml"
     p.write_text(manifest_text)
     with pytest.raises((ValueError, ValidationError),
-                       match="cue.*removed.*pace.*agent"):
+                       match="cue.*removed.*duration_sec"):
         load_manifest(p)

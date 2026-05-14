@@ -1,0 +1,5 @@
+content_root: C:/content
+renderer:
+  default: fake
+ffmpeg:
+  exe: 'C:\bin\ffmpeg.exe'

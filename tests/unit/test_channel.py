@@ -11,7 +11,8 @@ def test_channel_defaults_merge_into_manifest(tmp_path: Path):
         "defaults:\n"
         "  output:\n"
         "    style: cinematic\n"
-        "    default_ken_burns: subtle_zoom_in\n",
+        "    default_ken_burns: subtle_zoom_in\n"
+        "    ken_burns_quality: premium\n",
         encoding="utf-8",
     )
     video.joinpath("manifest.yaml").write_text(
@@ -34,3 +35,4 @@ def test_channel_defaults_merge_into_manifest(tmp_path: Path):
     spec = load_manifest(video / "manifest.yaml")
     assert spec.output.style == "cinematic"
     assert spec.output.default_ken_burns == "subtle_zoom_in"
+    assert spec.output.ken_burns_quality == "premium"

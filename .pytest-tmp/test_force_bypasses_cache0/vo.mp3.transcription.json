@@ -1,0 +1,25 @@
+{
+  "audio_hash": "sha256:6ed8919ce20490a5e3ad8630a4fab69475297abd07db73918dd5f36fcfaeb11b",
+  "words": [
+    {
+      "start": 0.0,
+      "end": 0.4,
+      "text": "Egypt"
+    },
+    {
+      "start": 0.4,
+      "end": 0.6,
+      "text": "the"
+    },
+    {
+      "start": 0.6,
+      "end": 1.4,
+      "text": "fourteenth"
+    },
+    {
+      "start": 1.4,
+      "end": 2.1,
+      "text": "century"
+    }
+  ]
+}

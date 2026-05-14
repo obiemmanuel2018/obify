@@ -1,0 +1,21 @@
+output:
+  codec: h264
+  format: mp4
+  framerate: 30
+  resolution: 1920x1080
+scenes:
+- id: s1
+  text_overlays:
+  - duration_sec: 2
+    kind: caption
+    position: lower
+    start_sec: 1
+    text: Manual caption
+  title_card: Opening Hook
+  visual:
+    path: assets/stills/scene-01.png
+    type: still
+  voiceover: assets/voiceover/scene-01.mp3
+slug: t
+title: T
+version: 1

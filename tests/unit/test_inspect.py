@@ -57,7 +57,7 @@ def test_inspect_ok_with_assets_and_overlay(tmp_path: Path):
     assert report.ok
 
 
-def test_inspect_warns_for_weak_agent_pacing_setup(tmp_path: Path):
+def test_inspect_errors_for_removed_pace_field(tmp_path: Path):
     video = tmp_path / "video"
     video.mkdir()
     (video / "vo.mp3").write_bytes(b"x")
@@ -79,17 +79,15 @@ def test_inspect_warns_for_weak_agent_pacing_setup(tmp_path: Path):
         "    pace: agent\n"
         "    visual:\n"
         "      type: still\n"
-        "      path: img.png\n"
-        "      description: image\n",
+        "      path: img.png\n",
         encoding="utf-8",
     )
-    report = inspect_video(video, agent_available=True)
-    assert report.ok
-    assert any("unnecessary with only one visual" in issue.message for issue in report.issues)
-    assert any("too short" in issue.message for issue in report.issues)
+    report = inspect_video(video)
+    assert not report.ok
+    assert any("pace field has been removed" in issue.message for issue in report.issues)
 
 
-def test_inspect_warns_for_implicit_multi_visual_sentence_default(tmp_path: Path):
+def test_inspect_warns_for_implicit_multi_visual_even_split_default(tmp_path: Path):
     video = tmp_path / "video"
     video.mkdir()
     (video / "vo.mp3").write_bytes(b"x")
@@ -118,4 +116,4 @@ def test_inspect_warns_for_implicit_multi_visual_sentence_default(tmp_path: Path
     )
     report = inspect_video(video)
     assert report.ok
-    assert any("obify will use sentence pacing" in issue.message for issue in report.issues)
+    assert any("obify will infer timing" in issue.message for issue in report.issues)

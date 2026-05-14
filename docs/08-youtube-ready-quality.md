@@ -48,6 +48,18 @@ Check:
 For most narrative videos, simple and consistent is better than too many
 effects.
 
+## Ken Burns Quality
+
+`output.ken_burns_quality` controls the internal canvas for still-image motion:
+
+- `standard`: `1.5x` internal canvas, good quality and safer render times.
+- `premium`: `2x` internal canvas, smoother motion and sharper downscale, but
+  slower and more memory-intensive.
+
+Use `premium` for channels or episodes where slow cinematic still motion is a
+brand priority. obify automatically switches large premium renders to chunked
+rendering to avoid one oversized FFmpeg job.
+
 ## Audio Readiness
 
 Check:
@@ -76,17 +88,16 @@ Check:
 - Fast sections do not feel chaotic.
 - Slow sections do not feel empty.
 
-Use `visuals` with `pace: sentences` or `pace: agent` for longer narrated
-sections.
+Use `visuals` with explicit `duration_sec` for longer narrated sections.
 
 Recommended pacing rule:
 
-- Single visual: no pace needed.
-- Multiple visuals with no manual timing: let obify use sentence pacing.
-- Important story alignment: use `pace: agent` with strong descriptions.
-- Exact creative timing: use `duration_sec`.
+- Single visual: one visual can fill the full voiceover.
+- Exact creative timing: set `duration_sec` on every visual.
+- Missing timing: Obify infers it internally from sentence boundaries.
+- Important story alignment: write strong visual descriptions and exact durations.
 
-Strong `pace: agent` descriptions include the visual meaning and a quoted
+Strong descriptions include the visual meaning and, when useful, a quoted
 voiceover anchor:
 
 ```yaml

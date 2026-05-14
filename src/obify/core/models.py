@@ -24,6 +24,7 @@ TransitionIn = Literal[
 MotionFit = Literal["loop", "trim", "stretch"]
 StillFit = Literal["cover", "contain"]
 RenderStyle = Literal["standard", "cinematic", "documentary", "shorts"]
+KenBurnsQuality = Literal["standard", "premium"]
 TextKind = Literal["title", "caption", "label"]
 TextPosition = Literal["center", "lower", "upper"]
 
@@ -50,16 +51,9 @@ class VisualClip:
 
     duration_sec=None means "fill the remaining scene duration after all
     explicit clips have been subtracted" (implicit duration).
-
-    description is a human-readable note about the clip's content,
-    required when the parent Scene uses pace="agent".
     """
     visual: Visual
     duration_sec: float | None = None
-    description: str | None = None
-
-
-PaceMode = Literal["sentences", "agent"]
 
 
 @dataclass(frozen=True)
@@ -79,7 +73,6 @@ class Scene:
     voiceover_path: Path
     visuals: list[VisualClip]
     transition_in: TransitionIn | None
-    pace: PaceMode | None = None
     text_overlays: list[TextOverlay] = field(default_factory=list)
 
 
@@ -89,14 +82,27 @@ class MusicSettings:
     volume_db: float
     fade_in_sec: float
     fade_out_sec: float
+    align: Literal["start", "end"] = "start"
+    extend_to: Literal["duration", "end"] = "duration"
+    loop: bool = False
+    loop_count: int | None = None
     start_sec: float = 0.0
+    end_offset_sec: float = 0.0
     duration_sec: float | None = None
+
+
+@dataclass(frozen=True)
+class VoiceoverCleanupSettings:
+    enabled: bool = False
+    highpass_hz: float = 80.0
+    noise_floor_db: float = -25.0
 
 
 @dataclass(frozen=True)
 class AudioSettings:
     music: list[MusicSettings] = field(default_factory=list)
     voiceover_gain_db: float = 0.0
+    voiceover_cleanup: VoiceoverCleanupSettings = field(default_factory=VoiceoverCleanupSettings)
 
 
 @dataclass(frozen=True)
@@ -115,6 +121,7 @@ class OutputSettings:
     transition_dur_sec: float = 0.3
     style: RenderStyle = "standard"
     default_ken_burns: KenBurns | None = None
+    ken_burns_quality: KenBurnsQuality = "standard"
 
 
 @dataclass(frozen=True)

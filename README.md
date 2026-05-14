@@ -1,4 +1,4 @@
-# obify
+﻿# obify
 
 CLI to compile multi-channel story videos via FFmpeg from pre-produced assets
 (voiceovers, stills, motion clips, music).
@@ -90,19 +90,19 @@ intentional creative content.
 - just the folder name if `content_root` is set in settings (see [Settings](#settings)).
 
 Subcommand flags (after the subcommand name):
-- `--renderer fake|ffmpeg` — choose renderer (default: `ffmpeg`)
-- `--force` — re-render even if state says done
-- `--fail-fast` — (batch only) stop on first failure
+- `--renderer fake|ffmpeg` â€” choose renderer (default: `ffmpeg`)
+- `--force` â€” re-render even if state says done
+- `--fail-fast` â€” (batch only) stop on first failure
 
 **Top-level flags** (must come *before* the subcommand):
-- `--settings <path>` — point at a specific settings.yaml (overrides auto-discovery)
-- `--content-root <dir>` — override `content_root` from settings for this invocation
+- `--settings <path>` â€” point at a specific settings.yaml (overrides auto-discovery)
+- `--content-root <dir>` â€” override `content_root` from settings for this invocation
 
 ```bash
-# ✓ correct: top-level flag before subcommand
+# âœ“ correct: top-level flag before subcommand
 obify --content-root C:/videos build my-video --force
 
-# ✗ wrong: top-level flag after subcommand → "Error: No such option: --content-root"
+# âœ— wrong: top-level flag after subcommand â†’ "Error: No such option: --content-root"
 obify build my-video --content-root C:/videos
 ```
 
@@ -112,10 +112,10 @@ Both `build` and `batch` show live progress in interactive terminals:
 
 ```
 Rendering 7/50 horror-stories/2026-05-08-haunted-mansion
-  ████████████░░░░░░░░░░░  62% • 0:01:42 / 0:02:45
+  â–ˆâ–ˆâ–ˆâ–ˆâ–ˆâ–ˆâ–ˆâ–ˆâ–ˆâ–ˆâ–ˆâ–ˆâ–‘â–‘â–‘â–‘â–‘â–‘â–‘â–‘â–‘â–‘â–‘  62% â€¢ 0:01:42 / 0:02:45
 
 Batch progress
-  ██████████░░░░░░░░░░░░░  14/50 • 0:21:08 ETA 0:42:13
+  â–ˆâ–ˆâ–ˆâ–ˆâ–ˆâ–ˆâ–ˆâ–ˆâ–ˆâ–ˆâ–‘â–‘â–‘â–‘â–‘â–‘â–‘â–‘â–‘â–‘â–‘â–‘â–‘  14/50 â€¢ 0:21:08 ETA 0:42:13
 ```
 
 When stdout is piped or redirected (CI, log files), obify falls back to
@@ -128,7 +128,7 @@ structured log lines instead of a live bar:
 [obify]   horror-stories/2026-05-08-haunted-mansion 50%
 [obify]   horror-stories/2026-05-08-haunted-mansion 75%
 [obify]   horror-stories/2026-05-08-haunted-mansion 100%
-[obify]   → rendered
+[obify]   â†’ rendered
 ```
 
 ## Manifest
@@ -179,7 +179,7 @@ scenes:
         duration_sec: 5
       - type: still
         path: assets/stills/01c.png
-        # no duration_sec → fills the remainder of the VO
+        # no duration_sec â†’ fills the remainder of the VO
 ```
 
 Clips with no `duration_sec` split the leftover VO time equally.
@@ -200,6 +200,10 @@ audio:
 ```yaml
 audio:
   voiceover_gain_db: 0
+  voiceover_cleanup:
+    enabled: true
+    highpass_hz: 80
+    noise_floor_db: -25
   music:
     - path: assets/music/cue-1.mp3
       start_sec: 18                # when in the timeline this cue begins
@@ -213,66 +217,57 @@ audio:
       volume_db: -10
       fade_in_sec: 5
       fade_out_sec: 5
+    - path: assets/music/final-song.mp3
+      align: end                   # compute start_sec so this ends with the video
+      end_offset_sec: 0
+      volume_db: -8
+      fade_in_sec: 5
+      fade_out_sec: 10
+    - path: assets/music/final-bed.mp3
+      start_sec: 491               # choose the story beat where this begins
+      extend_to: end               # keep playing until the video ends
+      loop: true                   # if loop_count is omitted, loop indefinitely
+      volume_db: -8
+      fade_in_sec: 5
+      fade_out_sec: 10
 ```
 
 For the full schema, see `docs/superpowers/specs/2026-05-08-obify-design.md`.
 
-## Pace modes
+## Visual Timing
 
-A scene's `pace:` field selects how clip durations are computed from the
-voiceover. Per-clip `duration_sec` always overrides the algorithm.
+Visual timing lives on each visual. Set `duration_sec` when you want exact
+producer/editor timing. If any visual duration is missing in a multi-visual
+scene, Obify infers timing internally from Whisper sentence boundaries.
 
 ```yaml
 - id: section-04-the-order
   voiceover: assets/voiceover/04-the-order.mp3
-  pace: agent                # or "sentences"; omit to use sentence pacing by default
   visuals:
     - path: shot-15.mp4
       type: motion
-      description: "Wide shot — Pharaoh on throne, two midwives below"
+      description: "Wide shot â€” Pharaoh on throne, two midwives below"
     - path: shot-16.png
       type: still
       description: "Close-up of Shiphrah listening"
-      duration_sec: 4         # ← override; algorithm output discarded for this clip
+      duration_sec: 4         # â† override; algorithm output discarded for this clip
     ...
 ```
 
-**Two modes:**
+The manifest builder should produce explicit `duration_sec` and `ken_burns`
+values. Manual manifests can do the same. Missing durations remain supported as
+a fallback, but they are not the preferred production workflow.
 
-| Mode | How | Cost | Best for |
-|---|---|---|---|
-| `sentences` | Distributes clips on Whisper sentence boundaries | Free | Default — works for any narrated content |
-| `agent` | Claude reads transcript + descriptions, returns aligned spans | ~$0.05/render, cached on disk | Scenes where the *meaning* of each visual matters |
+The old `pace:` and `cue:` fields have been removed from public manifests.
 
-If a scene has multiple visuals, no `pace`, and no manual `duration_sec`
-values, obify uses sentence pacing automatically. If `pace: agent` fails during
-rendering, obify falls back to sentence pacing so the render can continue.
-
-**`pace: agent` requires:**
-- A `description: "..."` on every clip without `duration_sec`
-- An Anthropic API key in settings (`agent.api_key`) or the `ANTHROPIC_API_KEY` env var
-
-For best sync, descriptions should include the visual meaning and a quoted
-voiceover anchor:
-
-```yaml
-description: "The midwives' eyes meet on the silent decision; covers 'looking him in the face when he gives it'."
-```
-
-Cached results live next to each VO at `assets/voiceover/<vo>.agent-<hash>.json`
-— editing a clip's description invalidates the cache and re-calls the LLM.
-
-**Migration from `cue:`** — the cue field was removed. Replace with:
-- `pace: sentences` for boundary-based distribution
-- `pace: agent` with a `description:` per clip for semantic alignment
 
 ## Render Style
 
 `output.style` applies a final visual treatment:
-- `standard` — neutral sharpening only
-- `cinematic` — subtle contrast, saturation, brightness, vignette, and sharpening
-- `documentary` — restrained contrast and sharpening
-- `shorts` — stronger contrast, saturation, and sharpening
+- `standard` â€” neutral sharpening only
+- `cinematic` â€” subtle contrast, saturation, brightness, vignette, and sharpening
+- `documentary` â€” restrained contrast and sharpening
+- `shorts` â€” stronger contrast, saturation, and sharpening
 
 `output.default_ken_burns` applies motion to stills that do not declare their
 own `ken_burns`. Explicit per-visual `ken_burns` still wins.
@@ -347,5 +342,5 @@ duration with `ffprobe`. It auto-skips if `ffmpeg` is missing from PATH.
 ## Development workflow
 
 The system has two renderers behind a single `Renderer` protocol:
-- `FFmpegRenderer` (default) — direct ffmpeg subprocess; fully offline; no GUI required
-- `FakeRenderer` — writes a marker file; for fast tests and dry-runs
+- `FFmpegRenderer` (default) â€” direct ffmpeg subprocess; fully offline; no GUI required
+- `FakeRenderer` â€” writes a marker file; for fast tests and dry-runs

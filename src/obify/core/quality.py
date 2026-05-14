@@ -37,6 +37,9 @@ class QualityProbeError(RuntimeError):
     pass
 
 
+_FFPROBE_TIMEOUT_SEC = 30
+_FFMPEG_ANALYSIS_TIMEOUT_SEC = 600
+
 _BLACK_RE = re.compile(
     r"black_start:(?P<start>[0-9.]+)\s+black_end:(?P<end>[0-9.]+)\s+black_duration:(?P<duration>[0-9.]+)"
 )
@@ -54,9 +57,13 @@ def _probe(path: Path) -> dict:
         str(path),
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_FFPROBE_TIMEOUT_SEC)
     except FileNotFoundError as exc:
         raise QualityProbeError("ffprobe binary not found on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise QualityProbeError(
+            f"ffprobe timed out after {_FFPROBE_TIMEOUT_SEC}s"
+        ) from exc
     if proc.returncode != 0:
         raise QualityProbeError(proc.stderr.strip() or "ffprobe failed")
     try:
@@ -96,9 +103,15 @@ def _playback_analysis(path: Path) -> str:
         "-",
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=_FFMPEG_ANALYSIS_TIMEOUT_SEC
+        )
     except FileNotFoundError as exc:
         raise QualityProbeError("ffmpeg binary not found on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise QualityProbeError(
+            f"ffmpeg analysis timed out after {_FFMPEG_ANALYSIS_TIMEOUT_SEC}s"
+        ) from exc
     if proc.returncode != 0:
         raise QualityProbeError(proc.stderr.strip() or "ffmpeg analysis failed")
     return proc.stderr

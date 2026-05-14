@@ -134,7 +134,7 @@ def inspect_cmd(ctx: click.Context, video_path: Path) -> None:
 
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
-    report = inspect_video(video_path, agent_available=bool(settings.agent.api_key))
+    report = inspect_video(video_path)
     color = "green" if report.ok else "red"
     click.secho(
         f"Inspect: {video_path} - {report.scenes} scenes, "
@@ -166,7 +166,7 @@ def manifest_cmd() -> None:
 @click.pass_context
 def manifest_audit_cmd(ctx: click.Context, video_path: Path, write_report: bool) -> None:
     """Audit transcript anchors, music timing, and referenced assets."""
-    from obify.core.manifest_audit import audit_manifest
+    from obify.core.manifest.audit import audit_manifest
 
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
@@ -184,7 +184,7 @@ def manifest_audit_cmd(ctx: click.Context, video_path: Path, write_report: bool)
     color = "green" if report.ok else "red"
     click.secho(
         f"Manifest audit: {video_path.name} - "
-        f"{len(report.visual_anchors)} anchors, {len(report.music_cues)} music cues, "
+        f"{len(report.music_cues)} music cues, "
         f"{report.total_duration_sec:.2f}s estimated",
         fg=color,
     )
@@ -198,35 +198,224 @@ def manifest_audit_cmd(ctx: click.Context, video_path: Path, write_report: bool)
         raise SystemExit(1)
 
 
+@manifest_cmd.command(name="inspect")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option(
+    "--low-fit",
+    default=None,
+    show_default="manifest.min_fit_score",
+    type=float,
+    help="Fit-score threshold below which cached shot choices are reported.",
+)
+@click.option(
+    "--reuse",
+    default=4,
+    show_default=True,
+    type=int,
+    help="Report visual assets used at least this many times.",
+)
+@click.pass_context
+def manifest_inspect_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    low_fit: float | None,
+    reuse: int,
+) -> None:
+    """Inspect manifest generation quality from final YAML and cache artifacts."""
+    from obify.core.manifest.inspect import inspect_manifest
+
+    settings: Settings = ctx.obj["settings"]
+    low_fit_threshold = settings.manifest.min_fit_score if low_fit is None else low_fit
+    video_path = _resolve_video_path(video_path, settings)
+    manifest = video_path / "manifest.yaml"
+    if not manifest.exists():
+        click.secho(f"error: no manifest.yaml at {manifest}", fg="red")
+        raise SystemExit(2)
+
+    try:
+        report = inspect_manifest(
+            video_path,
+            low_fit_threshold=low_fit_threshold,
+            reuse_threshold=reuse,
+        )
+    except Exception as exc:
+        click.secho(f"manifest inspect error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    color = "yellow" if report.has_quality_warnings else "green"
+    click.secho(
+        f"Manifest inspect: {video_path.name} - "
+        f"{report.scene_count} scenes, {report.visual_count} visuals",
+        fg=color,
+    )
+    click.echo(f"- visual asset coverage: {report.coverage_label} episode-local assets used")
+    if report.omitted_local_visual_assets:
+        click.echo("- omitted visual assets:")
+        for path in report.omitted_local_visual_assets:
+            click.echo(f"  - {path}")
+    if report.reused_visuals:
+        click.echo("- high visual reuse:")
+        for item in report.reused_visuals[:10]:
+            click.echo(f"  - {item.path}: {item.count}x")
+    if report.low_fit_shots:
+        click.echo(f"- low fit shots (< {low_fit_threshold:g}):")
+        for shot in report.low_fit_shots[:10]:
+            click.echo(
+                f"  - {shot.scene_id}: {shot.asset_path} "
+                f"fit={shot.fit_score:.2f}"
+            )
+    mismatches = [
+        item for item in report.scene_timings
+        if item.delta_sec is not None and abs(item.delta_sec) > 0.05
+    ]
+    if mismatches:
+        click.echo("- duration mismatches:")
+        for item in mismatches:
+            click.echo(
+                f"  - {item.scene_id}: visuals={item.visual_duration_sec:.2f}s, "
+                f"expected={item.expected_duration_sec:.2f}s, delta={item.delta_sec:.2f}s"
+            )
+    else:
+        click.echo("- scene durations: aligned")
+    if report.music_timings:
+        click.echo("- music cues:")
+        for cue in report.music_timings:
+            end = f"{cue.end_sec:.2f}s" if cue.end_sec is not None else "unknown"
+            marker = " (ends at final shot)" if cue.ends_at_final_shot_start else ""
+            click.echo(f"  - {cue.path}: start={cue.start_sec:.2f}s, end={end}{marker}")
+    if report.cache_warnings:
+        click.echo("- cache warnings:")
+        for warning in report.cache_warnings:
+            click.echo(f"  - {warning}")
+    if not report.has_quality_warnings:
+        click.secho("OK: no manifest quality warnings found", fg="green")
+
+
 @manifest_cmd.command(name="generate")
 @click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option(
     "--output-name",
-    default="manifest.generated.yaml",
+    default="manifest.yaml",
     show_default=True,
     help="Generated manifest filename.",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="Inspect manifest generation readiness, then exit. No API call.",
+)
+@click.option(
+    "--music-prompt",
+    type=click.Path(exists=False, dir_okay=False, path_type=Path),
+    default=None,
+    help="Override assets/music/prompt.md for music planning.",
+)
+@click.option(
+    "--stills-prompt",
+    "--still-prompt",
+    "stills_prompt",
+    type=click.Path(exists=False, dir_okay=False, path_type=Path),
+    default=None,
+    help="Override assets/stills/prompt.md for still asset descriptions.",
+)
+@click.option(
+    "--motion-prompt",
+    "--video-prompt",
+    "motion_prompt",
+    type=click.Path(exists=False, dir_okay=False, path_type=Path),
+    default=None,
+    help="Override assets/motion/prompt.md for motion/video asset descriptions.",
+)
+@click.option(
+    "--review",
+    is_flag=True,
+    default=False,
+    help="After generation, pause and ask before declaring success. Decline deletes the file.",
 )
 @click.pass_context
 def manifest_generate_cmd(
     ctx: click.Context,
     video_path: Path,
     output_name: str,
+    dry_run: bool,
+    music_prompt: Path | None,
+    stills_prompt: Path | None,
+    motion_prompt: Path | None,
+    review: bool,
 ) -> None:
     """Generate a candidate manifest with the configured Claude/Anthropic agent."""
     from obify.cli.progress import GenerateProgress
-    from obify.core.manifest_builder import ManifestBuilderError, generate_manifest
+    from obify.core.manifest.builder import (
+        ManifestBuilderError,
+        dry_run_manifest,
+        generate_manifest,
+    )
+    from obify.core.manifest.context import ManifestPromptPaths
 
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
     if not video_path.exists():
         click.secho(f"error: video folder not found: {video_path}", fg="red")
         raise SystemExit(2)
+
+    prompt_paths = ManifestPromptPaths(
+        music=music_prompt,
+        stills=stills_prompt,
+        motion=motion_prompt,
+    )
+
+    if dry_run:
+        try:
+            report = dry_run_manifest(video_path, prompt_paths=prompt_paths)
+        except ManifestBuilderError as exc:
+            click.secho(f"manifest dry-run error: {exc}", fg="red")
+            raise SystemExit(1)
+        click.secho("Manifest generation dry run", fg="cyan")
+        click.echo("")
+        click.echo("Context:")
+        click.echo(f"- voiceover files: {report.voiceover_files}")
+        click.echo(
+            f"- whisper transcripts: "
+            f"{report.voiceover_transcripts}/{report.voiceover_files}"
+        )
+        click.echo(f"- still assets: {report.still_assets}")
+        click.echo(f"- motion assets: {report.motion_assets}")
+        click.echo(f"- music assets: {report.music_assets}")
+        click.echo(f"- brand assets: {report.brand_assets}")
+        click.echo(
+            f"- voiceover prompt: {'found' if report.voiceover_prompt_found else 'missing'}"
+        )
+        click.echo(f"- music prompt: {'found' if report.music_prompt_found else 'missing'}")
+        click.echo(
+            f"- channel briefing: {'found' if report.channel_briefing_found else 'missing'}"
+        )
+        click.echo("")
+        click.echo("Stages:")
+        click.echo(f"- episode analysis: {'ready' if report.ready else 'blocked'}")
+        click.echo(f"- shot plan: {'ready after episode analysis' if report.ready else 'blocked'}")
+        click.echo(f"- music plan: {'ready after episode analysis' if report.ready else 'blocked'}")
+        click.echo(f"- compiler: {'ready after all plans' if report.ready else 'blocked'}")
+        click.echo("")
+        click.echo(f"Estimated first-stage input: ~{report.first_stage_tokens_est:,} tokens")
+        if report.issues:
+            click.echo("")
+            click.secho("Issues:", fg="yellow")
+            for issue in report.issues:
+                click.echo(f"- {issue}")
+        click.secho(
+            "no API call made; pass without --dry-run to actually generate",
+            fg="yellow",
+        )
+        return
+
     try:
         with GenerateProgress(video_name=video_path.name) as gp:
             result = generate_manifest(
                 video_path,
                 settings,
                 output_name=output_name,
+                prompt_paths=prompt_paths,
                 status_cb=gp.set_status,
             )
     except ManifestBuilderError as exc:
@@ -234,6 +423,123 @@ def manifest_generate_cmd(
         raise SystemExit(1)
 
     click.secho(f"generated: {result.output_path}", fg="green")
+    for note in result.notes:
+        click.echo(f"- {note}")
+
+    if review:
+        click.echo("")
+        click.secho("Review the generated manifest above, then decide.", fg="cyan")
+        if not click.confirm("Accept this manifest?", default=False):
+            try:
+                result.output_path.unlink()
+                click.secho(f"declined; deleted {result.output_path}", fg="yellow")
+            except OSError as exc:
+                click.secho(f"declined; could not delete file: {exc}", fg="red")
+            raise SystemExit(1)
+        click.secho("accepted", fg="green")
+
+
+@manifest_cmd.command(name="repair")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option(
+    "--stage",
+    type=click.Choice(["compiler", "shot-plan", "music-plan"], case_sensitive=False),
+    default="compiler",
+    show_default=True,
+    help="Repair stage to run.",
+)
+@click.option(
+    "--output-name",
+    default="manifest.yaml",
+    show_default=True,
+    help="Manifest filename to write.",
+)
+@click.option(
+    "--music-prompt",
+    type=click.Path(exists=False, dir_okay=False, path_type=Path),
+    default=None,
+    help="Override assets/music/prompt.md for music-plan repair.",
+)
+@click.option(
+    "--stills-prompt",
+    "--still-prompt",
+    "stills_prompt",
+    type=click.Path(exists=False, dir_okay=False, path_type=Path),
+    default=None,
+    help="Override assets/stills/prompt.md for shot-plan repair.",
+)
+@click.option(
+    "--motion-prompt",
+    "--video-prompt",
+    "motion_prompt",
+    type=click.Path(exists=False, dir_okay=False, path_type=Path),
+    default=None,
+    help="Override assets/motion/prompt.md for shot-plan repair.",
+)
+@click.pass_context
+def manifest_repair_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    stage: str,
+    output_name: str,
+    music_prompt: Path | None,
+    stills_prompt: Path | None,
+    motion_prompt: Path | None,
+) -> None:
+    """Repair a manifest from cached staged generation artifacts."""
+    from obify.cli.progress import GenerateProgress
+    from obify.core.manifest.builder import (
+        ManifestBuilderError,
+        repair_music_plan_from_cache,
+        repair_shot_plan_from_cache,
+        recompile_manifest_from_cache,
+    )
+    from obify.core.manifest.context import ManifestPromptPaths
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not video_path.exists():
+        click.secho(f"error: video folder not found: {video_path}", fg="red")
+        raise SystemExit(2)
+
+    prompt_paths = ManifestPromptPaths(
+        music=music_prompt,
+        stills=stills_prompt,
+        motion=motion_prompt,
+    )
+
+    try:
+        with GenerateProgress(video_name=video_path.name) as gp:
+            normalized_stage = stage.lower()
+            if normalized_stage == "compiler":
+                result = recompile_manifest_from_cache(
+                    video_path,
+                    output_name=output_name,
+                    status_cb=gp.set_status,
+                )
+            elif normalized_stage == "shot-plan":
+                result = repair_shot_plan_from_cache(
+                    video_path,
+                    settings,
+                    output_name=output_name,
+                    prompt_paths=prompt_paths,
+                    status_cb=gp.set_status,
+                )
+            elif normalized_stage == "music-plan":
+                result = repair_music_plan_from_cache(
+                    video_path,
+                    settings,
+                    output_name=output_name,
+                    prompt_paths=prompt_paths,
+                    status_cb=gp.set_status,
+                )
+            else:
+                raise click.UsageError(f"unsupported repair stage: {stage}")
+    except ManifestBuilderError as exc:
+        click.secho(f"manifest repair error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    click.secho(f"repaired: {result.output_path}", fg="green")
     for note in result.notes:
         click.echo(f"- {note}")
 
@@ -317,7 +623,10 @@ def create_channel(
     if channel_dir.exists():
         raise click.ClickException(f"channel already exists: {channel_dir}")
 
-    (channel_dir / "brand").mkdir(parents=True)
+    (channel_dir / "assets" / "brand").mkdir(parents=True)
+    (channel_dir / "assets" / "stills").mkdir(parents=True)
+    (channel_dir / "assets" / "motion").mkdir(parents=True)
+    (channel_dir / "assets" / "music").mkdir(parents=True)
     (channel_dir / "videos").mkdir()
     _write_yaml_new(channel_dir / "channel.yaml", {
         "name": name or _title_from_slug(channel_slug),

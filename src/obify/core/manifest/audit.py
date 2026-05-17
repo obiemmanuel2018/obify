@@ -17,13 +17,10 @@ class ManifestAuditIssue:
 @dataclass(frozen=True)
 class MusicCueRecord:
     path: str
-    start_sec: float | None
-    duration_sec: float | None
-    end_sec: float | None
+    start_sec: float
+    duration_sec: float
+    end_sec: float
     loop: bool
-    loop_count: int | None
-    extend_to: str
-    align: str
 
 
 @dataclass(frozen=True)
@@ -62,15 +59,10 @@ class ManifestAuditReport:
         lines.extend(["", "## Music", ""])
         if self.music_cues:
             for cue in self.music_cues:
-                end = f"{cue.end_sec:.2f}s" if cue.end_sec is not None else "unknown"
-                duration = (
-                    f"{cue.duration_sec:.2f}s" if cue.duration_sec is not None else "unknown"
-                )
-                start = f"{cue.start_sec:.2f}s" if cue.start_sec is not None else "unknown"
-                loop = "infinite" if cue.loop and cue.loop_count is None else cue.loop_count
                 lines.append(
-                    f"- `{cue.path}` start={start}, duration={duration}, end={end}, "
-                    f"align={cue.align}, extend_to={cue.extend_to}, loop={loop}"
+                    f"- `{cue.path}` start={cue.start_sec:.2f}s, "
+                    f"duration={cue.duration_sec:.2f}s, end={cue.end_sec:.2f}s, "
+                    f"loop={cue.loop}"
                 )
         else:
             lines.append("- None")
@@ -279,42 +271,29 @@ def _audit_music(
             issues=issues,
             label=f"music cue {cue.path}",
         )
-        # source_media_duration is the actual length of the file on disk;
-        # cue.duration_sec is a producer-declared playback window. They are
-        # not interchangeable, so we track them separately.
         source_media_duration: float | None = None
         if path is not None:
             source_media_duration = _probe_music_duration(path, cue, issues)
-        cue_duration = cue.duration_sec if cue.duration_sec is not None else source_media_duration
-        start_sec = _music_start(cue, total_duration_sec, cue_duration)
-        playback_duration = _music_playback_duration(cue, total_duration_sec, start_sec, cue_duration)
-        end_sec = start_sec + playback_duration if playback_duration is not None else None
-        if playback_duration is not None and cue.fade_in_sec + cue.fade_out_sec > playback_duration:
+        start_sec = cue.start_sec
+        playback_duration = min(cue.duration_sec, max(0.0, total_duration_sec - start_sec))
+        end_sec = start_sec + playback_duration
+        if (
+            not cue.loop
+            and source_media_duration is not None
+            and source_media_duration + 0.01 < playback_duration
+        ):
             issues.append(ManifestAuditIssue(
                 "warning",
-                f"music cue {cue.path} fades ({cue.fade_in_sec + cue.fade_out_sec:.2f}s) exceed playback window ({playback_duration:.2f}s)",
+                f"music cue {cue.path} source is shorter than the requested "
+                f"window ({source_media_duration:.2f}s < {playback_duration:.2f}s); "
+                f"set loop: true",
             ))
-        if (
-            cue.extend_to == "end"
-            and not cue.loop
-            and source_media_duration is not None
-        ):
-            needed = max(0.0, total_duration_sec - start_sec - cue.end_offset_sec)
-            if source_media_duration + 0.01 < needed:
-                issues.append(ManifestAuditIssue(
-                    "warning",
-                    f"music cue {cue.path} extends to end but source is shorter "
-                    f"than the requested window ({source_media_duration:.2f}s < {needed:.2f}s); set loop: true",
-                ))
         records.append(MusicCueRecord(
             path=cue.path,
             start_sec=start_sec,
             duration_sec=playback_duration,
             end_sec=end_sec,
             loop=cue.loop,
-            loop_count=cue.loop_count,
-            extend_to=cue.extend_to,
-            align=cue.align,
         ))
     return records
 
@@ -331,25 +310,3 @@ def _probe_music_duration(
             "error", f"music cue {cue.path} duration unavailable: {exc}"
         ))
         return None
-
-
-def _music_start(cue: MusicSpec, total_duration_sec: float, cue_duration: float | None) -> float:
-    if cue.align != "end":
-        return cue.start_sec
-    duration = cue_duration if cue_duration is not None else 0.0
-    return max(0.0, total_duration_sec - cue.end_offset_sec - duration)
-
-
-def _music_playback_duration(
-    cue: MusicSpec,
-    total_duration_sec: float,
-    start_sec: float,
-    cue_duration: float | None,
-) -> float | None:
-    if cue.extend_to == "end":
-        return max(0.0, total_duration_sec - start_sec - cue.end_offset_sec)
-    if cue.duration_sec is not None:
-        return cue.duration_sec
-    if cue.align == "end":
-        return cue_duration
-    return None

@@ -62,6 +62,46 @@ def test_assemble_computes_cumulative_start_times(tmp_path: Path, monkeypatch):
     assert sl.scenes[0].voiceover_path.is_absolute()
 
 
+def test_assemble_resolves_generated_voiceover_and_motion_outputs(tmp_path: Path, monkeypatch):
+    base = tmp_path / "video"
+    (base / "assets" / "voiceover").mkdir(parents=True)
+    (base / "assets" / "stills").mkdir(parents=True)
+    (base / "assets" / "motion").mkdir(parents=True)
+    (base / "assets" / "voiceover" / "scene-01.mp3").write_bytes(b"x")
+    (base / "assets" / "stills" / "scene-01.png").write_bytes(b"x")
+    (base / "assets" / "motion" / "scene-01.mp4").write_bytes(b"x")
+    _write_manifest(base, {
+        "version": 1,
+        "title": "Generated",
+        "slug": "generated",
+        "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+        "scenes": [
+            {
+                "id": "scene-01",
+                "voiceover": {
+                    "type": "generated",
+                    "output": "assets/voiceover/scene-01.mp3",
+                    "generation": {"text": "Hello."},
+                },
+                "visual": {
+                    "type": "generated_motion",
+                    "source": "assets/stills/scene-01.png",
+                    "output": "assets/motion/scene-01.mp4",
+                    "generation": {"preset": "slow_product_push"},
+                },
+            },
+        ],
+    })
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 3.0)
+
+    sl = assemble(base / "manifest.yaml")
+
+    assert sl.scenes[0].voiceover_path == (base / "assets" / "voiceover" / "scene-01.mp3").resolve()
+    visual = sl.scenes[0].visuals[0].visual
+    assert isinstance(visual, MotionVisual)
+    assert visual.path == (base / "assets" / "motion" / "scene-01.mp4").resolve()
+
+
 def test_assemble_channel_video_allows_shared_brand_asset(tmp_path: Path, monkeypatch):
     channel = tmp_path / "channels" / "the-footnoted"
     base = channel / "videos" / "episode-02"
@@ -146,7 +186,7 @@ def test_assemble_preserves_music_duration(tmp_path: Path, monkeypatch):
     assert sl.audio.music[0].duration_sec == pytest.approx(12.5)
 
 
-def test_assemble_end_aligns_music_to_episode_duration(tmp_path: Path, monkeypatch):
+def test_assemble_preserves_music_start_and_duration(tmp_path: Path, monkeypatch):
     base = _make_video(tmp_path)
     (base / "assets" / "music").mkdir(parents=True)
     (base / "assets" / "music" / "cue.mp3").write_bytes(b"x")
@@ -162,42 +202,8 @@ def test_assemble_end_aligns_music_to_episode_duration(tmp_path: Path, monkeypat
         "audio": {
             "music": {
                 "path": "assets/music/cue.mp3",
-                "align": "end",
-                "volume_db": -8,
-            },
-        },
-    })
-
-    def fake_probe(path):
-        return 12.0 if path.name == "cue.mp3" else 30.0
-
-    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", fake_probe)
-
-    sl = assemble(base / "manifest.yaml")
-    assert sl.audio.music[0].align == "end"
-    assert sl.audio.music[0].start_sec == pytest.approx(18.0)
-    assert sl.audio.music[0].duration_sec == pytest.approx(12.0)
-
-
-def test_assemble_end_aligns_trimmed_music_with_offset(tmp_path: Path, monkeypatch):
-    base = _make_video(tmp_path)
-    (base / "assets" / "music").mkdir(parents=True)
-    (base / "assets" / "music" / "cue.mp3").write_bytes(b"x")
-    _write_manifest(base, {
-        "version": 1,
-        "title": "T", "slug": "t",
-        "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
-        "scenes": [
-            {"id": "s1",
-             "voiceover": "assets/voiceover/scene-01.mp3",
-             "visual": {"type": "still", "path": "assets/stills/scene-01.png"}},
-        ],
-        "audio": {
-            "music": {
-                "path": "assets/music/cue.mp3",
-                "align": "end",
-                "end_offset_sec": 2,
-                "duration_sec": 10,
+                "start_sec": 18,
+                "duration_sec": 12,
                 "volume_db": -8,
             },
         },
@@ -206,7 +212,35 @@ def test_assemble_end_aligns_trimmed_music_with_offset(tmp_path: Path, monkeypat
 
     sl = assemble(base / "manifest.yaml")
     assert sl.audio.music[0].start_sec == pytest.approx(18.0)
-    assert sl.audio.music[0].duration_sec == pytest.approx(10.0)
+    assert sl.audio.music[0].duration_sec == pytest.approx(12.0)
+
+
+def test_assemble_rejects_removed_music_alignment_fields(tmp_path: Path, monkeypatch):
+    base = _make_video(tmp_path)
+    (base / "assets" / "music").mkdir(parents=True)
+    (base / "assets" / "music" / "cue.mp3").write_bytes(b"x")
+    _write_manifest(base, {
+        "version": 1,
+        "title": "T", "slug": "t",
+        "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+        "scenes": [
+            {"id": "s1",
+             "voiceover": "assets/voiceover/scene-01.mp3",
+             "visual": {"type": "still", "path": "assets/stills/scene-01.png"}},
+        ],
+        "audio": {
+            "music": {
+                "path": "assets/music/cue.mp3",
+                "align": "end",
+                "duration_sec": 10,
+                "volume_db": -8,
+            },
+        },
+    })
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 30.0)
+
+    with pytest.raises(Exception):
+        assemble(base / "manifest.yaml")
 
 
 def test_assemble_preserves_music_loop_options(tmp_path: Path, monkeypatch):
@@ -226,9 +260,8 @@ def test_assemble_preserves_music_loop_options(tmp_path: Path, monkeypatch):
             "music": {
                 "path": "assets/music/cue.mp3",
                 "start_sec": 5,
-                "extend_to": "end",
+                "duration_sec": 10,
                 "loop": True,
-                "loop_count": 3,
                 "volume_db": -8,
             },
         },
@@ -236,9 +269,7 @@ def test_assemble_preserves_music_loop_options(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 20.0)
 
     sl = assemble(base / "manifest.yaml")
-    assert sl.audio.music[0].extend_to == "end"
     assert sl.audio.music[0].loop is True
-    assert sl.audio.music[0].loop_count == 3
 
 
 def test_assemble_preserves_voiceover_cleanup(tmp_path: Path, monkeypatch):
@@ -746,4 +777,3 @@ class TestInferredTiming:
         clips = sl.scenes[0].visuals
         # Inferred would produce [50, 50]; explicit duration_sec forces clip 1 to 99.0.
         assert clips[1].duration_sec == pytest.approx(99.0)
-

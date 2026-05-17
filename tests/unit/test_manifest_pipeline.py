@@ -122,19 +122,26 @@ def test_manifest_context_uses_prompt_path_overrides(tmp_path: Path, monkeypatch
     assert "Default motion" not in inventory
 
 
-def test_manifest_context_describes_shared_still_and_music_assets_from_prompts(tmp_path: Path, monkeypatch):
+def test_manifest_context_describes_shared_channel_assets_from_prompts(tmp_path: Path, monkeypatch):
     channel = tmp_path / "channels" / "the-footnoted"
     video = channel / "videos" / "episode-02"
     (video / "assets" / "voiceover").mkdir(parents=True)
     (video / "assets" / "music").mkdir(parents=True)
     (video / "assets" / "stills").mkdir(parents=True)
     (channel / "assets" / "brand").mkdir(parents=True)
+    (channel / "assets" / "voiceover").mkdir(parents=True)
     (channel / "assets" / "stills").mkdir(parents=True)
     (channel / "assets" / "music").mkdir(parents=True)
+    (video / "cache" / "whisper").mkdir(parents=True)
     (video / "assets" / "music" / "02-cold-play.mp3").write_bytes(b"x")
     (channel / "assets" / "brand" / "logo.png").write_bytes(b"x")
+    (channel / "assets" / "voiceover" / "02-ident.mp3").write_bytes(b"x")
     (channel / "assets" / "stills" / "ident-card.png").write_bytes(b"x")
     (channel / "assets" / "music" / "cue-1-cold-open.mp3").write_bytes(b"x")
+    (video / "cache" / "whisper" / "02-ident.mp3.transcription.json").write_text(
+        '{"words":[{"start":0.0,"end":0.5,"text":"Previously."}]}',
+        encoding="utf-8",
+    )
     (video / "assets" / "music" / "prompt.md").write_text(
         "02-cold-play.mp3 - cold open underscore",
         encoding="utf-8",
@@ -156,6 +163,9 @@ def test_manifest_context_describes_shared_still_and_music_assets_from_prompts(t
     assert "assets/music/02-cold-play.mp3 - cold open underscore" in inventory
     assert "../../assets/stills/ident-card.png - channel ident card" in inventory
     assert "../../assets/music/cue-1-cold-open.mp3 - recurring channel cold open cue" in inventory
+    assert "../../assets/voiceover/02-ident.mp3" in inventory
+    assert "## ../../assets/voiceover/02-ident.mp3" in context.whisper_summary_text()
+    assert "0.00-0.50: Previously." in context.whisper_summary_text()
     assert "../../assets/brand/logo.png" not in inventory
 
 
@@ -364,7 +374,7 @@ def test_compile_manifest_canonicalizes_bare_music_asset_from_inventory(tmp_path
         _episode_analysis(),
         _shot_plan(),
         MusicPlan.model_validate({
-            "cues": [{"path": "cue.mp3"}],
+            "cues": [{"path": "cue.mp3", "duration_sec": 1.0}],
         }),
     )
 
@@ -401,7 +411,7 @@ def test_compile_manifest_ends_last_music_cue_before_final_shot(tmp_path: Path):
             "cues": [{
                 "path": "assets/music/final-cue.mp3",
                 "start_sec": 1.0,
-                "extend_to": "end",
+                "duration_sec": 4.0,
                 "loop": True,
             }],
         }),
@@ -410,8 +420,7 @@ def test_compile_manifest_ends_last_music_cue_before_final_shot(tmp_path: Path):
     cue = manifest.audio.music[0]
     assert cue.start_sec == 1.0
     assert cue.duration_sec == 1.0
-    assert cue.extend_to == "duration"
-    assert cue.end_offset_sec == 0.0
+    assert cue.loop is True
 
 
 def test_compile_manifest_normalizes_latest_music_cue_only(tmp_path: Path):
@@ -430,7 +439,7 @@ def test_compile_manifest_normalizes_latest_music_cue_only(tmp_path: Path):
         _shot_plan(),
         MusicPlan.model_validate({
             "cues": [
-                {"path": "assets/music/late.mp3", "start_sec": 1.0, "extend_to": "end"},
+                {"path": "assets/music/late.mp3", "start_sec": 1.0, "duration_sec": 4.0},
                 {"path": "assets/music/early.mp3", "start_sec": 0.0, "duration_sec": 0.5},
             ],
         }),
@@ -438,8 +447,48 @@ def test_compile_manifest_normalizes_latest_music_cue_only(tmp_path: Path):
 
     assert manifest.audio.music[0].path == "assets/music/late.mp3"
     assert manifest.audio.music[0].duration_sec == 1.0
+    assert manifest.audio.music[0].loop is True
     assert manifest.audio.music[1].path == "assets/music/early.mp3"
     assert manifest.audio.music[1].duration_sec == 0.5
+    assert manifest.audio.music[1].loop is False
+
+
+def test_dump_manifest_yaml_compacts_music_fields(tmp_path: Path):
+    video = _make_pipeline_video(tmp_path)
+    (video / "assets" / "music" / "cue.mp3").write_bytes(b"x")
+    context = _empty_context(video)
+    context.assets.append(AssetRecord("music", "assets/music/cue.mp3"))
+
+    manifest = compile_manifest(
+        context,
+        _episode_analysis(),
+        _shot_plan(),
+        MusicPlan.model_validate({
+            "cues": [{
+                "path": "assets/music/cue.mp3",
+                "volume_db": -12.0,
+                "start_sec": 1.0,
+                "duration_sec": 4.0,
+            }],
+        }),
+    )
+
+    text = manifest_builder._dump_manifest_yaml(manifest)
+    cue = yaml.safe_load(text)["audio"]["music"][0]
+
+    assert list(cue) == ["path", "volume_db", "start_sec", "duration_sec", "loop"]
+    assert cue == {
+        "path": "assets/music/cue.mp3",
+        "volume_db": -12.0,
+        "start_sec": 1.0,
+        "duration_sec": 1.0,
+        "loop": True,
+    }
+    assert "fade_in_sec" not in text
+    assert "fade_out_sec" not in text
+    assert "align" not in text
+    assert "extend_to" not in text
+    assert "end_offset_sec" not in text
 
 
 def test_validate_shot_plan_asset_coverage_reports_omitted_episode_visual_assets(tmp_path: Path):
@@ -827,7 +876,7 @@ def test_stage_prompts_include_contract_rules():
     assert "Music is optional" in music_prompt
     assert "Typical volume_db" in music_prompt
     assert "Copy `path` exactly" in music_prompt
-    assert "align` must be `start` or `end" in music_prompt
+    assert "explicit `start_sec` and `duration_sec`" in music_prompt
 
 
 def test_shot_plan_prompt_accepts_configured_min_fit_score():

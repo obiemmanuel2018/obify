@@ -36,8 +36,60 @@ class MotionVisualSpec(_Strict):
     fit: Literal["loop", "trim", "stretch"] = "loop"
 
 
+class GenerationSpec(_Strict):
+    provider: str | None = None
+    model: str | None = None
+    preset: str | None = None
+    prompt: str | None = None
+    negative_prompt: str | None = None
+    duration_sec: float | None = Field(default=None, gt=0)
+    resolution: str | None = None
+    size: str | None = None
+    voice: str | None = None
+    text: str | None = None
+    seed: int | None = None
+
+    @field_validator(
+        "provider",
+        "model",
+        "preset",
+        "prompt",
+        "negative_prompt",
+        "resolution",
+        "size",
+        "voice",
+        "text",
+    )
+    @classmethod
+    def _strip_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+
+class GeneratedStillSpec(_Strict):
+    type: Literal["generated"]
+    output: str
+    generation: GenerationSpec = Field(default_factory=GenerationSpec)
+
+
+class GeneratedVoiceoverSpec(_Strict):
+    type: Literal["generated"]
+    output: str
+    generation: GenerationSpec = Field(default_factory=GenerationSpec)
+
+
+class GeneratedMotionVisualSpec(_Strict):
+    type: Literal["generated_motion"]
+    source: str
+    output: str
+    fit: Literal["loop", "trim", "stretch"] = "loop"
+    generation: GenerationSpec = Field(default_factory=GenerationSpec)
+
+
 VisualSpec = Annotated[
-    Union[StillVisualSpec, MotionVisualSpec],
+    Union[StillVisualSpec, MotionVisualSpec, GeneratedMotionVisualSpec],
     Field(discriminator="type"),
 ]
 
@@ -87,10 +139,32 @@ class MotionVisualClipSpec(_Strict):
         return data
 
 
+class GeneratedMotionVisualClipSpec(_Strict):
+    type: Literal["generated_motion"]
+    source: str
+    output: str
+    fit: Literal["loop", "trim", "stretch"] = "loop"
+    duration_sec: float | None = Field(default=None, gt=0)
+    generation: GenerationSpec = Field(default_factory=GenerationSpec)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_cue_field(cls, data):
+        if isinstance(data, dict) and "cue" in data:
+            raise ValueError(
+                "the 'cue' field has been removed. Use visual duration_sec "
+                "for exact timing, or omit duration_sec and let Obify infer timing."
+            )
+        return data
+
+
 VisualClipSpec = Annotated[
-    Union[StillVisualClipSpec, MotionVisualClipSpec],
+    Union[StillVisualClipSpec, MotionVisualClipSpec, GeneratedMotionVisualClipSpec],
     Field(discriminator="type"),
 ]
+
+
+VoiceoverSpec = str | GeneratedVoiceoverSpec
 
 
 class TextOverlaySpec(_Strict):
@@ -124,7 +198,8 @@ class TextOverlaySpec(_Strict):
 
 class SceneSpec(_Strict):
     id: str
-    voiceover: str
+    voiceover: VoiceoverSpec
+    still: GeneratedStillSpec | None = None
     visuals: list[VisualClipSpec]
     transition_in: Literal[
         "cut", "fade", "dissolve",
@@ -181,15 +256,9 @@ class SceneSpec(_Strict):
 class MusicSpec(_Strict):
     path: str
     volume_db: float
-    fade_in_sec: float = Field(default=0.0, ge=0)
-    fade_out_sec: float = Field(default=0.0, ge=0)
-    align: Literal["start", "end"] = "start"
-    extend_to: Literal["duration", "end"] = "duration"
     loop: bool = False
-    loop_count: int | None = Field(default=None, gt=0)
     start_sec: float = Field(default=0.0, ge=0)
-    end_offset_sec: float = Field(default=0.0, ge=0)
-    duration_sec: float | None = Field(default=None, gt=0)
+    duration_sec: float = Field(gt=0)
 
 
 # ---------------------------------------------------------------------------
@@ -257,11 +326,32 @@ class OutputSpec(_Strict):
         return v
 
 
+class AssetGenerationDefaults(_Strict):
+    provider: str | None = None
+    model: str | None = None
+    preset: str | None = None
+    duration_sec: float | None = Field(default=None, gt=0)
+    resolution: str | None = None
+    size: str | None = None
+    voice: str | None = None
+
+
+class GenerationDefaultsSpec(_Strict):
+    stills: AssetGenerationDefaults = Field(default_factory=AssetGenerationDefaults)
+    motion: AssetGenerationDefaults = Field(default_factory=AssetGenerationDefaults)
+    voiceover: AssetGenerationDefaults = Field(default_factory=AssetGenerationDefaults)
+
+
+class ManifestGenerationSpec(_Strict):
+    defaults: GenerationDefaultsSpec = Field(default_factory=GenerationDefaultsSpec)
+
+
 class ManifestModel(_Strict):
     version: Literal[1]
     title: str
     slug: str
     output: OutputSpec
+    generation: ManifestGenerationSpec = Field(default_factory=ManifestGenerationSpec)
     scenes: list[SceneSpec] = Field(min_length=1)
     audio: AudioSpec = Field(default_factory=AudioSpec)
     intro: IntroOutroSpec | None = None

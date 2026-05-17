@@ -87,8 +87,7 @@ audio:
       start_sec: 0
       duration_sec: 20
       volume_db: -14
-      fade_in_sec: 1
-      fade_out_sec: 2
+      loop: false
 ```
 
 ## Asset Quality Checklist

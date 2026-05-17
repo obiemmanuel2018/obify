@@ -191,8 +191,9 @@ audio:
   music:
     path: assets/music/bed.mp3
     volume_db: -12
-    fade_in_sec: 1.0
-    fade_out_sec: 2.0
+    start_sec: 0
+    duration_sec: 30
+    loop: false
 ```
 
 **Multiple timed music cues:**
@@ -209,27 +210,17 @@ audio:
       start_sec: 18                # when in the timeline this cue begins
       duration_sec: 12
       volume_db: -8
-      fade_in_sec: 5
-      fade_out_sec: 7
+      loop: false
     - path: assets/music/cue-2.mp3
       start_sec: 212               # later in the video
       duration_sec: 43
       volume_db: -10
-      fade_in_sec: 5
-      fade_out_sec: 5
-    - path: assets/music/final-song.mp3
-      align: end                   # compute start_sec so this ends with the video
-      end_offset_sec: 0
-      volume_db: -8
-      fade_in_sec: 5
-      fade_out_sec: 10
+      loop: false
     - path: assets/music/final-bed.mp3
       start_sec: 491               # choose the story beat where this begins
-      extend_to: end               # keep playing until the video ends
-      loop: true                   # if loop_count is omitted, loop indefinitely
+      duration_sec: 60             # trim the cue to this playback window
+      loop: true                   # repeat source audio if it is shorter
       volume_db: -8
-      fade_in_sec: 5
-      fade_out_sec: 10
 ```
 
 For the full schema, see `docs/superpowers/specs/2026-05-08-obify-design.md`.

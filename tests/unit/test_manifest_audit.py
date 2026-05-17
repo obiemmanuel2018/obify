@@ -91,7 +91,7 @@ def test_audit_manifest_checks_looping_music_to_end(tmp_path: Path, monkeypatch)
         music={
             "path": "assets/music/cue.mp3",
             "start_sec": 4,
-            "extend_to": "end",
+            "duration_sec": 6,
             "loop": True,
             "volume_db": -8,
         },

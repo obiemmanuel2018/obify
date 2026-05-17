@@ -50,6 +50,332 @@ def test_validate_command_fails_on_missing_asset(tmp_path: Path, stub_duration):
     assert "not found" in result.output.lower() or "error" in result.output.lower()
 
 
+def test_generate_plan_command_prints_generated_assets(tmp_path: Path):
+    v = tmp_path / "v"
+    (v / "assets" / "stills").mkdir(parents=True)
+    (v / "assets" / "motion").mkdir(parents=True)
+    (v / "assets" / "voiceover").mkdir(parents=True)
+    (v / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": "v",
+        "slug": "v",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "generation": {
+            "defaults": {
+                "motion": {"provider": "fal", "model": "wan-2.7-i2v"},
+            },
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "voiceover": "assets/voiceover/vo.mp3",
+                "visual": {
+                    "type": "generated_motion",
+                    "source": "assets/stills/img.png",
+                    "output": "assets/motion/s1.mp4",
+                    "generation": {"prompt": "slow push-in"},
+                },
+            },
+        ],
+    }))
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["generate", "plan", str(v)])
+
+    assert result.exit_code == 0, result.output
+    assert "Generation plan" in result.output
+    assert "motion" in result.output
+    assert "assets/motion/s1.mp4" in result.output
+    assert "fal/wan-2.7-i2v" in result.output
+
+
+def test_generate_all_dry_run_prints_jobs_without_cache(tmp_path: Path):
+    v = tmp_path / "v"
+    (v / "assets" / "stills").mkdir(parents=True)
+    (v / "assets" / "motion").mkdir(parents=True)
+    (v / "assets" / "voiceover").mkdir(parents=True)
+    (v / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": "v",
+        "slug": "v",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "voiceover": "assets/voiceover/vo.mp3",
+                "visual": {
+                    "type": "generated_motion",
+                    "source": "assets/stills/img.png",
+                    "output": "assets/motion/s1.mp4",
+                    "generation": {"provider": "fal", "model": "wan-2.7-i2v"},
+                },
+            },
+        ],
+    }))
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["generate", "all", str(v), "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert "Generation dry run" in result.output
+    assert "pending" in result.output
+    assert not (v / "cache" / "generation").exists()
+
+
+def test_generate_all_with_fake_provider_writes_output(tmp_path: Path):
+    v = tmp_path / "v"
+    (v / "assets" / "stills").mkdir(parents=True)
+    (v / "assets" / "motion").mkdir(parents=True)
+    (v / "assets" / "voiceover").mkdir(parents=True)
+    (v / "assets" / "stills" / "img.png").write_bytes(b"source")
+    (v / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": "v",
+        "slug": "v",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "voiceover": "assets/voiceover/vo.mp3",
+                "visual": {
+                    "type": "generated_motion",
+                    "source": "assets/stills/img.png",
+                    "output": "assets/motion/s1.mp4",
+                    "generation": {"provider": "fal", "model": "wan-2.7-i2v"},
+                },
+            },
+        ],
+    }))
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["generate", "all", str(v), "--provider", "fake"])
+
+    assert result.exit_code == 0, result.output
+    assert "succeeded" in result.output
+    assert (v / "assets" / "motion" / "s1.mp4").exists()
+
+
+def test_generate_voiceover_with_fake_provider_writes_output(tmp_path: Path):
+    v = tmp_path / "v"
+    (v / "assets" / "voiceover").mkdir(parents=True)
+    (v / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": "v",
+        "slug": "v",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "voiceover": {
+                    "type": "generated",
+                    "output": "assets/voiceover/s1.mp3",
+                    "generation": {"provider": "fake", "text": "Hello."},
+                },
+                "visual": {"type": "still", "path": "assets/stills/img.png"},
+            },
+        ],
+    }))
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["generate", "voiceover", str(v), "--provider", "fake"])
+
+    assert result.exit_code == 0, result.output
+    assert "Voiceover generation" in result.output
+    assert "succeeded" in result.output
+    assert (v / "assets" / "voiceover" / "s1.mp3").exists()
+
+
+def test_generate_stills_with_fake_provider_writes_output(tmp_path: Path):
+    v = tmp_path / "v"
+    (v / "assets" / "stills").mkdir(parents=True)
+    (v / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": "v",
+        "slug": "v",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "still": {
+                    "type": "generated",
+                    "output": "assets/stills/s1.png",
+                    "generation": {"provider": "fake", "prompt": "Premium sneaker"},
+                },
+                "voiceover": "assets/voiceover/vo.mp3",
+                "visual": {"type": "still", "path": "assets/stills/s1.png"},
+            },
+        ],
+    }))
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["generate", "stills", str(v), "--provider", "fake"])
+
+    assert result.exit_code == 0, result.output
+    assert "Still generation" in result.output
+    assert "succeeded" in result.output
+    assert (v / "assets" / "stills" / "s1.png").exists()
+
+
+def test_generate_motion_with_fake_provider_writes_output(tmp_path: Path):
+    v = tmp_path / "v"
+    (v / "assets" / "stills").mkdir(parents=True)
+    (v / "assets" / "motion").mkdir(parents=True)
+    (v / "assets" / "stills" / "img.png").write_bytes(b"source")
+    (v / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": "v",
+        "slug": "v",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "voiceover": "assets/voiceover/vo.mp3",
+                "visual": {
+                    "type": "generated_motion",
+                    "source": "assets/stills/img.png",
+                    "output": "assets/motion/s1.mp4",
+                    "generation": {"provider": "fake", "preset": "slow_product_push"},
+                },
+            },
+        ],
+    }))
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["generate", "motion", str(v), "--provider", "fake"])
+
+    assert result.exit_code == 0, result.output
+    assert "Motion generation" in result.output
+    assert "succeeded" in result.output
+    assert (v / "assets" / "motion" / "s1.mp4").exists()
+
+
+def test_generate_all_max_cost_blocks_generation(tmp_path: Path):
+    v = tmp_path / "v"
+    (v / "assets" / "stills").mkdir(parents=True)
+    (v / "assets" / "motion").mkdir(parents=True)
+    (v / "assets" / "voiceover").mkdir(parents=True)
+    (v / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": "v",
+        "slug": "v",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "voiceover": {
+                    "type": "generated",
+                    "output": "assets/voiceover/s1.mp3",
+                    "generation": {"provider": "fake", "text": "Hello."},
+                },
+                "still": {
+                    "type": "generated",
+                    "output": "assets/stills/s1.png",
+                    "generation": {"provider": "fake", "prompt": "Premium sneaker"},
+                },
+                "visual": {
+                    "type": "generated_motion",
+                    "source": "assets/stills/s1.png",
+                    "output": "assets/motion/s1.mp4",
+                    "generation": {"provider": "fake", "preset": "slow_product_push"},
+                },
+            },
+        ],
+    }))
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        ["generate", "all", str(v), "--provider", "fake", "--max-cost", "0.01"],
+    )
+
+    assert result.exit_code != 0
+    assert "exceeds limit" in result.output
+    assert not (v / "assets" / "motion" / "s1.mp4").exists()
+
+
+def test_batch_generate_with_fake_provider_writes_outputs(tmp_path: Path):
+    channel = tmp_path / "channel"
+    video = channel / "videos" / "v1"
+    (video / "assets" / "voiceover").mkdir(parents=True)
+    (video / "assets" / "stills").mkdir(parents=True)
+    (video / "assets" / "motion").mkdir(parents=True)
+    (video / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": "v1",
+        "slug": "v1",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "voiceover": {
+                    "type": "generated",
+                    "output": "assets/voiceover/s1.mp3",
+                    "generation": {"provider": "fake", "text": "Hello."},
+                },
+                "still": {
+                    "type": "generated",
+                    "output": "assets/stills/s1.png",
+                    "generation": {"provider": "fake", "prompt": "Product"},
+                },
+                "visual": {
+                    "type": "generated_motion",
+                    "source": "assets/stills/s1.png",
+                    "output": "assets/motion/s1.mp4",
+                    "generation": {"provider": "fake", "preset": "slow_product_push"},
+                },
+            },
+        ],
+    }))
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["batch-generate", str(channel), "--provider", "fake"])
+
+    assert result.exit_code == 0, result.output
+    assert "Batch generation" in result.output
+    assert "v1" in result.output
+    assert (video / "assets" / "motion" / "s1.mp4").exists()
+
+
 def test_manifest_audit_command_writes_report(tmp_path: Path, monkeypatch):
     v = _make_video(tmp_path)
     (v / "cache" / "whisper").mkdir(parents=True)

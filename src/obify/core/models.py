@@ -80,15 +80,9 @@ class Scene:
 class MusicSettings:
     path: Path
     volume_db: float
-    fade_in_sec: float
-    fade_out_sec: float
-    align: Literal["start", "end"] = "start"
-    extend_to: Literal["duration", "end"] = "duration"
     loop: bool = False
-    loop_count: int | None = None
     start_sec: float = 0.0
-    end_offset_sec: float = 0.0
-    duration_sec: float | None = None
+    duration_sec: float = 0.01
 
 
 @dataclass(frozen=True)

@@ -43,6 +43,24 @@ class ManifestSettings:
     models: ManifestModelSettings = field(default_factory=ManifestModelSettings)
 
 
+@dataclass(frozen=True)
+class ElevenLabsProviderSettings:
+    api_key_env: str = "ELEVENLABS_API_KEY"
+    base_url: str = "https://api.elevenlabs.io"
+    voice_id: str = "JBFqnCBsd6RMkjVDRZzb"
+    model_id: str = "eleven_multilingual_v2"
+
+
+@dataclass(frozen=True)
+class GenerationProviderSettings:
+    elevenlabs: ElevenLabsProviderSettings = field(default_factory=ElevenLabsProviderSettings)
+
+
+@dataclass(frozen=True)
+class GenerationSettings:
+    providers: GenerationProviderSettings = field(default_factory=GenerationProviderSettings)
+
+
 def _default_content_root() -> Path:
     return Path.home() / "obify" / "content"
 
@@ -54,6 +72,7 @@ class Settings:
     ffmpeg: FFmpegSettings = field(default_factory=FFmpegSettings)
     agent: AgentSettings = field(default_factory=AgentSettings)
     manifest: ManifestSettings = field(default_factory=ManifestSettings)
+    generation: GenerationSettings = field(default_factory=GenerationSettings)
     whisper_cache_dir: Path | None = None
     agent_cache_dir: Path | None = None
 
@@ -103,6 +122,7 @@ def load_settings(path: Path | None = None) -> Settings:
     fm = raw.get("ffmpeg", {}) or {}
     ag = raw.get("agent", {}) or {}
     mf = raw.get("manifest", {}) or {}
+    gn = raw.get("generation", {}) or {}
     if not isinstance(ag, dict):
         raise SettingsError("agent must be a mapping")
     if "api_key" in ag:
@@ -120,6 +140,7 @@ def load_settings(path: Path | None = None) -> Settings:
         raise SettingsError("manifest must be a mapping")
     manifest_min_fit_score = _manifest_min_fit_score(mf.get("min_fit_score", 0.8))
     manifest_models = _manifest_model_settings(mf.get("models", {}) or {})
+    generation = _generation_settings(gn)
 
     return Settings(
         content_root=Path(cr).expanduser() if cr else _default_content_root(),
@@ -131,6 +152,7 @@ def load_settings(path: Path | None = None) -> Settings:
             min_fit_score=manifest_min_fit_score,
             models=manifest_models,
         ),
+        generation=generation,
     )
 
 
@@ -166,6 +188,71 @@ def _optional_model(value) -> str | None:
         return None
     if not isinstance(value, str) or not value.strip():
         raise SettingsError("manifest.models values must be non-empty strings")
+    return value.strip()
+
+
+def _generation_settings(value) -> GenerationSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("generation must be a mapping")
+    allowed = {"providers", "defaults"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "generation contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    providers = value.get("providers", {}) or {}
+    if not isinstance(providers, dict):
+        raise SettingsError("generation.providers must be a mapping")
+    allowed_providers = {"elevenlabs"}
+    unknown_providers = sorted(set(providers) - allowed_providers)
+    if unknown_providers:
+        raise SettingsError(
+            "generation.providers contains unsupported provider(s): "
+            + ", ".join(unknown_providers)
+        )
+    return GenerationSettings(
+        providers=GenerationProviderSettings(
+            elevenlabs=_elevenlabs_provider_settings(providers.get("elevenlabs", {}) or {}),
+        )
+    )
+
+
+def _elevenlabs_provider_settings(value) -> ElevenLabsProviderSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("generation.providers.elevenlabs must be a mapping")
+    allowed = {"api_key_env", "base_url", "voice_id", "model_id"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "generation.providers.elevenlabs contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    return ElevenLabsProviderSettings(
+        api_key_env=_env_var_name(value.get("api_key_env"), default="ELEVENLABS_API_KEY"),
+        base_url=_non_empty_string(
+            value.get("base_url"),
+            default="https://api.elevenlabs.io",
+            label="generation.providers.elevenlabs.base_url",
+        ).rstrip("/"),
+        voice_id=_non_empty_string(
+            value.get("voice_id"),
+            default="JBFqnCBsd6RMkjVDRZzb",
+            label="generation.providers.elevenlabs.voice_id",
+        ),
+        model_id=_non_empty_string(
+            value.get("model_id"),
+            default="eleven_multilingual_v2",
+            label="generation.providers.elevenlabs.model_id",
+        ),
+    )
+
+
+def _non_empty_string(value, *, default: str, label: str) -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str) or not value.strip():
+        raise SettingsError(f"{label} must be a non-empty string")
     return value.strip()
 
 

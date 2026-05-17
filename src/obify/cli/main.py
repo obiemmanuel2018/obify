@@ -544,6 +544,391 @@ def manifest_repair_cmd(
         click.echo(f"- {note}")
 
 
+@cli.group(name="generate")
+def generate_cmd() -> None:
+    """Plan and create generated source assets."""
+
+
+_GEN_PROVIDER_CHOICE = click.Choice(["fake", "elevenlabs"], case_sensitive=False)
+
+
+@generate_cmd.command(name="plan")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.pass_context
+def generate_plan_cmd(ctx: click.Context, video_path: Path) -> None:
+    """Show generated assets that Obify would create."""
+    from obify.generation import plan_generation
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not (video_path / "manifest.yaml").exists():
+        click.secho(f"error: no manifest.yaml at {video_path / 'manifest.yaml'}", fg="red")
+        raise SystemExit(2)
+
+    try:
+        plan = plan_generation(video_path)
+    except Exception as exc:
+        click.secho(f"generation plan error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    click.secho(f"Generation plan: {video_path.name}", fg="cyan")
+    if not plan.jobs:
+        click.echo("No generated assets declared.")
+        return
+
+    for job in plan.jobs:
+        rel_output = _relative_to_video(job.output_path, video_path)
+        provider = job.provider or "default-provider"
+        model = job.model or "default-model"
+        click.echo(
+            f"- {job.status.value:<7} {job.asset_type.value:<9} {job.scene_id:<12} "
+            f"{rel_output} ({provider}/{model})"
+        )
+        if job.source_path is not None:
+            click.echo(f"  source: {_relative_to_video(job.source_path, video_path)}")
+        if job.reason:
+            click.echo(f"  reason: {job.reason}")
+
+
+@generate_cmd.command(name="cost")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.pass_context
+def generate_cost_cmd(ctx: click.Context, video_path: Path) -> None:
+    """Estimate generated asset cost from the current manifest."""
+    from obify.generation import estimate_plan_cost, plan_generation
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not (video_path / "manifest.yaml").exists():
+        click.secho(f"error: no manifest.yaml at {video_path / 'manifest.yaml'}", fg="red")
+        raise SystemExit(2)
+
+    try:
+        estimate = estimate_plan_cost(plan_generation(video_path))
+    except Exception as exc:
+        click.secho(f"generation cost error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    click.secho(f"Generation cost estimate: {video_path.name}", fg="cyan")
+    if not estimate.lines:
+        click.echo("No pending generated assets.")
+        return
+    for line in estimate.lines:
+        click.echo(
+            f"- {line.asset_type.value:<9} {line.count:>3} x "
+            f"${line.unit_cost_usd:.2f} = ${line.total_usd:.2f}"
+        )
+    click.echo(f"Total: ${estimate.total_usd:.2f}")
+    click.secho("Note: placeholder estimates until provider pricing is wired.", fg="yellow")
+
+
+@generate_cmd.command(name="all")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="Preview generation job statuses without writing cache metadata.",
+)
+@click.option("--force", is_flag=True, help="Ignore existing outputs and cache metadata.")
+@click.option(
+    "--max-cost",
+    "max_cost_usd",
+    type=float,
+    default=None,
+    help="Abort if estimated pending generation cost exceeds this USD amount.",
+)
+@click.option(
+    "--provider",
+    "provider_override",
+    type=_GEN_PROVIDER_CHOICE,
+    default=None,
+    help="Execute generation with a provider override.",
+)
+@click.pass_context
+def generate_all_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    dry_run: bool,
+    force: bool,
+    max_cost_usd: float | None,
+    provider_override: str | None,
+) -> None:
+    """Prepare generation jobs for all declared generated assets."""
+    from obify.generation import generate_all_assets
+    from obify.generation.providers import build_provider_registry
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not (video_path / "manifest.yaml").exists():
+        click.secho(f"error: no manifest.yaml at {video_path / 'manifest.yaml'}", fg="red")
+        raise SystemExit(2)
+
+    try:
+        providers = (
+            build_provider_registry(
+                settings,
+                include_fake=provider_override == "fake",
+                include_elevenlabs=provider_override == "elevenlabs",
+            )
+            if provider_override
+            else None
+        )
+        result = generate_all_assets(
+            video_path,
+            force=force,
+            dry_run=dry_run,
+            providers=providers,
+            provider_override=provider_override,
+            max_cost_usd=max_cost_usd,
+        )
+    except Exception as exc:
+        click.secho(f"generation run error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    label = "Generation dry run" if dry_run else "Generation metadata prepared"
+    click.secho(f"{label}: {video_path.name}", fg="cyan")
+    if not result.results:
+        click.echo("No generated assets declared.")
+        return
+    for stage in result.stages:
+        if not stage.run.results:
+            continue
+        click.echo(f"{stage.name}:")
+        for item in stage.run.results:
+            rel_output = _relative_to_video(item.job.output_path, video_path)
+            click.echo(
+                f"- {item.status.value:<7} {item.job.asset_type.value:<9} "
+                f"{item.job.scene_id:<12} {rel_output}"
+            )
+            if item.error:
+                click.echo(f"  error: {item.error}")
+    if not dry_run:
+        if provider_override:
+            click.secho("Provider execution completed where jobs were pending.", fg="green")
+        else:
+            click.secho(
+                "Provider execution was not requested; cache request/result metadata was recorded.",
+                fg="yellow",
+            )
+    if result.failed:
+        raise SystemExit(1)
+
+
+@generate_cmd.command(name="voiceover")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="Preview voiceover generation jobs without writing cache metadata.",
+)
+@click.option("--force", is_flag=True, help="Regenerate even if voiceover outputs exist.")
+@click.option(
+    "--provider",
+    "provider_override",
+    type=_GEN_PROVIDER_CHOICE,
+    default=None,
+    help="Execute voiceover generation with a provider override.",
+)
+@click.pass_context
+def generate_voiceover_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    dry_run: bool,
+    force: bool,
+    provider_override: str | None,
+) -> None:
+    """Generate declared voiceover assets."""
+    from obify.generation.providers import build_provider_registry
+    from obify.generation.voiceover import build_voiceovers
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not (video_path / "manifest.yaml").exists():
+        click.secho(f"error: no manifest.yaml at {video_path / 'manifest.yaml'}", fg="red")
+        raise SystemExit(2)
+
+    try:
+        providers = (
+            build_provider_registry(
+                settings,
+                include_fake=provider_override == "fake",
+                include_elevenlabs=provider_override == "elevenlabs",
+            )
+            if provider_override
+            else None
+        )
+        result = build_voiceovers(
+            video_path,
+            force=force,
+            dry_run=dry_run,
+            providers=providers,
+            provider_override=provider_override,
+        )
+    except Exception as exc:
+        click.secho(f"voiceover generation error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    label = "Voiceover generation dry run" if dry_run else "Voiceover generation"
+    click.secho(f"{label}: {video_path.name}", fg="cyan")
+    if not result.run.results:
+        click.echo("No generated voiceovers declared.")
+        return
+    for item in result.run.results:
+        rel_output = _relative_to_video(item.job.output_path, video_path)
+        click.echo(f"- {item.status.value:<9} {item.job.scene_id:<12} {rel_output}")
+        if item.error:
+            click.echo(f"  error: {item.error}")
+    if result.run.failed:
+        raise SystemExit(1)
+
+
+@generate_cmd.command(name="stills")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="Preview still generation jobs without writing cache metadata.",
+)
+@click.option("--force", is_flag=True, help="Regenerate even if still outputs exist.")
+@click.option(
+    "--provider",
+    "provider_override",
+    type=_GEN_PROVIDER_CHOICE,
+    default=None,
+    help="Execute still generation with a provider override.",
+)
+@click.pass_context
+def generate_stills_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    dry_run: bool,
+    force: bool,
+    provider_override: str | None,
+) -> None:
+    """Generate declared still image assets."""
+    from obify.generation.providers import build_provider_registry
+    from obify.generation.stills import build_stills
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not (video_path / "manifest.yaml").exists():
+        click.secho(f"error: no manifest.yaml at {video_path / 'manifest.yaml'}", fg="red")
+        raise SystemExit(2)
+
+    try:
+        providers = (
+            build_provider_registry(
+                settings,
+                include_fake=provider_override == "fake",
+                include_elevenlabs=provider_override == "elevenlabs",
+            )
+            if provider_override
+            else None
+        )
+        result = build_stills(
+            video_path,
+            force=force,
+            dry_run=dry_run,
+            providers=providers,
+            provider_override=provider_override,
+        )
+    except Exception as exc:
+        click.secho(f"still generation error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    label = "Still generation dry run" if dry_run else "Still generation"
+    click.secho(f"{label}: {video_path.name}", fg="cyan")
+    if not result.run.results:
+        click.echo("No generated stills declared.")
+        return
+    for item in result.run.results:
+        rel_output = _relative_to_video(item.job.output_path, video_path)
+        click.echo(f"- {item.status.value:<9} {item.job.scene_id:<12} {rel_output}")
+        if item.error:
+            click.echo(f"  error: {item.error}")
+    if result.run.failed:
+        raise SystemExit(1)
+
+
+@generate_cmd.command(name="motion")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="Preview motion generation jobs without writing cache metadata.",
+)
+@click.option("--force", is_flag=True, help="Regenerate even if motion outputs exist.")
+@click.option(
+    "--provider",
+    "provider_override",
+    type=_GEN_PROVIDER_CHOICE,
+    default=None,
+    help="Execute motion generation with a provider override.",
+)
+@click.pass_context
+def generate_motion_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    dry_run: bool,
+    force: bool,
+    provider_override: str | None,
+) -> None:
+    """Generate declared motion video assets."""
+    from obify.generation.motion import build_motion
+    from obify.generation.providers import build_provider_registry
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not (video_path / "manifest.yaml").exists():
+        click.secho(f"error: no manifest.yaml at {video_path / 'manifest.yaml'}", fg="red")
+        raise SystemExit(2)
+
+    try:
+        providers = (
+            build_provider_registry(
+                settings,
+                include_fake=provider_override == "fake",
+                include_elevenlabs=provider_override == "elevenlabs",
+            )
+            if provider_override
+            else None
+        )
+        result = build_motion(
+            video_path,
+            force=force,
+            dry_run=dry_run,
+            providers=providers,
+            provider_override=provider_override,
+        )
+    except Exception as exc:
+        click.secho(f"motion generation error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    label = "Motion generation dry run" if dry_run else "Motion generation"
+    click.secho(f"{label}: {video_path.name}", fg="cyan")
+    if not result.run.results:
+        click.echo("No generated motion declared.")
+        return
+    for item in result.run.results:
+        rel_output = _relative_to_video(item.job.output_path, video_path)
+        click.echo(f"- {item.status.value:<9} {item.job.scene_id:<12} {rel_output}")
+        if item.error:
+            click.echo(f"  error: {item.error}")
+    if result.run.failed:
+        raise SystemExit(1)
+
+
+def _relative_to_video(path: Path, video_dir: Path) -> str:
+    try:
+        return path.resolve().relative_to(video_dir.resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def _select_renderer(name: str, *, ffmpeg_exe: str | None = None):
     if name == "fake":
         return FakeRenderer()
@@ -833,6 +1218,87 @@ def batch(ctx: click.Context, channel_path: Path, force: bool, reagent: bool,
         if res.outcome == JobOutcome.FAILED:
             click.secho(f"  FAILED {res.video_dir.name}: {res.error}", fg="red")
     if failed:
+        raise SystemExit(1)
+
+
+@cli.command(name="batch-generate")
+@click.argument("channel_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option("--dry-run", is_flag=True, default=False)
+@click.option("--force", is_flag=True)
+@click.option("--fail-fast", is_flag=True)
+@click.option(
+    "--max-cost",
+    "max_cost_usd",
+    type=float,
+    default=None,
+    help="Abort if estimated pending batch generation cost exceeds this USD amount.",
+)
+@click.option(
+    "--provider",
+    "provider_override",
+    type=_GEN_PROVIDER_CHOICE,
+    default=None,
+    help="Execute generation with a provider override.",
+)
+@click.pass_context
+def batch_generate(
+    ctx: click.Context,
+    channel_path: Path,
+    dry_run: bool,
+    force: bool,
+    fail_fast: bool,
+    max_cost_usd: float | None,
+    provider_override: str | None,
+) -> None:
+    """Generate declared source assets for every video in a channel."""
+    from obify.generation import generate_channel_assets
+    from obify.generation.providers import build_provider_registry
+
+    settings: Settings = ctx.obj["settings"]
+    channel_path = _resolve_channel_path(channel_path, settings)
+    try:
+        providers = (
+            build_provider_registry(
+                settings,
+                include_fake=provider_override == "fake",
+                include_elevenlabs=provider_override == "elevenlabs",
+            )
+            if provider_override
+            else None
+        )
+        result = generate_channel_assets(
+            channel_path,
+            force=force,
+            dry_run=dry_run,
+            providers=providers,
+            provider_override=provider_override,
+            max_cost_usd=max_cost_usd,
+            fail_fast=fail_fast,
+        )
+    except Exception as exc:
+        click.secho(f"batch generation error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    label = "Batch generation dry run" if dry_run else "Batch generation"
+    click.secho(f"{label}: {channel_path.name}", fg="cyan")
+    if not result.items:
+        click.echo("No videos found.")
+        return
+    click.echo(f"Estimated pending cost: ${result.estimate.total_usd:.2f}")
+    for item in result.items:
+        if item.error:
+            click.secho(f"- failed   {item.video_dir.name}: {item.error}", fg="red")
+            continue
+        assert item.result is not None
+        status = "ok" if item.result.ok else "failed"
+        total = len(item.result.results)
+        failed = len(item.result.failed)
+        fg = "green" if item.result.ok else "red"
+        click.secho(
+            f"- {status:<7} {item.video_dir.name}: {total} job(s), {failed} failed",
+            fg=fg,
+        )
+    if result.failed:
         raise SystemExit(1)
 
 

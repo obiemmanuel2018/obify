@@ -526,7 +526,7 @@ def test_music_input_added_and_amixed():
         scenes=scenes,
         audio=AudioSettings(
             music=[MusicSettings(path=Path("/abs/bed.mp3"), volume_db=-12,
-                                 fade_in_sec=1.0, fade_out_sec=2.0)],
+                                 duration_sec=5.0)],
             voiceover_gain_db=0.0,
         ),
         intro=None, outro=None,
@@ -537,8 +537,7 @@ def test_music_input_added_and_amixed():
     fc = cmd[cmd.index("-filter_complex") + 1]
     assert "amix=inputs=2" in fc
     assert "volume=-12dB" in fc
-    assert "afade=t=in:st=0:d=1" in fc
-    assert "afade=t=out:st=3:d=2" in fc  # 5 - 2 = 3
+    assert "volume=-12dB,afade" not in fc
     assert "alimiter=limit=0.89:level=disabled" in fc
 
 
@@ -732,11 +731,9 @@ def test_two_music_cues_produce_two_inputs_and_amix():
             voiceover_gain_db=0.0,
             music=[
                 MusicSettings(path=Path("/abs/cue1.mp3"), volume_db=-8,
-                              fade_in_sec=2, fade_out_sec=3, start_sec=10,
-                              duration_sec=15),
+                              start_sec=10, duration_sec=15),
                 MusicSettings(path=Path("/abs/cue2.mp3"), volume_db=-10,
-                              fade_in_sec=2, fade_out_sec=3, start_sec=40,
-                              duration_sec=15),
+                              start_sec=40, duration_sec=15),
             ],
         ),
         intro=None, outro=None,
@@ -763,8 +760,7 @@ def test_three_music_cues_amix_inputs_three():
             voiceover_gain_db=0.0,
             music=[
                 MusicSettings(path=Path(f"/abs/c{i}.mp3"), volume_db=-8,
-                              fade_in_sec=1, fade_out_sec=1, start_sec=10 * i,
-                              duration_sec=15)
+                              start_sec=10 * i, duration_sec=15)
                 for i in range(3)
             ],
         ),
@@ -794,8 +790,7 @@ def test_single_music_cue_still_works_via_list_path():
         audio=AudioSettings(
             voiceover_gain_db=0.0,
             music=[MusicSettings(path=Path("/abs/bed.mp3"), volume_db=-12,
-                                 fade_in_sec=1, fade_out_sec=2, start_sec=0,
-                                 duration_sec=None)],
+                                 start_sec=0, duration_sec=5.0)],
         ),
         intro=None, outro=None,
     )
@@ -806,7 +801,7 @@ def test_single_music_cue_still_works_via_list_path():
     assert "amix=inputs=2:duration=longest" not in fc  # no music_mix needed for single cue
 
 
-def test_music_cue_can_loop_and_extend_to_end():
+def test_music_cue_can_loop():
     scenes = [_scene(0, 100.0)]
     sl = SceneList(
         title="T", slug="t",
@@ -817,10 +812,8 @@ def test_music_cue_can_loop_and_extend_to_end():
             music=[MusicSettings(
                 path=Path("/abs/final.mp3"),
                 volume_db=-8,
-                fade_in_sec=5,
-                fade_out_sec=10,
                 start_sec=40,
-                extend_to="end",
+                duration_sec=60,
                 loop=True,
             )],
         ),
@@ -831,11 +824,10 @@ def test_music_cue_can_loop_and_extend_to_end():
     assert cmd[music_i - 3:music_i + 1] == ["-stream_loop", "-1", "-i", "/abs/final.mp3"]
     fc = cmd[cmd.index("-filter_complex") + 1]
     assert "atrim=0:60" in fc
-    assert "afade=t=out:st=50:d=10" in fc
     assert "adelay=40000|40000" in fc
 
 
-def test_music_cue_loop_count_is_passed_to_ffmpeg():
+def test_music_cue_loop_uses_infinite_stream_loop():
     scenes = [_scene(0, 20.0)]
     sl = SceneList(
         title="T", slug="t",
@@ -846,19 +838,16 @@ def test_music_cue_loop_count_is_passed_to_ffmpeg():
             music=[MusicSettings(
                 path=Path("/abs/bed.mp3"),
                 volume_db=-8,
-                fade_in_sec=0,
-                fade_out_sec=0,
                 start_sec=5,
                 duration_sec=10,
                 loop=True,
-                loop_count=2,
             )],
         ),
         intro=None, outro=None,
     )
     cmd = build_command(sl, Path("/out/v.mp4"))
     music_i = cmd.index("/abs/bed.mp3")
-    assert cmd[music_i - 3:music_i + 1] == ["-stream_loop", "2", "-i", "/abs/bed.mp3"]
+    assert cmd[music_i - 3:music_i + 1] == ["-stream_loop", "-1", "-i", "/abs/bed.mp3"]
 
 
 # ---------------------------------------------------------------------------

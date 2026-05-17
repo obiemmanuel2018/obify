@@ -61,12 +61,42 @@ def inspect_video(video_dir: Path) -> InspectReport:
     for scene in scenes:
         scene_id = scene.get("id", "<unknown>")
         vo = scene.get("voiceover")
-        if vo:
+        if isinstance(vo, dict):
+            vo_output = vo.get("output")
+            if vo.get("type") != "generated":
+                issues.append(InspectIssue("error", f"{scene_id}: unsupported voiceover mapping"))
+            elif vo_output:
+                referenced += 1
+                if not (video_dir / vo_output).exists():
+                    issues.append(InspectIssue(
+                        "error",
+                        f"{scene_id}: missing generated voiceover {vo_output}; "
+                        "run obify generate voiceover",
+                    ))
+            else:
+                issues.append(InspectIssue("error", f"{scene_id}: generated voiceover missing output"))
+        elif vo:
             referenced += 1
             if not (video_dir / vo).exists():
                 issues.append(InspectIssue("error", f"{scene_id}: missing voiceover {vo}"))
         else:
             issues.append(InspectIssue("error", f"{scene_id}: missing voiceover field"))
+
+        still = scene.get("still")
+        if isinstance(still, dict):
+            still_output = still.get("output")
+            if still.get("type") != "generated":
+                issues.append(InspectIssue("error", f"{scene_id}: unsupported still mapping"))
+            elif still_output:
+                referenced += 1
+                if not (video_dir / still_output).exists():
+                    issues.append(InspectIssue(
+                        "error",
+                        f"{scene_id}: missing generated still {still_output}; "
+                        "run obify generate stills",
+                    ))
+            else:
+                issues.append(InspectIssue("error", f"{scene_id}: generated still missing output"))
 
         if "pace" in scene:
             issues.append(InspectIssue(
@@ -86,6 +116,44 @@ def inspect_video(video_dir: Path) -> InspectReport:
                 f"{scene_id}: multiple visuals have no durations; obify will infer timing",
             ))
         for visual in visuals:
+            vtype = visual.get("type")
+            if vtype == "generated_motion":
+                source = visual.get("source")
+                output_path = visual.get("output")
+                if source:
+                    referenced += 1
+                    if not (video_dir / source).exists():
+                        issues.append(InspectIssue(
+                            "error",
+                            f"{scene_id}: missing generated motion source {source}",
+                        ))
+                else:
+                    issues.append(InspectIssue(
+                        "error",
+                        f"{scene_id}: generated motion missing source",
+                    ))
+                if output_path:
+                    referenced += 1
+                    asset_path = video_dir / output_path
+                    if not asset_path.exists():
+                        issues.append(InspectIssue(
+                            "error",
+                            f"{scene_id}: missing generated motion {output_path}; "
+                            "run obify generate motion",
+                        ))
+                        continue
+                    if asset_path.suffix.lower() not in {".mp4", ".mov", ".mkv", ".webm"}:
+                        issues.append(InspectIssue(
+                            "warning",
+                            f"{scene_id}: generated motion is not a video: {output_path}",
+                        ))
+                else:
+                    issues.append(InspectIssue(
+                        "error",
+                        f"{scene_id}: generated motion missing output",
+                    ))
+                continue
+
             path = visual.get("path")
             if not path:
                 issues.append(InspectIssue("error", f"{scene_id}: visual missing path"))
@@ -96,7 +164,6 @@ def inspect_video(video_dir: Path) -> InspectReport:
                 issues.append(InspectIssue("error", f"{scene_id}: missing visual {path}"))
                 continue
             suffix = asset_path.suffix.lower()
-            vtype = visual.get("type")
             if vtype == "still" and suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
                 issues.append(InspectIssue("warning", f"{scene_id}: still visual is not an image: {path}"))
             if vtype == "motion" and suffix not in {".mp4", ".mov", ".mkv", ".webm"}:

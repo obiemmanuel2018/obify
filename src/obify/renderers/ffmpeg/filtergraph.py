@@ -96,8 +96,7 @@ def _audio_input_args(scene: Scene) -> list[str]:
 def _music_input_args(cue) -> list[str]:
     args: list[str] = []
     if cue.loop:
-        stream_loop = "-1" if cue.loop_count is None else str(cue.loop_count)
-        args.extend(["-stream_loop", stream_loop])
+        args.extend(["-stream_loop", "-1"])
     args.extend(["-i", cue.path.as_posix()])
     return args
 
@@ -435,11 +434,7 @@ def _audio_chain(n_scenes: int, vo_input_offset: int,
 
 
 def _music_playback_duration(cue, total_duration_sec: float) -> float:
-    if cue.extend_to == "end":
-        return max(0.0, total_duration_sec - cue.start_sec - cue.end_offset_sec)
-    if cue.duration_sec is not None:
-        return cue.duration_sec
-    return max(0.0, total_duration_sec - cue.start_sec)
+    return min(cue.duration_sec, max(0.0, total_duration_sec - cue.start_sec))
 
 
 def should_render_chunked(scene_list: SceneList) -> bool:
@@ -727,8 +722,6 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
                 input_label=f"[{cue_input_idx}:a]",
                 out_label=cue_label,
                 volume_db=cue.volume_db,
-                fade_in_sec=cue.fade_in_sec,
-                fade_out_sec=cue.fade_out_sec,
                 total_duration_sec=cue_total,
                 start_sec=cue.start_sec,
             ))
@@ -859,8 +852,6 @@ def build_chunked_stitch_command(
                 input_label=f"[{music_input_indices[i]}:a]",
                 out_label=cue_label,
                 volume_db=cue.volume_db,
-                fade_in_sec=cue.fade_in_sec,
-                fade_out_sec=cue.fade_out_sec,
                 total_duration_sec=cue_total,
                 start_sec=cue.start_sec,
             ))

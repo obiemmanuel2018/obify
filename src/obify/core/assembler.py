@@ -5,6 +5,9 @@ from obify.core.asset_resolver import resolve_asset
 from obify.core.duration import probe_duration_sec
 from obify.core.manifest import (
     ManifestModel,
+    GeneratedMotionVisualClipSpec,
+    GeneratedMotionVisualSpec,
+    GeneratedVoiceoverSpec,
     StillVisualSpec,
     MotionVisualSpec,
     StillVisualClipSpec,
@@ -70,13 +73,23 @@ def _visual(
     asset_root: Path,
     default_ken_burns=None,
 ) -> Visual:
-    abs_path = _resolve_asset(spec.path, base=base, asset_root=asset_root)
     if isinstance(spec, (StillVisualSpec, StillVisualClipSpec)):
+        abs_path = _resolve_asset(spec.path, base=base, asset_root=asset_root)
         kb = spec.ken_burns if spec.ken_burns is not None else default_ken_burns
         return StillVisual(path=abs_path, ken_burns=kb, fit=spec.fit)
     if isinstance(spec, (MotionVisualSpec, MotionVisualClipSpec)):
+        abs_path = _resolve_asset(spec.path, base=base, asset_root=asset_root)
+        return MotionVisual(path=abs_path, fit=spec.fit)
+    if isinstance(spec, (GeneratedMotionVisualSpec, GeneratedMotionVisualClipSpec)):
+        abs_path = _resolve_asset(spec.output, base=base, asset_root=asset_root)
         return MotionVisual(path=abs_path, fit=spec.fit)
     raise TypeError(f"unknown visual spec: {spec!r}")
+
+
+def _voiceover_path(spec, *, base: Path, asset_root: Path) -> Path:
+    if isinstance(spec, GeneratedVoiceoverSpec):
+        return _resolve_asset(spec.output, base=base, asset_root=asset_root)
+    return _resolve_asset(spec, base=base, asset_root=asset_root)
 
 
 def _text_overlay(spec) -> TextOverlay:
@@ -268,25 +281,12 @@ def _audio(
     music: list[MusicSettings] = []
     for ms in spec.music:
         path = _resolve_asset(ms.path, base=base, asset_root=asset_root)
-        duration_sec = ms.duration_sec
-        start_sec = ms.start_sec
-        if ms.align == "end":
-            duration_sec = duration_sec if duration_sec is not None else probe_duration_sec(path)
-            end_at = max(0.0, total_duration_sec - ms.end_offset_sec)
-            start_sec = max(0.0, end_at - duration_sec)
-            duration_sec = max(0.0, end_at - start_sec)
         music.append(MusicSettings(
             path=path,
             volume_db=ms.volume_db,
-            fade_in_sec=ms.fade_in_sec,
-            fade_out_sec=ms.fade_out_sec,
-            align=ms.align,
-            extend_to=ms.extend_to,
             loop=ms.loop,
-            loop_count=ms.loop_count,
-            start_sec=start_sec,
-            end_offset_sec=ms.end_offset_sec,
-            duration_sec=duration_sec,
+            start_sec=ms.start_sec,
+            duration_sec=ms.duration_sec,
         ))
     cleanup = VoiceoverCleanupSettings(
         enabled=spec.voiceover_cleanup.enabled,
@@ -351,7 +351,7 @@ def assemble(
         cursor += manifest.intro.duration_sec
 
     for scene_spec in manifest.scenes:
-        vo_path = _resolve_asset(scene_spec.voiceover, base=base, asset_root=asset_root)
+        vo_path = _voiceover_path(scene_spec.voiceover, base=base, asset_root=asset_root)
         duration = probe_duration_sec(vo_path)
         clips = _visual_clips(
             scene_spec,

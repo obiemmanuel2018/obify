@@ -225,6 +225,7 @@ def _collect_assets(
         ("music", video_dir / "assets" / "music", music_notes),
     ]
     if channel_dir is not None:
+        shared_voiceover_notes = None
         shared_still_notes = _parse_asset_folder_notes(
             channel_dir / "assets" / "stills" / "prompt.md"
         )
@@ -235,6 +236,11 @@ def _collect_assets(
             channel_dir / "assets" / "music" / "prompt.md"
         )
         roots.extend([
+            (
+                "shared_voiceover",
+                channel_dir / "assets" / "voiceover",
+                shared_voiceover_notes,
+            ),
             ("shared_stills", channel_dir / "assets" / "stills", shared_still_notes),
             ("shared_motion", channel_dir / "assets" / "motion", shared_motion_notes),
             ("shared_music", channel_dir / "assets" / "music", shared_music_notes),
@@ -275,18 +281,43 @@ def _asset_note_for_path(notes: dict, rel_path: str, filename: str) -> str | Non
 
 
 def _collect_voiceovers(video_dir: Path) -> list[VoiceoverRecord]:
-    voiceover_dir = video_dir / "assets" / "voiceover"
     cache_dir = video_dir / "cache" / "whisper"
-    if not voiceover_dir.exists():
-        return []
+    roots = [video_dir / "assets" / "voiceover"]
+    channel_dir = _channel_dir(video_dir)
+    if channel_dir is not None:
+        roots.append(channel_dir / "assets" / "voiceover")
 
     records: list[VoiceoverRecord] = []
-    for audio in sorted(voiceover_dir.glob("*.mp3")):
-        rel = audio.relative_to(video_dir).as_posix()
-        duration = _probe_or_none(audio)
-        sentences = _read_sentences(cache_dir / f"{audio.name}.transcription.json")
-        records.append(VoiceoverRecord(path=rel, duration_sec=duration, sentences=sentences))
+    for voiceover_dir in roots:
+        if not voiceover_dir.exists():
+            continue
+        for audio in sorted(voiceover_dir.glob("*.mp3")):
+            rel = _manifest_relative_path(audio, video_dir)
+            duration = _probe_or_none(audio)
+            sentences = _read_voiceover_sentences(audio, cache_dir)
+            records.append(
+                VoiceoverRecord(path=rel, duration_sec=duration, sentences=sentences)
+            )
     return records
+
+
+def _manifest_relative_path(path: Path, video_dir: Path) -> str:
+    try:
+        return path.relative_to(video_dir).as_posix()
+    except ValueError:
+        return f"../../{path.relative_to(video_dir.parent.parent).as_posix()}"
+
+
+def _read_voiceover_sentences(audio: Path, cache_dir: Path) -> list[SentenceTiming]:
+    cache_paths = [
+        cache_dir / f"{audio.name}.transcription.json",
+        audio.parent / f"{audio.name}.transcription.json",
+    ]
+    for cache_path in cache_paths:
+        sentences = _read_sentences(cache_path)
+        if sentences:
+            return sentences
+    return []
 
 
 def _probe_or_none(path: Path) -> float | None:

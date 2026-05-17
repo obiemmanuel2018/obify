@@ -289,8 +289,10 @@ def _compile_audio(
             _resolve_or_raise(context, path, label="music asset")
             payload = cue.model_dump(exclude={"reason"}, exclude_none=True)
             payload["path"] = path
-            if index == final_cue_index and final_shot_start is not None:
-                _end_music_before_final_shot(payload, final_shot_start)
+            if index == final_cue_index:
+                payload["loop"] = True
+                if final_shot_start is not None:
+                    _end_music_before_final_shot(payload, final_shot_start)
             audio["music"].append(payload)
     return audio
 
@@ -331,11 +333,8 @@ def _end_music_before_final_shot(payload: dict[str, Any], final_shot_start: floa
     duration_sec = round(final_shot_start - start_sec, 2)
     if duration_sec <= 0:
         return
-    payload["align"] = "start"
-    payload["extend_to"] = "duration"
     payload["start_sec"] = round(start_sec, 2)
     payload["duration_sec"] = duration_sec
-    payload["end_offset_sec"] = 0.0
 
 
 def _canonical_asset_path(

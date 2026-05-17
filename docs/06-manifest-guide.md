@@ -290,9 +290,9 @@ audio:
   music:
     - path: assets/music/main-bed.mp3
       start_sec: 0
+      duration_sec: 40
       volume_db: -16
-      fade_in_sec: 1
-      fade_out_sec: 3
+      loop: false
 ```
 
 If your channel has `channel.yaml`, you do not need to repeat normal output
@@ -491,8 +491,7 @@ audio:
       start_sec: 0
       duration_sec: 40
       volume_db: -12
-      fade_in_sec: 2
-      fade_out_sec: 6
+      loop: false
 ```
 
 `voiceover_gain_db`
@@ -520,47 +519,18 @@ If the voice starts sounding watery or metallic, use a gentler value such as
 `music`
 
 Music can be one cue or a list of timed cues. `start_sec` is relative to the
-whole episode timeline. `duration_sec` trims the cue; if omitted, the cue is
-allowed to run from `start_sec` to the end of the episode.
-
-Use `align: end` when a cue must finish exactly at the end of the rendered
-episode. obify probes the cue duration and computes `start_sec` after scene,
-intro, and outro durations are known.
-
-```yaml
-audio:
-  music:
-    - path: assets/music/final-song.mp3
-      align: end
-      end_offset_sec: 0
-      volume_db: -8
-      fade_in_sec: 5
-      fade_out_sec: 10
-```
-
-For an end-aligned cue, `duration_sec` is optional. If you set it, obify uses
-that trimmed playback length and still makes the cue end at `video_end -
-end_offset_sec`.
-
-Use `extend_to: end` when you want to choose the cue's start time but keep music
-playing through the end of the episode. Add `loop: true` when the source file
-may be shorter than the remaining timeline.
+whole episode timeline. `duration_sec` trims the cue. Add `loop: true` when the
+source file may be shorter than the requested playback window.
 
 ```yaml
 audio:
   music:
     - path: assets/music/final-bed.mp3
       start_sec: 491
-      extend_to: end
-      loop: true
       volume_db: -8
-      fade_in_sec: 5
-      fade_out_sec: 10
+      duration_sec: 60
+      loop: true
 ```
-
-`loop_count` is optional. If omitted while `loop: true`, FFmpeg loops the cue
-indefinitely and obify trims it to the playback window. If set, the value is
-passed to FFmpeg as the finite stream loop count.
 
 ## YAML Rules
 

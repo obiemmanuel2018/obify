@@ -548,10 +548,15 @@ def _ensure_transcripts(
 ) -> None:
     from obify.core.transcription import transcribe
 
-    voiceover_dir = video_dir / "assets" / "voiceover"
-    if not voiceover_dir.exists():
-        return
-    mp3s = sorted(voiceover_dir.glob("*.mp3"))
+    voiceover_dirs = [video_dir / "assets" / "voiceover"]
+    if video_dir.parent.name == "videos":
+        voiceover_dirs.append(video_dir.parent.parent / "assets" / "voiceover")
+    mp3s = [
+        mp3
+        for voiceover_dir in voiceover_dirs
+        if voiceover_dir.exists()
+        for mp3 in sorted(voiceover_dir.glob("*.mp3"))
+    ]
     cache_dir = video_dir / "cache" / "whisper"
     for index, mp3 in enumerate(mp3s, start=1):
         if status_cb is not None:
@@ -608,11 +613,36 @@ def _call_stage_with_optional_usage(fn, *args, status_cb, usage_cb):
 
 
 def _dump_manifest_yaml(model_obj: ManifestModel) -> str:
+    payload = model_obj.model_dump(mode="json", exclude_none=True)
+    _compact_music_payload(payload)
     return yaml.safe_dump(
-        model_obj.model_dump(mode="json", exclude_none=True),
+        payload,
         sort_keys=False,
         allow_unicode=True,
     )
+
+
+def _compact_music_payload(payload: dict[str, Any]) -> None:
+    audio = payload.get("audio")
+    if not isinstance(audio, dict):
+        return
+    music = audio.get("music")
+    if not isinstance(music, list):
+        return
+
+    compact_music: list[dict[str, Any]] = []
+    for cue in music:
+        if not isinstance(cue, dict):
+            compact_music.append(cue)
+            continue
+        compact_music.append({
+            "path": cue.get("path"),
+            "volume_db": cue.get("volume_db"),
+            "start_sec": cue.get("start_sec", 0.0),
+            "duration_sec": cue.get("duration_sec"),
+            "loop": cue.get("loop", False),
+        })
+    audio["music"] = compact_music
 
 
 def _stage_error(

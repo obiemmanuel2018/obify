@@ -7,7 +7,7 @@ import pytest
 
 from obify.core.settings import (
     Settings, RendererSettings, FFmpegSettings, AgentApiKeyEnvSettings, AgentSettings,
-    ManifestModelSettings, ManifestSettings,
+    ManifestModelSettings, ManifestSettings, ElevenLabsProviderSettings,
     SettingsError, agent_api_key_from_env, default_settings_path, load_settings,
 )
 
@@ -60,6 +60,42 @@ def test_manifest_settings_parsed(tmp_path: Path):
             music_plan="openai:gpt-5.4-mini",
         ),
     )
+
+
+def test_generation_provider_settings_parsed(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "generation:\n"
+        "  providers:\n"
+        "    elevenlabs:\n"
+        "      api_key_env: OBIFY_ELEVENLABS_API_KEY\n"
+        "      base_url: https://example.test\n"
+        "      voice_id: voice-123\n"
+        "      model_id: eleven_turbo_v2_5\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.generation.providers.elevenlabs == ElevenLabsProviderSettings(
+        api_key_env="OBIFY_ELEVENLABS_API_KEY",
+        base_url="https://example.test",
+        voice_id="voice-123",
+        model_id="eleven_turbo_v2_5",
+    )
+
+
+def test_generation_provider_settings_reject_unknown_provider(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "generation:\n"
+        "  providers:\n"
+        "    other: {}\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SettingsError, match="generation.providers"):
+        load_settings(p)
 
 
 def test_manifest_min_fit_score_must_be_between_zero_and_one(tmp_path: Path):

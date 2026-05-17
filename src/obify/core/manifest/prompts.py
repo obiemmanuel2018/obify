@@ -121,17 +121,13 @@ Contract:
   to bare filenames.
 - Keep narration intelligible. Typical volume_db should be between -12 and
   -18 under voiceover unless the music is intentionally very subtle.
-- Prefer one bed with `extend_to: end` and `loop: true` when it should support
-  the whole story.
+- Use explicit `start_sec` and `duration_sec` for every cue.
+- Use `loop: true` when the source music may be shorter than the requested
+  playback window.
 - When using a final/outro cue, make it the last chronological cue and plan it
   to end just before the final visual shot begins, leaving the last shot clean
   for closing narration or silence.
-- Use `duration_sec` only when a cue should play for a specific window.
-- Use `loop_count` only when finite looping is intentional; otherwise leave it
-  unset.
-- Fades must fit inside the playback window. Avoid long fades on short cues.
-- Include `reason` for every cue, describing the emotional purpose.
-- `align` must be `start` or `end`; `extend_to` must be `duration` or `end`."""
+- Include `reason` for every cue, describing the emotional purpose."""
 
 
 def build_music_plan_user_message(

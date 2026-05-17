@@ -101,8 +101,7 @@ class TestMusicSettings:
         ms = MusicSettings(
             path=Path("/abs/music.mp3"),
             volume_db=-12.0,
-            fade_in_sec=1.0,
-            fade_out_sec=2.0,
+            duration_sec=5.0,
         )
         assert ms.start_sec == 0.0
 
@@ -110,9 +109,8 @@ class TestMusicSettings:
         ms = MusicSettings(
             path=Path("/abs/music.mp3"),
             volume_db=-12.0,
-            fade_in_sec=0.0,
-            fade_out_sec=0.0,
             start_sec=10.5,
+            duration_sec=5.0,
         )
         assert ms.start_sec == 10.5
 
@@ -128,14 +126,14 @@ class TestAudioSettings:
         assert not a.music  # falsy
 
     def test_single_music(self):
-        ms = MusicSettings(path=Path("/m.mp3"), volume_db=-12, fade_in_sec=0, fade_out_sec=0)
+        ms = MusicSettings(path=Path("/m.mp3"), volume_db=-12, duration_sec=5.0)
         a = AudioSettings(music=[ms], voiceover_gain_db=0.0)
         assert len(a.music) == 1
         assert a.music[0].path == Path("/m.mp3")
 
     def test_multi_music(self):
-        ms1 = MusicSettings(path=Path("/a.mp3"), volume_db=-12, fade_in_sec=0, fade_out_sec=0)
-        ms2 = MusicSettings(path=Path("/b.mp3"), volume_db=-6, fade_in_sec=1, fade_out_sec=1)
+        ms1 = MusicSettings(path=Path("/a.mp3"), volume_db=-12, duration_sec=5.0)
+        ms2 = MusicSettings(path=Path("/b.mp3"), volume_db=-6, duration_sec=4.0)
         a = AudioSettings(music=[ms1, ms2], voiceover_gain_db=0.0)
         assert len(a.music) == 2
 

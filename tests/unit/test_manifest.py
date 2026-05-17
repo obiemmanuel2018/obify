@@ -37,8 +37,7 @@ audio:
   music:
     path: assets/music/bed.mp3
     volume_db: -22
-    fade_in_sec: 2
-    fade_out_sec: 3
+    duration_sec: 12.5
   voiceover_gain_db: 0
 """
 
@@ -75,8 +74,7 @@ audio:
   music:
     - path: assets/music/bed.mp3
       volume_db: -22
-      fade_in_sec: 2
-      fade_out_sec: 3
+      duration_sec: 12.5
   voiceover_gain_db: 0
 """
 
@@ -168,9 +166,9 @@ def test_music_list_form_explicit(tmp_path: Path):
     data = yaml.safe_load(VALID_YAML)
     data["audio"]["music"] = [
         {"path": "assets/music/a.mp3", "volume_db": -12,
-         "fade_in_sec": 1.0, "fade_out_sec": 2.0, "start_sec": 10.0},
+         "duration_sec": 5.0, "start_sec": 10.0},
         {"path": "assets/music/b.mp3", "volume_db": -18,
-         "fade_in_sec": 0.0, "fade_out_sec": 0.0},
+         "duration_sec": 4.0},
     ]
     p = tmp_path / "manifest.yaml"
     p.write_text(yaml.safe_dump(data))

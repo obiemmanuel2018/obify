@@ -120,14 +120,12 @@ audio:
   music:
     - path: assets/music/cue-1.mp3
       start_sec: 0
+      duration_sec: 5
       volume_db: -12
-      fade_in_sec: 0.5
-      fade_out_sec: 0.5
     - path: assets/music/cue-2.mp3
       start_sec: 5
+      duration_sec: 5
       volume_db: -10
-      fade_in_sec: 0.3
-      fade_out_sec: 0.3
 """
     (root / "manifest.yaml").write_text(manifest)
     print(f"generated {root}")

@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from obify.generation.models import AssetType, GenerationJob
+
+
+@dataclass(frozen=True)
+class ProviderResult:
+    output_path: str
+    provider_job_id: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+class ImageProvider(Protocol):
+    def generate_image(self, job: GenerationJob) -> ProviderResult:
+        ...
+
+
+class ImageToVideoProvider(Protocol):
+    def generate_video(self, job: GenerationJob) -> ProviderResult:
+        ...
+
+
+class VoiceProvider(Protocol):
+    def generate_voiceover(self, job: GenerationJob) -> ProviderResult:
+        ...
+
+
+class ProviderRegistry:
+    def __init__(self) -> None:
+        self._image: dict[str, ImageProvider] = {}
+        self._video: dict[str, ImageToVideoProvider] = {}
+        self._voice: dict[str, VoiceProvider] = {}
+
+    def register_image(self, name: str, provider: ImageProvider) -> None:
+        self._image[_normalise_name(name)] = provider
+
+    def register_video(self, name: str, provider: ImageToVideoProvider) -> None:
+        self._video[_normalise_name(name)] = provider
+
+    def register_voice(self, name: str, provider: VoiceProvider) -> None:
+        self._voice[_normalise_name(name)] = provider
+
+    def provider_for(self, job: GenerationJob, *, override: str | None = None):
+        name = _normalise_name(override or job.provider)
+        if not name:
+            raise KeyError(f"generation job has no provider: {job.scene_id}/{job.asset_type.value}")
+
+        providers = {
+            AssetType.STILL: self._image,
+            AssetType.MOTION: self._video,
+            AssetType.VOICEOVER: self._voice,
+        }[job.asset_type]
+        try:
+            return providers[name]
+        except KeyError as exc:
+            raise KeyError(
+                f"provider {name!r} is not registered for {job.asset_type.value}"
+            ) from exc
+
+
+def _normalise_name(name: str | None) -> str:
+    return name.strip().lower() if name else ""

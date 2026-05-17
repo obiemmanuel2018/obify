@@ -141,15 +141,9 @@ class ShotPlan(_Strict):
 class PlannedMusicCue(_Strict):
     path: str
     volume_db: float = -14.0
-    fade_in_sec: float = Field(default=1.0, ge=0)
-    fade_out_sec: float = Field(default=2.0, ge=0)
-    align: Literal["start", "end"] = "start"
-    extend_to: Literal["duration", "end"] = "duration"
     loop: bool = False
-    loop_count: int | None = Field(default=None, gt=0)
     start_sec: float = Field(default=0.0, ge=0)
-    end_offset_sec: float = Field(default=0.0, ge=0)
-    duration_sec: float | None = Field(default=None, gt=0)
+    duration_sec: float = Field(gt=0)
     reason: str = ""
 
     @field_validator("path")

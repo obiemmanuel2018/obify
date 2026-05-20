@@ -36,6 +36,25 @@ defaults:
       enabled: false
       highpass_hz: 80
       noise_floor_db: -25
+  generation:
+    defaults:
+      stills:
+        provider: fal
+        model: fal-ai/flux/schnell
+        size: landscape_16_9
+      motion:
+        provider: fal
+        model: fal-ai/kling-video/v2.1/master/image-to-video
+        duration_sec: 5
+      voiceover:
+        provider: elevenlabs
+        model: eleven_multilingual_v2
+      music:
+        provider: elevenlabs_music
+        model: music_v1
+      sfx:
+        provider: elevenlabs_sfx
+        model: eleven_text_to_sound_v2
 ```
 
 ## What This Means
@@ -101,6 +120,38 @@ audio:
 The cleanup runs before scene audio is concatenated and before music is mixed.
 If the voice sounds watery or metallic, reduce the strength by using
 `noise_floor_db: -20`.
+
+`generation.defaults`
+
+Default providers and models for generated source assets. Episode manifests can
+still override these per job.
+
+Use `fal` for generated stills and still-to-motion clips, `elevenlabs` for
+generated voiceovers, `elevenlabs_music` for generated music, and
+`elevenlabs_sfx` for generated sound effects. The recommended default motion
+model is Kling 2.1 Master through fal.ai:
+
+```yaml
+generation:
+  defaults:
+    motion:
+      provider: fal
+      model: fal-ai/kling-video/v2.1/master/image-to-video
+      duration_sec: 5
+```
+
+Generated music uses the same defaults shape:
+
+```yaml
+generation:
+  defaults:
+    music:
+      provider: elevenlabs_music
+      model: music_v1
+    sfx:
+      provider: elevenlabs_sfx
+      model: eleven_text_to_sound_v2
+```
 
 ## Episode Manifests Can Override Defaults
 

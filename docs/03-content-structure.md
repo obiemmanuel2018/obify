@@ -12,23 +12,31 @@ Automation/
     channels/
       the-footnoted/
         channel.yaml
+        inputs/
+          brand/
+          references/
+          existing-assets/
         assets/
           brand/
-            prompt.md
           stills/
-            prompt.md
           motion/
-            prompt.md
           music/
-            prompt.md
+          sfx/
         videos/
           episode-01-shiphrah-puah/
+            script.md
+            obify.yaml
             manifest.yaml
+            inputs/
+              references/
+              brand/
+              existing-assets/
             assets/
               voiceover/
               stills/
               motion/
               music/
+              sfx/
             output/
             cache/
 ```
@@ -53,6 +61,18 @@ Each channel gets one folder. Example: `the-footnoted`.
 Optional channel defaults. Use this for shared settings like resolution, render
 style, and transition duration.
 
+`inputs/`
+
+Optional planning input folders. These are not generated production assets.
+Use them to give Obify reusable context:
+
+- `inputs/brand/`: logos, style notes, fonts, title-card references, and other
+  channel identity files.
+- `inputs/references/`: research notes, inspiration images, source links, or
+  creative references that should guide planning.
+- `inputs/existing-assets/`: user-supplied media that may be selected or copied
+  into an episode plan.
+
 `assets/`
 
 Optional shared channel assets for all episodes. Keep the same media folders
@@ -61,43 +81,43 @@ you use inside a video:
 ```text
 assets/
   brand/
-    prompt.md
   stills/
-    prompt.md
   motion/
-    prompt.md
   music/
-    prompt.md
+  sfx/
 ```
 
 Episode manifests can reference these with paths like
 `../../assets/stills/ident-card.png` from inside
-`videos/<episode>/manifest.yaml`. For generation, add lightweight notes in the
-`prompt.md` file beside the assets it describes:
+`videos/<episode>/manifest.yaml`. Use `inputs/` for notes and references that
+should guide planning.
 
-`assets/stills/prompt.md`:
-
-```markdown
-ident-card.png - channel ident card for recurring title beats
-```
-
-`assets/music/prompt.md`:
-
-```markdown
-theme-bed.mp3 - reusable channel music bed
-```
-
-Use `assets/brand/` for brand references, templates, and generation prompts.
-Timeline-ready images should live in `assets/stills/` so manifest generation can
-select them without treating brand references as normal shots.
+Use `assets/brand/` for reusable brand media and templates. Timeline-ready
+images should live in `assets/stills/`; motion clips should live in
+`assets/motion/`.
 
 `videos/`
 
 Every episode gets its own folder inside `videos/`.
 
+`script.md`
+
+The script-first input for a video. This is the user-facing writing file:
+voiceover text, scene headings, and optional creative notes. Planning commands
+compile this into a production plan and then into `manifest.yaml`.
+
+`obify.yaml`
+
+Optional episode-level config. Use this for video-specific defaults and
+overrides without editing `channel.yaml`. Video values override channel values
+when Obify builds a planning context.
+
 `manifest.yaml`
 
-The episode plan. It tells obify which assets to use and how to assemble them.
+The execution contract. It tells obify which assets to use or generate and how
+to assemble them. In the script-first workflow, Obify will generate this from
+`script.md`, `obify.yaml`, and channel defaults. Advanced users can still edit
+or provide a manifest directly.
 
 `assets/`
 
@@ -132,14 +152,16 @@ Put `obify.settings.yaml` in the `Automation/` folder:
 content_root: C:/Users/YourName/Desktop/Automation/content
 renderer:
   default: ffmpeg
-agent:
-  model: anthropic:claude-sonnet-4-6
-  api_key_env:
-    anthropic: ANTHROPIC_API_KEY
-    openai: OPENAI_API_KEY
-manifest:
-  models:
-    shot_plan: anthropic:claude-sonnet-4-6
+generation:
+  providers:
+    elevenlabs:
+      api_key_env: ELEVENLABS_API_KEY
+    elevenlabs_music:
+      api_key_env: ELEVENLABS_API_KEY
+    elevenlabs_sfx:
+      api_key_env: ELEVENLABS_API_KEY
+    fal:
+      api_key_env: FAL_KEY
 ```
 
 When you run obify from inside `Automation/obify`, it will find this settings
@@ -148,41 +170,18 @@ file automatically.
 Put API keys in `.env` beside `obify.settings.yaml`:
 
 ```env
-ANTHROPIC_API_KEY=...
-OPENAI_API_KEY=...
+ELEVENLABS_API_KEY=...
+FAL_KEY=...
 ```
 
 Obify loads `.env` without overriding environment variables that are already
 set in your shell.
 
-Manifest generation uses LangChain model identifiers. Use provider prefixes:
-
-```yaml
-agent:
-  model: anthropic:claude-sonnet-4-6
-```
-
-or:
-
-```yaml
-agent:
-  model: openai:gpt-5.4
-```
-
-Do not put raw API keys in `obify.settings.yaml`. Keep secrets in `.env` and
-make the mapping explicit with `agent.api_key_env`:
-
-```yaml
-agent:
-  api_key_env:
-    anthropic: ANTHROPIC_API_KEY
-    openai: OPENAI_API_KEY
-```
-
-If you override manifest stages to use different providers, set each provider
-key in `.env`.
-
-`manifest.models` is optional. Missing stage models fall back to `agent.model`.
+Do not put raw API keys in `obify.settings.yaml`. Generated source assets read
+provider keys from `.env`. ElevenLabs is used
+for generated voiceover, music, and sound effect jobs, and fal.ai is used for
+generated stills and motion when manifests or channel defaults select those
+providers.
 
 Settings discovery order:
 
@@ -200,10 +199,10 @@ Settings discovery order:
 Because `--settings` is a top-level option, put it before the command group:
 
 ```powershell
-obify --settings "C:\Users\YourName\Desktop\Automation\obify.settings.yaml" manifest generate episode-02 --dry-run
+obify --settings "C:\Users\YourName\Desktop\Automation\obify.settings.yaml" plan episode-02
 ```
 
-Do not put it after `manifest generate`.
+Do not put it after the subcommand.
 
 When you pass an episode folder name instead of a full path, obify resolves it
 under:
@@ -221,8 +220,11 @@ This structure keeps responsibilities clear:
 
 - Software changes stay in `obify/`.
 - Channel defaults stay in `channel.yaml`.
+- Planning context stays in channel-level or episode-level `inputs/`.
 - Shared channel assets stay in channel-level `assets/`.
-- Episode decisions stay in `manifest.yaml`.
+- Human writing starts in `script.md`.
+- Episode overrides stay in `obify.yaml`.
+- Execution decisions stay in `manifest.yaml`.
 - Media files stay in `assets/`.
 - Rendered videos stay in `output/`.
 - Generated cache stays in `cache/`.

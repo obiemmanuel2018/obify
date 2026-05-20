@@ -32,6 +32,20 @@ class FakeProvider:
             provider_job_id=f"fake-{job.scene_id}-voiceover",
         )
 
+    def generate_music(self, job: GenerationJob) -> ProviderResult:
+        self._write(job, kind=AssetType.MUSIC.value)
+        return ProviderResult(
+            output_path=str(job.output_path),
+            provider_job_id=f"fake-{job.scene_id}-music",
+        )
+
+    def generate_sound_effect(self, job: GenerationJob) -> ProviderResult:
+        self._write(job, kind=AssetType.SFX.value)
+        return ProviderResult(
+            output_path=str(job.output_path),
+            provider_job_id=f"fake-{job.scene_id}-sfx",
+        )
+
     def _write(self, job: GenerationJob, *, kind: str) -> None:
         job.output_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
@@ -54,4 +68,6 @@ def fake_provider_registry() -> ProviderRegistry:
     registry.register_image("fake", provider)
     registry.register_video("fake", provider)
     registry.register_voice("fake", provider)
+    registry.register_music("fake", provider)
+    registry.register_sfx("fake", provider)
     return registry

@@ -41,11 +41,16 @@ Creates:
 ```text
 content/channels/the-footnoted/
   channel.yaml
+  inputs/
+    brand/
+    references/
+    existing-assets/
   assets/
     brand/
     stills/
     motion/
     music/
+    sfx/
   videos/
 ```
 
@@ -65,15 +70,110 @@ Creates:
 
 ```text
 content/channels/the-footnoted/videos/episode-01-shiphrah-puah/
+  script.md
+  obify.yaml
   manifest.yaml
+  inputs/
+    references/
+    brand/
+    existing-assets/
   assets/
     voiceover/
     stills/
     motion/
     music/
+    sfx/
+    captions/
+    thumbnails/
   output/
   cache/
 ```
+
+## Script Validate
+
+```powershell
+obify script validate episode-folder-name
+```
+
+Checks `script.md` before planning. It validates frontmatter, scene headings,
+required `Voiceover:` blocks, and reports missing visual direction as warnings.
+
+## Plan
+
+```powershell
+obify plan episode-folder-name
+```
+
+Creates a production plan from `script.md`, `obify.yaml`, and channel defaults.
+The planner mode comes from `planning.planner` in settings unless overridden.
+The default is `intelligent` with deterministic fallback, so local/offline runs
+still produce a reviewable plan when LangChain readiness is not satisfied.
+The default output is:
+
+```text
+cache/planning/plan.json
+```
+
+Choose a planner mode explicitly:
+
+```powershell
+obify plan episode-folder-name --planner deterministic
+obify plan episode-folder-name --planner intelligent
+```
+
+Check planning readiness before running the intelligent planner:
+
+```powershell
+obify plan readiness episode-folder-name --planner intelligent
+```
+
+Run the planning smoke fixture for free:
+
+```powershell
+obify plan smoke
+```
+
+Run a live intelligent planning smoke only when you are ready to call the
+configured LangChain provider:
+
+```powershell
+obify plan smoke --live
+```
+
+`intelligent` uses the LangChain planning agent configured under `planning`
+in `settings.yaml`. The agent can inspect the script, project defaults, and
+required output schema through tools. Before a live run, Obify checks the API key
+environment variable, LangChain `create_agent`, LangChain tools, and the provider
+package. If the agent fails and `planning.fallback` is
+`deterministic`, Obify writes a deterministic plan and prints the fallback
+reason. Set `planning.fallback: fail` when production runs should stop instead.
+Agent input, raw attempts, and final errors are written under
+`cache/planning/intelligence.*.json`; API key values are not written.
+
+Preview the plan without writing a file:
+
+```powershell
+obify plan episode-folder-name --dry-run
+```
+
+Write to a custom path:
+
+```powershell
+obify plan episode-folder-name --output cache/planning/draft-plan.json
+```
+
+Inspect and approve the plan before compiling it:
+
+```powershell
+obify plan inspect episode-folder-name
+obify plan approve episode-folder-name
+obify plan status episode-folder-name
+```
+
+Approval writes `cache/planning/approved.json` with the current plan hash. If
+`plan.json` changes after approval, inspect and approve it again. `plan status`
+checks whether `script.md`, `plan.json`, `approved.json`, and `manifest.yaml`
+are aligned before generation.
 
 ## Health Check
 
@@ -99,188 +199,340 @@ obify validate episode-folder-name
 
 Checks the manifest and assets more deeply.
 
-## Manifest Audit
+## Manifest Compile
 
 ```powershell
-obify manifest audit episode-folder-name
+obify manifest compile episode-folder-name --force
 ```
 
-Checks transcript anchors, music cue timing, and referenced assets without
-calling the agent.
-
-Write a markdown report beside the episode manifest:
-
-```powershell
-obify manifest audit episode-folder-name --write-report
-```
-
-## Manifest Inspect
-
-```powershell
-obify manifest inspect episode-folder-name
-```
-
-Reviews generated manifest quality from `manifest.yaml` and cached staged
-artifacts. It reports visual asset coverage, omitted episode-local visuals,
-high visual reuse, low `fit_score` shots, scene duration alignment, and music
-cue timing.
-
-By default, low-fit reporting uses `manifest.min_fit_score` from
-`obify.settings.yaml`:
+`manifest compile` requires a matching `cache/planning/approved.json` approval
+marker before writing `manifest.yaml`. Approved compiles also write planning
+provenance into the manifest:
 
 ```yaml
-manifest:
-  min_fit_score: 0.8
+provenance:
+  source_plan: cache/planning/plan.json
+  plan_hash: sha256:...
+  approved_at: "..."
+  compiled_at: "..."
+  planner_mode: intelligent
 ```
 
-Override the threshold for one inspection:
+For emergency/manual workflows, bypass the approval gate explicitly:
 
 ```powershell
-obify manifest inspect episode-folder-name --low-fit 0.75
+obify manifest compile episode-folder-name --force --allow-unapproved
 ```
 
-## Manifest Generate
+## Generation Report
 
 ```powershell
-obify manifest generate episode-folder-name
+obify generate report episode-folder-name
 ```
 
-Runs staged Claude/Anthropic manifest generation and writes `manifest.yaml`.
-The stages are:
+Reads `cache/generation/summary.json` and reports provider usage, model usage,
+job counts, run ID, and estimated successful generation cost.
+
+## Cache Clean
+
+Preview cache cleanup:
+
+```powershell
+obify cache clean episode-folder-name --generation --dry-run
+```
+
+Clean selected cache areas:
+
+```powershell
+obify cache clean episode-folder-name --planning
+obify cache clean episode-folder-name --generation
+obify cache clean episode-folder-name --qa
+obify cache clean episode-folder-name --ops
+```
+
+Clean all known cache areas:
+
+```powershell
+obify cache clean episode-folder-name --all
+```
+
+Compiles `cache/planning/plan.json` into `manifest.yaml` for the script-first
+workflow. `--force` is required when `manifest.yaml` already exists.
+
+Preview without writing:
+
+```powershell
+obify manifest compile episode-folder-name --dry-run
+```
+
+Use custom paths:
+
+```powershell
+obify manifest compile episode-folder-name `
+  --plan cache/planning/draft-plan.json `
+  --output manifest.generated.yaml
+```
+
+## Generation Readiness
+
+```powershell
+obify generate readiness episode-folder-name
+```
+
+Checks the compiled manifest before paid provider calls. It reports generated
+asset counts, pending/skipped status counts, provider routing, missing API key
+environment variables, required prompts, output folders, and motion source
+dependencies.
+
+Check a fake-provider smoke run:
+
+```powershell
+obify generate readiness episode-folder-name --provider fake
+```
+
+Treat existing outputs as pending when you plan to overwrite them:
+
+```powershell
+obify generate readiness episode-folder-name --force
+```
+
+## Render Readiness
+
+```powershell
+obify render readiness episode-folder-name
+```
+
+Checks the compiled manifest and generated assets before final MP4 build. It
+assembles the scene list, verifies non-empty voiceover/visual/music/SFX files,
+checks positive durations, validates output settings, and reports audio cues
+that extend past the final frame.
+
+## Asset Generation
+
+Use `obify generate` when `manifest.yaml` declares generated voiceovers,
+generated stills, generated music, generated sound effects, or generated motion
+clips.
+
+Preview declared generation jobs:
+
+```powershell
+obify generate plan episode-folder-name
+```
+
+Estimate pending provider cost before running:
+
+```powershell
+obify generate cost episode-folder-name
+```
+
+Generate every pending asset in dependency order:
+
+```powershell
+obify generate all episode-folder-name --max-cost 10
+```
+
+`generate all` requires `manifest.yaml` to contain current approved-plan
+provenance before non-dry-run provider execution. This prevents stale or manual
+manifests from triggering paid calls. For local/manual recovery only:
+
+```powershell
+obify generate all episode-folder-name --allow-unapproved-plan
+```
+
+The full pipeline runs in this order:
 
 ```text
-episode analysis -> shot plan -> music plan -> compiler -> audit
+voiceover -> stills -> music -> sfx -> motion
 ```
 
-Generation also writes inspectable stage artifacts:
+Run only one asset family:
+
+```powershell
+obify generate voiceover episode-folder-name
+obify generate stills episode-folder-name
+obify generate music episode-folder-name
+obify generate sfx episode-folder-name
+obify generate motion episode-folder-name
+```
+
+Each of these commands also requires current approved-plan provenance before a
+non-dry-run provider call. Use `--allow-unapproved-plan` only for manual
+recovery or local experiments.
+
+Generated music is declared on `audio.music[]`; the same `path` is both the
+provider output target and the file used later by the renderer:
+
+```yaml
+audio:
+  music:
+    - path: assets/music/main-bed.mp3
+      role: bed
+      duration_sec: 58
+      loop: true
+      volume_db: -16
+      generation:
+        provider: elevenlabs_music
+        model: music_v1
+        prompt: cinematic warm documentary underscore, no vocals
+```
+
+Generated sound effects are declared on `audio.sound_effects[]`; `audio.sfx[]`
+is accepted as a short alias:
+
+```yaml
+audio:
+  sound_effects:
+    - path: assets/sfx/scene-03-impact.mp3
+      start_sec: 12.4
+      duration_sec: 2
+      volume_db: -8
+      prompt_influence: 0.4
+      generation:
+        provider: elevenlabs_sfx
+        model: eleven_text_to_sound_v2
+        prompt: cinematic trailer impact braam with a short metallic tail
+```
+
+By default, each job uses the provider declared in the manifest or inherited
+from channel defaults. Use `--provider` only when you deliberately want to
+force every pending job in that command to one provider:
+
+```powershell
+obify generate all episode-folder-name --provider fake
+```
+
+Provider retries use `generation.retry` from settings. Override them for one
+run when needed:
+
+```powershell
+obify generate all episode-folder-name `
+  --retry-attempts 5 `
+  --retry-delay 0.5 `
+  --retry-backoff 1.5
+```
+
+Batch generation runs the same pipeline for each video in a channel:
+
+```powershell
+obify batch-generate channel-name --max-cost 25 --fail-fast
+```
+
+Use `--allow-unapproved-plan` with `batch-generate` only when deliberately
+running manifests that were not compiled from approved plans.
+
+Completed non-dry-run generation writes an audit summary:
 
 ```text
-cache/manifest/episode-analysis.json
-cache/manifest/shot-plan.json
-cache/manifest/music-plan.json
+cache/generation/summary.json
 ```
 
-Generated manifests start with provenance comments:
+The summary includes job status counts, provider and model, retry attempts,
+provider job id when available, input hash, output path, error details, and
+per-job estimated cost.
+
+### Provider Smoke Test
+
+The repo includes a tiny one-scene provider smoke test at
+`examples/smoke-video`. It exercises the full generation pipeline in one run:
+ElevenLabs voiceover, fal stills, ElevenLabs music, ElevenLabs sound effects,
+and a 5-second fal Kling motion clip.
+
+Set provider keys in your shell or `.env` first:
+
+```powershell
+$env:ELEVENLABS_API_KEY = "..."
+$env:FAL_KEY = "..."
+```
+
+Preview the jobs and estimated cost:
+
+```powershell
+obify generate plan examples/smoke-video
+obify generate cost examples/smoke-video
+```
+
+Run the single paid smoke test:
+
+```powershell
+obify generate all examples/smoke-video --force --max-cost 2
+```
+
+The generated files are written under `examples/smoke-video/assets/`, and the
+generation audit is written to:
+
+```text
+examples/smoke-video/cache/generation/summary.json
+```
+
+After generation succeeds, render the smoke video:
+
+```powershell
+obify build examples/smoke-video --force
+```
+
+The rendered MP4 is written under `examples/smoke-video/output/`.
+
+## Smoke Test
+
+Preview the official smoke workflow for free:
+
+```powershell
+obify smoke run
+```
+
+Run the paid live smoke:
+
+```powershell
+obify smoke run examples/smoke-video --live --force --max-cost 2
+```
+
+The live smoke calls ElevenLabs and fal providers, renders the final MP4, and
+writes `cache/qa/report.json`.
+
+## Generation Provider Settings
+
+Generated source assets are configured under `generation`:
 
 ```yaml
-# obify-generated: true
-# generated_at: 2026-05-14T12:30:00Z
-# generator: obify manifest staged-builder
-# models:
-# - episode_analysis: openai:gpt-5.4
-# - shot_plan: openai:gpt-5.4
-# - music_plan: openai:gpt-5.4
-# usage:
-# - episode_analysis:
-#     input_tokens: 5570
-#     output_tokens: 1820
-#     total_tokens: 7390
-# usage_total:
-#   input_tokens: 5570
-#   output_tokens: 1820
-#   total_tokens: 7390
-# prompt_hash: sha256:abc123
-# audit_status: pass
-# visual_asset_coverage: 49/60
+generation:
+  providers:
+    elevenlabs:
+      api_key_env: ELEVENLABS_API_KEY
+      base_url: https://api.elevenlabs.io
+      voice_id: JBFqnCBsd6RMkjVDRZzb
+      model_id: eleven_multilingual_v2
+    elevenlabs_music:
+      api_key_env: ELEVENLABS_API_KEY
+      base_url: https://api.elevenlabs.io
+      model_id: music_v1
+      output_format: mp3_44100_128
+      force_instrumental: true
+    elevenlabs_sfx:
+      api_key_env: ELEVENLABS_API_KEY
+      base_url: https://api.elevenlabs.io
+      model_id: eleven_text_to_sound_v2
+      output_format: mp3_44100_128
+      prompt_influence: 0.3
+    fal:
+      api_key_env: FAL_KEY
+      image_model: fal-ai/flux/schnell
+      image_size: landscape_16_9
+      motion_model: fal-ai/kling-video/v2.1/master/image-to-video
+      motion_aspect_ratio: "16:9"
+      motion_cfg_scale: 0.5
+  retry:
+    max_attempts: 3
+    initial_delay_sec: 1.0
+    backoff_factor: 2.0
 ```
 
-These comments are for review/debugging only and are not part of the manifest
-schema. Token usage appears only when the provider reports usage metadata
-through LangChain.
+Put `ELEVENLABS_API_KEY` and `FAL_KEY` in `.env` or your shell. Do not store
+raw provider secrets in `obify.settings.yaml`. `elevenlabs_music` uses the
+official Eleven Music API; `elevenlabs_sfx` uses the official Sound Effects
+API. Both require a paid ElevenLabs account for API generation.
 
-Check readiness without making an API call:
-
-```powershell
-obify manifest generate episode-folder-name --dry-run
-```
-
-Override prompt files when they are not named `prompt.md`:
-
-```powershell
-obify manifest generate episode-folder-name `
-  --music-prompt path/to/music.md `
-  --stills-prompt path/to/stills.md `
-  --video-prompt path/to/video.md
-```
-
-`--still-prompt` is an alias for `--stills-prompt`; `--motion-prompt` is an
-alias for `--video-prompt`.
-
-## Manifest Repair
-
-```powershell
-obify manifest repair episode-folder-name
-```
-
-Recompiles `manifest.yaml` from cached staged artifacts. This default is the
-same as:
-
-```powershell
-obify manifest repair episode-folder-name --stage compiler
-```
-
-Use this after changing compiler logic or manually editing cached plan JSON.
-It does not call the agent.
-
-Repair only visual planning:
-
-```powershell
-obify manifest repair episode-folder-name --stage shot-plan
-```
-
-This loads cached `episode-analysis.json` and `music-plan.json`, reruns only
-the shot-plan agent stage, writes a new `shot-plan.json`, then recompiles and
-audits `manifest.yaml`.
-
-Repair only music planning:
-
-```powershell
-obify manifest repair episode-folder-name --stage music-plan
-```
-
-This loads cached `episode-analysis.json` and `shot-plan.json`, reruns only the
-music-plan agent stage, writes a new `music-plan.json`, then recompiles and
-audits `manifest.yaml`.
-
-Prompt overrides also work with repair:
-
-```powershell
-obify manifest repair episode-folder-name --stage shot-plan --stills-prompt path/to/stills.md
-obify manifest repair episode-folder-name --stage music-plan --music-prompt path/to/music.md
-```
-
-## Manifest Settings
-
-`obify.settings.yaml` can tune manifest generation:
-
-```yaml
-manifest:
-  asset_coverage: flexible
-  min_fit_score: 0.8
-  models:
-    shot_plan: anthropic:claude-sonnet-4-6
-```
-
-`asset_coverage: flexible` lets generation complete even when some
-episode-local visual assets are not selected. Omitted assets are written into
-the generated manifest header.
-
-`min_fit_score` tells the shot planner what visual match score to target and
-sets the default threshold used by `obify manifest inspect`.
-
-`manifest.models` can override the model used by individual manifest stages.
-Any stage not listed falls back to `agent.model`:
-
-```yaml
-agent:
-  model: openai:gpt-5.4
-
-manifest:
-  models:
-    episode_analysis: openai:gpt-5.4
-    shot_plan: anthropic:claude-sonnet-4-6
-    music_plan: openai:gpt-5.4-mini
-```
+The default fal motion model is Kling 2.1 Master image-to-video. Quote YAML
+aspect ratios like `"16:9"` or `"9:16"` so they remain strings.
 
 ## Build
 
@@ -288,7 +540,8 @@ manifest:
 obify build episode-folder-name
 ```
 
-Renders the MP4.
+Renders the MP4. Non-dry-run builds require `manifest.yaml` to contain current
+approved-plan provenance, the same gate used by `generate all`.
 
 Force a fresh render:
 
@@ -296,13 +549,78 @@ Force a fresh render:
 obify build episode-folder-name --force
 ```
 
+For manual recovery or local experiments only:
+
+```powershell
+obify build episode-folder-name --allow-unapproved-plan
+```
+
+Completed renders write:
+
+```text
+cache/render/summary.json
+```
+
+The render summary includes the render run ID, manifest hash, source plan hash,
+approval timestamp, output path, output size, duration, renderer, and render
+time.
+
 ## QA
 
 ```powershell
 obify qa episode-folder-name
 ```
 
-Checks the rendered MP4.
+Checks the rendered MP4 and writes `cache/qa/report.json`. QA requires
+`cache/render/summary.json` from the latest build and verifies that its manifest
+hash still matches the current `manifest.yaml`.
+
+For manual recovery or local experiments only:
+
+```powershell
+obify qa episode-folder-name --allow-stale-render
+```
+
+QA verifies the output file, stream presence, size, duration, resolution,
+framerate, codecs, MP4-compatible container, black-frame warnings, clipping,
+and near-silent audio. The QA report also includes production metadata from the
+render summary: render run ID, manifest hash, source plan hash, output path,
+approval timestamp, compile timestamp, planner mode, and renderer.
+
+## Production Status
+
+```powershell
+obify production status episode-folder-name
+```
+
+Checks the full release chain for one video:
+
+- `script.md`
+- approved `cache/planning/plan.json`
+- `manifest.yaml` provenance
+- `cache/generation/summary.json`
+- generated asset outputs
+- current `cache/render/summary.json`
+- `cache/qa/report.json`
+- final MP4 output
+
+If a gate is blocked, the command prints the next command to run.
+
+Write a consolidated JSON report:
+
+```powershell
+obify production report episode-folder-name
+```
+
+Output:
+
+```text
+cache/production/report.json
+```
+
+The report includes readiness status, next command, check details, generation
+run metadata, render metadata, QA metadata, manifest hash, plan hash, final
+output path, and cost summary.
 
 ## Batch Render
 
@@ -310,12 +628,19 @@ Checks the rendered MP4.
 obify batch channel-name
 ```
 
-Renders all videos in a channel.
+Renders all videos in a channel. Like `build`, batch rendering requires each
+video manifest to contain current approved-plan provenance.
 
 Stop on the first failure:
 
 ```powershell
 obify batch channel-name --fail-fast
+```
+
+For manual recovery or local experiments only:
+
+```powershell
+obify batch channel-name --allow-unapproved-plan
 ```
 
 ## List Channel State
@@ -334,14 +659,14 @@ Correct:
 
 ```powershell
 obify --content-root C:/videos build my-video
-obify --settings "C:\Users\YourName\Desktop\Automation\obify.settings.yaml" manifest generate episode-02 --dry-run
+obify --settings "C:\Users\YourName\Desktop\Automation\obify.settings.yaml" plan episode-02
 ```
 
 Wrong:
 
 ```powershell
 obify build my-video --content-root C:/videos
-obify manifest generate episode-02 --dry-run --settings "C:\Users\YourName\Desktop\Automation\obify.settings.yaml"
+obify plan episode-02 --settings "C:\Users\YourName\Desktop\Automation\obify.settings.yaml"
 ```
 
 Settings discovery order:
@@ -361,35 +686,11 @@ set in your shell:
 Example `.env`:
 
 ```env
-ANTHROPIC_API_KEY=...
-OPENAI_API_KEY=...
+ELEVENLABS_API_KEY=...
+FAL_KEY=...
 ```
 
-Make the `.env` mapping explicit in `obify.settings.yaml`:
-
-```yaml
-agent:
-  api_key_env:
-    anthropic: ANTHROPIC_API_KEY
-    openai: OPENAI_API_KEY
-```
-
-Manifest generation model examples:
-
-```yaml
-agent:
-  model: anthropic:claude-sonnet-4-6
-```
-
-```yaml
-agent:
-  model: openai:gpt-5.4
-```
-
-Provider-prefixed model names are passed to LangChain. Do not put raw API keys
-in `obify.settings.yaml`; use `.env` and `agent.api_key_env`. If manifest
-stages use different providers, set the matching provider keys in `.env`, for
-example both `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`.
+Do not put raw API keys in `obify.settings.yaml`; use `.env` or your shell.
 
 Episode names are resolved under `content_root`:
 
@@ -401,14 +702,26 @@ So this works when `content_root` points at your content folder and exactly one
 channel contains the episode:
 
 ```powershell
-obify manifest generate episode-02-naamans-slave-girl --dry-run
+obify plan episode-02-naamans-slave-girl
 ```
 
 ## Useful Daily Commands
 
 ```powershell
+obify script validate episode-01-shiphrah-puah
+obify plan episode-01-shiphrah-puah
+obify plan inspect episode-01-shiphrah-puah
+obify plan approve episode-01-shiphrah-puah
+obify manifest compile episode-01-shiphrah-puah --force
+obify plan status episode-01-shiphrah-puah
+obify generate readiness episode-01-shiphrah-puah
+obify generate cost episode-01-shiphrah-puah
+obify generate all episode-01-shiphrah-puah --max-cost 10
+obify render readiness episode-01-shiphrah-puah
 obify inspect episode-01-shiphrah-puah
 obify validate episode-01-shiphrah-puah
 obify build episode-01-shiphrah-puah --force
 obify qa episode-01-shiphrah-puah
+obify production status episode-01-shiphrah-puah
+obify production report episode-01-shiphrah-puah
 ```

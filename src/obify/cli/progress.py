@@ -173,54 +173,6 @@ class BatchProgress:
             self.console.print(f"[obify]   → {status}")
 
 
-class GenerateProgress:
-    """Indeterminate spinner with stage labels for `obify manifest generate`.
-
-    The Anthropic call is a single blocking request, so there is no
-    determinate percentage to show. Instead we display a spinner, a
-    current-stage label, and the elapsed time. Streaming-emitted updates
-    (e.g. 'Claude drafting manifest (3,200 chars)') flow through
-    `set_status` just like rendering progress.
-    """
-
-    def __init__(self, *, video_name: str, console: Console | None = None):
-        self.video_name = video_name
-        self.console = console or Console(file=sys.stderr)
-        self._progress: Progress | None = None
-        self._task_id = None
-
-    def __enter__(self) -> "GenerateProgress":
-        if self.console.is_terminal:
-            self._progress = Progress(
-                SpinnerColumn(),
-                TextColumn("[bold]{task.description}"),
-                TextColumn("•"),
-                TimeElapsedColumn(),
-                console=self.console,
-                transient=False,
-            )
-            self._progress.__enter__()
-            self._task_id = self._progress.add_task(
-                f"Generating manifest for {self.video_name}", total=None,
-            )
-        else:
-            self.console.print(f"[obify] generating manifest for {self.video_name}")
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
-        if self._progress is not None:
-            self._progress.__exit__(exc_type, exc_val, exc_tb)
-
-    def set_status(self, label: str) -> None:
-        if self._progress is not None and self._task_id is not None:
-            self._progress.update(
-                self._task_id,
-                description=f"{self.video_name} · {label}",
-            )
-        else:
-            self.console.print(f"[obify] {label}")
-
-
 class _LiveTaskProgress:
     """RenderProgress impl that drives a Rich task by index."""
 

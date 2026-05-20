@@ -659,7 +659,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     for scene in all_scenes:
         cmd.extend(_audio_input_args(scene))
 
-    music_cues = scene_list.audio.music
+    music_cues = [*scene_list.audio.music, *scene_list.audio.sound_effects]
     n_music = len(music_cues)
     music_input_indices: list[int] = []
     for cue in music_cues:
@@ -809,7 +809,7 @@ def build_chunked_stitch_command(
     for scene in all_scenes:
         cmd.extend(_audio_input_args(scene))
 
-    music_cues = scene_list.audio.music
+    music_cues = [*scene_list.audio.music, *scene_list.audio.sound_effects]
     n_music = len(music_cues)
     music_input_indices: list[int] = []
     for cue in music_cues:

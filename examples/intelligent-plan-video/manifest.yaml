@@ -1,0 +1,93 @@
+version: 1
+title: Obify Intelligent Planning Smoke
+slug: obify-intelligent-planning-smoke
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+  transition_dur_sec: 0.3
+  style: standard
+  ken_burns_quality: standard
+provenance:
+  source_plan: cache/planning/plan.json
+  plan_hash: sha256:da2590b5e36b7a43c3b9e7b6fa06cb3861bfdaafbaf379b18fbeb112fdc92c7d
+  approved_at: '2026-05-20T20:22:04.667442+00:00'
+  compiled_at: '2026-05-20T20:32:42.505002+00:00'
+  planner_mode: intelligent
+generation:
+  defaults:
+    stills:
+      provider: fal
+      model: fal-ai/flux/schnell
+    motion:
+      provider: fal
+      model: fal-ai/kling-video/v2.1/master/image-to-video
+    voiceover:
+      provider: elevenlabs
+      model: eleven_multilingual_v2
+    music:
+      provider: elevenlabs_music
+      model: music_v1
+    sfx:
+      provider: elevenlabs_sfx
+      model: eleven_text_to_sound_v2
+scenes:
+- id: scene-01
+  voiceover:
+    type: generated
+    output: assets/voiceover/scene-01.mp3
+    generation:
+      provider: elevenlabs
+      model: eleven_multilingual_v2
+      text: 'At first light, the studio comes alive: one blank frame, one quiet idea,
+        and a complete production path waiting to unfold.'
+  still:
+    type: generated
+    output: assets/stills/scene-01.png
+    generation:
+      provider: fal
+      model: fal-ai/flux/schnell
+      prompt: A warm cinematic studio desk at sunrise with a storyboard page, a laptop
+        timeline, and soft golden light across the surface.
+  visuals:
+  - type: generated_motion
+    source: assets/stills/scene-01.png
+    output: assets/motion/scene-01.mp4
+    fit: loop
+    duration_sec: 30.0
+    generation:
+      provider: fal
+      model: fal-ai/kling-video/v2.1/master/image-to-video
+      prompt: Slow controlled push across the storyboard toward the glowing laptop
+        screen.
+      duration_sec: 30.0
+  text_overlays: []
+audio:
+  music:
+  - path: assets/music/scene-01.mp3
+    role: timed
+    loop: false
+    start_sec: 0.0
+    duration_sec: 30.0
+    generation:
+      provider: elevenlabs_music
+      model: music_v1
+      prompt: Short optimistic cinematic underscore with gentle piano and soft strings.
+      duration_sec: 30.0
+  sound_effects:
+  - path: assets/sfx/scene-01.mp3
+    volume_db: -10.0
+    start_sec: 0.0
+    duration_sec: 30.0
+    loop: false
+    generation:
+      provider: elevenlabs_sfx
+      model: eleven_text_to_sound_v2
+      prompt: Soft room tone, a subtle paper slide, and a quiet interface chime.
+      duration_sec: 30.0
+  voiceover_gain_db: 0.0
+  voiceover_cleanup:
+    enabled: false
+    highpass_hz: 80.0
+    noise_floor_db: -25.0

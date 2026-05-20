@@ -215,6 +215,41 @@ def test_assemble_preserves_music_start_and_duration(tmp_path: Path, monkeypatch
     assert sl.audio.music[0].duration_sec == pytest.approx(12.0)
 
 
+def test_assemble_preserves_sound_effect_start_duration_and_loop(tmp_path: Path, monkeypatch):
+    base = _make_video(tmp_path)
+    (base / "assets" / "sfx").mkdir(parents=True)
+    (base / "assets" / "sfx" / "impact.mp3").write_bytes(b"x")
+    _write_manifest(base, {
+        "version": 1,
+        "title": "T", "slug": "t",
+        "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+        "scenes": [
+            {"id": "scene-01",
+             "voiceover": "assets/voiceover/scene-01.mp3",
+             "visual": {"type": "still", "path": "assets/stills/scene-01.png"}},
+        ],
+        "audio": {
+            "sound_effects": {
+                "path": "assets/sfx/impact.mp3",
+                "start_sec": 2.5,
+                "duration_sec": 1.5,
+                "volume_db": -9,
+                "loop": True,
+            },
+        },
+    })
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 8.0)
+
+    sl = assemble(base / "manifest.yaml")
+
+    effect = sl.audio.sound_effects[0]
+    assert effect.path == (base / "assets" / "sfx" / "impact.mp3").resolve()
+    assert effect.start_sec == pytest.approx(2.5)
+    assert effect.duration_sec == pytest.approx(1.5)
+    assert effect.volume_db == pytest.approx(-9)
+    assert effect.loop is True
+
+
 def test_assemble_rejects_removed_music_alignment_fields(tmp_path: Path, monkeypatch):
     base = _make_video(tmp_path)
     (base / "assets" / "music").mkdir(parents=True)

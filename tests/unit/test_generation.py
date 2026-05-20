@@ -2,15 +2,26 @@ from pathlib import Path
 
 import yaml
 
-from obify.generation import AssetType, JobStatus, estimate_plan_cost, plan_generation
+from obify.generation import (
+    AssetType,
+    GenerationJob,
+    GenerationPlan,
+    JobStatus,
+    check_generation_readiness,
+    estimate_plan_cost,
+    plan_generation,
+)
+from obify.core.settings import Settings
 from obify.generation.cache import (
     generation_input_hash,
     load_cached_result,
     request_path,
     result_path,
 )
+from obify.generation.errors import RetryableProviderError
+from obify.generation.providers.base import ProviderRegistry, ProviderResult
 from obify.generation.providers import fake_provider_registry
-from obify.generation.runner import run_generation_plan
+from obify.generation.runner import RetryPolicy, run_generation_plan
 
 
 def _write_generated_manifest(video_dir: Path) -> None:
@@ -87,6 +98,131 @@ def test_plan_generation_detects_generated_assets(tmp_path: Path):
     assert motion.params["resolution"] == "720p"
 
 
+def test_plan_generation_detects_generated_music(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["music"] = {"provider": "fake", "model": "music-test"}
+    data["audio"] = {
+        "music": [
+            {
+                "path": "assets/music/main-bed.mp3",
+                "role": "bed",
+                "duration_sec": 8,
+                "generation": {"prompt": "Warm instrumental bed"},
+            }
+        ]
+    }
+    (tmp_path / "assets" / "music").mkdir(parents=True)
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    music = plan_generation(tmp_path).jobs_for(AssetType.MUSIC)[0]
+
+    assert music.scene_id == "music-01"
+    assert music.provider == "fake"
+    assert music.model == "music-test"
+    assert music.prompt == "Warm instrumental bed"
+    assert music.params["role"] == "bed"
+    assert music.params["duration_sec"] == 8
+
+
+def test_plan_generation_detects_generated_sound_effects(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["sfx"] = {
+        "provider": "elevenlabs_sfx",
+        "model": "eleven_text_to_sound_v2",
+    }
+    data["audio"] = {
+        "sound_effects": [
+            {
+                "path": "assets/sfx/impact.mp3",
+                "start_sec": 4,
+                "duration_sec": 2,
+                "volume_db": -8,
+                "prompt_influence": 0.4,
+                "generation": {"prompt": "cinematic impact braam"},
+            }
+        ]
+    }
+    (tmp_path / "assets" / "sfx").mkdir(parents=True)
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    sfx = plan_generation(tmp_path).jobs_for(AssetType.SFX)[0]
+
+    assert sfx.scene_id == "sfx-01"
+    assert sfx.provider == "elevenlabs_sfx"
+    assert sfx.model == "eleven_text_to_sound_v2"
+    assert sfx.prompt == "cinematic impact braam"
+    assert sfx.params["duration_sec"] == 2
+    assert sfx.params["start_sec"] == 4
+    assert sfx.params["prompt_influence"] == 0.4
+
+
+def test_plan_generation_uses_channel_generation_defaults(tmp_path: Path):
+    channel = tmp_path / "channels" / "brand"
+    video = channel / "videos" / "episode"
+    video.mkdir(parents=True)
+    (video / "assets" / "stills").mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "defaults": {
+                    "generation": {
+                        "defaults": {
+                            "stills": {
+                                "provider": "fal",
+                                "model": "fal-ai/flux/schnell",
+                            }
+                        }
+                    }
+                }
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    (video / "manifest.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "title": "Generated Video",
+                "slug": "generated-video",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
+                },
+                "scenes": [
+                    {
+                        "id": "scene-01",
+                        "voiceover": "assets/voiceover/scene-01.mp3",
+                        "still": {
+                            "type": "generated",
+                            "output": "assets/stills/scene-01.png",
+                            "generation": {"prompt": "premium sneaker"},
+                        },
+                        "visual": {
+                            "type": "still",
+                            "path": "assets/stills/scene-01.png",
+                            "duration_sec": 5,
+                        },
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    still = plan_generation(video).jobs_for(AssetType.STILL)[0]
+
+    assert still.provider == "fal"
+    assert still.model == "fal-ai/flux/schnell"
+
+
 def test_plan_generation_skips_existing_outputs(tmp_path: Path):
     _write_generated_manifest(tmp_path)
     (tmp_path / "assets" / "stills" / "scene-01.png").write_bytes(b"image")
@@ -105,6 +241,143 @@ def test_estimate_plan_cost_counts_only_pending_jobs(tmp_path: Path):
     estimate = estimate_plan_cost(plan_generation(tmp_path))
 
     assert estimate.total_usd == 0.55
+
+
+def test_estimate_plan_cost_uses_provider_model_units(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["stills"]["model"] = "fal-ai/flux/schnell"
+    data["generation"]["defaults"]["motion"]["model"] = (
+        "fal-ai/kling-video/v2.1/master/image-to-video"
+    )
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    estimate = estimate_plan_cost(plan_generation(tmp_path))
+
+    lines = {(line.asset_type, line.provider): line for line in estimate.lines}
+    assert lines[(AssetType.STILL, "fal")].unit_label == "megapixel"
+    assert lines[(AssetType.STILL, "fal")].total_usd == 0.003
+    assert lines[(AssetType.MOTION, "fal")].unit_label == "second"
+    assert round(lines[(AssetType.MOTION, "fal")].total_usd, 2) == 1.4
+
+
+def test_generation_readiness_allows_motion_source_planned_by_still(
+    tmp_path: Path,
+    monkeypatch,
+):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["motion"]["model"] = (
+        "fal-ai/kling-video/v2.1/master/image-to-video"
+    )
+    data["scenes"][0]["visual"]["generation"]["prompt"] = "slow cinematic push"
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    monkeypatch.setenv("FAL_KEY", "test-key")
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+
+    report = check_generation_readiness(
+        tmp_path,
+        settings=Settings(),
+        providers=fake_provider_registry(),
+        provider_override="fake",
+    )
+
+    assert report.ok
+    assert report.asset_counts == {"motion": 1, "still": 1, "voiceover": 1}
+    assert report.status_counts == {"pending": 3}
+
+
+def test_generation_readiness_reports_missing_api_key(tmp_path: Path, monkeypatch):
+    _write_generated_manifest(tmp_path)
+    monkeypatch.delenv("FAL_KEY", raising=False)
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+
+    report = check_generation_readiness(tmp_path, settings=Settings())
+
+    assert not report.ok
+    assert any("FAL_KEY" in issue.message for issue in report.errors)
+    assert any("ELEVENLABS_API_KEY" in issue.message for issue in report.errors)
+
+
+def test_generation_readiness_skips_existing_output_api_key_check(
+    tmp_path: Path,
+    monkeypatch,
+):
+    _write_generated_manifest(tmp_path)
+    (tmp_path / "assets" / "stills" / "scene-01.png").write_bytes(b"image")
+    monkeypatch.delenv("FAL_KEY", raising=False)
+
+    report = check_generation_readiness(tmp_path, settings=Settings())
+
+    assert not any(
+        issue.asset_type == AssetType.STILL and "FAL_KEY" in issue.message
+        for issue in report.errors
+    )
+
+
+def test_estimate_plan_cost_uses_elevenlabs_music_minutes(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["music"] = {
+        "provider": "elevenlabs_music",
+        "model": "music_v1",
+    }
+    data["audio"] = {
+        "music": [
+            {
+                "path": "assets/music/main-bed.mp3",
+                "role": "bed",
+                "duration_sec": 30,
+                "generation": {"prompt": "Warm instrumental bed"},
+            }
+        ]
+    }
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    estimate = estimate_plan_cost(plan_generation(tmp_path))
+
+    music = [
+        line
+        for line in estimate.lines
+        if line.asset_type == AssetType.MUSIC and line.provider == "elevenlabs_music"
+    ][0]
+    assert music.unit_label == "minute"
+    assert music.quantity == 0.5
+    assert music.total_usd == 0.15
+
+
+def test_estimate_plan_cost_uses_elevenlabs_sfx_seconds(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["sfx"] = {
+        "provider": "elevenlabs_sfx",
+        "model": "eleven_text_to_sound_v2",
+    }
+    data["audio"] = {
+        "sound_effects": [
+            {
+                "path": "assets/sfx/impact.mp3",
+                "duration_sec": 5,
+                "generation": {"prompt": "impact"},
+            }
+        ]
+    }
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    estimate = estimate_plan_cost(plan_generation(tmp_path))
+
+    sfx = [
+        line
+        for line in estimate.lines
+        if line.asset_type == AssetType.SFX and line.provider == "elevenlabs_sfx"
+    ][0]
+    assert sfx.unit_label == "second"
+    assert sfx.quantity == 5
+    assert sfx.total_usd == 0.018
 
 
 def test_generation_input_hash_changes_when_source_changes(tmp_path: Path):
@@ -216,3 +489,73 @@ def test_run_generation_plan_records_provider_failure(tmp_path: Path):
     ][0]
     assert motion.status == JobStatus.FAILED
     assert motion.error and "source image not found" in motion.error
+
+
+def test_run_generation_plan_retries_retryable_provider_failure(tmp_path: Path):
+    plan = _single_still_plan(tmp_path, provider="flaky")
+
+    provider = _FlakyImageProvider(failures_before_success=1)
+    registry = ProviderRegistry()
+    registry.register_image("flaky", provider)
+
+    result = run_generation_plan(
+        plan,
+        providers=registry,
+        retry_policy=RetryPolicy(max_attempts=2, initial_delay_sec=0),
+    )
+
+    assert result.ok
+    assert result.results[0].status == JobStatus.SUCCEEDED
+    assert result.results[0].attempts == 2
+    cached = load_cached_result(result_path(tmp_path, result.results[0].job))
+    assert cached is not None
+    assert cached.attempts == 2
+
+
+def test_run_generation_plan_stops_after_retry_limit(tmp_path: Path):
+    plan = _single_still_plan(tmp_path, provider="flaky")
+
+    provider = _FlakyImageProvider(failures_before_success=5)
+    registry = ProviderRegistry()
+    registry.register_image("flaky", provider)
+
+    result = run_generation_plan(
+        plan,
+        providers=registry,
+        retry_policy=RetryPolicy(max_attempts=3, initial_delay_sec=0),
+    )
+
+    assert not result.ok
+    assert result.results[0].status == JobStatus.FAILED
+    assert result.results[0].attempts == 3
+    assert provider.calls == 3
+
+
+class _FlakyImageProvider:
+    def __init__(self, *, failures_before_success: int) -> None:
+        self.failures_before_success = failures_before_success
+        self.calls = 0
+
+    def generate_image(self, job) -> ProviderResult:
+        self.calls += 1
+        if self.calls <= self.failures_before_success:
+            raise RetryableProviderError("temporary provider failure")
+        job.output_path.write_bytes(b"image")
+        return ProviderResult(output_path=str(job.output_path), provider_job_id="retry-ok")
+
+
+def _single_still_plan(video_dir: Path, *, provider: str) -> GenerationPlan:
+    output = video_dir / "assets" / "stills" / "s1.png"
+    output.parent.mkdir(parents=True)
+    return GenerationPlan(
+        video_dir=video_dir,
+        jobs=[
+            GenerationJob(
+                scene_id="s1",
+                asset_type=AssetType.STILL,
+                output_path=output,
+                provider=provider,
+                prompt="Product still",
+            )
+        ],
+    )

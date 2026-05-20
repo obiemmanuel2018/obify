@@ -3,10 +3,14 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Literal
 
 from obify.core.models import SceneList
+
+QualitySeverity = Literal["error", "warning"]
 
 
 @dataclass(frozen=True)
@@ -14,23 +18,61 @@ class QualityCheck:
     name: str
     ok: bool
     detail: str
+    severity: QualitySeverity = "error"
+
+    @property
+    def blocks_release(self) -> bool:
+        return self.severity == "error"
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "ok": self.ok,
+            "detail": self.detail,
+            "severity": self.severity,
+        }
 
 
 @dataclass(frozen=True)
 class QualityReport:
     output_path: Path
     checks: list[QualityCheck]
+    expected_duration_sec: float | None = None
+    actual_duration_sec: float | None = None
+    production: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
-        return all(check.ok for check in self.checks)
+        return all(check.ok or not check.blocks_release for check in self.checks)
+
+    @property
+    def has_warnings(self) -> bool:
+        return any(not check.ok and not check.blocks_release for check in self.checks)
 
     def summary(self) -> str:
         passed = sum(1 for check in self.checks if check.ok)
-        return f"{passed}/{len(self.checks)} checks passed"
+        errors = len(self.failures())
+        warnings = len(self.warnings())
+        suffix = f", {errors} error(s), {warnings} warning(s)"
+        return f"{passed}/{len(self.checks)} checks passed{suffix}"
 
     def failures(self) -> list[QualityCheck]:
-        return [check for check in self.checks if not check.ok]
+        return [check for check in self.checks if not check.ok and check.blocks_release]
+
+    def warnings(self) -> list[QualityCheck]:
+        return [check for check in self.checks if not check.ok and not check.blocks_release]
+
+    def to_dict(self) -> dict:
+        return {
+            "output_path": str(self.output_path),
+            "ok": self.ok,
+            "summary": self.summary(),
+            "expected_duration_sec": self.expected_duration_sec,
+            "actual_duration_sec": self.actual_duration_sec,
+            "production": self.production,
+            "checks": [check.to_dict() for check in self.checks],
+            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
 
 
 class QualityProbeError(RuntimeError):
@@ -45,6 +87,8 @@ _BLACK_RE = re.compile(
 )
 _MAX_VOLUME_RE = re.compile(r"max_volume:\s+(?P<value>-?(?:inf|\d+(?:\.\d+)?))\s+dB")
 _MEAN_VOLUME_RE = re.compile(r"mean_volume:\s+(?P<value>-?(?:inf|\d+(?:\.\d+)?))\s+dB")
+_MIN_OUTPUT_SIZE_BYTES = 16 * 1024
+_MIN_NON_SILENT_MAX_VOLUME_DB = -45.0
 
 
 def _probe(path: Path) -> dict:
@@ -156,7 +200,9 @@ def inspect_output(output_path: Path, scene_list: SceneList) -> QualityReport:
     if not output_path.exists():
         return QualityReport(output_path, [
             QualityCheck("output_exists", False, f"missing: {output_path}")
-        ])
+        ], expected_duration_sec=scene_list.total_duration_sec)
+
+    output_size = output_path.stat().st_size
 
     data = _probe(output_path)
     streams = data.get("streams", [])
@@ -167,7 +213,12 @@ def inspect_output(output_path: Path, scene_list: SceneList) -> QualityReport:
     checks.append(QualityCheck(
         "output_exists",
         True,
-        f"{output_path.stat().st_size} bytes",
+        f"{output_size} bytes",
+    ))
+    checks.append(QualityCheck(
+        "output_size",
+        output_size >= _MIN_OUTPUT_SIZE_BYTES,
+        f"{output_size} bytes, expected at least {_MIN_OUTPUT_SIZE_BYTES} bytes",
     ))
     checks.append(QualityCheck(
         "video_stream",
@@ -182,6 +233,13 @@ def inspect_output(output_path: Path, scene_list: SceneList) -> QualityReport:
 
     expected = scene_list.output
     if video:
+        expected_codec = {"h264": "h264", "h265": "hevc", "prores": "prores"}.get(expected.codec)
+        if expected_codec is not None:
+            checks.append(QualityCheck(
+                "video_codec",
+                video.get("codec_name") == expected_codec,
+                f"{video.get('codec_name')}, expected {expected_codec}",
+            ))
         actual_w = int(video.get("width", 0))
         actual_h = int(video.get("height", 0))
         checks.append(QualityCheck(
@@ -223,6 +281,13 @@ def inspect_output(output_path: Path, scene_list: SceneList) -> QualityReport:
             f"{audio.get('codec_name')}, expected aac",
         ))
 
+    format_name = str(fmt.get("format_name") or "")
+    checks.append(QualityCheck(
+        "container",
+        "mp4" in format_name or "mov" in format_name,
+        f"{format_name or 'unknown'}, expected mp4-compatible container",
+    ))
+
     if video and audio:
         analysis = _playback_analysis(output_path)
         black_segments = _black_segments(analysis)
@@ -237,8 +302,9 @@ def inspect_output(output_path: Path, scene_list: SceneList) -> QualityReport:
             detail = "none >= 0.5s"
         checks.append(QualityCheck(
             "black_frames",
-            True,
+            not black_segments,
             detail,
+            severity="warning",
         ))
 
         max_volume = _volume_value(_MAX_VOLUME_RE, analysis)
@@ -248,5 +314,29 @@ def inspect_output(output_path: Path, scene_list: SceneList) -> QualityReport:
             max_volume is not None and max_volume <= -0.1,
             f"max {_fmt_db(max_volume)}, mean {_fmt_db(mean_volume)}; clipping threshold -0.1 dB",
         ))
+        checks.append(QualityCheck(
+            "audio_silence",
+            max_volume is not None and max_volume >= _MIN_NON_SILENT_MAX_VOLUME_DB,
+            (
+                f"max {_fmt_db(max_volume)}, mean {_fmt_db(mean_volume)}; "
+                f"expected max >= {_MIN_NON_SILENT_MAX_VOLUME_DB:.1f} dB"
+            ),
+        ))
 
-    return QualityReport(output_path, checks)
+    return QualityReport(
+        output_path,
+        checks,
+        expected_duration_sec=expected_duration,
+        actual_duration_sec=actual_duration,
+    )
+
+
+def write_quality_report(report: QualityReport, path: Path) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8")
+    return path
+
+
+def default_quality_report_path(video_dir: Path) -> Path:
+    return Path(video_dir) / "cache" / "qa" / "report.json"

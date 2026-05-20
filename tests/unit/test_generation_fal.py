@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import os
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from obify.core.settings import FalProviderSettings, Settings
+from obify.generation.errors import NonRetryableProviderError
+from obify.generation.models import AssetType, GenerationJob
+from obify.generation.providers import build_provider_registry
+from obify.generation.providers.fal import FalImageProvider
+
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+
+class _FakeResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        return PNG_BYTES
+
+
+def test_fal_image_provider_writes_downloaded_image(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
+    captured = {}
+
+    def fake_subscribe(model_id, arguments):
+        captured["model_id"] = model_id
+        captured["arguments"] = arguments
+        captured["fal_key"] = os.environ.get("FAL_KEY")
+        return {
+            "request_id": "req-123",
+            "images": [{"url": "https://cdn.example.test/image.png"}],
+        }
+
+    fake_module = types.SimpleNamespace(subscribe=fake_subscribe)
+    monkeypatch.setitem(sys.modules, "fal_client", fake_module)
+
+    def fake_urlopen(request, timeout):
+        captured["download_url"] = request.full_url
+        captured["timeout"] = timeout
+        return _FakeResponse()
+
+    monkeypatch.setattr("obify.generation.providers.fal.urlopen", fake_urlopen)
+    provider = FalImageProvider(
+        FalProviderSettings(
+            api_key_env="OBIFY_FAL_KEY",
+            image_model="fal-ai/flux/dev",
+            image_size="square_hd",
+        )
+    )
+    output = tmp_path / "still.png"
+    job = GenerationJob(
+        scene_id="s1",
+        asset_type=AssetType.STILL,
+        output_path=output,
+        model="fal-ai/custom",
+        prompt="Premium sneaker",
+        params={"size": "landscape_16_9", "negative_prompt": "blur", "seed": 42},
+    )
+
+    result = provider.generate_image(job)
+
+    assert output.read_bytes() == PNG_BYTES
+    assert result.provider_job_id == "req-123"
+    assert captured["model_id"] == "fal-ai/custom"
+    assert captured["arguments"] == {
+        "prompt": "Premium sneaker",
+        "image_size": "landscape_16_9",
+        "num_images": 1,
+        "negative_prompt": "blur",
+        "seed": 42,
+    }
+    assert captured["fal_key"] == "test-key"
+    assert captured["download_url"] == "https://cdn.example.test/image.png"
+    assert captured["timeout"] == 120
+
+
+def test_fal_motion_provider_uploads_source_and_writes_downloaded_video(
+    monkeypatch,
+    tmp_path: Path,
+):
+    monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
+    captured = {}
+
+    source = tmp_path / "source.png"
+    source.write_bytes(PNG_BYTES)
+
+    def fake_upload_file(path):
+        captured["upload_path"] = path
+        return "https://fal.storage/source.png"
+
+    def fake_subscribe(model_id, arguments):
+        captured["model_id"] = model_id
+        captured["arguments"] = arguments
+        captured["fal_key"] = os.environ.get("FAL_KEY")
+        return {
+            "request_id": "req-motion-123",
+            "video": {"url": "https://cdn.example.test/video.mp4"},
+        }
+
+    fake_module = types.SimpleNamespace(
+        subscribe=fake_subscribe,
+        upload_file=fake_upload_file,
+    )
+    monkeypatch.setitem(sys.modules, "fal_client", fake_module)
+
+    def fake_urlopen(request, timeout):
+        captured["download_url"] = request.full_url
+        captured["accept"] = dict(request.header_items())["Accept"]
+        captured["timeout"] = timeout
+        return _FakeResponse()
+
+    monkeypatch.setattr("obify.generation.providers.fal.urlopen", fake_urlopen)
+    provider = FalImageProvider(
+        FalProviderSettings(
+            api_key_env="OBIFY_FAL_KEY",
+            motion_model="fal-ai/kling-video/v2.1/master/image-to-video",
+            motion_aspect_ratio="16:9",
+            motion_cfg_scale=0.5,
+        )
+    )
+    output = tmp_path / "motion.mp4"
+    job = GenerationJob(
+        scene_id="s1",
+        asset_type=AssetType.MOTION,
+        output_path=output,
+        source_path=source,
+        prompt="Slow luxury product push-in",
+        params={
+            "aspect_ratio": "16:9",
+            "duration_sec": 5,
+            "negative_prompt": "warped product",
+            "seed": 99,
+        },
+    )
+
+    result = provider.generate_video(job)
+
+    assert output.read_bytes() == PNG_BYTES
+    assert result.provider_job_id == "req-motion-123"
+    assert captured["upload_path"] == source
+    assert captured["model_id"] == "fal-ai/kling-video/v2.1/master/image-to-video"
+    assert captured["arguments"] == {
+        "prompt": "Slow luxury product push-in",
+        "image_url": "https://fal.storage/source.png",
+        "aspect_ratio": "16:9",
+        "cfg_scale": 0.5,
+        "duration": "5",
+        "negative_prompt": "warped product",
+        "seed": 99,
+    }
+    assert captured["fal_key"] == "test-key"
+    assert captured["download_url"] == "https://cdn.example.test/video.mp4"
+    assert captured["accept"] == "video/*"
+    assert captured["timeout"] == 120
+
+
+def test_fal_image_provider_requires_api_key(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv("FAL_KEY", raising=False)
+    provider = FalImageProvider(FalProviderSettings())
+    job = GenerationJob(
+        scene_id="s1",
+        asset_type=AssetType.STILL,
+        output_path=tmp_path / "still.png",
+        prompt="Premium sneaker",
+    )
+
+    with pytest.raises(NonRetryableProviderError, match="missing API key"):
+        provider.generate_image(job)
+
+
+def test_build_provider_registry_registers_fal_image_provider():
+    registry = build_provider_registry(Settings(), include_fal=True)
+    job = GenerationJob(
+        scene_id="s1",
+        asset_type=AssetType.STILL,
+        output_path=Path("still.png"),
+        provider="fal",
+        prompt="Premium sneaker",
+    )
+
+    assert isinstance(registry.provider_for(job), FalImageProvider)
+
+
+def test_build_provider_registry_registers_fal_motion_provider():
+    registry = build_provider_registry(Settings(), include_fal=True)
+    job = GenerationJob(
+        scene_id="s1",
+        asset_type=AssetType.MOTION,
+        output_path=Path("motion.mp4"),
+        source_path=Path("still.png"),
+        provider="fal",
+        prompt="Slow push-in.",
+    )
+
+    assert isinstance(registry.provider_for(job), FalImageProvider)

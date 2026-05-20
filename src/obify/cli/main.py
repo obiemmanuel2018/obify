@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import click
@@ -8,6 +9,12 @@ import yaml
 
 from obify.cli.progress import BatchProgress, BuildProgress
 from obify.core.assembler import assemble
+from obify.core.project import (
+    create_channel_layout,
+    create_video_layout,
+    default_script_template,
+    default_video_config,
+)
 from obify.core.settings import Settings, load_settings, SettingsError
 from obify.orchestration.queue import run_videos, JobOutcome
 from obify.orchestration.state import load_state
@@ -151,207 +158,548 @@ def inspect_cmd(ctx: click.Context, video_path: Path) -> None:
         raise SystemExit(1)
 
 
+@cli.group(name="script")
+def script_cmd() -> None:
+    """Inspect and validate script-first video inputs."""
+
+
+@script_cmd.command(name="validate")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.pass_context
+def script_validate_cmd(ctx: click.Context, video_path: Path) -> None:
+    """Validate a video's script.md before planning."""
+    from obify.planning.script import ScriptParseError, parse_script_file, validate_script
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    script_path = video_path / "script.md"
+    if not script_path.exists():
+        click.secho(f"error: no script.md at {script_path}", fg="red")
+        raise SystemExit(2)
+    try:
+        document = parse_script_file(script_path)
+    except ScriptParseError as exc:
+        click.secho(f"script parse error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    issues = validate_script(document)
+    errors = [issue for issue in issues if issue.level == "error"]
+    color = "red" if errors else "green"
+    title = document.title or video_path.name
+    click.secho(f"Script: {title} - {len(document.scenes)} scenes", fg=color)
+    for scene in document.scenes:
+        duration = f", duration={scene.duration}" if scene.duration else ""
+        click.echo(f"- {scene.id}: {scene.title}{duration}")
+    for issue in issues:
+        fg = "red" if issue.level == "error" else "yellow"
+        location = f"line {issue.line}: " if issue.line else ""
+        click.secho(f"{issue.level.upper()}: {location}{issue.message}", fg=fg)
+    if errors:
+        raise SystemExit(1)
+    click.secho("OK: script is ready for planning", fg="green")
+
+
+@cli.command(
+    name="plan",
+    context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
+)
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+@click.pass_context
+def plan_cmd(
+    ctx: click.Context,
+    args: tuple[str, ...],
+) -> None:
+    """Create a production plan or check planning readiness."""
+    if not args:
+        raise click.UsageError("missing video path")
+    if args[0] == "inspect":
+        if len(args) < 2:
+            raise click.UsageError("missing video path")
+        plan_path = _parse_plan_path_args(list(args[2:]), default=None)
+        _run_plan_inspect(ctx, Path(args[1]), plan_path)
+        return
+    if args[0] == "approve":
+        if len(args) < 2:
+            raise click.UsageError("missing video path")
+        plan_path = _parse_plan_path_args(list(args[2:]), default=None)
+        _run_plan_approve(ctx, Path(args[1]), plan_path)
+        return
+    if args[0] == "status":
+        if len(args) < 2:
+            raise click.UsageError("missing video path")
+        if len(args) > 2:
+            raise click.UsageError(f"unknown plan status option: {args[2]}")
+        _run_plan_status(ctx, Path(args[1]))
+        return
+    if args[0] == "smoke":
+        video_path, live = _parse_plan_smoke_args(list(args[1:]))
+        _run_plan_smoke(ctx, video_path, live=live)
+        return
+    if args[0] == "readiness":
+        if len(args) < 2:
+            raise click.UsageError("missing video path")
+        planner_mode = _parse_plan_readiness_args(list(args[2:]))
+        _run_plan_readiness(ctx, Path(args[1]), planner_mode)
+        return
+    video_path = Path(args[0])
+    output_path, dry_run, planner_mode = _merge_plan_extra_args(
+        list(args[1:]),
+        output_path=None,
+        dry_run=False,
+        planner_mode=None,
+    )
+    _run_plan(ctx, video_path, output_path, dry_run, planner_mode)
+
+
+def _run_plan_readiness(
+    ctx: click.Context,
+    video_path: Path,
+    planner_mode: str | None,
+) -> None:
+    """Check planning readiness before running the planner."""
+    from obify.planning import (
+        PlanningError,
+        build_planning_context,
+        check_intelligent_planning_readiness,
+    )
+    from obify.planning.script import ScriptParseError
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    mode = planner_mode or settings.planning.planner
+    issues: list[tuple[str, str]] = []
+
+    click.secho(f"Planning readiness: {video_path.name}", fg="cyan")
+    if not video_path.exists():
+        click.secho(f"ERROR: video folder not found: {video_path}", fg="red")
+        raise SystemExit(2)
+
+    try:
+        build_planning_context(video_path)
+    except (PlanningError, ScriptParseError, ValueError) as exc:
+        issues.append(("error", str(exc)))
+    else:
+        click.secho("OK: script is ready", fg="green")
+        click.secho("OK: project config loaded", fg="green")
+
+    click.secho(f"OK: planning.planner={mode}", fg="green")
+    click.secho(f"OK: planning.fallback={settings.planning.fallback}", fg="green")
+    click.secho(f"OK: planning.provider={settings.planning.provider}", fg="green")
+    click.secho(f"OK: planning.model={settings.planning.model}", fg="green")
+    click.secho(
+        f"OK: planning.max_repair_attempts={settings.planning.max_repair_attempts}",
+        fg="green",
+    )
+
+    if mode == "intelligent":
+        for issue in check_intelligent_planning_readiness(settings.planning):
+            issues.append((issue.level, issue.message))
+        if not any(settings.planning.api_key_env in message for _, message in issues):
+            click.secho(f"OK: {settings.planning.api_key_env} is set", fg="green")
+    else:
+        click.secho("OK: deterministic planner does not require an Agent", fg="green")
+
+    click.echo("Diagnostics path: cache/planning/intelligence.*.json")
+    for level, message in issues:
+        fg = "red" if level == "error" else "yellow"
+        click.secho(f"{level.upper()}: {message}", fg=fg)
+    if any(level == "error" for level, _ in issues):
+        raise SystemExit(1)
+
+
+def _run_plan_inspect(
+    ctx: click.Context,
+    video_path: Path,
+    plan_path: Path | None,
+) -> None:
+    from obify.planning import inspect_plan
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    target = _resolve_plan_path(video_path, plan_path)
+    if not target.exists():
+        click.secho(f"error: no plan JSON at {target}", fg="red")
+        raise SystemExit(2)
+    try:
+        report = inspect_plan(target)
+    except Exception as exc:
+        click.secho(f"plan inspect error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    color = "green" if report.ok else "red"
+    plan = report.plan
+    click.secho(f"Plan inspect: {plan.title} - {len(plan.scenes)} scenes", fg=color)
+    click.echo(f"slug: {plan.slug}")
+    click.echo(f"planner: {plan.metadata.get('planner_mode', plan.metadata.get('planner', 'unknown'))}")
+    click.echo(f"approved: {'yes' if report.approved else 'no'}")
+    click.echo(f"plan hash: {report.plan_hash}")
+    if report.total_duration_sec is not None:
+        click.echo(f"duration: {report.total_duration_sec:g}s")
+    click.echo("assets:")
+    for kind, count in report.asset_counts.items():
+        click.echo(f"- {kind}: {count}")
+    if report.providers:
+        click.echo("providers:")
+        for provider, count in sorted(report.providers.items()):
+            click.echo(f"- {provider}: {count}")
+    if report.models:
+        click.echo("models:")
+        for model, count in sorted(report.models.items()):
+            click.echo(f"- {model}: {count}")
+    if report.issues:
+        click.echo("issues:")
+        for issue in report.issues:
+            fg = "red" if issue.level == "error" else "yellow"
+            scene = f"{issue.scene_id}: " if issue.scene_id else ""
+            click.secho(f"- {issue.level.upper()}: {scene}{issue.message}", fg=fg)
+    else:
+        click.secho("OK: plan is ready for manifest compile", fg="green")
+    if not report.ok:
+        raise SystemExit(1)
+
+
+def _run_plan_approve(
+    ctx: click.Context,
+    video_path: Path,
+    plan_path: Path | None,
+) -> None:
+    from obify.planning import approve_plan, inspect_plan
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    target = _resolve_plan_path(video_path, plan_path)
+    if not target.exists():
+        click.secho(f"error: no plan JSON at {target}", fg="red")
+        raise SystemExit(2)
+    try:
+        report = inspect_plan(target)
+    except Exception as exc:
+        click.secho(f"plan approve error: {exc}", fg="red")
+        raise SystemExit(1)
+    if not report.ok:
+        click.secho("plan approve error: inspect failed; fix plan issues first", fg="red")
+        for issue in report.issues:
+            if issue.level == "error":
+                scene = f"{issue.scene_id}: " if issue.scene_id else ""
+                click.secho(f"- ERROR: {scene}{issue.message}", fg="red")
+        raise SystemExit(1)
+    payload = approve_plan(target)
+    click.secho(f"approved: {target}", fg="green")
+    click.echo(f"approval: {target.parent / 'approved.json'}")
+    click.echo(f"plan hash: {payload['plan_hash']}")
+
+
+def _run_plan_status(ctx: click.Context, video_path: Path) -> None:
+    from obify.planning import inspect_plan_status
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    status = inspect_plan_status(video_path)
+    color = "green" if status.ok_for_generation else "red"
+    click.secho(f"Plan status: {video_path.name}", fg=color)
+    click.echo(f"script.md: {'yes' if status.script_exists else 'no'}")
+    click.echo(f"plan.json: {'yes' if status.plan_exists else 'no'}")
+    click.echo(f"approved: {'yes' if status.approved else 'no'}")
+    click.echo(f"manifest.yaml: {'yes' if status.manifest_exists else 'no'}")
+    click.echo(f"manifest provenance: {'yes' if status.manifest_has_provenance else 'no'}")
+    if status.current_plan_hash:
+        click.echo(f"current plan hash: {status.current_plan_hash}")
+    if status.manifest_plan_hash:
+        click.echo(f"manifest plan hash: {status.manifest_plan_hash}")
+    if status.issues:
+        click.echo("issues:")
+        for issue in status.issues:
+            fg = "red" if issue.level == "error" else "yellow"
+            click.secho(f"- {issue.level.upper()}: {issue.message}", fg=fg)
+    if status.ok_for_generation:
+        click.secho("OK: manifest is ready for generation", fg="green")
+        return
+    click.echo("next:")
+    if not status.plan_exists:
+        click.echo(f"obify plan {video_path}")
+    elif not status.approved:
+        click.echo(f"obify plan inspect {video_path}")
+        click.echo(f"obify plan approve {video_path}")
+    click.echo(f"obify manifest compile {video_path} --force")
+    raise SystemExit(1)
+
+
+def _run_plan_smoke(ctx: click.Context, video_path: Path, *, live: bool) -> None:
+    from obify.planning import (
+        PlanningError,
+        build_planning_context,
+        build_production_plan,
+        check_intelligent_planning_readiness,
+        write_plan_json,
+    )
+    from obify.planning.script import ScriptParseError
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not video_path.exists():
+        click.secho(f"error: video folder not found: {video_path}", fg="red")
+        raise SystemExit(2)
+
+    click.secho(f"Planning smoke: {video_path}", fg="cyan")
+    try:
+        build_planning_context(video_path)
+    except (PlanningError, ScriptParseError, ValueError) as exc:
+        click.secho(f"planning smoke error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    readiness_issues = check_intelligent_planning_readiness(settings.planning)
+    if readiness_issues:
+        click.secho("Intelligent planner readiness:", fg="cyan")
+        for issue in readiness_issues:
+            fg = "red" if issue.level == "error" else "yellow"
+            click.secho(f"{issue.level.upper()}: {issue.message}", fg=fg)
+    else:
+        click.secho("OK: intelligent planner readiness passed", fg="green")
+
+    if not live:
+        plan = build_production_plan(video_path, planner="deterministic")
+        click.secho("Dry run only. No LangChain agent call was made.", fg="yellow")
+        click.secho(
+            f"Deterministic preview: {plan.title} - {len(plan.scenes)} scenes",
+            fg="cyan",
+        )
+        for scene in plan.scenes:
+            assets = ["voiceover"]
+            if scene.still:
+                assets.append("still")
+            if scene.motion:
+                assets.append("motion")
+            if scene.music:
+                assets.append("music")
+            if scene.sfx:
+                assets.append("sfx")
+            click.echo(f"- {scene.id}: {scene.title} ({', '.join(assets)})")
+        click.echo("Live command:")
+        click.echo(f"obify plan smoke {video_path} --live")
+        click.echo("Diagnostics path:")
+        click.echo(f"{video_path / 'cache' / 'planning' / 'intelligence.input.json'}")
+        click.echo(f"{video_path / 'cache' / 'planning' / 'intelligence.raw.json'}")
+        click.echo(f"{video_path / 'cache' / 'planning' / 'intelligence.error.json'}")
+        return
+
+    if any(issue.level == "error" for issue in readiness_issues):
+        click.secho("planning smoke blocked; fix readiness errors before --live", fg="red")
+        raise SystemExit(1)
+
+    live_settings = replace(settings.planning, planner="intelligent", fallback="fail")
+    try:
+        plan = build_production_plan(
+            video_path,
+            planner="intelligent",
+            planning_settings=live_settings,
+        )
+    except (PlanningError, ScriptParseError, ValueError) as exc:
+        click.secho(f"planning smoke error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    target = video_path / "cache" / "planning" / "plan.json"
+    write_plan_json(plan, target)
+    click.secho(
+        f"Live intelligent plan: {plan.title} - {len(plan.scenes)} scenes",
+        fg="green",
+    )
+    click.secho(f"wrote: {target}", fg="green")
+    click.echo("Diagnostics path:")
+    click.echo(f"{video_path / 'cache' / 'planning' / 'intelligence.input.json'}")
+    click.echo(f"{video_path / 'cache' / 'planning' / 'intelligence.raw.json'}")
+
+
+def _parse_plan_smoke_args(args: list[str]) -> tuple[Path, bool]:
+    video_path = Path("examples/intelligent-plan-video")
+    live = False
+    remaining = list(args)
+    while remaining:
+        token = remaining.pop(0)
+        if token == "--live":
+            live = True
+            continue
+        if token.startswith("--"):
+            raise click.UsageError(f"unknown plan smoke option: {token}")
+        video_path = Path(token)
+    return video_path, live
+
+
+def _parse_plan_path_args(args: list[str], *, default: Path | None) -> Path | None:
+    plan_path = default
+    remaining = list(args)
+    while remaining:
+        token = remaining.pop(0)
+        if token == "--plan":
+            if not remaining:
+                raise click.UsageError("--plan requires an argument")
+            plan_path = Path(remaining.pop(0))
+            continue
+        raise click.UsageError(f"unknown plan option: {token}")
+    return plan_path
+
+
+def _parse_plan_readiness_args(args: list[str]) -> str | None:
+    planner_mode = None
+    remaining = list(args)
+    while remaining:
+        token = remaining.pop(0)
+        if token == "--planner":
+            if not remaining:
+                raise click.UsageError("--planner requires an argument")
+            value = remaining.pop(0)
+            if value not in {"intelligent", "deterministic"}:
+                raise click.UsageError("--planner must be one of: intelligent, deterministic")
+            planner_mode = value
+            continue
+        raise click.UsageError(f"unknown plan readiness option: {token}")
+    return planner_mode
+
+
+def _run_plan(
+    ctx: click.Context,
+    video_path: Path,
+    output_path: Path | None,
+    dry_run: bool,
+    planner_mode: str | None,
+) -> None:
+    from obify.planning import PlanningError, build_production_plan, write_plan_json
+    from obify.planning.script import ScriptParseError
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not video_path.exists():
+        click.secho(f"error: video folder not found: {video_path}", fg="red")
+        raise SystemExit(2)
+    mode = planner_mode or settings.planning.planner
+    try:
+        plan = build_production_plan(
+            video_path,
+            planner=mode,
+            planning_settings=settings.planning,
+        )
+    except (PlanningError, ScriptParseError, ValueError) as exc:
+        click.secho(f"planning error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    click.secho(
+        f"Production plan: {plan.title} - {len(plan.scenes)} scenes "
+        f"({plan.metadata.get('planner_mode', mode)})",
+        fg="cyan",
+    )
+    if plan.metadata.get("fallback_reason"):
+        click.secho(
+            f"planner fallback: {plan.metadata['fallback_reason']}",
+            fg="yellow",
+        )
+    for scene in plan.scenes:
+        assets = ["voiceover"]
+        if scene.still:
+            assets.append("still")
+        if scene.motion:
+            assets.append("motion")
+        if scene.music:
+            assets.append("music")
+        if scene.sfx:
+            assets.append("sfx")
+        duration = f", duration={scene.duration}" if scene.duration else ""
+        click.echo(f"- {scene.id}: {scene.title}{duration} ({', '.join(assets)})")
+
+    if dry_run:
+        click.secho("no file written; remove --dry-run to save the plan", fg="yellow")
+        return
+
+    target = _resolve_plan_path(video_path, output_path)
+    write_plan_json(plan, target)
+    click.secho(f"wrote: {target}", fg="green")
+
+
+def _resolve_plan_path(video_path: Path, plan_path: Path | None) -> Path:
+    if plan_path is None:
+        return video_path / "cache" / "planning" / "plan.json"
+    target = plan_path
+    if not target.is_absolute():
+        target = video_path / target
+    return target
+
+
+def _merge_plan_extra_args(
+    args: list[str],
+    *,
+    output_path: Path | None,
+    dry_run: bool,
+    planner_mode: str | None,
+) -> tuple[Path | None, bool, str | None]:
+    remaining = list(args)
+    while remaining:
+        token = remaining.pop(0)
+        if token == "--dry-run":
+            dry_run = True
+            continue
+        if token == "--planner":
+            if not remaining:
+                raise click.UsageError("--planner requires an argument")
+            value = remaining.pop(0)
+            if value not in {"intelligent", "deterministic"}:
+                raise click.UsageError("--planner must be one of: intelligent, deterministic")
+            planner_mode = value
+            continue
+        if token == "--output":
+            if not remaining:
+                raise click.UsageError("--output requires an argument")
+            output_path = Path(remaining.pop(0))
+            continue
+        raise click.UsageError(f"unknown plan option: {token}")
+    return output_path, dry_run, planner_mode
+
+
 @cli.group(name="manifest")
 def manifest_cmd() -> None:
     """Inspect and maintain video manifests."""
 
 
-@manifest_cmd.command(name="audit")
+@manifest_cmd.command(name="compile")
 @click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option(
-    "--write-report",
-    is_flag=True,
-    help="Write manifest.audit.md inside the video folder.",
-)
-@click.pass_context
-def manifest_audit_cmd(ctx: click.Context, video_path: Path, write_report: bool) -> None:
-    """Audit transcript anchors, music timing, and referenced assets."""
-    from obify.core.manifest.audit import audit_manifest
-
-    settings: Settings = ctx.obj["settings"]
-    video_path = _resolve_video_path(video_path, settings)
-    manifest = video_path / "manifest.yaml"
-    if not manifest.exists():
-        click.secho(f"error: no manifest.yaml at {manifest}", fg="red")
-        raise SystemExit(2)
-
-    report = audit_manifest(manifest)
-    if write_report:
-        report_path = video_path / "manifest.audit.md"
-        report_path.write_text(report.to_markdown(), encoding="utf-8")
-        click.echo(f"wrote: {report_path}")
-
-    color = "green" if report.ok else "red"
-    click.secho(
-        f"Manifest audit: {video_path.name} - "
-        f"{len(report.music_cues)} music cues, "
-        f"{report.total_duration_sec:.2f}s estimated",
-        fg=color,
-    )
-    if not report.issues:
-        click.secho("OK: no manifest audit issues found", fg="green")
-        return
-    for issue in report.issues:
-        fg = "red" if issue.level == "error" else "yellow"
-        click.secho(f"{issue.level.upper()}: {issue.message}", fg=fg)
-    if not report.ok:
-        raise SystemExit(1)
-
-
-@manifest_cmd.command(name="inspect")
-@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
-@click.option(
-    "--low-fit",
+    "--plan",
+    "plan_path",
+    type=click.Path(dir_okay=False, path_type=Path),
     default=None,
-    show_default="manifest.min_fit_score",
-    type=float,
-    help="Fit-score threshold below which cached shot choices are reported.",
+    help="Plan JSON path. Defaults to cache/planning/plan.json.",
 )
 @click.option(
-    "--reuse",
-    default=4,
-    show_default=True,
-    type=int,
-    help="Report visual assets used at least this many times.",
+    "--output",
+    "output_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Manifest output path. Defaults to manifest.yaml.",
+)
+@click.option("--force", is_flag=True, help="Overwrite an existing manifest output.")
+@click.option("--dry-run", is_flag=True, help="Validate and summarize without writing YAML.")
+@click.option(
+    "--allow-unapproved",
+    is_flag=True,
+    help="Compile without a matching cache/planning/approved.json approval marker.",
 )
 @click.pass_context
-def manifest_inspect_cmd(
+def manifest_compile_cmd(
     ctx: click.Context,
     video_path: Path,
-    low_fit: float | None,
-    reuse: int,
-) -> None:
-    """Inspect manifest generation quality from final YAML and cache artifacts."""
-    from obify.core.manifest.inspect import inspect_manifest
-
-    settings: Settings = ctx.obj["settings"]
-    low_fit_threshold = settings.manifest.min_fit_score if low_fit is None else low_fit
-    video_path = _resolve_video_path(video_path, settings)
-    manifest = video_path / "manifest.yaml"
-    if not manifest.exists():
-        click.secho(f"error: no manifest.yaml at {manifest}", fg="red")
-        raise SystemExit(2)
-
-    try:
-        report = inspect_manifest(
-            video_path,
-            low_fit_threshold=low_fit_threshold,
-            reuse_threshold=reuse,
-        )
-    except Exception as exc:
-        click.secho(f"manifest inspect error: {exc}", fg="red")
-        raise SystemExit(1)
-
-    color = "yellow" if report.has_quality_warnings else "green"
-    click.secho(
-        f"Manifest inspect: {video_path.name} - "
-        f"{report.scene_count} scenes, {report.visual_count} visuals",
-        fg=color,
-    )
-    click.echo(f"- visual asset coverage: {report.coverage_label} episode-local assets used")
-    if report.omitted_local_visual_assets:
-        click.echo("- omitted visual assets:")
-        for path in report.omitted_local_visual_assets:
-            click.echo(f"  - {path}")
-    if report.reused_visuals:
-        click.echo("- high visual reuse:")
-        for item in report.reused_visuals[:10]:
-            click.echo(f"  - {item.path}: {item.count}x")
-    if report.low_fit_shots:
-        click.echo(f"- low fit shots (< {low_fit_threshold:g}):")
-        for shot in report.low_fit_shots[:10]:
-            click.echo(
-                f"  - {shot.scene_id}: {shot.asset_path} "
-                f"fit={shot.fit_score:.2f}"
-            )
-    mismatches = [
-        item for item in report.scene_timings
-        if item.delta_sec is not None and abs(item.delta_sec) > 0.05
-    ]
-    if mismatches:
-        click.echo("- duration mismatches:")
-        for item in mismatches:
-            click.echo(
-                f"  - {item.scene_id}: visuals={item.visual_duration_sec:.2f}s, "
-                f"expected={item.expected_duration_sec:.2f}s, delta={item.delta_sec:.2f}s"
-            )
-    else:
-        click.echo("- scene durations: aligned")
-    if report.music_timings:
-        click.echo("- music cues:")
-        for cue in report.music_timings:
-            end = f"{cue.end_sec:.2f}s" if cue.end_sec is not None else "unknown"
-            marker = " (ends at final shot)" if cue.ends_at_final_shot_start else ""
-            click.echo(f"  - {cue.path}: start={cue.start_sec:.2f}s, end={end}{marker}")
-    if report.cache_warnings:
-        click.echo("- cache warnings:")
-        for warning in report.cache_warnings:
-            click.echo(f"  - {warning}")
-    if not report.has_quality_warnings:
-        click.secho("OK: no manifest quality warnings found", fg="green")
-
-
-@manifest_cmd.command(name="generate")
-@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
-@click.option(
-    "--output-name",
-    default="manifest.yaml",
-    show_default=True,
-    help="Generated manifest filename.",
-)
-@click.option(
-    "--dry-run",
-    is_flag=True,
-    default=False,
-    help="Inspect manifest generation readiness, then exit. No API call.",
-)
-@click.option(
-    "--music-prompt",
-    type=click.Path(exists=False, dir_okay=False, path_type=Path),
-    default=None,
-    help="Override assets/music/prompt.md for music planning.",
-)
-@click.option(
-    "--stills-prompt",
-    "--still-prompt",
-    "stills_prompt",
-    type=click.Path(exists=False, dir_okay=False, path_type=Path),
-    default=None,
-    help="Override assets/stills/prompt.md for still asset descriptions.",
-)
-@click.option(
-    "--motion-prompt",
-    "--video-prompt",
-    "motion_prompt",
-    type=click.Path(exists=False, dir_okay=False, path_type=Path),
-    default=None,
-    help="Override assets/motion/prompt.md for motion/video asset descriptions.",
-)
-@click.option(
-    "--review",
-    is_flag=True,
-    default=False,
-    help="After generation, pause and ask before declaring success. Decline deletes the file.",
-)
-@click.pass_context
-def manifest_generate_cmd(
-    ctx: click.Context,
-    video_path: Path,
-    output_name: str,
+    plan_path: Path | None,
+    output_path: Path | None,
+    force: bool,
     dry_run: bool,
-    music_prompt: Path | None,
-    stills_prompt: Path | None,
-    motion_prompt: Path | None,
-    review: bool,
+    allow_unapproved: bool,
 ) -> None:
-    """Generate a candidate manifest with the configured Claude/Anthropic agent."""
-    from obify.cli.progress import GenerateProgress
-    from obify.core.manifest.builder import (
-        ManifestBuilderError,
-        dry_run_manifest,
-        generate_manifest,
+    """Compile cache/planning/plan.json into manifest.yaml."""
+    from obify.planning import (
+        ManifestCompileError,
+        PlanApprovalError,
+        assert_plan_approved,
+        load_plan_json,
+        manifest_from_plan,
+        provenance_for_approved_plan,
     )
-    from obify.core.manifest.context import ManifestPromptPaths
+    from obify.planning import write_manifest_from_plan
 
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
@@ -359,189 +707,50 @@ def manifest_generate_cmd(
         click.secho(f"error: video folder not found: {video_path}", fg="red")
         raise SystemExit(2)
 
-    prompt_paths = ManifestPromptPaths(
-        music=music_prompt,
-        stills=stills_prompt,
-        motion=motion_prompt,
-    )
+    plan_file = _resolve_plan_path(video_path, plan_path)
+    manifest_file = output_path or Path("manifest.yaml")
+    if not manifest_file.is_absolute():
+        manifest_file = video_path / manifest_file
 
-    if dry_run:
+    if not plan_file.exists():
+        click.secho(f"error: no plan JSON at {plan_file}", fg="red")
+        raise SystemExit(2)
+    provenance = None
+    if not dry_run and not allow_unapproved:
         try:
-            report = dry_run_manifest(video_path, prompt_paths=prompt_paths)
-        except ManifestBuilderError as exc:
-            click.secho(f"manifest dry-run error: {exc}", fg="red")
-            raise SystemExit(1)
-        click.secho("Manifest generation dry run", fg="cyan")
-        click.echo("")
-        click.echo("Context:")
-        click.echo(f"- voiceover files: {report.voiceover_files}")
-        click.echo(
-            f"- whisper transcripts: "
-            f"{report.voiceover_transcripts}/{report.voiceover_files}"
-        )
-        click.echo(f"- still assets: {report.still_assets}")
-        click.echo(f"- motion assets: {report.motion_assets}")
-        click.echo(f"- music assets: {report.music_assets}")
-        click.echo(f"- brand assets: {report.brand_assets}")
-        click.echo(
-            f"- voiceover prompt: {'found' if report.voiceover_prompt_found else 'missing'}"
-        )
-        click.echo(f"- music prompt: {'found' if report.music_prompt_found else 'missing'}")
-        click.echo(
-            f"- channel briefing: {'found' if report.channel_briefing_found else 'missing'}"
-        )
-        click.echo("")
-        click.echo("Stages:")
-        click.echo(f"- episode analysis: {'ready' if report.ready else 'blocked'}")
-        click.echo(f"- shot plan: {'ready after episode analysis' if report.ready else 'blocked'}")
-        click.echo(f"- music plan: {'ready after episode analysis' if report.ready else 'blocked'}")
-        click.echo(f"- compiler: {'ready after all plans' if report.ready else 'blocked'}")
-        click.echo("")
-        click.echo(f"Estimated first-stage input: ~{report.first_stage_tokens_est:,} tokens")
-        if report.issues:
-            click.echo("")
-            click.secho("Issues:", fg="yellow")
-            for issue in report.issues:
-                click.echo(f"- {issue}")
+            assert_plan_approved(plan_file)
+            provenance = provenance_for_approved_plan(
+                plan_file,
+                source_plan=_relative_to_video(plan_file, video_path),
+            )
+        except PlanApprovalError as exc:
+            click.secho(f"error: {exc}", fg="red")
+            raise SystemExit(2)
+    if manifest_file.exists() and not force and not dry_run:
         click.secho(
-            "no API call made; pass without --dry-run to actually generate",
-            fg="yellow",
+            f"error: {manifest_file} already exists; pass --force to overwrite",
+            fg="red",
         )
+        raise SystemExit(2)
+
+    try:
+        plan = load_plan_json(plan_file)
+        manifest = manifest_from_plan(plan, provenance=provenance)
+    except (ManifestCompileError, ValueError) as exc:
+        click.secho(f"manifest compile error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    click.secho(
+        f"Manifest: {manifest.title} - {len(manifest.scenes)} scenes",
+        fg="cyan",
+    )
+    click.echo(f"source plan: {plan_file}")
+    if dry_run:
+        click.secho("no file written; remove --dry-run to save the manifest", fg="yellow")
         return
 
-    try:
-        with GenerateProgress(video_name=video_path.name) as gp:
-            result = generate_manifest(
-                video_path,
-                settings,
-                output_name=output_name,
-                prompt_paths=prompt_paths,
-                status_cb=gp.set_status,
-            )
-    except ManifestBuilderError as exc:
-        click.secho(f"manifest generate error: {exc}", fg="red")
-        raise SystemExit(1)
-
-    click.secho(f"generated: {result.output_path}", fg="green")
-    for note in result.notes:
-        click.echo(f"- {note}")
-
-    if review:
-        click.echo("")
-        click.secho("Review the generated manifest above, then decide.", fg="cyan")
-        if not click.confirm("Accept this manifest?", default=False):
-            try:
-                result.output_path.unlink()
-                click.secho(f"declined; deleted {result.output_path}", fg="yellow")
-            except OSError as exc:
-                click.secho(f"declined; could not delete file: {exc}", fg="red")
-            raise SystemExit(1)
-        click.secho("accepted", fg="green")
-
-
-@manifest_cmd.command(name="repair")
-@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
-@click.option(
-    "--stage",
-    type=click.Choice(["compiler", "shot-plan", "music-plan"], case_sensitive=False),
-    default="compiler",
-    show_default=True,
-    help="Repair stage to run.",
-)
-@click.option(
-    "--output-name",
-    default="manifest.yaml",
-    show_default=True,
-    help="Manifest filename to write.",
-)
-@click.option(
-    "--music-prompt",
-    type=click.Path(exists=False, dir_okay=False, path_type=Path),
-    default=None,
-    help="Override assets/music/prompt.md for music-plan repair.",
-)
-@click.option(
-    "--stills-prompt",
-    "--still-prompt",
-    "stills_prompt",
-    type=click.Path(exists=False, dir_okay=False, path_type=Path),
-    default=None,
-    help="Override assets/stills/prompt.md for shot-plan repair.",
-)
-@click.option(
-    "--motion-prompt",
-    "--video-prompt",
-    "motion_prompt",
-    type=click.Path(exists=False, dir_okay=False, path_type=Path),
-    default=None,
-    help="Override assets/motion/prompt.md for shot-plan repair.",
-)
-@click.pass_context
-def manifest_repair_cmd(
-    ctx: click.Context,
-    video_path: Path,
-    stage: str,
-    output_name: str,
-    music_prompt: Path | None,
-    stills_prompt: Path | None,
-    motion_prompt: Path | None,
-) -> None:
-    """Repair a manifest from cached staged generation artifacts."""
-    from obify.cli.progress import GenerateProgress
-    from obify.core.manifest.builder import (
-        ManifestBuilderError,
-        repair_music_plan_from_cache,
-        repair_shot_plan_from_cache,
-        recompile_manifest_from_cache,
-    )
-    from obify.core.manifest.context import ManifestPromptPaths
-
-    settings: Settings = ctx.obj["settings"]
-    video_path = _resolve_video_path(video_path, settings)
-    if not video_path.exists():
-        click.secho(f"error: video folder not found: {video_path}", fg="red")
-        raise SystemExit(2)
-
-    prompt_paths = ManifestPromptPaths(
-        music=music_prompt,
-        stills=stills_prompt,
-        motion=motion_prompt,
-    )
-
-    try:
-        with GenerateProgress(video_name=video_path.name) as gp:
-            normalized_stage = stage.lower()
-            if normalized_stage == "compiler":
-                result = recompile_manifest_from_cache(
-                    video_path,
-                    output_name=output_name,
-                    status_cb=gp.set_status,
-                )
-            elif normalized_stage == "shot-plan":
-                result = repair_shot_plan_from_cache(
-                    video_path,
-                    settings,
-                    output_name=output_name,
-                    prompt_paths=prompt_paths,
-                    status_cb=gp.set_status,
-                )
-            elif normalized_stage == "music-plan":
-                result = repair_music_plan_from_cache(
-                    video_path,
-                    settings,
-                    output_name=output_name,
-                    prompt_paths=prompt_paths,
-                    status_cb=gp.set_status,
-                )
-            else:
-                raise click.UsageError(f"unsupported repair stage: {stage}")
-    except ManifestBuilderError as exc:
-        click.secho(f"manifest repair error: {exc}", fg="red")
-        raise SystemExit(1)
-
-    click.secho(f"repaired: {result.output_path}", fg="green")
-    for note in result.notes:
-        click.echo(f"- {note}")
+    write_manifest_from_plan(plan, manifest_file, provenance=provenance)
+    click.secho(f"wrote: {manifest_file}", fg="green")
 
 
 @cli.group(name="generate")
@@ -549,7 +758,108 @@ def generate_cmd() -> None:
     """Plan and create generated source assets."""
 
 
-_GEN_PROVIDER_CHOICE = click.Choice(["fake", "elevenlabs"], case_sensitive=False)
+_GEN_PROVIDER_CHOICE = click.Choice(
+    ["fake", "elevenlabs", "elevenlabs_music", "elevenlabs_sfx", "fal"],
+    case_sensitive=False,
+)
+_RENDERER_CHOICE = click.Choice(["fake", "ffmpeg"], case_sensitive=False)
+
+
+def _generation_provider_registry(
+    settings: Settings,
+    *,
+    provider_override: str | None = None,
+):
+    from obify.generation.providers import build_provider_registry
+
+    return build_provider_registry(
+        settings,
+        include_fake=provider_override == "fake",
+        include_elevenlabs=provider_override in {None, "elevenlabs"},
+        include_elevenlabs_music=provider_override in {None, "elevenlabs_music"},
+        include_elevenlabs_sfx=provider_override in {None, "elevenlabs_sfx"},
+        include_fal=provider_override in {None, "fal"},
+    )
+
+
+def _generation_retry_policy(
+    settings: Settings,
+    *,
+    max_attempts: int | None = None,
+    initial_delay_sec: float | None = None,
+    backoff_factor: float | None = None,
+):
+    from obify.generation import RetryPolicy
+
+    retry = settings.generation.retry
+    return RetryPolicy(
+        max_attempts=max_attempts if max_attempts is not None else retry.max_attempts,
+        initial_delay_sec=(
+            initial_delay_sec
+            if initial_delay_sec is not None
+            else retry.initial_delay_sec
+        ),
+        backoff_factor=backoff_factor if backoff_factor is not None else retry.backoff_factor,
+    )
+
+
+def _require_approved_plan_for_generation(
+    video_path: Path,
+    *,
+    allow_unapproved_plan: bool,
+    dry_run: bool,
+) -> None:
+    if dry_run or allow_unapproved_plan:
+        return
+    from obify.planning import assert_manifest_from_approved_plan
+
+    assert_manifest_from_approved_plan(video_path)
+
+
+def _validate_retry_options(
+    retry_attempts: int | None,
+    retry_delay: float | None,
+    retry_backoff: float | None,
+) -> None:
+    if retry_attempts is not None and retry_attempts < 1:
+        raise click.UsageError("--retry-attempts must be at least 1")
+    if retry_delay is not None and retry_delay < 0:
+        raise click.UsageError("--retry-delay must be at least 0")
+    if retry_backoff is not None and retry_backoff < 1:
+        raise click.UsageError("--retry-backoff must be at least 1")
+
+
+def _print_generation_plan(plan, video_path: Path) -> None:
+    if not plan.jobs:
+        click.echo("No generated assets declared.")
+        return
+    for job in plan.jobs:
+        rel_output = _relative_to_video(job.output_path, video_path)
+        provider = job.provider or "default-provider"
+        model = job.model or "default-model"
+        click.echo(
+            f"- {job.status.value:<7} {job.asset_type.value:<9} {job.scene_id:<12} "
+            f"{rel_output} ({provider}/{model})"
+        )
+        if job.source_path is not None:
+            click.echo(f"  source: {_relative_to_video(job.source_path, video_path)}")
+        if job.reason:
+            click.echo(f"  reason: {job.reason}")
+
+
+def _print_generation_cost(estimate) -> None:
+    if not estimate.lines:
+        click.echo("No pending generated assets.")
+        return
+    for line in estimate.lines:
+        quantity = line.quantity if line.quantity is not None else line.count
+        click.echo(
+            f"- {line.asset_type.value:<9} {line.count:>3} job(s) "
+            f"{line.label} {quantity:g} {line.unit_label}(s) x "
+            f"${line.unit_cost_usd:.4f} = ${line.total_usd:.2f}"
+        )
+    click.echo(f"Total: ${estimate.total_usd:.2f}")
+    click.secho("Note: estimates use configured provider/model pricing and may drift.", fg="yellow")
 
 
 @generate_cmd.command(name="plan")
@@ -572,22 +882,51 @@ def generate_plan_cmd(ctx: click.Context, video_path: Path) -> None:
         raise SystemExit(1)
 
     click.secho(f"Generation plan: {video_path.name}", fg="cyan")
-    if not plan.jobs:
-        click.echo("No generated assets declared.")
-        return
+    _print_generation_plan(plan, video_path)
 
-    for job in plan.jobs:
-        rel_output = _relative_to_video(job.output_path, video_path)
-        provider = job.provider or "default-provider"
-        model = job.model or "default-model"
-        click.echo(
-            f"- {job.status.value:<7} {job.asset_type.value:<9} {job.scene_id:<12} "
-            f"{rel_output} ({provider}/{model})"
+
+@generate_cmd.command(name="readiness")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option("--force", is_flag=True, help="Treat existing outputs as pending.")
+@click.option(
+    "--provider",
+    "provider_override",
+    type=_GEN_PROVIDER_CHOICE,
+    default=None,
+    help="Check readiness using a provider override.",
+)
+@click.pass_context
+def generate_readiness_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    force: bool,
+    provider_override: str | None,
+) -> None:
+    """Check generated asset readiness before paid provider calls."""
+    from obify.generation import check_generation_readiness
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not (video_path / "manifest.yaml").exists():
+        click.secho(f"error: no manifest.yaml at {video_path / 'manifest.yaml'}", fg="red")
+        raise SystemExit(2)
+
+    try:
+        providers = _generation_provider_registry(settings, provider_override=provider_override)
+        report = check_generation_readiness(
+            video_path,
+            settings=settings,
+            providers=providers,
+            provider_override=provider_override,
+            force=force,
         )
-        if job.source_path is not None:
-            click.echo(f"  source: {_relative_to_video(job.source_path, video_path)}")
-        if job.reason:
-            click.echo(f"  reason: {job.reason}")
+    except Exception as exc:
+        click.secho(f"generation readiness error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    _print_generation_readiness(report, video_path)
+    if not report.ok:
+        raise SystemExit(1)
 
 
 @generate_cmd.command(name="cost")
@@ -610,16 +949,47 @@ def generate_cost_cmd(ctx: click.Context, video_path: Path) -> None:
         raise SystemExit(1)
 
     click.secho(f"Generation cost estimate: {video_path.name}", fg="cyan")
-    if not estimate.lines:
-        click.echo("No pending generated assets.")
-        return
-    for line in estimate.lines:
+    _print_generation_cost(estimate)
+
+
+@generate_cmd.command(name="report")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.pass_context
+def generate_report_cmd(ctx: click.Context, video_path: Path) -> None:
+    """Report provider usage from the latest generation summary."""
+    from obify.generation import load_generation_usage_report
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    try:
+        report = load_generation_usage_report(video_path)
+    except Exception as exc:
+        click.secho(f"generation report error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    click.secho(f"Generation usage report: {video_path.name}", fg="cyan")
+    click.echo(f"Summary: {_relative_to_video(report.summary_path, video_path)}")
+    if report.run_id:
+        click.echo(f"Run ID: {report.run_id}")
+    if report.generated_at:
+        click.echo(f"Generated at: {report.generated_at}")
+    click.echo(f"Status: {'ok' if report.ok else 'failed'}")
+    click.echo(f"Total jobs: {report.total_jobs}")
+    click.echo(f"Estimated successful cost: ${report.estimated_total_usd:.2f}")
+    if report.counts:
         click.echo(
-            f"- {line.asset_type.value:<9} {line.count:>3} x "
-            f"${line.unit_cost_usd:.2f} = ${line.total_usd:.2f}"
+            "Counts: "
+            + ", ".join(f"{name}={count}" for name, count in sorted(report.counts.items()))
         )
-    click.echo(f"Total: ${estimate.total_usd:.2f}")
-    click.secho("Note: placeholder estimates until provider pricing is wired.", fg="yellow")
+    if not report.providers:
+        return
+    click.echo("Providers:")
+    for provider in report.providers:
+        click.echo(
+            f"- {provider.asset_type:<9} {provider.label}: "
+            f"{provider.jobs} job(s), {provider.succeeded} succeeded, "
+            f"{provider.failed} failed, ${provider.estimated_total_usd:.2f}"
+        )
 
 
 @generate_cmd.command(name="all")
@@ -645,6 +1015,14 @@ def generate_cost_cmd(ctx: click.Context, video_path: Path) -> None:
     default=None,
     help="Execute generation with a provider override.",
 )
+@click.option("--retry-attempts", type=int, default=None, help="Override provider retry attempts.")
+@click.option("--retry-delay", type=float, default=None, help="Override initial retry delay in seconds.")
+@click.option("--retry-backoff", type=float, default=None, help="Override retry backoff factor.")
+@click.option(
+    "--allow-unapproved-plan",
+    is_flag=True,
+    help="Run generation even when manifest.yaml lacks current approved-plan provenance.",
+)
 @click.pass_context
 def generate_all_cmd(
     ctx: click.Context,
@@ -653,10 +1031,14 @@ def generate_all_cmd(
     force: bool,
     max_cost_usd: float | None,
     provider_override: str | None,
+    retry_attempts: int | None,
+    retry_delay: float | None,
+    retry_backoff: float | None,
+    allow_unapproved_plan: bool,
 ) -> None:
     """Prepare generation jobs for all declared generated assets."""
     from obify.generation import generate_all_assets
-    from obify.generation.providers import build_provider_registry
+    from obify.planning import assert_manifest_from_approved_plan
 
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
@@ -665,14 +1047,27 @@ def generate_all_cmd(
         raise SystemExit(2)
 
     try:
-        providers = (
-            build_provider_registry(
-                settings,
-                include_fake=provider_override == "fake",
-                include_elevenlabs=provider_override == "elevenlabs",
+        _validate_retry_options(retry_attempts, retry_delay, retry_backoff)
+        providers = _generation_provider_registry(settings, provider_override=provider_override)
+        if not dry_run:
+            if not allow_unapproved_plan:
+                assert_manifest_from_approved_plan(video_path)
+            from obify.generation import check_generation_readiness
+
+            readiness = check_generation_readiness(
+                video_path,
+                settings=settings,
+                providers=providers,
+                provider_override=provider_override,
+                force=force,
             )
-            if provider_override
-            else None
+            if not readiness.ok:
+                raise RuntimeError(_readiness_error_summary(readiness))
+        retry_policy = _generation_retry_policy(
+            settings,
+            max_attempts=retry_attempts,
+            initial_delay_sec=retry_delay,
+            backoff_factor=retry_backoff,
         )
         result = generate_all_assets(
             video_path,
@@ -681,12 +1076,13 @@ def generate_all_cmd(
             providers=providers,
             provider_override=provider_override,
             max_cost_usd=max_cost_usd,
+            retry_policy=retry_policy,
         )
     except Exception as exc:
         click.secho(f"generation run error: {exc}", fg="red")
         raise SystemExit(1)
 
-    label = "Generation dry run" if dry_run else "Generation metadata prepared"
+    label = "Generation dry run" if dry_run else "Generation run"
     click.secho(f"{label}: {video_path.name}", fg="cyan")
     if not result.results:
         click.echo("No generated assets declared.")
@@ -708,10 +1104,207 @@ def generate_all_cmd(
             click.secho("Provider execution completed where jobs were pending.", fg="green")
         else:
             click.secho(
-                "Provider execution was not requested; cache request/result metadata was recorded.",
-                fg="yellow",
+                "Configured provider execution completed where jobs were pending.",
+                fg="green",
             )
     if result.failed:
+        raise SystemExit(1)
+
+
+@cli.group(name="smoke")
+def smoke_cmd() -> None:
+    """Run the official Obify smoke workflow."""
+
+
+@cli.group(name="cache")
+def cache_cmd() -> None:
+    """Inspect and maintain Obify cache artifacts."""
+
+
+@cache_cmd.command(name="clean")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option("--planning", "areas", flag_value="planning", multiple=True, help="Clean cache/planning.")
+@click.option("--generation", "areas", flag_value="generation", multiple=True, help="Clean cache/generation.")
+@click.option("--render", "areas", flag_value="render", multiple=True, help="Clean cache/render.")
+@click.option("--qa", "areas", flag_value="qa", multiple=True, help="Clean cache/qa.")
+@click.option("--ops", "areas", flag_value="ops", multiple=True, help="Clean cache/ops.")
+@click.option("--all", "all_areas", is_flag=True, help="Clean all known cache areas.")
+@click.option("--dry-run", is_flag=True, help="Show what would be removed.")
+@click.pass_context
+def cache_clean_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    areas: tuple[str, ...],
+    all_areas: bool,
+    dry_run: bool,
+) -> None:
+    """Clean selected cache folders for one video."""
+    from obify.core.cache_maintenance import clean_video_cache
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    try:
+        result = clean_video_cache(
+            video_path,
+            areas=set(areas) if areas else None,
+            all_areas=all_areas,
+            dry_run=dry_run,
+        )
+    except Exception as exc:
+        click.secho(f"cache clean error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    label = "Cache clean dry run" if dry_run else "Cache clean"
+    click.secho(f"{label}: {video_path.name}", fg="cyan")
+    for target in result.targets:
+        click.echo(f"- {_relative_to_video(target, video_path)}")
+    click.echo(
+        f"{'Would remove' if dry_run else 'Removed'} "
+        f"{result.removed_files} file(s), {result.removed_dirs} folder(s)."
+    )
+
+
+@smoke_cmd.command(name="run")
+@click.argument(
+    "video_path",
+    required=False,
+    default="examples/smoke-video",
+    type=click.Path(exists=False, file_okay=False, path_type=Path),
+)
+@click.option("--live", is_flag=True, help="Actually call paid providers and render.")
+@click.option("--force", is_flag=True, help="Regenerate and re-render even if outputs exist.")
+@click.option(
+    "--max-cost",
+    "max_cost_usd",
+    type=float,
+    default=2.0,
+    show_default=True,
+    help="Abort live smoke if estimated pending generation cost exceeds this USD amount.",
+)
+@click.option(
+    "--renderer",
+    type=_RENDERER_CHOICE,
+    default=None,
+    show_default=True,
+    help="Renderer to use for the live smoke render.",
+)
+@click.pass_context
+def smoke_run_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    live: bool,
+    force: bool,
+    max_cost_usd: float,
+    renderer: str | None,
+) -> None:
+    """Run the official one-video smoke test.
+
+    Without --live this is free: it only prints the generation plan, cost
+    estimate, and the guarded command sequence.
+    """
+    from obify.core.quality import default_quality_report_path
+    from obify.core.render_readiness import check_render_readiness
+    from obify.generation import (
+        check_generation_readiness,
+        estimate_plan_cost,
+        generate_all_assets,
+        plan_generation,
+    )
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not (video_path / "manifest.yaml").exists():
+        click.secho(f"error: no manifest.yaml at {video_path / 'manifest.yaml'}", fg="red")
+        raise SystemExit(2)
+
+    try:
+        plan = plan_generation(video_path)
+        estimate = estimate_plan_cost(plan)
+    except Exception as exc:
+        click.secho(f"smoke plan error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    click.secho(f"Smoke test: {video_path}", fg="cyan")
+    click.secho("Generation plan:", fg="cyan")
+    _print_generation_plan(plan, video_path)
+    click.secho("Cost estimate:", fg="cyan")
+    _print_generation_cost(estimate)
+
+    if not live:
+        click.secho("Dry run only. No provider calls, files, or renders were created.", fg="yellow")
+        click.echo("Live command:")
+        click.echo(f"obify smoke run {video_path} --live --force --max-cost {max_cost_usd:g}")
+        click.echo("Equivalent manual sequence:")
+        click.echo(f"obify generate readiness {video_path}")
+        click.echo(f"obify generate cost {video_path}")
+        click.echo(f"obify generate all {video_path} --force --max-cost {max_cost_usd:g}")
+        click.echo(f"obify render readiness {video_path}")
+        click.echo(f"obify build {video_path} --force")
+        click.echo(f"obify qa {video_path}")
+        return
+
+    try:
+        providers = _generation_provider_registry(settings)
+        readiness = check_generation_readiness(
+            video_path,
+            settings=settings,
+            providers=providers,
+            force=force,
+        )
+        _print_generation_readiness(readiness, video_path)
+        if not readiness.ok:
+            raise RuntimeError(_readiness_error_summary(readiness))
+
+        generation = generate_all_assets(
+            video_path,
+            force=force,
+            providers=providers,
+            max_cost_usd=max_cost_usd,
+            retry_policy=_generation_retry_policy(settings),
+        )
+        if generation.failed:
+            raise RuntimeError("one or more smoke generation jobs failed")
+
+        render_report = check_render_readiness(video_path, settings=settings)
+        _print_render_readiness(render_report, video_path)
+        if not render_report.ok:
+            raise RuntimeError("smoke render readiness failed")
+
+        renderer_name = renderer or settings.renderer.default
+        selected_renderer = _select_renderer(renderer_name, ffmpeg_exe=settings.ffmpeg.exe)
+        result = run_videos(
+            [video_path],
+            renderer=selected_renderer,
+            force=force,
+            settings=settings,
+        )[0]
+        if result.outcome != JobOutcome.RENDERED:
+            raise RuntimeError(result.error or f"smoke render outcome: {result.outcome.value}")
+    except Exception as exc:
+        click.secho(f"smoke error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    click.secho(f"smoke rendered: {result.output_path}", fg="green")
+    click.secho(f"qa report: {default_quality_report_path(video_path)}", fg="cyan")
+
+
+@cli.group(name="render")
+def render_cmd() -> None:
+    """Inspect render readiness before building final MP4s."""
+
+
+@render_cmd.command(name="readiness")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.pass_context
+def render_readiness_cmd(ctx: click.Context, video_path: Path) -> None:
+    """Check whether a video can be rendered safely."""
+    from obify.core.render_readiness import check_render_readiness
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    report = check_render_readiness(video_path, settings=settings)
+    _print_render_readiness(report, video_path)
+    if not report.ok:
         raise SystemExit(1)
 
 
@@ -731,6 +1324,14 @@ def generate_all_cmd(
     default=None,
     help="Execute voiceover generation with a provider override.",
 )
+@click.option("--retry-attempts", type=int, default=None, help="Override provider retry attempts.")
+@click.option("--retry-delay", type=float, default=None, help="Override initial retry delay in seconds.")
+@click.option("--retry-backoff", type=float, default=None, help="Override retry backoff factor.")
+@click.option(
+    "--allow-unapproved-plan",
+    is_flag=True,
+    help="Run voiceover generation even when manifest.yaml lacks current approved-plan provenance.",
+)
 @click.pass_context
 def generate_voiceover_cmd(
     ctx: click.Context,
@@ -738,9 +1339,12 @@ def generate_voiceover_cmd(
     dry_run: bool,
     force: bool,
     provider_override: str | None,
+    retry_attempts: int | None,
+    retry_delay: float | None,
+    retry_backoff: float | None,
+    allow_unapproved_plan: bool,
 ) -> None:
     """Generate declared voiceover assets."""
-    from obify.generation.providers import build_provider_registry
     from obify.generation.voiceover import build_voiceovers
 
     settings: Settings = ctx.obj["settings"]
@@ -750,14 +1354,18 @@ def generate_voiceover_cmd(
         raise SystemExit(2)
 
     try:
-        providers = (
-            build_provider_registry(
-                settings,
-                include_fake=provider_override == "fake",
-                include_elevenlabs=provider_override == "elevenlabs",
-            )
-            if provider_override
-            else None
+        _require_approved_plan_for_generation(
+            video_path,
+            allow_unapproved_plan=allow_unapproved_plan,
+            dry_run=dry_run,
+        )
+        _validate_retry_options(retry_attempts, retry_delay, retry_backoff)
+        providers = _generation_provider_registry(settings, provider_override=provider_override)
+        retry_policy = _generation_retry_policy(
+            settings,
+            max_attempts=retry_attempts,
+            initial_delay_sec=retry_delay,
+            backoff_factor=retry_backoff,
         )
         result = build_voiceovers(
             video_path,
@@ -765,6 +1373,7 @@ def generate_voiceover_cmd(
             dry_run=dry_run,
             providers=providers,
             provider_override=provider_override,
+            retry_policy=retry_policy,
         )
     except Exception as exc:
         click.secho(f"voiceover generation error: {exc}", fg="red")
@@ -800,6 +1409,14 @@ def generate_voiceover_cmd(
     default=None,
     help="Execute still generation with a provider override.",
 )
+@click.option("--retry-attempts", type=int, default=None, help="Override provider retry attempts.")
+@click.option("--retry-delay", type=float, default=None, help="Override initial retry delay in seconds.")
+@click.option("--retry-backoff", type=float, default=None, help="Override retry backoff factor.")
+@click.option(
+    "--allow-unapproved-plan",
+    is_flag=True,
+    help="Run still generation even when manifest.yaml lacks current approved-plan provenance.",
+)
 @click.pass_context
 def generate_stills_cmd(
     ctx: click.Context,
@@ -807,9 +1424,12 @@ def generate_stills_cmd(
     dry_run: bool,
     force: bool,
     provider_override: str | None,
+    retry_attempts: int | None,
+    retry_delay: float | None,
+    retry_backoff: float | None,
+    allow_unapproved_plan: bool,
 ) -> None:
     """Generate declared still image assets."""
-    from obify.generation.providers import build_provider_registry
     from obify.generation.stills import build_stills
 
     settings: Settings = ctx.obj["settings"]
@@ -819,14 +1439,18 @@ def generate_stills_cmd(
         raise SystemExit(2)
 
     try:
-        providers = (
-            build_provider_registry(
-                settings,
-                include_fake=provider_override == "fake",
-                include_elevenlabs=provider_override == "elevenlabs",
-            )
-            if provider_override
-            else None
+        _require_approved_plan_for_generation(
+            video_path,
+            allow_unapproved_plan=allow_unapproved_plan,
+            dry_run=dry_run,
+        )
+        _validate_retry_options(retry_attempts, retry_delay, retry_backoff)
+        providers = _generation_provider_registry(settings, provider_override=provider_override)
+        retry_policy = _generation_retry_policy(
+            settings,
+            max_attempts=retry_attempts,
+            initial_delay_sec=retry_delay,
+            backoff_factor=retry_backoff,
         )
         result = build_stills(
             video_path,
@@ -834,6 +1458,7 @@ def generate_stills_cmd(
             dry_run=dry_run,
             providers=providers,
             provider_override=provider_override,
+            retry_policy=retry_policy,
         )
     except Exception as exc:
         click.secho(f"still generation error: {exc}", fg="red")
@@ -869,6 +1494,14 @@ def generate_stills_cmd(
     default=None,
     help="Execute motion generation with a provider override.",
 )
+@click.option("--retry-attempts", type=int, default=None, help="Override provider retry attempts.")
+@click.option("--retry-delay", type=float, default=None, help="Override initial retry delay in seconds.")
+@click.option("--retry-backoff", type=float, default=None, help="Override retry backoff factor.")
+@click.option(
+    "--allow-unapproved-plan",
+    is_flag=True,
+    help="Run motion generation even when manifest.yaml lacks current approved-plan provenance.",
+)
 @click.pass_context
 def generate_motion_cmd(
     ctx: click.Context,
@@ -876,10 +1509,13 @@ def generate_motion_cmd(
     dry_run: bool,
     force: bool,
     provider_override: str | None,
+    retry_attempts: int | None,
+    retry_delay: float | None,
+    retry_backoff: float | None,
+    allow_unapproved_plan: bool,
 ) -> None:
     """Generate declared motion video assets."""
     from obify.generation.motion import build_motion
-    from obify.generation.providers import build_provider_registry
 
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
@@ -888,14 +1524,18 @@ def generate_motion_cmd(
         raise SystemExit(2)
 
     try:
-        providers = (
-            build_provider_registry(
-                settings,
-                include_fake=provider_override == "fake",
-                include_elevenlabs=provider_override == "elevenlabs",
-            )
-            if provider_override
-            else None
+        _require_approved_plan_for_generation(
+            video_path,
+            allow_unapproved_plan=allow_unapproved_plan,
+            dry_run=dry_run,
+        )
+        _validate_retry_options(retry_attempts, retry_delay, retry_backoff)
+        providers = _generation_provider_registry(settings, provider_override=provider_override)
+        retry_policy = _generation_retry_policy(
+            settings,
+            max_attempts=retry_attempts,
+            initial_delay_sec=retry_delay,
+            backoff_factor=retry_backoff,
         )
         result = build_motion(
             video_path,
@@ -903,6 +1543,7 @@ def generate_motion_cmd(
             dry_run=dry_run,
             providers=providers,
             provider_override=provider_override,
+            retry_policy=retry_policy,
         )
     except Exception as exc:
         click.secho(f"motion generation error: {exc}", fg="red")
@@ -922,11 +1563,237 @@ def generate_motion_cmd(
         raise SystemExit(1)
 
 
+@generate_cmd.command(name="music")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="Preview music generation jobs without writing cache metadata.",
+)
+@click.option("--force", is_flag=True, help="Regenerate even if music outputs exist.")
+@click.option(
+    "--provider",
+    "provider_override",
+    type=_GEN_PROVIDER_CHOICE,
+    default=None,
+    help="Execute music generation with a provider override.",
+)
+@click.option("--retry-attempts", type=int, default=None, help="Override provider retry attempts.")
+@click.option("--retry-delay", type=float, default=None, help="Override initial retry delay in seconds.")
+@click.option("--retry-backoff", type=float, default=None, help="Override retry backoff factor.")
+@click.option(
+    "--allow-unapproved-plan",
+    is_flag=True,
+    help="Run music generation even when manifest.yaml lacks current approved-plan provenance.",
+)
+@click.pass_context
+def generate_music_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    dry_run: bool,
+    force: bool,
+    provider_override: str | None,
+    retry_attempts: int | None,
+    retry_delay: float | None,
+    retry_backoff: float | None,
+    allow_unapproved_plan: bool,
+) -> None:
+    """Generate declared music assets."""
+    from obify.generation.music import build_music
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not (video_path / "manifest.yaml").exists():
+        click.secho(f"error: no manifest.yaml at {video_path / 'manifest.yaml'}", fg="red")
+        raise SystemExit(2)
+
+    try:
+        _require_approved_plan_for_generation(
+            video_path,
+            allow_unapproved_plan=allow_unapproved_plan,
+            dry_run=dry_run,
+        )
+        _validate_retry_options(retry_attempts, retry_delay, retry_backoff)
+        providers = _generation_provider_registry(settings, provider_override=provider_override)
+        retry_policy = _generation_retry_policy(
+            settings,
+            max_attempts=retry_attempts,
+            initial_delay_sec=retry_delay,
+            backoff_factor=retry_backoff,
+        )
+        result = build_music(
+            video_path,
+            force=force,
+            dry_run=dry_run,
+            providers=providers,
+            provider_override=provider_override,
+            retry_policy=retry_policy,
+        )
+    except Exception as exc:
+        click.secho(f"music generation error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    label = "Music generation dry run" if dry_run else "Music generation"
+    click.secho(f"{label}: {video_path.name}", fg="cyan")
+    if not result.run.results:
+        click.echo("No generated music declared.")
+        return
+    for item in result.run.results:
+        rel_output = _relative_to_video(item.job.output_path, video_path)
+        click.echo(f"- {item.status.value:<9} {item.job.scene_id:<12} {rel_output}")
+        if item.error:
+            click.echo(f"  error: {item.error}")
+    if result.run.failed:
+        raise SystemExit(1)
+
+
+@generate_cmd.command(name="sfx")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="Preview sound effect generation jobs without writing cache metadata.",
+)
+@click.option("--force", is_flag=True, help="Regenerate even if sound effect outputs exist.")
+@click.option(
+    "--provider",
+    "provider_override",
+    type=_GEN_PROVIDER_CHOICE,
+    default=None,
+    help="Execute sound effect generation with a provider override.",
+)
+@click.option("--retry-attempts", type=int, default=None, help="Override provider retry attempts.")
+@click.option("--retry-delay", type=float, default=None, help="Override initial retry delay in seconds.")
+@click.option("--retry-backoff", type=float, default=None, help="Override retry backoff factor.")
+@click.option(
+    "--allow-unapproved-plan",
+    is_flag=True,
+    help="Run sound effect generation even when manifest.yaml lacks current approved-plan provenance.",
+)
+@click.pass_context
+def generate_sfx_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    dry_run: bool,
+    force: bool,
+    provider_override: str | None,
+    retry_attempts: int | None,
+    retry_delay: float | None,
+    retry_backoff: float | None,
+    allow_unapproved_plan: bool,
+) -> None:
+    """Generate declared sound effect assets."""
+    from obify.generation.sfx import build_sound_effects
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not (video_path / "manifest.yaml").exists():
+        click.secho(f"error: no manifest.yaml at {video_path / 'manifest.yaml'}", fg="red")
+        raise SystemExit(2)
+
+    try:
+        _require_approved_plan_for_generation(
+            video_path,
+            allow_unapproved_plan=allow_unapproved_plan,
+            dry_run=dry_run,
+        )
+        _validate_retry_options(retry_attempts, retry_delay, retry_backoff)
+        providers = _generation_provider_registry(settings, provider_override=provider_override)
+        retry_policy = _generation_retry_policy(
+            settings,
+            max_attempts=retry_attempts,
+            initial_delay_sec=retry_delay,
+            backoff_factor=retry_backoff,
+        )
+        result = build_sound_effects(
+            video_path,
+            force=force,
+            dry_run=dry_run,
+            providers=providers,
+            provider_override=provider_override,
+            retry_policy=retry_policy,
+        )
+    except Exception as exc:
+        click.secho(f"sound effect generation error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    label = "Sound effect generation dry run" if dry_run else "Sound effect generation"
+    click.secho(f"{label}: {video_path.name}", fg="cyan")
+    if not result.run.results:
+        click.echo("No generated sound effects declared.")
+        return
+    for item in result.run.results:
+        rel_output = _relative_to_video(item.job.output_path, video_path)
+        click.echo(f"- {item.status.value:<9} {item.job.scene_id:<12} {rel_output}")
+        if item.error:
+            click.echo(f"  error: {item.error}")
+    if result.run.failed:
+        raise SystemExit(1)
+
+
 def _relative_to_video(path: Path, video_dir: Path) -> str:
     try:
         return path.resolve().relative_to(video_dir.resolve()).as_posix()
     except ValueError:
         return str(path)
+
+
+def _print_generation_readiness(report, video_dir: Path) -> None:
+    color = "green" if report.ok else "red"
+    click.secho(f"Generation readiness: {video_dir.name}", fg=color)
+    if not report.plan.jobs:
+        click.echo("No generated assets declared.")
+        return
+    click.echo(
+        "Assets: "
+        + ", ".join(f"{kind}={count}" for kind, count in report.asset_counts.items())
+    )
+    click.echo(
+        "Statuses: "
+        + ", ".join(f"{status}={count}" for status, count in report.status_counts.items())
+    )
+    if report.issues:
+        click.echo("Issues:")
+        for issue in report.issues:
+            fg = "red" if issue.level == "error" else "yellow"
+            prefix = issue.level.upper()
+            scope = ""
+            if issue.asset_type and issue.scene_id:
+                scope = f" {issue.asset_type.value}/{issue.scene_id}:"
+            click.secho(f"- {prefix}{scope} {issue.message}", fg=fg)
+    if report.ok:
+        click.secho("OK: generation is ready", fg="green")
+
+
+def _readiness_error_summary(report) -> str:
+    first = report.errors[0].message if report.errors else "unknown readiness error"
+    count = len(report.errors)
+    suffix = "" if count == 1 else f" and {count - 1} more error(s)"
+    return f"generation readiness failed: {first}{suffix}. Run `obify generate readiness`."
+
+
+def _print_render_readiness(report, video_dir: Path) -> None:
+    color = "green" if report.ok else "red"
+    click.secho(f"Render readiness: {video_dir.name}", fg=color)
+    if report.scene_list is None:
+        click.echo("Scenes: 0")
+    else:
+        click.echo(
+            f"Scenes: {len(report.scene_list.scenes)}, "
+            f"duration={report.scene_list.total_duration_sec:.2f}s"
+        )
+        if report.output_path is not None:
+            click.echo(f"Output: {_relative_to_video(report.output_path, video_dir)}")
+    if report.issues:
+        click.echo("Issues:")
+        for issue in report.issues:
+            fg = "red" if issue.level == "error" else "yellow"
+            scope = f" {issue.scene_id}:" if issue.scene_id else ""
+            click.secho(f"- {issue.level.upper()}{scope} {issue.message}", fg=fg)
+    if report.ok:
+        click.secho("OK: render is ready", fg="green")
 
 
 def _select_renderer(name: str, *, ffmpeg_exe: str | None = None):
@@ -938,7 +1805,6 @@ def _select_renderer(name: str, *, ffmpeg_exe: str | None = None):
     raise click.UsageError(f"unknown renderer: {name!r}")
 
 
-_RENDERER_CHOICE = click.Choice(["fake", "ffmpeg"], case_sensitive=False)
 _KEN_BURNS_QUALITY_CHOICE = click.Choice(["standard", "premium"], case_sensitive=False)
 
 
@@ -960,6 +1826,12 @@ def _write_yaml_new(path: Path, data: dict) -> None:
         yaml.safe_dump(data, sort_keys=False, allow_unicode=True),
         encoding="utf-8",
     )
+
+
+def _write_text_new(path: Path, text: str) -> None:
+    if path.exists():
+        raise click.ClickException(f"already exists: {path}")
+    path.write_text(text, encoding="utf-8")
 
 
 @cli.command(name="init")
@@ -1008,11 +1880,7 @@ def create_channel(
     if channel_dir.exists():
         raise click.ClickException(f"channel already exists: {channel_dir}")
 
-    (channel_dir / "assets" / "brand").mkdir(parents=True)
-    (channel_dir / "assets" / "stills").mkdir(parents=True)
-    (channel_dir / "assets" / "motion").mkdir(parents=True)
-    (channel_dir / "assets" / "music").mkdir(parents=True)
-    (channel_dir / "videos").mkdir()
+    create_channel_layout(channel_dir)
     _write_yaml_new(channel_dir / "channel.yaml", {
         "name": name or _title_from_slug(channel_slug),
         "defaults": {
@@ -1057,18 +1925,13 @@ def create_video(
     if video_dir.exists():
         raise click.ClickException(f"video already exists: {video_dir}")
 
-    for subdir in (
-        "assets/voiceover",
-        "assets/stills",
-        "assets/motion",
-        "assets/music",
-        "output",
-        "cache",
-    ):
-        (video_dir / subdir).mkdir(parents=True, exist_ok=True)
+    create_video_layout(video_dir)
+    resolved_title = title or _title_from_slug(video_slug)
+    _write_text_new(video_dir / "script.md", default_script_template(resolved_title))
+    _write_yaml_new(video_dir / "obify.yaml", default_video_config(resolved_title, video_slug))
     _write_yaml_new(video_dir / "manifest.yaml", {
         "version": 1,
-        "title": title or _title_from_slug(video_slug),
+        "title": resolved_title,
         "slug": video_slug,
         "scenes": [
             {
@@ -1085,40 +1948,38 @@ def create_video(
     click.secho(f"created video: {video_dir}", fg="green")
 
 
-def _clear_agent_cache(video_dir: Path) -> int:
-    """Delete all `*.agent-*.json` cache files under the video's voiceover dir.
-
-    Returns the number of files removed. The Whisper transcription cache is
-    intentionally left alone — it's expensive to regenerate and rarely the
-    source of an alignment problem.
-    """
-    vo_dir = video_dir / "assets" / "voiceover"
-    if not vo_dir.exists():
-        return 0
-    count = 0
-    for f in vo_dir.glob("*.agent-*.json"):
-        f.unlink()
-        count += 1
-    return count
-
-
 @cli.command()
 @click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option("--force", is_flag=True, help="Re-render even if state says done.")
-@click.option("--reagent", is_flag=True,
-              help="Clear cached agent alignments and re-call the LLM. Implies --force.")
 @click.option("--renderer", type=_RENDERER_CHOICE, default=None,
               show_default=True, help="Renderer to use (default from settings or 'ffmpeg').")
+@click.option(
+    "--allow-unapproved-plan",
+    is_flag=True,
+    help="Render even when manifest.yaml lacks current approved-plan provenance.",
+)
 @click.pass_context
-def build(ctx: click.Context, video_path: Path, force: bool, reagent: bool,
-          renderer: str | None) -> None:
+def build(
+    ctx: click.Context,
+    video_path: Path,
+    force: bool,
+    renderer: str | None,
+    allow_unapproved_plan: bool,
+) -> None:
     """Render a single video."""
+    from obify.planning import assert_manifest_from_approved_plan
+
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
-    if reagent:
-        n = _clear_agent_cache(video_path)
-        click.secho(f"cleared {n} agent cache file(s)", fg="cyan")
-        force = True
+    if not (video_path / "manifest.yaml").exists():
+        click.secho(f"error: no manifest.yaml at {video_path / 'manifest.yaml'}", fg="red")
+        raise SystemExit(2)
+    if not allow_unapproved_plan:
+        try:
+            assert_manifest_from_approved_plan(video_path)
+        except Exception as exc:
+            click.secho(f"build error: {exc}", fg="red")
+            raise SystemExit(1)
     name = renderer or settings.renderer.default
     r = _select_renderer(name, ffmpeg_exe=settings.ffmpeg.exe)
 
@@ -1144,10 +2005,24 @@ def build(ctx: click.Context, video_path: Path, force: bool, reagent: bool,
 
 @cli.command()
 @click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option(
+    "--allow-stale-render",
+    is_flag=True,
+    help="Run QA even when cache/render/summary.json is missing or stale.",
+)
 @click.pass_context
-def qa(ctx: click.Context, video_path: Path) -> None:
+def qa(ctx: click.Context, video_path: Path, allow_stale_render: bool) -> None:
     """Inspect the rendered MP4 against the manifest's YouTube-ready basics."""
-    from obify.core.quality import inspect_output
+    from obify.core.quality import (
+        default_quality_report_path,
+        inspect_output,
+        write_quality_report,
+    )
+    from obify.core.render_summary import (
+        assert_render_summary_current,
+        load_render_summary,
+        production_metadata_from_render_summary,
+    )
 
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
@@ -1156,9 +2031,28 @@ def qa(ctx: click.Context, video_path: Path) -> None:
         click.secho(f"error: no manifest.yaml at {manifest}", fg="red")
         raise SystemExit(2)
     try:
+        if allow_stale_render:
+            try:
+                render_summary = load_render_summary(video_path)
+            except Exception:
+                render_summary = {}
+        else:
+            render_summary = assert_render_summary_current(video_path)
         scene_list = assemble(manifest, settings=settings)
         output_path = video_path / "output" / f"{scene_list.slug}.mp4"
         report = inspect_output(output_path, scene_list)
+        report = type(report)(
+            output_path=report.output_path,
+            checks=report.checks,
+            expected_duration_sec=report.expected_duration_sec,
+            actual_duration_sec=report.actual_duration_sec,
+            production=(
+                production_metadata_from_render_summary(render_summary)
+                if render_summary
+                else None
+            ),
+        )
+        report_path = write_quality_report(report, default_quality_report_path(video_path))
     except Exception as e:
         click.secho(f"qa error: {e}", fg="red")
         raise SystemExit(1)
@@ -1166,22 +2060,76 @@ def qa(ctx: click.Context, video_path: Path) -> None:
     color = "green" if report.ok else "red"
     click.secho(f"QA {report.summary()}: {report.output_path}", fg=color)
     for check in report.checks:
-        mark = "OK" if check.ok else "FAIL"
-        click.secho(f"{mark:<4} {check.name:<14} {check.detail}", fg="green" if check.ok else "red")
+        mark = "OK" if check.ok else ("WARN" if check.severity == "warning" else "FAIL")
+        fg = "green" if check.ok else ("yellow" if check.severity == "warning" else "red")
+        click.secho(f"{mark:<4} {check.name:<14} {check.detail}", fg=fg)
+    click.secho(f"report: {report_path}", fg="cyan")
     if not report.ok:
+        raise SystemExit(1)
+
+
+@cli.group(name="production")
+def production_cmd() -> None:
+    """Inspect final production readiness and release reports."""
+
+
+@production_cmd.command(name="status")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.pass_context
+def production_status_cmd(ctx: click.Context, video_path: Path) -> None:
+    """Check whether one video is ready to publish."""
+    from obify.core.production_status import inspect_production_status
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    status = inspect_production_status(video_path)
+    color = "green" if status.ok else "red"
+    click.secho(f"Production status: {video_path.name}", fg=color)
+    for check in status.checks:
+        mark = "OK" if check.ok else "BLOCKED"
+        fg = "green" if check.ok else "red"
+        click.secho(f"{mark:<7} {check.name:<20} {check.detail}", fg=fg)
+    if status.next_command:
+        click.secho(f"next: {status.next_command}", fg="yellow")
+    if not status.ok:
+        raise SystemExit(1)
+
+
+@production_cmd.command(name="report")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.pass_context
+def production_report_cmd(ctx: click.Context, video_path: Path) -> None:
+    """Write a consolidated production readiness report."""
+    from obify.core.production_status import (
+        inspect_production_status,
+        write_production_report,
+    )
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    status = inspect_production_status(video_path)
+    report_path = write_production_report(status)
+    color = "green" if status.ok else "red"
+    click.secho(f"production report: {report_path}", fg=color)
+    if status.next_command:
+        click.secho(f"next: {status.next_command}", fg="yellow")
+    if not status.ok:
         raise SystemExit(1)
 
 
 @cli.command()
 @click.argument("channel_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option("--force", is_flag=True)
-@click.option("--reagent", is_flag=True,
-              help="Clear cached agent alignments for every video and re-call the LLM. Implies --force.")
 @click.option("--renderer", type=_RENDERER_CHOICE, default=None, show_default=True)
 @click.option("--fail-fast", is_flag=True)
+@click.option(
+    "--allow-unapproved-plan",
+    is_flag=True,
+    help="Render channel videos even when manifests lack current approved-plan provenance.",
+)
 @click.pass_context
-def batch(ctx: click.Context, channel_path: Path, force: bool, reagent: bool,
-          renderer: str | None, fail_fast: bool) -> None:
+def batch(ctx: click.Context, channel_path: Path, force: bool,
+          renderer: str | None, fail_fast: bool, allow_unapproved_plan: bool) -> None:
     """Render every video in a channel."""
     settings: Settings = ctx.obj["settings"]
     channel_path = _resolve_channel_path(channel_path, settings)
@@ -1193,11 +2141,6 @@ def batch(ctx: click.Context, channel_path: Path, force: bool, reagent: bool,
     if not video_dirs:
         click.secho("no videos found", fg="yellow")
         return
-
-    if reagent:
-        total = sum(_clear_agent_cache(v) for v in video_dirs)
-        click.secho(f"cleared {total} agent cache file(s) across {len(video_dirs)} videos", fg="cyan")
-        force = True
 
     name = renderer or settings.renderer.default
     r = _select_renderer(name, ffmpeg_exe=settings.ffmpeg.exe)
@@ -1212,6 +2155,7 @@ def batch(ctx: click.Context, channel_path: Path, force: bool, reagent: bool,
             on_video_done=bp.video_done,
             settings=settings,
             status_cb=bp.set_status,
+            require_approved_plan=not allow_unapproved_plan,
         )
     failed = sum(1 for res in results if res.outcome == JobOutcome.FAILED)
     for res in results:
@@ -1240,6 +2184,14 @@ def batch(ctx: click.Context, channel_path: Path, force: bool, reagent: bool,
     default=None,
     help="Execute generation with a provider override.",
 )
+@click.option("--retry-attempts", type=int, default=None, help="Override provider retry attempts.")
+@click.option("--retry-delay", type=float, default=None, help="Override initial retry delay in seconds.")
+@click.option("--retry-backoff", type=float, default=None, help="Override retry backoff factor.")
+@click.option(
+    "--allow-unapproved-plan",
+    is_flag=True,
+    help="Run batch generation even when manifests lack current approved-plan provenance.",
+)
 @click.pass_context
 def batch_generate(
     ctx: click.Context,
@@ -1249,22 +2201,24 @@ def batch_generate(
     fail_fast: bool,
     max_cost_usd: float | None,
     provider_override: str | None,
+    retry_attempts: int | None,
+    retry_delay: float | None,
+    retry_backoff: float | None,
+    allow_unapproved_plan: bool,
 ) -> None:
     """Generate declared source assets for every video in a channel."""
     from obify.generation import generate_channel_assets
-    from obify.generation.providers import build_provider_registry
 
     settings: Settings = ctx.obj["settings"]
     channel_path = _resolve_channel_path(channel_path, settings)
     try:
-        providers = (
-            build_provider_registry(
-                settings,
-                include_fake=provider_override == "fake",
-                include_elevenlabs=provider_override == "elevenlabs",
-            )
-            if provider_override
-            else None
+        _validate_retry_options(retry_attempts, retry_delay, retry_backoff)
+        providers = _generation_provider_registry(settings, provider_override=provider_override)
+        retry_policy = _generation_retry_policy(
+            settings,
+            max_attempts=retry_attempts,
+            initial_delay_sec=retry_delay,
+            backoff_factor=retry_backoff,
         )
         result = generate_channel_assets(
             channel_path,
@@ -1274,6 +2228,8 @@ def batch_generate(
             provider_override=provider_override,
             max_cost_usd=max_cost_usd,
             fail_fast=fail_fast,
+            retry_policy=retry_policy,
+            require_approved_plan=not allow_unapproved_plan,
         )
     except Exception as exc:
         click.secho(f"batch generation error: {exc}", fg="red")

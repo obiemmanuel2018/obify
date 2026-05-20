@@ -10,9 +10,13 @@ from obify.generation.providers import fake_provider_registry
 
 
 def _write_motion_manifest(video_dir: Path) -> None:
+    (video_dir / "assets" / "voiceover").mkdir(parents=True)
     (video_dir / "assets" / "stills").mkdir(parents=True)
     (video_dir / "assets" / "motion").mkdir(parents=True)
     (video_dir / "assets" / "stills" / "scene-01.png").write_bytes(b"source")
+    (video_dir / "assets" / "voiceover" / "scene-01.mp3").write_bytes(
+        b'obify fake generation\n{"asset_type": "voiceover", "prompt": "Motion timing."}'
+    )
     (video_dir / "manifest.yaml").write_text(
         yaml.safe_dump(
             {

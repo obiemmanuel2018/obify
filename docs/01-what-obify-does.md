@@ -1,18 +1,22 @@
 # What obify Does
 
-obify is a video assembly tool.
+obify is a script-first video production tool.
 
-You give it finished ingredients:
+You can give it:
 
-- Voiceover audio
-- Still images
-- Motion clips
-- Background music
-- A small planning file called `manifest.yaml`
+- `script.md` with scene voiceover and creative direction
+- `obify.yaml` and `channel.yaml` defaults
+- optional existing assets and references
+- or a hand-written `manifest.yaml` if you want full manual control
 
 obify produces:
 
+- `cache/planning/plan.json`
+- `manifest.yaml`
+- generated voiceover, stills, music, sound effects, and motion clips when
+  requested
 - A finished `.mp4` video file
+- `cache/qa/report.json`
 
 ## What obify Is Good At
 
@@ -32,18 +36,16 @@ This is especially useful for channels that publish episodes regularly.
 obify does not currently:
 
 - Write the script for you
-- Generate the voiceover
-- Generate images
-- Choose the best music automatically
 - Upload the video to YouTube
 - Replace human review
 
-You still need to review the final video. obify can check technical quality,
-but it cannot fully judge taste, story clarity, pacing, or emotional impact.
+Obify can call providers for source assets, but you still need to review prompts
+and the final video. It can check technical quality, but it cannot fully judge
+taste, story clarity, pacing, or emotional impact.
 
 ## The Role of the Manifest
 
-The manifest is the episode plan.
+The manifest is the executable episode plan.
 
 It answers questions like:
 
@@ -55,7 +57,9 @@ It answers questions like:
 - Should a title or caption appear?
 - Where should music start and stop?
 
-Think of the manifest as a simple edit decision list.
+In the script-first workflow, Obify creates the manifest from `script.md` and
+`cache/planning/plan.json`. You can still edit the manifest directly for
+advanced control.
 
 ## What a Good obify Result Should Look Like
 

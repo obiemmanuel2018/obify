@@ -10,6 +10,8 @@ from obify.generation.models import AssetType
 from obify.generation.pipeline import generate_all_assets
 from obify.generation.planner import plan_generation
 from obify.generation.providers import ProviderRegistry
+from obify.generation.runner import RetryPolicy
+from obify.planning import assert_manifest_from_approved_plan
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,8 @@ def generate_channel_assets(
     provider_override: str | None = None,
     max_cost_usd: float | None = None,
     fail_fast: bool = False,
+    retry_policy: RetryPolicy | None = None,
+    require_approved_plan: bool = False,
 ) -> BatchGenerationResult:
     video_dirs = _video_dirs(channel_dir)
     estimate = estimate_channel_generation_cost(video_dirs, force=force)
@@ -59,12 +63,15 @@ def generate_channel_assets(
     items: list[BatchGenerationItem] = []
     for video_dir in video_dirs:
         try:
+            if require_approved_plan and not dry_run:
+                assert_manifest_from_approved_plan(video_dir)
             result = generate_all_assets(
                 video_dir,
                 force=force,
                 dry_run=dry_run,
                 providers=providers,
                 provider_override=provider_override,
+                retry_policy=retry_policy,
             )
             item = BatchGenerationItem(video_dir=video_dir, result=result)
         except Exception as exc:
@@ -80,20 +87,32 @@ def generate_channel_assets(
 
 
 def estimate_channel_generation_cost(video_dirs: list[Path], *, force: bool = False) -> CostEstimate:
-    counts = {asset_type: 0 for asset_type in AssetType}
-    unit_costs: dict[AssetType, float] = {}
+    lines: dict[tuple[AssetType, str | None, str | None, str, float], CostLine] = {}
     for video_dir in video_dirs:
         estimate = estimate_plan_cost(plan_generation(video_dir, include_existing=not force))
         for line in estimate.lines:
-            counts[line.asset_type] += line.count
-            unit_costs[line.asset_type] = line.unit_cost_usd
+            key = (
+                line.asset_type,
+                line.provider,
+                line.model,
+                line.unit_label,
+                line.unit_cost_usd,
+            )
+            previous = lines.get(key)
+            if previous is None:
+                lines[key] = line
+                continue
+            lines[key] = CostLine(
+                asset_type=previous.asset_type,
+                count=previous.count + line.count,
+                unit_cost_usd=previous.unit_cost_usd,
+                provider=previous.provider,
+                model=previous.model,
+                unit_label=previous.unit_label,
+                quantity=(previous.quantity or previous.count) + (line.quantity or line.count),
+            )
 
-    lines = [
-        CostLine(asset_type=asset_type, count=count, unit_cost_usd=unit_costs[asset_type])
-        for asset_type, count in counts.items()
-        if count
-    ]
-    return CostEstimate(lines=lines)
+    return CostEstimate(lines=list(lines.values()))
 
 
 def _video_dirs(channel_dir: Path) -> list[Path]:

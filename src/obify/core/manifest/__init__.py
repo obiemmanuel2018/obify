@@ -13,6 +13,7 @@ from obify.core.manifest.model import (
     MusicSpec,
     OutputSpec,
     SceneSpec,
+    SoundEffectSpec,
     StillVisualClipSpec,
     StillVisualSpec,
     TextOverlaySpec,
@@ -21,12 +22,6 @@ from obify.core.manifest.model import (
     VoiceoverSpec,
     VoiceoverCleanupSpec,
     load_manifest,
-)
-from obify.core.manifest.audit import (
-    ManifestAuditIssue,
-    ManifestAuditReport,
-    MusicCueRecord,
-    audit_manifest,
 )
 
 __all__ = [
@@ -37,16 +32,14 @@ __all__ = [
     "GeneratedVoiceoverSpec",
     "GenerationSpec",
     "IntroOutroSpec",
-    "ManifestAuditIssue",
-    "ManifestAuditReport",
     "ManifestModel",
     "ManifestGenerationSpec",
     "MotionVisualClipSpec",
     "MotionVisualSpec",
-    "MusicCueRecord",
     "MusicSpec",
     "OutputSpec",
     "SceneSpec",
+    "SoundEffectSpec",
     "StillVisualClipSpec",
     "StillVisualSpec",
     "TextOverlaySpec",
@@ -54,6 +47,5 @@ __all__ = [
     "VisualSpec",
     "VoiceoverSpec",
     "VoiceoverCleanupSpec",
-    "audit_manifest",
     "load_manifest",
 ]

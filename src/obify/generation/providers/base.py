@@ -28,11 +28,23 @@ class VoiceProvider(Protocol):
         ...
 
 
+class MusicProvider(Protocol):
+    def generate_music(self, job: GenerationJob) -> ProviderResult:
+        ...
+
+
+class SoundEffectProvider(Protocol):
+    def generate_sound_effect(self, job: GenerationJob) -> ProviderResult:
+        ...
+
+
 class ProviderRegistry:
     def __init__(self) -> None:
         self._image: dict[str, ImageProvider] = {}
         self._video: dict[str, ImageToVideoProvider] = {}
         self._voice: dict[str, VoiceProvider] = {}
+        self._music: dict[str, MusicProvider] = {}
+        self._sfx: dict[str, SoundEffectProvider] = {}
 
     def register_image(self, name: str, provider: ImageProvider) -> None:
         self._image[_normalise_name(name)] = provider
@@ -43,6 +55,12 @@ class ProviderRegistry:
     def register_voice(self, name: str, provider: VoiceProvider) -> None:
         self._voice[_normalise_name(name)] = provider
 
+    def register_music(self, name: str, provider: MusicProvider) -> None:
+        self._music[_normalise_name(name)] = provider
+
+    def register_sfx(self, name: str, provider: SoundEffectProvider) -> None:
+        self._sfx[_normalise_name(name)] = provider
+
     def provider_for(self, job: GenerationJob, *, override: str | None = None):
         name = _normalise_name(override or job.provider)
         if not name:
@@ -52,6 +70,8 @@ class ProviderRegistry:
             AssetType.STILL: self._image,
             AssetType.MOTION: self._video,
             AssetType.VOICEOVER: self._voice,
+            AssetType.MUSIC: self._music,
+            AssetType.SFX: self._sfx,
         }[job.asset_type]
         try:
             return providers[name]

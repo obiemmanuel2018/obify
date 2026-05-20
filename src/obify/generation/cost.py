@@ -1,14 +1,39 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import ceil
 
-from obify.generation.models import AssetType, GenerationPlan, JobStatus
+from obify.generation.models import AssetType, GenerationJob, GenerationPlan, JobStatus
 
 
-PLACEHOLDER_UNIT_COST = {
+FAL_FLUX_SCHNELL_COST_PER_MEGAPIXEL_USD = 0.003
+FAL_KLING_21_MASTER_COST_PER_SECOND_USD = 0.28
+ELEVENLABS_DEFAULT_COST_PER_1K_CREDITS_USD = 0.18
+ELEVENLABS_MUSIC_COST_PER_MINUTE_USD = 0.30
+ELEVENLABS_SFX_COST_PER_GENERATION_USD = 0.018
+ELEVENLABS_SFX_COST_PER_SECOND_USD = 0.0036
+
+FALLBACK_UNIT_COST_USD = {
     AssetType.STILL: 0.05,
     AssetType.MOTION: 0.50,
     AssetType.VOICEOVER: 0.10,
+    AssetType.MUSIC: 0.25,
+    AssetType.SFX: 0.05,
+}
+
+ELEVENLABS_CREDITS_PER_CHARACTER = {
+    "eleven_multilingual_v2": 1.0,
+    "eleven_turbo_v2_5": 0.5,
+    "eleven_flash_v2_5": 0.5,
+}
+
+FAL_ONE_MEGAPIXEL_SIZES = {
+    "square_hd",
+    "square",
+    "portrait_4_3",
+    "portrait_16_9",
+    "landscape_4_3",
+    "landscape_16_9",
 }
 
 
@@ -17,10 +42,24 @@ class CostLine:
     asset_type: AssetType
     count: int
     unit_cost_usd: float
+    provider: str | None = None
+    model: str | None = None
+    unit_label: str = "job"
+    quantity: float | None = None
 
     @property
     def total_usd(self) -> float:
-        return self.count * self.unit_cost_usd
+        return (self.quantity if self.quantity is not None else self.count) * self.unit_cost_usd
+
+    @property
+    def label(self) -> str:
+        if self.provider and self.model:
+            return f"{self.provider}/{self.model}"
+        if self.provider:
+            return self.provider
+        if self.model:
+            return self.model
+        return "unknown-provider"
 
 
 @dataclass(frozen=True)
@@ -33,19 +72,171 @@ class CostEstimate:
 
 
 def estimate_plan_cost(plan: GenerationPlan) -> CostEstimate:
-    lines: list[CostLine] = []
-    for asset_type in AssetType:
-        count = sum(
-            1
-            for job in plan.jobs
-            if job.asset_type == asset_type and job.status == JobStatus.PENDING
+    grouped: dict[tuple[AssetType, str | None, str | None, str, float], CostLine] = {}
+    for job in plan.jobs:
+        if job.status != JobStatus.PENDING:
+            continue
+        line = estimate_job_cost(job)
+        key = (
+            line.asset_type,
+            line.provider,
+            line.model,
+            line.unit_label,
+            line.unit_cost_usd,
         )
-        if count:
-            lines.append(
-                CostLine(
-                    asset_type=asset_type,
-                    count=count,
-                    unit_cost_usd=PLACEHOLDER_UNIT_COST[asset_type],
-                )
-            )
-    return CostEstimate(lines=lines)
+        previous = grouped.get(key)
+        if previous is None:
+            grouped[key] = line
+            continue
+        grouped[key] = CostLine(
+            asset_type=previous.asset_type,
+            count=previous.count + line.count,
+            unit_cost_usd=previous.unit_cost_usd,
+            provider=previous.provider,
+            model=previous.model,
+            unit_label=previous.unit_label,
+            quantity=(previous.quantity or previous.count) + (line.quantity or line.count),
+        )
+    return CostEstimate(lines=list(grouped.values()))
+
+
+def estimate_job_cost(job: GenerationJob) -> CostLine:
+    provider = job.provider
+    model = job.model
+
+    if provider == "fal" and job.asset_type == AssetType.STILL and _is_fal_flux_schnell(model):
+        return _fal_still_cost(job)
+    if provider == "fal" and job.asset_type == AssetType.MOTION and _is_fal_kling_21_master(model):
+        return _fal_motion_cost(job)
+    if provider == "elevenlabs" and job.asset_type == AssetType.VOICEOVER:
+        return _elevenlabs_voiceover_cost(job)
+    if provider == "elevenlabs_music" and job.asset_type == AssetType.MUSIC:
+        return _elevenlabs_music_cost(job)
+    if provider == "elevenlabs_sfx" and job.asset_type == AssetType.SFX:
+        return _elevenlabs_sfx_cost(job)
+
+    return CostLine(
+        asset_type=job.asset_type,
+        count=1,
+        unit_cost_usd=FALLBACK_UNIT_COST_USD[job.asset_type],
+        provider=provider,
+        model=model,
+        unit_label="job",
+    )
+
+
+def _fal_still_cost(job: GenerationJob) -> CostLine:
+    size = str(job.params.get("size") or "").strip()
+    megapixels = _image_megapixels(size)
+    return CostLine(
+        asset_type=job.asset_type,
+        count=1,
+        unit_cost_usd=FAL_FLUX_SCHNELL_COST_PER_MEGAPIXEL_USD,
+        provider=job.provider,
+        model=job.model,
+        unit_label="megapixel",
+        quantity=megapixels,
+    )
+
+
+def _fal_motion_cost(job: GenerationJob) -> CostLine:
+    duration = _duration_sec(job.params.get("duration_sec"))
+    return CostLine(
+        asset_type=job.asset_type,
+        count=1,
+        unit_cost_usd=FAL_KLING_21_MASTER_COST_PER_SECOND_USD,
+        provider=job.provider,
+        model=job.model,
+        unit_label="second",
+        quantity=duration,
+    )
+
+
+def _elevenlabs_voiceover_cost(job: GenerationJob) -> CostLine:
+    text = job.prompt or ""
+    model = job.model or "eleven_multilingual_v2"
+    credits_per_character = ELEVENLABS_CREDITS_PER_CHARACTER.get(model, 1.0)
+    credits = max(1.0, len(text) * credits_per_character)
+    return CostLine(
+        asset_type=job.asset_type,
+        count=1,
+        unit_cost_usd=ELEVENLABS_DEFAULT_COST_PER_1K_CREDITS_USD,
+        provider=job.provider,
+        model=job.model,
+        unit_label="1k credits",
+        quantity=credits / 1000,
+    )
+
+
+def _elevenlabs_music_cost(job: GenerationJob) -> CostLine:
+    duration_min = _duration_sec(job.params.get("duration_sec")) / 60
+    return CostLine(
+        asset_type=job.asset_type,
+        count=1,
+        unit_cost_usd=ELEVENLABS_MUSIC_COST_PER_MINUTE_USD,
+        provider=job.provider,
+        model=job.model,
+        unit_label="minute",
+        quantity=duration_min,
+    )
+
+
+def _elevenlabs_sfx_cost(job: GenerationJob) -> CostLine:
+    if job.params.get("duration_sec") is None:
+        return CostLine(
+            asset_type=job.asset_type,
+            count=1,
+            unit_cost_usd=ELEVENLABS_SFX_COST_PER_GENERATION_USD,
+            provider=job.provider,
+            model=job.model,
+            unit_label="generation",
+        )
+    return CostLine(
+        asset_type=job.asset_type,
+        count=1,
+        unit_cost_usd=ELEVENLABS_SFX_COST_PER_SECOND_USD,
+        provider=job.provider,
+        model=job.model,
+        unit_label="second",
+        quantity=_duration_sec(job.params.get("duration_sec")),
+    )
+
+
+def _duration_sec(value: object) -> float:
+    if value is None:
+        return 5.0
+    try:
+        duration = float(value)
+    except (TypeError, ValueError):
+        return 5.0
+    return max(1.0, duration)
+
+
+def _image_megapixels(size: str) -> float:
+    if size in FAL_ONE_MEGAPIXEL_SIZES:
+        return 1.0
+    width, sep, height = size.lower().partition("x")
+    if sep:
+        try:
+            return float(ceil((int(width) * int(height)) / 1_000_000))
+        except ValueError:
+            return 1.0
+    return 1.0
+
+
+def _is_fal_flux_schnell(model: str | None) -> bool:
+    if model is None:
+        return True
+    normalized = model.lower()
+    return normalized in {"fal-ai/flux/schnell", "flux/schnell", "flux-schnell"}
+
+
+def _is_fal_kling_21_master(model: str | None) -> bool:
+    if model is None:
+        return True
+    normalized = model.lower()
+    return normalized in {
+        "fal-ai/kling-video/v2.1/master/image-to-video",
+        "kling-video/v2.1/master/image-to-video",
+        "kling-2.1-master",
+    }

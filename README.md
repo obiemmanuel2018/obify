@@ -1,11 +1,12 @@
 ﻿# obify
 
-CLI to compile multi-channel story videos via FFmpeg from pre-produced assets
-(voiceovers, stills, motion clips, music).
+CLI to plan, generate, assemble, render, and QA multi-channel story videos.
+Obify can start from `script.md`, compile a production manifest, generate
+voiceover/stills/music/SFX/motion with providers, and render the final MP4.
 
 **New here?** Start with **[docs/index.md](docs/index.md)**. The docs are split
-into short guides for setup, content structure, manifests, rendering, quality
-review, troubleshooting, and command reference.
+into short guides for setup, content structure, script-first planning,
+generation, rendering, quality review, troubleshooting, and command reference.
 
 For architecture details, see `docs/superpowers/specs/2026-05-08-obify-design.md`.
 
@@ -29,13 +30,17 @@ content/
       channel.yaml
       videos/
         2026-05-08-haunted-mansion/
+          script.md
+          obify.yaml
           manifest.yaml
+          inputs/
           cache/
           assets/
             voiceover/
             stills/
             motion/
             music/
+            sfx/
           output/
 ```
 
@@ -58,26 +63,43 @@ defaults:
     voiceover_gain_db: 0
 ```
 
-Per-video values in `manifest.yaml` override channel defaults. Generated
-analysis caches are written under each video's `cache/` directory, so
-`assets/` stays reserved for source media.
+Per-video values in `obify.yaml` and `manifest.yaml` override channel defaults.
+Generated analysis and provider summaries are written under each video's
+`cache/` directory, so `assets/` stays reserved for source media.
 
 ## Commands
 
 ```bash
-obify validate <video>          # validate manifest + assets, no render
-obify build    <video>          # render one video
-obify batch    <channel>        # render every video in a channel
-obify list     <channel-path>   # show videos and their state
-obify doctor                    # preflight diagnostics
-obify inspect  <video>          # fast structure/readiness check, no transcription or render
-obify qa       <video>          # inspect the rendered MP4 against manifest expectations
+obify script validate <video>       # validate script.md before planning
+obify plan <video>                  # write cache/planning/plan.json
+obify plan inspect <video>           # review the generated plan
+obify plan approve <video>           # write cache/planning/approved.json
+obify manifest compile <video> --force
+obify generate readiness <video>    # preflight paid provider calls
+obify generate cost <video>         # estimate pending generation cost
+obify generate all <video> --max-cost 10
+obify generate report <video>        # summarize generation usage
+obify render readiness <video>      # preflight final render inputs
+obify build <video> --force         # render one video
+obify qa <video>                    # inspect rendered MP4 and write cache/qa/report.json
+obify production status <video>     # final release gate
+obify production report <video>     # write cache/production/report.json
 ```
 
 Use `inspect` while preparing an episode. It checks manifest structure, missing
 assets, common still/motion mismatches, semantic pacing setup, music references,
 manual overlays, and output readiness without calling Whisper, an agent, or
 FFmpeg.
+
+For a small provider smoke test, use the checked-in `examples/smoke-video`
+episode. The default command is free and only prints the plan and cost:
+
+```bash
+obify smoke run
+obify smoke run examples/smoke-video --live --force --max-cost 2
+```
+
+Set `ELEVENLABS_API_KEY` and `FAL_KEY` before the real generation run.
 
 `build` runs the same MP4 QA checks before marking an FFmpeg render done. Use
 `qa` when you want to inspect an already-rendered output. The report checks
@@ -313,7 +335,29 @@ renderer:
   default: ffmpeg                     # fake | ffmpeg
 ffmpeg:
   exe: 'C:\ffmpeg\bin\ffmpeg.exe'     # override ffmpeg lookup
+generation:
+  providers:
+    fal:
+      api_key_env: FAL_KEY
+      motion_model: fal-ai/kling-video/v2.1/master/image-to-video
+      motion_aspect_ratio: "16:9"
+    elevenlabs:
+      api_key_env: ELEVENLABS_API_KEY
+    elevenlabs_music:
+      api_key_env: ELEVENLABS_API_KEY
+      model_id: music_v1
+      output_format: mp3_44100_128
+    elevenlabs_sfx:
+      api_key_env: ELEVENLABS_API_KEY
+      model_id: eleven_text_to_sound_v2
+  retry:
+    max_attempts: 3
 ```
+
+Provider keys belong in `.env` or your shell, not in `obify.settings.yaml`.
+The default motion provider settings target Kling 2.1 Master through fal.ai;
+generated music and sound effects use official ElevenLabs APIs through
+`elevenlabs_music` and `elevenlabs_sfx`.
 
 With `content_root` set, `obify build my-video` resolves to
 `<content_root>/channels/<any-channel>/videos/my-video` if no literal path exists

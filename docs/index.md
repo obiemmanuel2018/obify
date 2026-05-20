@@ -1,6 +1,6 @@
 # obify Documentation
 
-obify turns prepared voiceovers, images, clips, music, and a simple episode
+obify turns prepared voiceovers, images, clips, music, sound effects, and a simple episode
 plan into a finished MP4 video.
 
 This documentation is organized for two audiences:
@@ -22,33 +22,56 @@ This documentation is organized for two audiences:
 9. [YouTube-ready quality checklist](08-youtube-ready-quality.md)
 10. [Troubleshooting](09-troubleshooting.md)
 11. [Command reference](10-command-reference.md)
+12. [Production readiness roadmap](11-production-readiness-roadmap.md)
+13. [Script format](12-script-format.md)
+14. [Production plan](13-production-plan.md)
+15. [Manifest compiler](14-manifest-compiler.md)
+16. [Generation readiness](15-generation-readiness.md)
+17. [Render readiness](16-render-readiness.md)
+18. [QA layer](17-qa-layer.md)
+19. [Smoke test](18-smoke-test.md)
+20. [Production workflow](19-production-workflow.md)
+21. [Provider setup](20-provider-setup.md)
+22. [Production operations](21-production-operations.md)
 
 ## The Big Picture
 
 ```text
 Script
-  -> voiceover files
-  -> images, clips, and music
+  -> production plan
   -> manifest.yaml
+  -> generated voiceover, images, clips, music, and sound effects
   -> obify render
   -> finished MP4
   -> YouTube upload
 ```
 
-obify is the assembly and rendering step. It does not replace script writing,
-voice generation, image generation, or YouTube upload. It makes the final video
-assembly repeatable and consistent.
+obify is the assembly and rendering step, and can also prepare generated source
+assets when a manifest declares them. It supports provider-backed voiceover,
+still image, music, sound effect, and still-to-motion generation before the
+final MP4 render.
 
 ## Recommended Production Flow
 
-1. Write the script and split it into scenes.
-2. Generate one voiceover file per scene.
-3. Collect stills, motion clips, and music.
-4. Put the assets in the episode folder.
-5. Write or update `manifest.yaml`.
-6. Run `obify inspect`.
-7. Run `obify validate`.
-8. Run `obify build --force`.
-9. Watch the MP4 from start to finish.
-10. Run `obify qa`.
-11. Fix issues, then render again.
+1. Write `script.md` and split it into scenes.
+2. Run `obify script validate`.
+3. Run `obify plan` to create `cache/planning/plan.json`.
+4. Review the plan.
+5. Run `obify manifest compile --force` to create `manifest.yaml`.
+6. Run `obify generate readiness`.
+7. Run `obify generate cost` and `obify generate all` if assets are generated.
+8. Run `obify render readiness`.
+9. Run `obify inspect`.
+10. Run `obify validate`.
+11. Run `obify build --force`.
+12. Run `obify qa`.
+13. Run `obify production status`.
+14. Run `obify production report`.
+15. Watch the MP4 from start to finish.
+16. Fix issues, then render again.
+
+For a small end-to-end provider check, run `obify smoke run` first, then
+`obify smoke run --live --force --max-cost 2` when you are ready to spend on a
+real provider smoke.
+
+For a copy-paste release checklist, see [Release checklist](22-release-checklist.md).

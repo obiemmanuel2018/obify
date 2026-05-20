@@ -6,7 +6,7 @@ from obify.generation.models import AssetType, GenerationPlan, JobStatus
 from obify.generation.planner import plan_generation
 from obify.generation.providers import ProviderRegistry
 from obify.generation.qa import inspect_generated_output
-from obify.generation.runner import run_generation_plan
+from obify.generation.runner import RetryPolicy, run_generation_plan
 from obify.generation.stills.models import StillsBuildResult
 from obify.generation.stills.validation import validate_still_job, validate_still_output
 
@@ -18,6 +18,8 @@ def build_stills(
     dry_run: bool = False,
     providers: ProviderRegistry | None = None,
     provider_override: str | None = None,
+    retry_policy: RetryPolicy | None = None,
+    run_id: str | None = None,
 ) -> StillsBuildResult:
     full_plan = plan_generation(video_dir, include_existing=not force)
     still_jobs = full_plan.jobs_for(AssetType.STILL)
@@ -31,6 +33,8 @@ def build_stills(
         dry_run=dry_run,
         providers=providers,
         provider_override=provider_override,
+        retry_policy=retry_policy,
+        run_id=run_id,
     )
 
     if not dry_run:

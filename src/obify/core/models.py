@@ -86,6 +86,15 @@ class MusicSettings:
 
 
 @dataclass(frozen=True)
+class SoundEffectSettings:
+    path: Path
+    volume_db: float
+    loop: bool = False
+    start_sec: float = 0.0
+    duration_sec: float = 0.01
+
+
+@dataclass(frozen=True)
 class VoiceoverCleanupSettings:
     enabled: bool = False
     highpass_hz: float = 80.0
@@ -95,6 +104,7 @@ class VoiceoverCleanupSettings:
 @dataclass(frozen=True)
 class AudioSettings:
     music: list[MusicSettings] = field(default_factory=list)
+    sound_effects: list[SoundEffectSettings] = field(default_factory=list)
     voiceover_gain_db: float = 0.0
     voiceover_cleanup: VoiceoverCleanupSettings = field(default_factory=VoiceoverCleanupSettings)
 

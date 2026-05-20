@@ -26,6 +26,7 @@ class VideoState:
     output_size_bytes: int | None = None
     output_duration_sec: float | None = None
     render_time_sec: float | None = None
+    run_id: str | None = None
     last_run: str | None = None
     last_error: str | None = None
 
@@ -46,6 +47,7 @@ class VideoState:
         output_size_bytes: int,
         output_duration_sec: float,
         render_time_sec: float,
+        run_id: str | None = None,
         last_run: str,
     ) -> "VideoState":
         return replace(
@@ -58,6 +60,7 @@ class VideoState:
             output_size_bytes=output_size_bytes,
             output_duration_sec=output_duration_sec,
             render_time_sec=render_time_sec,
+            run_id=run_id,
             last_run=last_run,
             last_error=None,
         )
@@ -80,6 +83,7 @@ def load_state(path: Path) -> VideoState:
         return VideoState.fresh()
     with path.open("r", encoding="utf-8") as f:
         data = json.load(f)
+    data.setdefault("run_id", None)
     data["status"] = RenderStatus(data["status"])
     return VideoState(**data)
 

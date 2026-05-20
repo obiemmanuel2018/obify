@@ -1,0 +1,67 @@
+# Script Format
+
+`script.md` is the provider-neutral writing format for Obify videos. It should
+describe what the video says and give optional creative direction for planning.
+It should not contain provider-specific instructions like "paste this into
+ElevenLabs" or "save as scene-01.mp3".
+
+## Minimal Script
+
+```md
+---
+title: Shiphrah and Puah
+---
+
+## Scene 01: Cold Open
+
+Voiceover:
+The king thought fear would be enough.
+
+Visual:
+A dark royal court, torchlight, tense atmosphere.
+```
+
+## Supported Fields
+
+Each scene starts with a level-two heading:
+
+```md
+## Scene 01: Cold Open
+```
+
+or:
+
+```md
+## 01 - Cold Open
+```
+
+Inside a scene, Obify recognizes these labels:
+
+- `Voiceover:` required narration text for the scene.
+- `Visual:` still image direction.
+- `Motion:` still-to-motion or clip direction.
+- `Music:` music bed direction.
+- `SFX:` sound effect direction.
+- `Duration:` optional duration hint, such as `25s` or `1m30s`.
+- `Notes:` extra production notes.
+
+You can also write `duration: 25s` as a standalone scene metadata line before
+the labeled blocks.
+
+## Validation
+
+Run:
+
+```powershell
+obify script validate episode-folder-name
+```
+
+Validation checks that:
+
+- `script.md` exists.
+- Frontmatter is valid YAML.
+- At least one scene exists.
+- Every scene has a `Voiceover:` block.
+- Scenes without `Visual:` or `Motion:` are reported as warnings.
+
+Warnings do not block planning. Errors must be fixed before planning.

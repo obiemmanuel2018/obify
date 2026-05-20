@@ -1,6 +1,6 @@
 # Getting Started
 
-Use this page when you want the shortest path from "I have assets" to "I have
+Use this page when you want the shortest path from "I have a script" to "I have
 a finished MP4".
 
 If you are new to obify, read these in order:
@@ -10,11 +10,14 @@ If you are new to obify, read these in order:
 3. [Organize your content](03-content-structure.md)
 4. [Prepare good assets](04-prepare-assets.md)
 5. [Create channel defaults](05-channel-defaults.md)
-6. [Write an episode manifest](06-manifest-guide.md)
-7. [Check, render, and review](07-check-render-review.md)
-8. [YouTube-ready quality checklist](08-youtube-ready-quality.md)
-9. [Troubleshooting](09-troubleshooting.md)
-10. [Command reference](10-command-reference.md)
+6. [Script format](12-script-format.md)
+7. [Production plan](13-production-plan.md)
+8. [Manifest compiler](14-manifest-compiler.md)
+9. [Generation readiness](15-generation-readiness.md)
+10. [Render readiness](16-render-readiness.md)
+11. [QA layer](17-qa-layer.md)
+12. [Smoke test](18-smoke-test.md)
+13. [Command reference](10-command-reference.md)
 
 ## Daily Workflow
 
@@ -29,8 +32,8 @@ obify create video the-footnoted episode-01-shiphrah-puah --title "Episode 01"
 ```
 
 That creates `obify.settings.yaml`, `content/channels/`, a channel folder, and
-an episode folder with the expected `assets/`, `output/`, `cache/`, and
-`manifest.yaml` files.
+an episode folder with the expected `script.md`, `obify.yaml`,
+`manifest.yaml`, `inputs/`, `assets/`, `output/`, and `cache/` files.
 
 Most days, the work looks like this:
 
@@ -38,20 +41,30 @@ Most days, the work looks like this:
 cd "C:\Users\YourName\Desktop\Automation\obify"
 .venv\Scripts\Activate.ps1
 
+obify script validate episode-folder-name
+obify plan episode-folder-name
+obify manifest compile episode-folder-name --force
+obify generate readiness episode-folder-name
+obify generate cost episode-folder-name
+obify generate all episode-folder-name --max-cost 10
+obify render readiness episode-folder-name
 obify inspect episode-folder-name
 obify validate episode-folder-name
 obify build episode-folder-name --force
 obify qa episode-folder-name
 ```
 
-Use `inspect` first because it is fast. It checks the folder, manifest, and
-asset references without transcribing audio or rendering video.
+Use `script validate`, `plan`, and `manifest compile` to turn `script.md` into
+the executable `manifest.yaml`.
 
-Use `validate` next because it loads the episode properly and confirms timing.
+Use `generate readiness` and `generate cost` before `generate all` so paid
+provider calls are explicit.
 
-Use `build` when the episode is ready to render.
+Use `render readiness`, `inspect`, and `validate` before `build` so render
+failures are caught early.
 
-Use `qa` after rendering to check the finished MP4.
+Use `qa` after rendering to check the finished MP4 and write
+`cache/qa/report.json`.
 
 ## Recommended Folder Shape
 
@@ -63,19 +76,33 @@ Automation/
     channels/
       the-footnoted/
         channel.yaml
+        inputs/
+          brand/
+          references/
+          existing-assets/
         assets/
           brand/
           stills/
           motion/
           music/
+          sfx/
         videos/
           episode-01-shiphrah-puah/
+            script.md
+            obify.yaml
             manifest.yaml
+            inputs/
+              references/
+              brand/
+              existing-assets/
             assets/
               voiceover/
               stills/
               motion/
               music/
+              sfx/
+              captions/
+              thumbnails/
             output/
             cache/
 ```
@@ -87,7 +114,7 @@ The simple rule:
 - `obify.settings.yaml` tells obify where the content lives.
 - `channel.yaml` stores shared channel defaults.
 - Channel-level `assets/` stores reusable brand, still, motion, and music files.
-- Each episode has its own `manifest.yaml`.
+- Each episode starts with `script.md` and compiles to `manifest.yaml`.
 
 ## What To Read Later
 

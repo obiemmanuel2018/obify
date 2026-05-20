@@ -75,6 +75,20 @@ def test_run_videos_fail_fast_stops_after_first_error(tmp_path: Path, stub_durat
     assert results[0].outcome == JobOutcome.FAILED
 
 
+def test_run_videos_can_require_approved_plan(tmp_path: Path, stub_duration):
+    v1 = _make_video(tmp_path, "video-a", None)
+
+    results = run_videos(
+        [v1],
+        renderer=FakeRenderer(),
+        require_approved_plan=True,
+    )
+
+    assert results[0].outcome == JobOutcome.FAILED
+    assert "manifest is not ready for generation/rendering" in str(results[0].error)
+    assert not (v1 / "output" / "video-a.mp4").exists()
+
+
 # ---------------------------------------------------------------------------
 # Progress / on_video_done hook tests
 # ---------------------------------------------------------------------------

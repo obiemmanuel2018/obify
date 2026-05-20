@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from obify.core.manifest import ManifestModel
+from obify.planning.models import PlannedAsset, ProductionPlan, load_plan_json
+
+
+class ManifestCompileError(ValueError):
+    pass
+
+
+def compile_plan_file(plan_path: Path, output_path: Path) -> ManifestModel:
+    plan = load_plan_json(plan_path)
+    return write_manifest_from_plan(plan, output_path)
+
+
+def write_manifest_from_plan(
+    plan: ProductionPlan,
+    output_path: Path,
+    *,
+    provenance: dict[str, Any] | None = None,
+) -> ManifestModel:
+    manifest = manifest_from_plan(plan, provenance=provenance)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(
+        yaml.safe_dump(manifest.model_dump(mode="json", exclude_none=True), sort_keys=False),
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def manifest_from_plan(
+    plan: ProductionPlan,
+    *,
+    provenance: dict[str, Any] | None = None,
+) -> ManifestModel:
+    data = manifest_dict_from_plan(plan, provenance=provenance)
+    return ManifestModel.model_validate(data)
+
+
+def manifest_dict_from_plan(
+    plan: ProductionPlan,
+    *,
+    provenance: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    defaults = plan.defaults
+    output = _output_defaults(defaults)
+    generation = _generation_defaults(defaults)
+    scenes: list[dict[str, Any]] = []
+    music: list[dict[str, Any]] = []
+    sound_effects: list[dict[str, Any]] = []
+    cursor_sec = 0.0
+
+    for scene in plan.scenes:
+        duration_sec = parse_duration_hint(scene.duration)
+        scenes.append(_scene_manifest(scene, duration_sec))
+        if scene.music:
+            music.append(_music_manifest(scene.music, cursor_sec, duration_sec))
+        if scene.sfx:
+            sound_effects.append(_sfx_manifest(scene.sfx, cursor_sec, duration_sec))
+        if duration_sec is not None:
+            cursor_sec = round(cursor_sec + duration_sec, 2)
+
+    data: dict[str, Any] = {
+        "version": 1,
+        "title": plan.title,
+        "slug": plan.slug,
+        "output": output,
+        "scenes": scenes,
+    }
+    if provenance:
+        data["provenance"] = provenance
+    if generation:
+        data["generation"] = generation
+    if music or sound_effects:
+        data["audio"] = {}
+        if music:
+            data["audio"]["music"] = music
+        if sound_effects:
+            data["audio"]["sound_effects"] = sound_effects
+    return data
+
+
+def parse_duration_hint(value: str | None) -> float | None:
+    if value is None:
+        return None
+    text = value.strip().lower()
+    if not text:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return _positive_duration(float(text), value)
+
+    total = 0.0
+    matched = False
+    for match in re.finditer(r"(\d+(?:\.\d+)?)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)", text):
+        matched = True
+        amount = float(match.group(1))
+        unit = match.group(2)
+        if unit.startswith("h"):
+            total += amount * 3600
+        elif unit.startswith("m"):
+            total += amount * 60
+        else:
+            total += amount
+    if matched:
+        return _positive_duration(round(total, 2), value)
+    raise ManifestCompileError(f"unsupported duration hint: {value!r}")
+
+
+def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": scene.id,
+        "voiceover": {
+            "type": "generated",
+            "output": scene.voiceover.output,
+            "generation": _generation_spec(scene.voiceover, text=scene.voiceover.text),
+        },
+    }
+    if scene.still:
+        data["still"] = {
+            "type": "generated",
+            "output": scene.still.output,
+            "generation": _generation_spec(scene.still, prompt=scene.still.prompt),
+        }
+    if scene.motion:
+        source = scene.motion.source or (scene.still.output if scene.still else None)
+        if not source:
+            raise ManifestCompileError(
+                f"scene {scene.id!r} has generated motion but no still/source asset"
+            )
+        data["visual"] = {
+            "type": "generated_motion",
+            "source": source,
+            "output": scene.motion.output,
+            "duration_sec": duration_sec,
+            "generation": _generation_spec(
+                scene.motion,
+                prompt=scene.motion.prompt,
+                duration_sec=duration_sec,
+            ),
+        }
+        return data
+    if scene.still:
+        data["visual"] = {
+            "type": "still",
+            "path": scene.still.output,
+            "duration_sec": duration_sec,
+        }
+        return data
+    raise ManifestCompileError(f"scene {scene.id!r} needs a visual or motion asset")
+
+
+def _music_manifest(asset: PlannedAsset, start_sec: float, duration_sec: float | None) -> dict[str, Any]:
+    return {
+        "path": asset.output,
+        "role": "timed",
+        "start_sec": start_sec,
+        "duration_sec": duration_sec,
+        "generation": _generation_spec(asset, prompt=asset.prompt, duration_sec=duration_sec),
+    }
+
+
+def _sfx_manifest(asset: PlannedAsset, start_sec: float, duration_sec: float | None) -> dict[str, Any]:
+    return {
+        "path": asset.output,
+        "start_sec": start_sec,
+        "duration_sec": duration_sec,
+        "generation": _generation_spec(asset, prompt=asset.prompt, duration_sec=duration_sec),
+    }
+
+
+def _generation_spec(
+    asset: PlannedAsset,
+    *,
+    prompt: str | None = None,
+    text: str | None = None,
+    duration_sec: float | None = None,
+) -> dict[str, Any]:
+    return _drop_none({
+        "provider": asset.provider,
+        "model": asset.model,
+        "prompt": prompt,
+        "text": text,
+        "duration_sec": duration_sec,
+    })
+
+
+def _output_defaults(defaults: dict[str, Any]) -> dict[str, Any]:
+    output = defaults.get("output") if isinstance(defaults, dict) else {}
+    output = output if isinstance(output, dict) else {}
+    return {
+        "resolution": output.get("resolution", "1920x1080"),
+        "framerate": output.get("framerate", 30),
+        "format": output.get("format", "mp4"),
+        "codec": output.get("codec", "h264"),
+        **{
+            key: output[key]
+            for key in ("transition_dur_sec", "style", "ken_burns_quality", "default_ken_burns")
+            if key in output
+        },
+    }
+
+
+def _generation_defaults(defaults: dict[str, Any]) -> dict[str, Any]:
+    generation = defaults.get("generation") if isinstance(defaults, dict) else None
+    if not isinstance(generation, dict):
+        return {}
+    return _drop_none(generation)
+
+
+def _positive_duration(value: float, original: str) -> float:
+    if value <= 0:
+        raise ManifestCompileError(f"duration must be greater than zero: {original!r}")
+    return value
+
+
+def _drop_none(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _drop_none(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_drop_none(item) for item in value if item is not None]
+    return value

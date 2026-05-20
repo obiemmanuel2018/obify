@@ -10,6 +10,8 @@ class AssetType(str, Enum):
     STILL = "still"
     MOTION = "motion"
     VOICEOVER = "voiceover"
+    MUSIC = "music"
+    SFX = "sfx"
 
 
 class JobStatus(str, Enum):

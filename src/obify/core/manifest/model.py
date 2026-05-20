@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 
 _RESOLUTION_RE = re.compile(r"^\d{3,5}x\d{3,5}$")
+_DEFAULT_BED_VOLUME_DB = -16.0
+_DEFAULT_TIMED_VOLUME_DB = -14.0
 
 
 class _Strict(BaseModel):
@@ -255,14 +257,26 @@ class SceneSpec(_Strict):
 
 class MusicSpec(_Strict):
     path: str
-    volume_db: float
+    role: Literal["bed", "timed"] = "timed"
+    volume_db: float | None = None
     loop: bool = False
     start_sec: float = Field(default=0.0, ge=0)
-    duration_sec: float = Field(gt=0)
+    duration_sec: float | None = Field(default=None, gt=0)
+    generation: GenerationSpec = Field(default_factory=GenerationSpec)
+
+
+class SoundEffectSpec(_Strict):
+    path: str
+    volume_db: float = -10.0
+    start_sec: float = Field(default=0.0, ge=0)
+    duration_sec: float | None = Field(default=None, gt=0)
+    loop: bool = False
+    prompt_influence: float | None = Field(default=None, ge=0.0, le=1.0)
+    generation: GenerationSpec = Field(default_factory=GenerationSpec)
 
 
 # ---------------------------------------------------------------------------
-# Audio spec - music accepts None | single dict | list; normalizes to list.
+# Audio spec - music/sound_effects accept None | single dict | list.
 # ---------------------------------------------------------------------------
 
 class VoiceoverCleanupSpec(_Strict):
@@ -273,22 +287,24 @@ class VoiceoverCleanupSpec(_Strict):
 
 class AudioSpec(_Strict):
     music: list[MusicSpec] = Field(default_factory=list)
+    sound_effects: list[SoundEffectSpec] = Field(default_factory=list)
     voiceover_gain_db: float = 0.0
     voiceover_cleanup: VoiceoverCleanupSpec = Field(default_factory=VoiceoverCleanupSpec)
 
     @model_validator(mode="before")
     @classmethod
-    def _normalise_music(cls, data: Any) -> Any:
+    def _normalise_audio_lists(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
-        music = data.get("music", None)
-        if music is None:
-            data = dict(data)
-            data["music"] = []
-        elif isinstance(music, dict):
-            data = dict(data)
-            data["music"] = [music]
-        # else: already a list - leave it
+        data = dict(data)
+        if "sfx" in data and "sound_effects" not in data:
+            data["sound_effects"] = data.pop("sfx")
+        for key in ("music", "sound_effects"):
+            raw = data.get(key, None)
+            if raw is None:
+                data[key] = []
+            elif isinstance(raw, dict):
+                data[key] = [raw]
         return data
 
 
@@ -340,10 +356,20 @@ class GenerationDefaultsSpec(_Strict):
     stills: AssetGenerationDefaults = Field(default_factory=AssetGenerationDefaults)
     motion: AssetGenerationDefaults = Field(default_factory=AssetGenerationDefaults)
     voiceover: AssetGenerationDefaults = Field(default_factory=AssetGenerationDefaults)
+    music: AssetGenerationDefaults = Field(default_factory=AssetGenerationDefaults)
+    sfx: AssetGenerationDefaults = Field(default_factory=AssetGenerationDefaults)
 
 
 class ManifestGenerationSpec(_Strict):
     defaults: GenerationDefaultsSpec = Field(default_factory=GenerationDefaultsSpec)
+
+
+class ManifestProvenanceSpec(_Strict):
+    source_plan: str
+    plan_hash: str
+    approved_at: str
+    compiled_at: str
+    planner_mode: str | None = None
 
 
 class ManifestModel(_Strict):
@@ -351,11 +377,38 @@ class ManifestModel(_Strict):
     title: str
     slug: str
     output: OutputSpec
+    provenance: ManifestProvenanceSpec | None = None
     generation: ManifestGenerationSpec = Field(default_factory=ManifestGenerationSpec)
     scenes: list[SceneSpec] = Field(min_length=1)
     audio: AudioSpec = Field(default_factory=AudioSpec)
     intro: IntroOutroSpec | None = None
     outro: IntroOutroSpec | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalise_role_based_music(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        audio = data.get("audio")
+        if not isinstance(audio, dict):
+            return data
+        music = audio.get("music")
+        if music is None:
+            return data
+        music_list = [music] if isinstance(music, dict) else music
+        if not isinstance(music_list, list):
+            return data
+
+        music_end_sec = _manifest_music_end_sec(data)
+        if music_end_sec <= 0:
+            return data
+
+        normalized = _normalize_music_windows(music_list, music_end_sec)
+        data = dict(data)
+        audio = dict(audio)
+        audio["music"] = normalized
+        data["audio"] = audio
+        return data
 
     @field_validator("slug")
     @classmethod
@@ -363,6 +416,202 @@ class ManifestModel(_Strict):
         if not re.match(r"^[a-z0-9][a-z0-9-]*$", v):
             raise ValueError(f"slug must be lowercase-kebab-case, got {v!r}")
         return v
+
+
+def _manifest_music_end_sec(data: dict[str, Any]) -> float:
+    intro = data.get("intro") or {}
+    intro_duration = _duration_from_mapping(intro)
+    scenes = data.get("scenes") or []
+    scenes_duration = sum(_scene_duration_sec(scene) for scene in scenes if isinstance(scene, dict))
+    final_shot_start = _final_shot_start_sec(scenes, offset=intro_duration)
+    if final_shot_start is not None:
+        return final_shot_start
+    outro = data.get("outro") or {}
+    return round(intro_duration + scenes_duration + _duration_from_mapping(outro), 2)
+
+
+def _normalize_music_windows(cues: list[Any], music_end_sec: float) -> list[Any]:
+    dict_cues = [cue for cue in cues if isinstance(cue, dict)]
+    if len(dict_cues) != len(cues):
+        return cues
+    dict_cues = [
+        {
+            **cue,
+            "_order": index,
+            "_start_sec_omitted": "start_sec" not in cue,
+            "_loop_explicit": "loop" in cue,
+        }
+        for index, cue in enumerate(dict_cues)
+    ]
+    chronological = [
+        cue for _, cue in sorted(
+            enumerate(dict_cues),
+            key=lambda item: (_sort_start_sec(item[1]), item[0]),
+        )
+    ]
+    bed_cues = [cue for cue in chronological if cue.get("role", "timed") == "bed"]
+    timed_cues = [cue for cue in chronological if cue.get("role", "timed") == "timed"]
+
+    output: list[dict[str, Any]] = []
+    timed_windows = [
+        _timed_music_window(cue, chronological, music_end_sec)
+        for cue in timed_cues
+    ]
+    timed_windows = [cue for cue in timed_windows if float(cue.get("duration_sec") or 0.0) > 0]
+
+    for index, cue in enumerate(bed_cues):
+        start_sec = _bed_start_sec(cue, timed_windows)
+        next_bed_start = (
+            _bed_start_sec(bed_cues[index + 1], timed_windows)
+            if index + 1 < len(bed_cues)
+            else music_end_sec
+        )
+        end_sec = min(next_bed_start, music_end_sec)
+        blockers = [(_cue_start_sec(c), _cue_end_sec(c)) for c in timed_windows]
+        for segment_start, segment_end in _subtract_windows(start_sec, end_sec, blockers):
+            payload = _public_music_payload(cue)
+            payload["start_sec"] = round(segment_start, 2)
+            payload["duration_sec"] = round(segment_end - segment_start, 2)
+            payload["volume_db"] = _music_volume_db(cue)
+            if not cue.get("_loop_explicit"):
+                payload["loop"] = True
+            output.append(payload)
+
+    output.extend(_public_music_payload(cue) for cue in timed_windows)
+    return sorted(
+        [cue for cue in output if float(cue.get("duration_sec") or 0.0) > 0],
+        key=lambda cue: (_cue_start_sec(cue), _role_sort(cue)),
+    )
+
+
+def _timed_music_window(
+    cue: dict[str, Any],
+    chronological: list[dict[str, Any]],
+    music_end_sec: float,
+) -> dict[str, Any]:
+    payload = dict(cue)
+    payload["volume_db"] = _music_volume_db(cue)
+    start_sec = _cue_start_sec(payload)
+    if payload.get("duration_sec") is None:
+        later_starts = [
+            _cue_start_sec(other)
+            for other in chronological
+            if _cue_start_sec(other) > start_sec
+        ]
+        payload["duration_sec"] = round(min(later_starts, default=music_end_sec) - start_sec, 2)
+    payload["loop"] = True
+    _cap_music_window(payload, music_end_sec)
+    return payload
+
+
+def _bed_start_sec(cue: dict[str, Any], timed_windows: list[dict[str, Any]]) -> float:
+    if not cue.get("_start_sec_omitted"):
+        return _cue_start_sec(cue)
+    cue_order = int(cue.get("_order") or 0)
+    previous_timed = [
+        timed
+        for timed in timed_windows
+        if int(timed.get("_order") or 0) < cue_order
+    ]
+    if not previous_timed:
+        return 0.0
+    return max(_cue_end_sec(timed) for timed in previous_timed)
+
+
+def _subtract_windows(
+    start_sec: float,
+    end_sec: float,
+    blockers: list[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    segments = [(start_sec, end_sec)]
+    for block_start, block_end in sorted(blockers):
+        next_segments: list[tuple[float, float]] = []
+        for segment_start, segment_end in segments:
+            if block_end <= segment_start or block_start >= segment_end:
+                next_segments.append((segment_start, segment_end))
+                continue
+            if segment_start < block_start:
+                next_segments.append((segment_start, min(block_start, segment_end)))
+            if block_end < segment_end:
+                next_segments.append((max(block_end, segment_start), segment_end))
+        segments = next_segments
+    return [
+        (round(segment_start, 2), round(segment_end, 2))
+        for segment_start, segment_end in segments
+        if round(segment_end - segment_start, 2) > 0
+    ]
+
+
+def _cap_music_window(payload: dict[str, Any], music_end_sec: float) -> None:
+    start_sec = min(_cue_start_sec(payload), music_end_sec)
+    duration_sec = min(
+        float(payload.get("duration_sec") or 0.0),
+        max(0.0, music_end_sec - start_sec),
+    )
+    payload["start_sec"] = round(start_sec, 2)
+    payload["duration_sec"] = round(duration_sec, 2)
+
+
+def _sort_start_sec(cue: dict[str, Any]) -> float:
+    if cue.get("role", "timed") == "bed" and cue.get("_start_sec_omitted"):
+        return 0.0
+    return _cue_start_sec(cue)
+
+
+def _public_music_payload(cue: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in cue.items()
+        if not key.startswith("_")
+    }
+
+
+def _music_volume_db(cue: dict[str, Any]) -> float:
+    if cue.get("volume_db") is not None:
+        return float(cue["volume_db"])
+    if cue.get("role", "timed") == "bed":
+        return _DEFAULT_BED_VOLUME_DB
+    return _DEFAULT_TIMED_VOLUME_DB
+
+
+def _final_shot_start_sec(scenes: list[Any], *, offset: float) -> float | None:
+    scene_dicts = [scene for scene in scenes if isinstance(scene, dict)]
+    if not scene_dicts:
+        return None
+    total_before_final_scene = offset + sum(_scene_duration_sec(scene) for scene in scene_dicts[:-1])
+    final_visuals = scene_dicts[-1].get("visuals") or []
+    if len(final_visuals) < 2:
+        return None
+    start_in_final_scene = sum(
+        _duration_from_mapping(visual)
+        for visual in final_visuals[:-1]
+        if isinstance(visual, dict)
+    )
+    final_shot_start = round(total_before_final_scene + start_in_final_scene, 2)
+    return final_shot_start if final_shot_start > 0 else None
+
+
+def _scene_duration_sec(scene: dict[str, Any]) -> float:
+    visuals = scene.get("visuals") or []
+    return round(sum(_duration_from_mapping(visual) for visual in visuals if isinstance(visual, dict)), 2)
+
+
+def _duration_from_mapping(value: Any) -> float:
+    if not isinstance(value, dict):
+        return 0.0
+    return float(value.get("duration_sec") or 0.0)
+
+
+def _cue_start_sec(cue: dict[str, Any]) -> float:
+    return float(cue.get("start_sec") or 0.0)
+
+
+def _cue_end_sec(cue: dict[str, Any]) -> float:
+    return _cue_start_sec(cue) + float(cue.get("duration_sec") or 0.0)
+
+
+def _role_sort(cue: dict[str, Any]) -> int:
+    return {"bed": 0, "timed": 1}.get(cue.get("role", "timed"), 2)
 
 
 def load_manifest(path: Path) -> ManifestModel:

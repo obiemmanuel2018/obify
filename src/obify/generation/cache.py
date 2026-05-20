@@ -3,11 +3,11 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from obify.core.hashing import file_sha256
+from obify.core.run_context import utc_now_iso
 from obify.generation.models import GenerationJob, JobStatus
 
 
@@ -25,6 +25,7 @@ class CachedGenerationRequest:
     prompt: str | None
     params: dict[str, Any]
     created_at: str
+    run_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,8 @@ class CachedGenerationResult:
     provider_job_id: str | None
     error: str | None
     created_at: str
+    attempts: int = 1
+    run_id: str | None = None
 
 
 def generation_cache_dir(video_dir: Path, asset_type: str) -> Path:
@@ -70,7 +73,12 @@ def generation_input_hash(job: GenerationJob, *, video_dir: Path) -> str:
     return f"sha256:{hashlib.sha256(raw).hexdigest()}"
 
 
-def build_cached_request(job: GenerationJob, *, video_dir: Path) -> CachedGenerationRequest:
+def build_cached_request(
+    job: GenerationJob,
+    *,
+    video_dir: Path,
+    run_id: str | None = None,
+) -> CachedGenerationRequest:
     return CachedGenerationRequest(
         version=1,
         input_hash=generation_input_hash(job, video_dir=video_dir),
@@ -83,7 +91,8 @@ def build_cached_request(job: GenerationJob, *, video_dir: Path) -> CachedGenera
         output_path=_relative(job.output_path, video_dir),
         prompt=job.prompt,
         params=dict(sorted(job.params.items())),
-        created_at=_utc_now_iso(),
+        created_at=utc_now_iso(),
+        run_id=run_id,
     )
 
 
@@ -95,6 +104,8 @@ def build_cached_result(
     status: JobStatus,
     provider_job_id: str | None = None,
     error: str | None = None,
+    attempts: int = 1,
+    run_id: str | None = None,
 ) -> CachedGenerationResult:
     return CachedGenerationResult(
         version=1,
@@ -103,7 +114,9 @@ def build_cached_result(
         output_path=_relative(job.output_path, video_dir),
         provider_job_id=provider_job_id,
         error=error,
-        created_at=_utc_now_iso(),
+        created_at=utc_now_iso(),
+        attempts=attempts,
+        run_id=run_id,
     )
 
 
@@ -111,6 +124,7 @@ def load_cached_result(path: Path) -> CachedGenerationResult | None:
     if not path.exists():
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
+    data.setdefault("run_id", None)
     return CachedGenerationResult(**data)
 
 
@@ -162,7 +176,3 @@ def _relative(path: Path | None, video_dir: Path) -> str | None:
         return path.resolve().relative_to(video_dir.resolve()).as_posix()
     except ValueError:
         return str(path)
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

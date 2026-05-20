@@ -146,6 +146,136 @@ def test_music_duration_sec_explicit(tmp_path: Path):
     assert m.audio.music[0].duration_sec == 12.5
 
 
+def test_role_based_bed_and_timed_duration_can_be_omitted(tmp_path: Path):
+    data = yaml.safe_load(VALID_YAML_PLURAL)
+    data["scenes"] = [{
+        "id": "scene-01",
+        "voiceover": "assets/voiceover/scene-01.mp3",
+        "visuals": [
+            {"type": "still", "path": "assets/stills/a.png", "duration_sec": 2.0},
+            {"type": "still", "path": "assets/stills/b.png", "duration_sec": 2.0},
+            {"type": "still", "path": "assets/stills/c.png", "duration_sec": 1.0},
+        ],
+    }]
+    data["audio"]["music"] = [
+        {
+            "path": "assets/music/intro.mp3",
+            "role": "timed",
+            "volume_db": -12,
+            "start_sec": 0.0,
+            "duration_sec": 1.0,
+        },
+        {
+            "path": "assets/music/bed.mp3",
+            "role": "bed",
+        },
+        {
+            "path": "assets/music/timed.mp3",
+            "role": "timed",
+            "volume_db": -12,
+            "start_sec": 2.0,
+        },
+    ]
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data))
+
+    m = load_manifest(p)
+
+    assert [
+        (cue.path, cue.role, cue.start_sec, cue.duration_sec, cue.loop)
+        for cue in m.audio.music
+    ] == [
+        ("assets/music/intro.mp3", "timed", 0.0, 1.0, True),
+        ("assets/music/bed.mp3", "bed", 1.0, 1.0, True),
+        ("assets/music/timed.mp3", "timed", 2.0, 2.0, True),
+    ]
+
+
+def test_omitted_bed_start_defaults_to_zero_when_bed_is_first(tmp_path: Path):
+    data = yaml.safe_load(VALID_YAML_PLURAL)
+    data["scenes"] = [{
+        "id": "scene-01",
+        "voiceover": "assets/voiceover/scene-01.mp3",
+        "visuals": [
+            {"type": "still", "path": "assets/stills/a.png", "duration_sec": 2.0},
+            {"type": "still", "path": "assets/stills/b.png", "duration_sec": 2.0},
+            {"type": "still", "path": "assets/stills/c.png", "duration_sec": 1.0},
+        ],
+    }]
+    data["audio"]["music"] = [
+        {
+            "path": "assets/music/bed.mp3",
+            "role": "bed",
+        },
+        {
+            "path": "assets/music/timed.mp3",
+            "role": "timed",
+            "volume_db": -12,
+            "start_sec": 2.0,
+            "duration_sec": 1.0,
+        },
+    ]
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data))
+
+    m = load_manifest(p)
+
+    assert [
+        (cue.path, cue.role, cue.start_sec, cue.duration_sec)
+        for cue in m.audio.music
+    ] == [
+        ("assets/music/bed.mp3", "bed", 0.0, 2.0),
+        ("assets/music/timed.mp3", "timed", 2.0, 1.0),
+        ("assets/music/bed.mp3", "bed", 3.0, 1.0),
+    ]
+
+
+def test_bed_loop_false_is_preserved(tmp_path: Path):
+    data = yaml.safe_load(VALID_YAML_PLURAL)
+    data["scenes"] = [{
+        "id": "scene-01",
+        "voiceover": "assets/voiceover/scene-01.mp3",
+        "visuals": [
+            {"type": "still", "path": "assets/stills/a.png", "duration_sec": 2.0},
+        ],
+    }]
+    data["audio"]["music"] = [{
+        "path": "assets/music/bed.mp3",
+        "role": "bed",
+        "volume_db": -16,
+        "loop": False,
+    }]
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data))
+
+    m = load_manifest(p)
+
+    assert len(m.audio.music) == 1
+    assert m.audio.music[0].role == "bed"
+    assert m.audio.music[0].loop is False
+
+
+def test_bed_volume_defaults_to_minus_16(tmp_path: Path):
+    data = yaml.safe_load(VALID_YAML_PLURAL)
+    data["scenes"] = [{
+        "id": "scene-01",
+        "voiceover": "assets/voiceover/scene-01.mp3",
+        "visuals": [
+            {"type": "still", "path": "assets/stills/a.png", "duration_sec": 2.0},
+        ],
+    }]
+    data["audio"]["music"] = [{
+        "path": "assets/music/bed.mp3",
+        "role": "bed",
+    }]
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data))
+
+    m = load_manifest(p)
+
+    assert m.audio.music[0].volume_db == -16.0
+
+
 def test_still_fit_defaults_to_cover(tmp_path: Path):
     p = tmp_path / "manifest.yaml"
     p.write_text(VALID_YAML)

@@ -28,6 +28,65 @@ def _make_video(base: Path, slug: str = "v") -> Path:
     return d
 
 
+def _make_unapproved_generation_video(base: Path, slug: str = "v") -> Path:
+    d = base / slug
+    for subdir in (
+        "assets/voiceover",
+        "assets/stills",
+        "assets/motion",
+        "assets/music",
+        "assets/sfx",
+    ):
+        (d / subdir).mkdir(parents=True)
+    (d / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": slug,
+        "slug": slug,
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "voiceover": {
+                    "type": "generated",
+                    "output": "assets/voiceover/s1.mp3",
+                    "generation": {"provider": "fake", "text": "Hello."},
+                },
+                "still": {
+                    "type": "generated",
+                    "output": "assets/stills/s1.png",
+                    "generation": {"provider": "fake", "prompt": "Product"},
+                },
+                "visual": {
+                    "type": "generated_motion",
+                    "source": "assets/stills/s1.png",
+                    "output": "assets/motion/s1.mp4",
+                    "generation": {"provider": "fake", "preset": "slow_product_push"},
+                },
+            },
+        ],
+        "audio": {
+            "music": [
+                {
+                    "path": "assets/music/s1.mp3",
+                    "generation": {"provider": "fake", "prompt": "Ambient bed"},
+                }
+            ],
+            "sound_effects": [
+                {
+                    "path": "assets/sfx/s1.mp3",
+                    "generation": {"provider": "fake", "prompt": "Impact"},
+                }
+            ],
+        },
+    }))
+    return d
+
+
 @pytest.fixture
 def stub_duration(monkeypatch):
     monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 2.0)
@@ -48,6 +107,19 @@ def test_validate_command_fails_on_missing_asset(tmp_path: Path, stub_duration):
     result = runner.invoke(cli, ["validate", str(v)])
     assert result.exit_code != 0
     assert "not found" in result.output.lower() or "error" in result.output.lower()
+
+
+def test_render_readiness_command_reports_ready(tmp_path: Path, monkeypatch):
+    v = _make_video(tmp_path)
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda path: 2.0)
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["render", "readiness", str(v)])
+
+    assert result.exit_code == 0, result.output
+    assert "Render readiness" in result.output
+    assert "OK: render is ready" in result.output
+    assert "Scenes: 1" in result.output
 
 
 def test_generate_plan_command_prints_generated_assets(tmp_path: Path):
@@ -73,7 +145,11 @@ def test_generate_plan_command_prints_generated_assets(tmp_path: Path):
         "scenes": [
             {
                 "id": "s1",
-                "voiceover": "assets/voiceover/vo.mp3",
+                "voiceover": {
+                    "type": "generated",
+                    "output": "assets/voiceover/s1.mp3",
+                    "generation": {"provider": "fake", "text": "Hello."},
+                },
                 "visual": {
                     "type": "generated_motion",
                     "source": "assets/stills/img.png",
@@ -112,7 +188,11 @@ def test_generate_all_dry_run_prints_jobs_without_cache(tmp_path: Path):
         "scenes": [
             {
                 "id": "s1",
-                "voiceover": "assets/voiceover/vo.mp3",
+                "voiceover": {
+                    "type": "generated",
+                    "output": "assets/voiceover/s1.mp3",
+                    "generation": {"provider": "fake", "text": "Hello."},
+                },
                 "visual": {
                     "type": "generated_motion",
                     "source": "assets/stills/img.png",
@@ -130,6 +210,51 @@ def test_generate_all_dry_run_prints_jobs_without_cache(tmp_path: Path):
     assert "Generation dry run" in result.output
     assert "pending" in result.output
     assert not (v / "cache" / "generation").exists()
+
+
+def test_generate_readiness_command_reports_ready_with_fake_provider(tmp_path: Path):
+    v = tmp_path / "v"
+    v.mkdir()
+    (v / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": "v",
+        "slug": "v",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "voiceover": {
+                    "type": "generated",
+                    "output": "assets/voiceover/s1.mp3",
+                    "generation": {"provider": "fake", "text": "Hello."},
+                },
+                "still": {
+                    "type": "generated",
+                    "output": "assets/stills/s1.png",
+                    "generation": {"provider": "fake", "prompt": "Premium sneaker"},
+                },
+                "visual": {
+                    "type": "generated_motion",
+                    "source": "assets/stills/s1.png",
+                    "output": "assets/motion/s1.mp4",
+                    "generation": {"provider": "fake", "prompt": "slow push"},
+                },
+            },
+        ],
+    }))
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["generate", "readiness", str(v), "--provider", "fake"])
+
+    assert result.exit_code == 0, result.output
+    assert "Generation readiness" in result.output
+    assert "OK: generation is ready" in result.output
+    assert "still=1" in result.output
 
 
 def test_generate_all_with_fake_provider_writes_output(tmp_path: Path):
@@ -151,7 +276,11 @@ def test_generate_all_with_fake_provider_writes_output(tmp_path: Path):
         "scenes": [
             {
                 "id": "s1",
-                "voiceover": "assets/voiceover/vo.mp3",
+                "voiceover": {
+                    "type": "generated",
+                    "output": "assets/voiceover/s1.mp3",
+                    "generation": {"provider": "fake", "text": "Hello."},
+                },
                 "visual": {
                     "type": "generated_motion",
                     "source": "assets/stills/img.png",
@@ -163,11 +292,104 @@ def test_generate_all_with_fake_provider_writes_output(tmp_path: Path):
     }))
 
     runner = CliRunner()
-    result = runner.invoke(cli, ["generate", "all", str(v), "--provider", "fake"])
+    result = runner.invoke(
+        cli,
+        ["generate", "all", str(v), "--provider", "fake", "--allow-unapproved-plan"],
+    )
 
     assert result.exit_code == 0, result.output
     assert "succeeded" in result.output
     assert (v / "assets" / "motion" / "s1.mp4").exists()
+
+
+def test_generate_all_uses_configured_provider_routing_without_override(
+    tmp_path: Path,
+    monkeypatch,
+):
+    from obify.generation.providers import fake_provider_registry
+
+    v = tmp_path / "v"
+    (v / "assets" / "stills").mkdir(parents=True)
+    (v / "assets" / "motion").mkdir(parents=True)
+    (v / "assets" / "voiceover").mkdir(parents=True)
+    (v / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": "v",
+        "slug": "v",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "generation": {
+            "defaults": {
+                "voiceover": {"provider": "fake"},
+                "stills": {"provider": "fake"},
+                "motion": {"provider": "fake"},
+            },
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "voiceover": {
+                    "type": "generated",
+                    "output": "assets/voiceover/s1.mp3",
+                    "generation": {"text": "Hello."},
+                },
+                "still": {
+                    "type": "generated",
+                    "output": "assets/stills/s1.png",
+                    "generation": {"prompt": "Premium sneaker"},
+                },
+                "visual": {
+                    "type": "generated_motion",
+                    "source": "assets/stills/s1.png",
+                    "output": "assets/motion/s1.mp4",
+                    "generation": {"preset": "slow_product_push"},
+                },
+            },
+        ],
+    }))
+    monkeypatch.setattr(
+        "obify.cli.main._generation_provider_registry",
+        lambda settings, provider_override=None: fake_provider_registry(),
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["generate", "all", str(v), "--allow-unapproved-plan"])
+
+    assert result.exit_code == 0, result.output
+    assert "Generation run" in result.output
+    assert "succeeded" in result.output
+    assert (v / "assets" / "voiceover" / "s1.mp3").exists()
+    assert (v / "assets" / "stills" / "s1.png").exists()
+    assert (v / "assets" / "motion" / "s1.mp4").exists()
+
+
+@pytest.mark.parametrize(
+    "asset_command,label",
+    [
+        ("voiceover", "Voiceover generation"),
+        ("stills", "Still generation"),
+        ("motion", "Motion generation"),
+        ("music", "Music generation"),
+        ("sfx", "Sound effect generation"),
+    ],
+)
+def test_individual_generation_commands_block_unapproved_manifests_by_default(
+    tmp_path: Path,
+    asset_command: str,
+    label: str,
+):
+    v = _make_unapproved_generation_video(tmp_path)
+    runner = CliRunner()
+    result = runner.invoke(cli, ["generate", asset_command, str(v), "--provider", "fake"])
+
+    assert result.exit_code == 1, result.output
+    assert "manifest is not ready for generation" in result.output
+    assert label not in result.output
+    assert not (v / "cache" / "generation" / "summary.json").exists()
 
 
 def test_generate_voiceover_with_fake_provider_writes_output(tmp_path: Path):
@@ -197,7 +419,10 @@ def test_generate_voiceover_with_fake_provider_writes_output(tmp_path: Path):
     }))
 
     runner = CliRunner()
-    result = runner.invoke(cli, ["generate", "voiceover", str(v), "--provider", "fake"])
+    result = runner.invoke(
+        cli,
+        ["generate", "voiceover", str(v), "--provider", "fake", "--allow-unapproved-plan"],
+    )
 
     assert result.exit_code == 0, result.output
     assert "Voiceover generation" in result.output
@@ -233,7 +458,10 @@ def test_generate_stills_with_fake_provider_writes_output(tmp_path: Path):
     }))
 
     runner = CliRunner()
-    result = runner.invoke(cli, ["generate", "stills", str(v), "--provider", "fake"])
+    result = runner.invoke(
+        cli,
+        ["generate", "stills", str(v), "--provider", "fake", "--allow-unapproved-plan"],
+    )
 
     assert result.exit_code == 0, result.output
     assert "Still generation" in result.output
@@ -244,7 +472,11 @@ def test_generate_stills_with_fake_provider_writes_output(tmp_path: Path):
 def test_generate_motion_with_fake_provider_writes_output(tmp_path: Path):
     v = tmp_path / "v"
     (v / "assets" / "stills").mkdir(parents=True)
+    (v / "assets" / "voiceover").mkdir(parents=True)
     (v / "assets" / "motion").mkdir(parents=True)
+    (v / "assets" / "voiceover" / "vo.mp3").write_bytes(
+        b'obify fake generation\n{"asset_type": "voiceover", "prompt": "A calm voiceover."}'
+    )
     (v / "assets" / "stills" / "img.png").write_bytes(b"source")
     (v / "manifest.yaml").write_text(yaml.safe_dump({
         "version": 1,
@@ -271,12 +503,106 @@ def test_generate_motion_with_fake_provider_writes_output(tmp_path: Path):
     }))
 
     runner = CliRunner()
-    result = runner.invoke(cli, ["generate", "motion", str(v), "--provider", "fake"])
+    result = runner.invoke(
+        cli,
+        ["generate", "motion", str(v), "--provider", "fake", "--allow-unapproved-plan"],
+    )
 
     assert result.exit_code == 0, result.output
     assert "Motion generation" in result.output
     assert "succeeded" in result.output
     assert (v / "assets" / "motion" / "s1.mp4").exists()
+
+
+def test_generate_music_with_fake_provider_writes_output(tmp_path: Path):
+    v = tmp_path / "v"
+    (v / "assets" / "music").mkdir(parents=True)
+    (v / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": "v",
+        "slug": "v",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "voiceover": "assets/voiceover/vo.mp3",
+                "visual": {"type": "still", "path": "assets/stills/img.png"},
+            },
+        ],
+        "audio": {
+            "music": [
+                {
+                    "path": "assets/music/main.mp3",
+                    "generation": {
+                        "provider": "fake",
+                        "prompt": "cinematic bed",
+                    },
+                },
+            ],
+        },
+    }))
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        ["generate", "music", str(v), "--provider", "fake", "--allow-unapproved-plan"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Music generation" in result.output
+    assert "succeeded" in result.output
+    assert (v / "assets" / "music" / "main.mp3").exists()
+
+
+def test_generate_sfx_with_fake_provider_writes_output(tmp_path: Path):
+    v = tmp_path / "v"
+    (v / "assets" / "sfx").mkdir(parents=True)
+    (v / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": "v",
+        "slug": "v",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "voiceover": "assets/voiceover/vo.mp3",
+                "visual": {"type": "still", "path": "assets/stills/img.png"},
+            },
+        ],
+        "audio": {
+            "sound_effects": [
+                {
+                    "path": "assets/sfx/impact.mp3",
+                    "duration_sec": 2,
+                    "generation": {
+                        "provider": "fake",
+                        "prompt": "cinematic impact",
+                    },
+                },
+            ],
+        },
+    }))
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        ["generate", "sfx", str(v), "--provider", "fake", "--allow-unapproved-plan"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Sound effect generation" in result.output
+    assert "succeeded" in result.output
+    assert (v / "assets" / "sfx" / "impact.mp3").exists()
 
 
 def test_generate_all_max_cost_blocks_generation(tmp_path: Path):
@@ -320,7 +646,10 @@ def test_generate_all_max_cost_blocks_generation(tmp_path: Path):
     runner = CliRunner()
     result = runner.invoke(
         cli,
-        ["generate", "all", str(v), "--provider", "fake", "--max-cost", "0.01"],
+        [
+            "generate", "all", str(v), "--provider", "fake", "--max-cost", "0.01",
+            "--allow-unapproved-plan",
+        ],
     )
 
     assert result.exit_code != 0
@@ -368,7 +697,10 @@ def test_batch_generate_with_fake_provider_writes_outputs(tmp_path: Path):
     }))
 
     runner = CliRunner()
-    result = runner.invoke(cli, ["batch-generate", str(channel), "--provider", "fake"])
+    result = runner.invoke(
+        cli,
+        ["batch-generate", str(channel), "--provider", "fake", "--allow-unapproved-plan"],
+    )
 
     assert result.exit_code == 0, result.output
     assert "Batch generation" in result.output
@@ -376,434 +708,148 @@ def test_batch_generate_with_fake_provider_writes_outputs(tmp_path: Path):
     assert (video / "assets" / "motion" / "s1.mp4").exists()
 
 
-def test_manifest_audit_command_writes_report(tmp_path: Path, monkeypatch):
-    v = _make_video(tmp_path)
-    (v / "cache" / "whisper").mkdir(parents=True)
-    (v / "cache" / "whisper" / "vo.mp3.transcription.json").write_text(
-        '{"audio_hash":"x","words":[{"start":0.0,"end":0.5,"text":"hello"}]}',
-        encoding="utf-8",
-    )
-    monkeypatch.setattr("obify.core.manifest.audit.probe_duration_sec", lambda p: 2.0)
-
-    runner = CliRunner()
-    result = runner.invoke(cli, ["manifest", "audit", str(v), "--write-report"])
-
-    assert result.exit_code == 0, result.output
-    assert "Manifest audit" in result.output
-    assert (v / "manifest.audit.md").exists()
-
-
-def test_manifest_inspect_command_prints_quality_report(tmp_path: Path, monkeypatch):
-    v = _make_video(tmp_path)
-    settings_path = tmp_path / "obify.settings.yaml"
-    settings_path.write_text("manifest:\n  min_fit_score: 0.73\n", encoding="utf-8")
-    captured = {}
-
-    from obify.core.manifest.inspect import (
-        LowFitShot,
-        ManifestInspectReport,
-        MusicTimingSummary,
-        ReusedVisual,
-        SceneTimingSummary,
-    )
-
-    def fake_inspect(video_dir, low_fit_threshold=0.8, reuse_threshold=4):
-        captured["low_fit_threshold"] = low_fit_threshold
-        return ManifestInspectReport(
-            video_dir=video_dir,
-            manifest_path=video_dir / "manifest.yaml",
-            scene_count=1,
-            visual_count=2,
-            local_visual_assets=3,
-            used_local_visual_assets=2,
-            omitted_local_visual_assets=["assets/stills/unused.png"],
-            reused_visuals=[ReusedVisual("assets/stills/img.png", 4)],
-            low_fit_shots=[LowFitShot("s1", "assets/stills/img.png", 0.72, "symbolic")],
-            scene_timings=[SceneTimingSummary("s1", 2.0, 2.0, 0.0)],
-            music_timings=[
-                MusicTimingSummary("assets/music/cue.mp3", 0.0, 2.0, 2.0, True)
-            ],
-        )
-
-    monkeypatch.setattr("obify.core.manifest.inspect.inspect_manifest", fake_inspect)
-
-    runner = CliRunner()
-    result = runner.invoke(cli, ["--settings", str(settings_path), "manifest", "inspect", str(v)])
-
-    assert result.exit_code == 0, result.output
-    assert captured["low_fit_threshold"] == 0.73
-    assert "Manifest inspect" in result.output
-    assert "visual asset coverage: 2/3" in result.output
-    assert "assets/stills/unused.png" in result.output
-    assert "low fit shots" in result.output
-    assert "ends at final shot" in result.output
-
-
-def test_manifest_inspect_low_fit_option_overrides_setting(tmp_path: Path, monkeypatch):
-    v = _make_video(tmp_path)
-    settings_path = tmp_path / "obify.settings.yaml"
-    settings_path.write_text("manifest:\n  min_fit_score: 0.73\n", encoding="utf-8")
-    captured = {}
-
-    from obify.core.manifest.inspect import ManifestInspectReport
-
-    def fake_inspect(video_dir, low_fit_threshold=0.8, reuse_threshold=4):
-        captured["low_fit_threshold"] = low_fit_threshold
-        return ManifestInspectReport(
-            video_dir=video_dir,
-            manifest_path=video_dir / "manifest.yaml",
-            scene_count=1,
-            visual_count=1,
-            local_visual_assets=1,
-            used_local_visual_assets=1,
-            omitted_local_visual_assets=[],
-        )
-
-    monkeypatch.setattr("obify.core.manifest.inspect.inspect_manifest", fake_inspect)
-
-    runner = CliRunner()
-    result = runner.invoke(
-        cli,
-        [
-            "--settings",
-            str(settings_path),
-            "manifest",
-            "inspect",
-            str(v),
-            "--low-fit",
-            "0.66",
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    assert captured["low_fit_threshold"] == 0.66
-
-
-def test_manifest_generate_command_requires_agent_key(tmp_path: Path, monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    v = _make_video(tmp_path)
-    settings = tmp_path / "obify.settings.yaml"
-    settings.write_text("agent:\n  model: anthropic:claude-sonnet-4-6\n", encoding="utf-8")
-    runner = CliRunner()
-
-    result = runner.invoke(cli, ["--settings", str(settings), "manifest", "generate", str(v)])
-
-    assert result.exit_code != 0
-    assert "api_key_env" in result.output
-
-
-def test_manifest_generate_dry_run_prints_readiness_and_skips_api_call(
-    tmp_path: Path, monkeypatch
-):
-    """--dry-run should show context readiness and exit without an API call."""
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    v = _make_video(tmp_path)
-    # Dry-run still needs Whisper to assemble the user-message summary,
-    # but the test fixture provides a tiny mp3 — stub the transcription.
-    from obify.core.transcription import Transcription
-    monkeypatch.setattr(
-        "obify.core.transcription.transcribe",
-        lambda audio, *, cache_dir=None, **kw: Transcription(words=[]),
-    )
-    # An API key is NOT required for --dry-run.
-    settings = tmp_path / "obify.settings.yaml"
-    settings.write_text("agent:\n  model: anthropic:claude-sonnet-4-6\n", encoding="utf-8")
-    runner = CliRunner()
-
-    result = runner.invoke(
-        cli, ["--settings", str(settings), "manifest", "generate", str(v), "--dry-run"]
-    )
-
-    assert result.exit_code == 0, result.output
-    assert "Manifest generation dry run" in result.output
-    assert "Context:" in result.output
-    assert "Stages:" in result.output
-    assert "voiceover files: 1" in result.output
-    assert "Estimated first-stage input" in result.output
-    # No generation artifacts are written for dry-run.
-    assert not (v / "cache" / "manifest").exists()
-
-
-def test_manifest_generate_review_declined_deletes_file(tmp_path: Path, monkeypatch):
-    """--review prompts the user; declining must remove the generated file
-    and exit non-zero so chained automation can detect the rejection."""
-    v = _make_video(tmp_path)
-    from obify.core.manifest.builder import ManifestBuildResult
-    out_path = v / "manifest.yaml"
-
-    def fake_generate(
-        video_dir,
-        settings,
-        *,
-        output_name="manifest.yaml",
-        prompt_paths=None,
-        status_cb=None,
-    ):
-        path = video_dir / output_name
-        path.write_text("version: 1\n", encoding="utf-8")
-        return ManifestBuildResult(output_path=path, notes=["wrote: ok"])
-
-    monkeypatch.setattr("obify.core.manifest.builder.generate_manifest", fake_generate)
-    settings = tmp_path / "obify.settings.yaml"
-    settings.write_text("agent:\n  model: test-model\n", encoding="utf-8")
-    runner = CliRunner()
-
-    result = runner.invoke(
-        cli,
-        ["--settings", str(settings), "manifest", "generate", str(v), "--review"],
-        input="n\n",
-    )
-
-    assert result.exit_code != 0, result.output
-    assert "declined" in result.output.lower()
-    assert not out_path.exists()
-
-
-def test_manifest_generate_review_accepted_keeps_file(tmp_path: Path, monkeypatch):
-    """--review with `y` answer keeps the file and exits zero."""
-    v = _make_video(tmp_path)
-    from obify.core.manifest.builder import ManifestBuildResult
-    out_path = v / "manifest.yaml"
-
-    def fake_generate(
-        video_dir,
-        settings,
-        *,
-        output_name="manifest.yaml",
-        prompt_paths=None,
-        status_cb=None,
-    ):
-        path = video_dir / output_name
-        path.write_text("version: 1\n", encoding="utf-8")
-        return ManifestBuildResult(output_path=path, notes=["wrote: ok"])
-
-    monkeypatch.setattr("obify.core.manifest.builder.generate_manifest", fake_generate)
-    settings = tmp_path / "obify.settings.yaml"
-    settings.write_text("agent:\n  model: test-model\n", encoding="utf-8")
-    runner = CliRunner()
-
-    result = runner.invoke(
-        cli,
-        ["--settings", str(settings), "manifest", "generate", str(v), "--review"],
-        input="y\n",
-    )
-
-    assert result.exit_code == 0, result.output
-    assert "accepted" in result.output.lower()
-    assert out_path.exists()
-
-
-def test_manifest_generate_forwards_prompt_overrides(tmp_path: Path, monkeypatch):
-    v = _make_video(tmp_path)
-    music_prompt = tmp_path / "music.md"
-    stills_prompt = tmp_path / "stills.md"
-    motion_prompt = tmp_path / "motion.md"
-    music_prompt.write_text("music", encoding="utf-8")
-    stills_prompt.write_text("stills", encoding="utf-8")
-    motion_prompt.write_text("motion", encoding="utf-8")
-    captured = {}
-
-    from obify.core.manifest.builder import ManifestBuildResult
-
-    def fake_generate(
-        video_dir,
-        settings,
-        *,
-        output_name="manifest.yaml",
-        prompt_paths=None,
-        status_cb=None,
-    ):
-        captured["prompt_paths"] = prompt_paths
-        path = video_dir / output_name
-        path.write_text("version: 1\n", encoding="utf-8")
-        return ManifestBuildResult(output_path=path, notes=[])
-
-    monkeypatch.setattr("obify.core.manifest.builder.generate_manifest", fake_generate)
-    settings = tmp_path / "obify.settings.yaml"
-    settings.write_text("agent:\n  model: test-model\n", encoding="utf-8")
-    runner = CliRunner()
-
-    result = runner.invoke(
-        cli,
-        [
-            "--settings",
-            str(settings),
-            "manifest",
-            "generate",
-            str(v),
-            "--music-prompt",
-            str(music_prompt),
-            "--stills-prompt",
-            str(stills_prompt),
-            "--video-prompt",
-            str(motion_prompt),
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    assert captured["prompt_paths"].music == music_prompt
-    assert captured["prompt_paths"].stills == stills_prompt
-    assert captured["prompt_paths"].motion == motion_prompt
-
-
-def test_manifest_repair_compiler_recompiles_from_cache(tmp_path: Path, monkeypatch):
-    v = _make_video(tmp_path)
-    from obify.core.manifest.builder import ManifestBuildResult
-
-    def fake_recompile(video_dir, *, output_name="manifest.yaml", status_cb=None):
-        path = video_dir / output_name
-        path.write_text("version: 1\n", encoding="utf-8")
-        return ManifestBuildResult(output_path=path, notes=["recompiled from cache"])
-
-    monkeypatch.setattr(
-        "obify.core.manifest.builder.recompile_manifest_from_cache",
-        fake_recompile,
-    )
-    runner = CliRunner()
-
-    result = runner.invoke(cli, ["manifest", "repair", str(v)])
-
-    assert result.exit_code == 0, result.output
-    assert "repaired:" in result.output
-    assert "recompiled from cache" in result.output
-
-
-def test_manifest_repair_reports_builder_error(tmp_path: Path, monkeypatch):
-    v = _make_video(tmp_path)
-    from obify.core.manifest.builder import ManifestBuilderError
-
-    def fake_recompile(video_dir, *, output_name="manifest.yaml", status_cb=None):
-        raise ManifestBuilderError("cache_missing: episode-analysis.json")
-
-    monkeypatch.setattr(
-        "obify.core.manifest.builder.recompile_manifest_from_cache",
-        fake_recompile,
-    )
-    runner = CliRunner()
-
-    result = runner.invoke(cli, ["manifest", "repair", str(v)])
-
-    assert result.exit_code == 1
-    assert "manifest repair error" in result.output
-    assert "cache_missing" in result.output
-
-
-def test_manifest_repair_routes_shot_plan_stage(tmp_path: Path, monkeypatch):
-    v = _make_video(tmp_path)
-    captured = {}
-    from obify.core.manifest.builder import ManifestBuildResult
-
-    def fake_repair(
-        video_dir,
-        settings,
-        *,
-        output_name="manifest.yaml",
-        prompt_paths=None,
-        status_cb=None,
-    ):
-        captured["prompt_paths"] = prompt_paths
-        path = video_dir / output_name
-        path.write_text("version: 1\n", encoding="utf-8")
-        return ManifestBuildResult(output_path=path, notes=[])
-
-    monkeypatch.setattr(
-        "obify.core.manifest.builder.repair_shot_plan_from_cache",
-        fake_repair,
-    )
-    settings = tmp_path / "obify.settings.yaml"
-    settings.write_text("agent:\n  model: test-model\n", encoding="utf-8")
-    stills_prompt = tmp_path / "stills.md"
-    stills_prompt.write_text("stills", encoding="utf-8")
-    runner = CliRunner()
-
-    result = runner.invoke(
-        cli,
-        [
-            "--settings",
-            str(settings),
-            "manifest",
-            "repair",
-            str(v),
-            "--stage",
-            "shot-plan",
-            "--stills-prompt",
-            str(stills_prompt),
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    assert captured["prompt_paths"].stills == stills_prompt
-
-
-def test_manifest_repair_routes_music_plan_stage(tmp_path: Path, monkeypatch):
-    v = _make_video(tmp_path)
-    captured = {}
-    from obify.core.manifest.builder import ManifestBuildResult
-
-    def fake_repair(
-        video_dir,
-        settings,
-        *,
-        output_name="manifest.yaml",
-        prompt_paths=None,
-        status_cb=None,
-    ):
-        captured["prompt_paths"] = prompt_paths
-        path = video_dir / output_name
-        path.write_text("version: 1\n", encoding="utf-8")
-        return ManifestBuildResult(output_path=path, notes=[])
-
-    monkeypatch.setattr(
-        "obify.core.manifest.builder.repair_music_plan_from_cache",
-        fake_repair,
-    )
-    settings = tmp_path / "obify.settings.yaml"
-    settings.write_text("agent:\n  model: test-model\n", encoding="utf-8")
-    music_prompt = tmp_path / "music.md"
-    music_prompt.write_text("music", encoding="utf-8")
-    runner = CliRunner()
-
-    result = runner.invoke(
-        cli,
-        [
-            "--settings",
-            str(settings),
-            "manifest",
-            "repair",
-            str(v),
-            "--stage",
-            "music-plan",
-            "--music-prompt",
-            str(music_prompt),
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    assert captured["prompt_paths"].music == music_prompt
-
-
 def test_build_command_with_fake_renderer(tmp_path: Path, stub_duration):
     v = _make_video(tmp_path)
     runner = CliRunner()
-    result = runner.invoke(cli, ["build", str(v), "--renderer", "fake"])
+    result = runner.invoke(
+        cli,
+        ["build", str(v), "--renderer", "fake", "--allow-unapproved-plan"],
+    )
     assert result.exit_code == 0, result.output
     assert (v / "output" / "v.mp4").exists()
     assert "rendered" in result.output.lower()
+    summary = yaml.safe_load((v / "cache" / "render" / "summary.json").read_text())
+    assert summary["run_id"].startswith("render-")
+    assert summary["manifest_hash"].startswith("sha256:")
+    assert summary["output_path"] == "output/v.mp4"
+
+
+def test_build_blocks_manifest_without_plan_provenance(tmp_path: Path, stub_duration):
+    v = _make_video(tmp_path)
+    runner = CliRunner()
+
+    result = runner.invoke(cli, ["build", str(v), "--renderer", "fake"])
+
+    assert result.exit_code == 1
+    assert "manifest is not ready for generation" in result.output
+    assert not (v / "output" / "v.mp4").exists()
+
+
+def test_build_allows_manifest_with_current_approved_plan(tmp_path: Path, stub_duration):
+    video = tmp_path / "video"
+    video.mkdir()
+    (video / "script.md").write_text(
+        "## Scene 01\n\nVoiceover:\nHello.\n\nVisual:\nA quiet room.\n",
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    assert runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"]).exit_code == 0
+    assert runner.invoke(cli, ["plan", "approve", str(video)]).exit_code == 0
+    assert runner.invoke(cli, ["manifest", "compile", str(video), "--force"]).exit_code == 0
+    (video / "assets" / "voiceover").mkdir(parents=True, exist_ok=True)
+    (video / "assets" / "stills").mkdir(parents=True, exist_ok=True)
+    (video / "assets" / "voiceover" / "scene-01.mp3").write_bytes(b"x")
+    (video / "assets" / "stills" / "scene-01.png").write_bytes(b"x")
+
+    result = runner.invoke(cli, ["build", str(video), "--renderer", "fake"])
+
+    assert result.exit_code == 0, result.output
+    summary = yaml.safe_load((video / "cache" / "render" / "summary.json").read_text())
+    manifest = yaml.safe_load((video / "manifest.yaml").read_text(encoding="utf-8"))
+    assert summary["plan_hash"] == manifest["provenance"]["plan_hash"]
+    assert summary["source_plan"] == "cache/planning/plan.json"
+
+
+def test_qa_blocks_missing_render_summary(tmp_path: Path, stub_duration):
+    v = _make_video(tmp_path)
+    runner = CliRunner()
+
+    result = runner.invoke(cli, ["qa", str(v)])
+
+    assert result.exit_code == 1
+    assert "render summary is missing" in result.output
+
+
+def test_qa_writes_production_metadata_from_render_summary(
+    tmp_path: Path,
+    stub_duration,
+    monkeypatch,
+):
+    from obify.core.quality import QualityCheck, QualityReport
+
+    v = _make_video(tmp_path)
+    runner = CliRunner()
+    build_result = runner.invoke(
+        cli,
+        ["build", str(v), "--renderer", "fake", "--allow-unapproved-plan"],
+    )
+    assert build_result.exit_code == 0, build_result.output
+
+    def fake_inspect_output(output_path, scene_list):
+        return QualityReport(
+            output_path=output_path,
+            checks=[QualityCheck("output_exists", True, "ok")],
+            expected_duration_sec=scene_list.total_duration_sec,
+            actual_duration_sec=scene_list.total_duration_sec,
+        )
+
+    monkeypatch.setattr("obify.core.quality.inspect_output", fake_inspect_output)
+
+    result = runner.invoke(cli, ["qa", str(v)])
+
+    assert result.exit_code == 0, result.output
+    report = yaml.safe_load((v / "cache" / "qa" / "report.json").read_text())
+    summary = yaml.safe_load((v / "cache" / "render" / "summary.json").read_text())
+    assert report["production"]["render_run_id"] == summary["run_id"]
+    assert report["production"]["manifest_hash"] == summary["manifest_hash"]
+    assert report["production"]["rendered_output_path"] == "output/v.mp4"
+
+
+def test_qa_blocks_stale_render_summary(tmp_path: Path, stub_duration, monkeypatch):
+    from obify.core.quality import QualityCheck, QualityReport
+
+    v = _make_video(tmp_path)
+    runner = CliRunner()
+    assert runner.invoke(
+        cli,
+        ["build", str(v), "--renderer", "fake", "--allow-unapproved-plan"],
+    ).exit_code == 0
+    data = yaml.safe_load((v / "manifest.yaml").read_text(encoding="utf-8"))
+    data["title"] = "Changed"
+    (v / "manifest.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    def fake_inspect_output(output_path, scene_list):
+        return QualityReport(
+            output_path=output_path,
+            checks=[QualityCheck("output_exists", True, "ok")],
+        )
+
+    monkeypatch.setattr("obify.core.quality.inspect_output", fake_inspect_output)
+
+    result = runner.invoke(cli, ["qa", str(v)])
+    allowed = runner.invoke(cli, ["qa", str(v), "--allow-stale-render"])
+
+    assert result.exit_code == 1
+    assert "render summary is stale" in result.output
+    assert allowed.exit_code == 0, allowed.output
 
 
 def test_build_command_skips_on_repeat(tmp_path: Path, stub_duration):
     v = _make_video(tmp_path)
     runner = CliRunner()
-    runner.invoke(cli, ["build", str(v), "--renderer", "fake"])
-    result = runner.invoke(cli, ["build", str(v), "--renderer", "fake"])
+    runner.invoke(cli, ["build", str(v), "--renderer", "fake", "--allow-unapproved-plan"])
+    result = runner.invoke(cli, ["build", str(v), "--renderer", "fake", "--allow-unapproved-plan"])
     assert "skipped" in result.output.lower()
 
 
 def test_build_command_force_rerenders(tmp_path: Path, stub_duration):
     v = _make_video(tmp_path)
     runner = CliRunner()
-    runner.invoke(cli, ["build", str(v), "--renderer", "fake"])
-    result = runner.invoke(cli, ["build", str(v), "--renderer", "fake", "--force"])
+    runner.invoke(cli, ["build", str(v), "--renderer", "fake", "--allow-unapproved-plan"])
+    result = runner.invoke(
+        cli,
+        ["build", str(v), "--renderer", "fake", "--force", "--allow-unapproved-plan"],
+    )
     assert "rendered" in result.output.lower()
 
 
@@ -818,7 +864,10 @@ def _make_channel(base: Path, slugs: list[str]) -> Path:
 def test_batch_command_renders_all_videos(tmp_path: Path, stub_duration):
     channel = _make_channel(tmp_path, ["video-a", "video-b"])
     runner = CliRunner()
-    result = runner.invoke(cli, ["batch", str(channel), "--renderer", "fake"])
+    result = runner.invoke(
+        cli,
+        ["batch", str(channel), "--renderer", "fake", "--allow-unapproved-plan"],
+    )
     assert result.exit_code == 0, result.output
     assert (channel / "videos" / "video-a" / "output" / "video-a.mp4").exists()
     assert (channel / "videos" / "video-b" / "output" / "video-b.mp4").exists()
@@ -828,15 +877,40 @@ def test_batch_continues_on_error(tmp_path: Path, stub_duration):
     channel = _make_channel(tmp_path, ["video-a", "video-b"])
     (channel / "videos" / "video-a" / "manifest.yaml").write_text("garbage")
     runner = CliRunner()
-    result = runner.invoke(cli, ["batch", str(channel), "--renderer", "fake"])
+    result = runner.invoke(
+        cli,
+        ["batch", str(channel), "--renderer", "fake", "--allow-unapproved-plan"],
+    )
     assert "failed" in result.output.lower()
     assert (channel / "videos" / "video-b" / "output" / "video-b.mp4").exists()
+
+
+def test_batch_blocks_unapproved_manifests_by_default(tmp_path: Path, stub_duration):
+    channel = _make_channel(tmp_path, ["video-a", "video-b"])
+    runner = CliRunner()
+
+    result = runner.invoke(cli, ["batch", str(channel), "--renderer", "fake"])
+
+    assert result.exit_code == 1
+    assert "FAILED video-a" in result.output
+    assert "manifest is not ready for generation/rendering" in result.output
+    assert not (channel / "videos" / "video-a" / "output" / "video-a.mp4").exists()
+    assert not (channel / "videos" / "video-b" / "output" / "video-b.mp4").exists()
 
 
 def test_list_shows_status(tmp_path: Path, stub_duration):
     channel = _make_channel(tmp_path, ["video-a", "video-b"])
     runner = CliRunner()
-    runner.invoke(cli, ["build", str(channel / "videos" / "video-a"), "--renderer", "fake"])
+    runner.invoke(
+        cli,
+        [
+            "build",
+            str(channel / "videos" / "video-a"),
+            "--renderer",
+            "fake",
+            "--allow-unapproved-plan",
+        ],
+    )
     result = runner.invoke(cli, ["list", str(channel)])
     assert result.exit_code == 0
     assert "video-a" in result.output
@@ -865,7 +939,7 @@ def test_build_default_renderer_is_ffmpeg(tmp_path: Path, stub_duration):
     with patch("obify.cli.main._select_renderer") as sel:
         sel.return_value = FakeRenderer()
         runner = CliRunner()
-        runner.invoke(cli, ["build", str(v)])
+        runner.invoke(cli, ["build", str(v), "--allow-unapproved-plan"])
         sel.assert_called_once_with("ffmpeg", ffmpeg_exe=None)
 
 
@@ -887,7 +961,7 @@ def test_renderer_default_from_settings(tmp_path: Path, stub_duration):
     runner = CliRunner()
     with patch("obify.cli.main._select_renderer") as sel:
         sel.return_value = FakeRenderer()
-        runner.invoke(cli, ["--settings", str(s), "build", str(video_dir)])
+        runner.invoke(cli, ["--settings", str(s), "build", str(video_dir), "--allow-unapproved-plan"])
     sel.assert_called_once()
     assert sel.call_args.args[0] == "fake"
 
@@ -899,7 +973,7 @@ def test_ffmpeg_exe_from_settings_passed_to_renderer(tmp_path: Path, stub_durati
     runner = CliRunner()
     with patch("obify.cli.main._select_renderer") as sel:
         sel.return_value = FakeRenderer()
-        runner.invoke(cli, ["--settings", str(s), "build", str(video_dir)])
+        runner.invoke(cli, ["--settings", str(s), "build", str(video_dir), "--allow-unapproved-plan"])
     sel.assert_called_once()
     assert sel.call_args.kwargs.get("ffmpeg_exe") == "C:/custom/ffmpeg.exe"
 
@@ -1039,7 +1113,10 @@ def test_build_uses_build_progress(tmp_path: Path, stub_duration):
     with patch("obify.cli.main.BuildProgress") as bp:
         bp.return_value.__enter__ = lambda self: _RP_stub()
         bp.return_value.__exit__ = lambda self, *a: None
-        result = runner.invoke(cli, ["build", "--renderer", "fake", str(video_dir)])
+        result = runner.invoke(
+            cli,
+            ["build", "--renderer", "fake", "--allow-unapproved-plan", str(video_dir)],
+        )
     assert bp.called
     assert result.exit_code == 0, result.output
 
@@ -1063,7 +1140,10 @@ def test_batch_uses_batch_progress(tmp_path: Path, stub_duration):
 
         bp_instance.start_video = _stub_start_video
 
-        result = runner.invoke(cli, ["batch", "--renderer", "fake", str(channel)])
+        result = runner.invoke(
+            cli,
+            ["batch", "--renderer", "fake", "--allow-unapproved-plan", str(channel)],
+        )
     assert bp.called
     bp.assert_called_once()
     assert bp.call_args.kwargs.get("total_videos") == 2
@@ -1151,10 +1231,14 @@ def test_create_channel_uses_content_root(tmp_path: Path):
 
     channel = content / "channels" / "the-footnoted"
     assert result.exit_code == 0, result.output
+    assert (channel / "inputs" / "brand").is_dir()
+    assert (channel / "inputs" / "references").is_dir()
+    assert (channel / "inputs" / "existing-assets").is_dir()
     assert (channel / "assets" / "brand").is_dir()
     assert (channel / "assets" / "stills").is_dir()
     assert (channel / "assets" / "motion").is_dir()
     assert (channel / "assets" / "music").is_dir()
+    assert (channel / "assets" / "sfx").is_dir()
     assert (channel / "videos").is_dir()
     data = yaml.safe_load((channel / "channel.yaml").read_text(encoding="utf-8"))
     assert data["name"] == "The Footnoted"
@@ -1202,10 +1286,24 @@ def test_create_video_creates_expected_episode_skeleton(tmp_path: Path):
         "assets/stills",
         "assets/motion",
         "assets/music",
+        "assets/sfx",
+        "assets/captions",
+        "assets/thumbnails",
+        "inputs/references",
+        "inputs/brand",
+        "inputs/existing-assets",
+        "cache/planning",
+        "cache/generation",
+        "cache/render",
+        "cache/qa",
         "output",
         "cache",
     ):
         assert (video / subdir).is_dir()
+    assert (video / "script.md").exists()
+    video_config = yaml.safe_load((video / "obify.yaml").read_text(encoding="utf-8"))
+    assert video_config["title"] == "The Hidden Footnote"
+    assert video_config["slug"] == "episode-03-hidden-footnote"
     data = yaml.safe_load((video / "manifest.yaml").read_text(encoding="utf-8"))
     assert data["title"] == "The Hidden Footnote"
     assert data["slug"] == "episode-03-hidden-footnote"
@@ -1225,3 +1323,374 @@ def test_create_video_rejects_missing_channel(tmp_path: Path):
 
     assert result.exit_code != 0
     assert "channel not found" in result.output.lower()
+
+
+def test_script_validate_succeeds_for_created_video(tmp_path: Path):
+    content = tmp_path / "content"
+    channel = content / "channels" / "the-footnoted"
+    (channel / "videos").mkdir(parents=True)
+    s = tmp_path / "obify.settings.yaml"
+    s.write_text(
+        f"content_root: {content.as_posix()}\n"
+        "planning:\n"
+        "  planner: deterministic\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    create_result = runner.invoke(
+        cli,
+        [
+            "--settings", str(s),
+            "create", "video", "the-footnoted", "episode-03-hidden-footnote",
+            "--title", "The Hidden Footnote",
+        ],
+    )
+    assert create_result.exit_code == 0, create_result.output
+
+    result = runner.invoke(
+        cli,
+        ["--settings", str(s), "script", "validate", "episode-03-hidden-footnote"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Script: The Hidden Footnote - 1 scenes" in result.output
+    assert "OK: script is ready for planning" in result.output
+
+
+def test_script_validate_reports_missing_voiceover(tmp_path: Path):
+    video = tmp_path / "video"
+    video.mkdir()
+    (video / "script.md").write_text(
+        "---\ntitle: Broken\n---\n\n## Scene 01\n\nVisual:\nA quiet room.\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["script", "validate", str(video)])
+
+    assert result.exit_code == 1
+    assert "missing a Voiceover block" in result.output
+
+
+def test_plan_command_writes_planning_cache(tmp_path: Path):
+    content = tmp_path / "content"
+    channel = content / "channels" / "the-footnoted"
+    (channel / "videos").mkdir(parents=True)
+    s = tmp_path / "obify.settings.yaml"
+    s.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+
+    runner = CliRunner()
+    create_result = runner.invoke(
+        cli,
+        [
+            "--settings", str(s),
+            "create", "video", "the-footnoted", "episode-03-hidden-footnote",
+            "--title", "The Hidden Footnote",
+        ],
+    )
+    assert create_result.exit_code == 0, create_result.output
+
+    result = runner.invoke(
+        cli,
+        ["--settings", str(s), "plan", "episode-03-hidden-footnote"],
+    )
+
+    video = channel / "videos" / "episode-03-hidden-footnote"
+    plan_path = video / "cache" / "planning" / "plan.json"
+    assert result.exit_code == 0, result.output
+    assert "Production plan: The Hidden Footnote - 1 scenes" in result.output
+    assert plan_path.exists()
+    data = yaml.safe_load(plan_path.read_text(encoding="utf-8"))
+    assert data["title"] == "The Hidden Footnote"
+    assert data["scenes"][0]["voiceover"]["output"] == "assets/voiceover/scene-01.mp3"
+
+
+def test_plan_command_dry_run_does_not_write(tmp_path: Path):
+    video = tmp_path / "video"
+    video.mkdir()
+    (video / "script.md").write_text(
+        "## Scene 01\n\nVoiceover:\nHello.\n\nVisual:\nA quiet room.\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["plan", str(video), "--dry-run", "--planner", "deterministic"])
+
+    assert result.exit_code == 0, result.output
+    assert "no file written" in result.output
+    assert not (video / "cache" / "planning" / "plan.json").exists()
+
+
+def test_plan_command_accepts_deterministic_planner_option(tmp_path: Path):
+    video = tmp_path / "video"
+    video.mkdir()
+    (video / "script.md").write_text(
+        "## Scene 01\n\nVoiceover:\nHello.\n\nVisual:\nA quiet room.\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"])
+
+    assert result.exit_code == 0, result.output
+    assert "Production plan: video - 1 scenes (deterministic)" in result.output
+
+
+def test_plan_command_reports_intelligent_planner_fallback(tmp_path: Path):
+    video = tmp_path / "video"
+    video.mkdir()
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(
+        "planning:\n"
+        "  planner: deterministic\n"
+        "  fallback: deterministic\n"
+        "  api_key_env: MISSING_OBIFY_TEST_KEY\n",
+        encoding="utf-8",
+    )
+    (video / "script.md").write_text(
+        "## Scene 01\n\nVoiceover:\nHello.\n\nVisual:\nA quiet room.\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        ["--settings", str(settings), "plan", str(video), "--planner", "intelligent"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Production plan: video - 1 scenes (deterministic)" in result.output
+    assert "planner fallback:" in result.output
+
+
+def test_plan_readiness_command_reports_deterministic_ready(tmp_path: Path):
+    video = tmp_path / "video"
+    video.mkdir()
+    (video / "script.md").write_text(
+        "## Scene 01\n\nVoiceover:\nHello.\n\nVisual:\nA quiet room.\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["plan", "readiness", str(video), "--planner", "deterministic"])
+
+    assert result.exit_code == 0, result.output
+    assert "Planning readiness: video" in result.output
+    assert "OK: script is ready" in result.output
+    assert "OK: project config loaded" in result.output
+    assert "deterministic planner does not require an Agent" in result.output
+    assert "Diagnostics path: cache/planning/intelligence.*.json" in result.output
+
+
+def test_plan_readiness_command_reports_intelligent_errors(tmp_path: Path):
+    video = tmp_path / "video"
+    video.mkdir()
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(
+        "planning:\n"
+        "  planner: intelligent\n"
+        "  api_key_env: MISSING_OBIFY_TEST_KEY\n",
+        encoding="utf-8",
+    )
+    (video / "script.md").write_text(
+        "## Scene 01\n\nVoiceover:\nHello.\n\nVisual:\nA quiet room.\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["--settings", str(settings), "plan", "readiness", str(video)])
+
+    assert result.exit_code == 1, result.output
+    assert "Planning readiness: video" in result.output
+    assert "OK: script is ready" in result.output
+    assert "ERROR:" in result.output
+    assert "MISSING_OBIFY_TEST_KEY" in result.output
+
+
+def test_manifest_compile_command_writes_manifest_from_plan(tmp_path: Path):
+    content = tmp_path / "content"
+    channel = content / "channels" / "the-footnoted"
+    (channel / "videos").mkdir(parents=True)
+    s = tmp_path / "obify.settings.yaml"
+    s.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+
+    runner = CliRunner()
+    create_result = runner.invoke(
+        cli,
+        [
+            "--settings", str(s),
+            "create", "video", "the-footnoted", "episode-03-hidden-footnote",
+            "--title", "The Hidden Footnote",
+        ],
+    )
+    assert create_result.exit_code == 0, create_result.output
+    plan_result = runner.invoke(
+        cli,
+        ["--settings", str(s), "plan", "episode-03-hidden-footnote"],
+    )
+    assert plan_result.exit_code == 0, plan_result.output
+    approve_result = runner.invoke(
+        cli,
+        ["--settings", str(s), "plan", "approve", "episode-03-hidden-footnote"],
+    )
+    assert approve_result.exit_code == 0, approve_result.output
+
+    result = runner.invoke(
+        cli,
+        [
+            "--settings", str(s),
+            "manifest", "compile", "episode-03-hidden-footnote",
+            "--force",
+        ],
+    )
+
+    video = channel / "videos" / "episode-03-hidden-footnote"
+    data = yaml.safe_load((video / "manifest.yaml").read_text(encoding="utf-8"))
+    assert result.exit_code == 0, result.output
+    assert "Manifest: The Hidden Footnote - 1 scenes" in result.output
+    assert data["provenance"]["source_plan"] == "cache/planning/plan.json"
+    assert data["provenance"]["plan_hash"].startswith("sha256:")
+    assert data["provenance"]["approved_at"]
+    assert data["provenance"]["compiled_at"]
+    assert data["scenes"][0]["voiceover"]["type"] == "generated"
+    assert data["scenes"][0]["still"]["type"] == "generated"
+    assert data["scenes"][0]["visuals"][0]["type"] == "still"
+
+
+def test_manifest_compile_requires_force_when_manifest_exists(tmp_path: Path):
+    video = tmp_path / "video"
+    video.mkdir()
+    (video / "script.md").write_text(
+        "## Scene 01\n\nVoiceover:\nHello.\n\nVisual:\nA quiet room.\n",
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    plan_result = runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"])
+    assert plan_result.exit_code == 0, plan_result.output
+    approve_result = runner.invoke(cli, ["plan", "approve", str(video)])
+    assert approve_result.exit_code == 0, approve_result.output
+    (video / "manifest.yaml").write_text("existing", encoding="utf-8")
+
+    result = runner.invoke(cli, ["manifest", "compile", str(video)])
+
+    assert result.exit_code == 2
+    assert "pass --force" in result.output
+
+
+def test_plan_inspect_and_approve_commands(tmp_path: Path):
+    video = tmp_path / "video"
+    video.mkdir()
+    (video / "script.md").write_text(
+        "## Scene 01\n\nVoiceover:\nHello.\n\nVisual:\nA quiet room.\n",
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    plan_result = runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"])
+    assert plan_result.exit_code == 0, plan_result.output
+
+    inspect_result = runner.invoke(cli, ["plan", "inspect", str(video)])
+    assert inspect_result.exit_code == 0, inspect_result.output
+    assert "Plan inspect: video - 1 scenes" in inspect_result.output
+    assert "approved: no" in inspect_result.output
+    assert "OK: plan is ready for manifest compile" in inspect_result.output
+
+    approve_result = runner.invoke(cli, ["plan", "approve", str(video)])
+    assert approve_result.exit_code == 0, approve_result.output
+    assert "approved:" in approve_result.output
+    assert (video / "cache" / "planning" / "approved.json").exists()
+
+    inspect_result = runner.invoke(cli, ["plan", "inspect", str(video)])
+    assert inspect_result.exit_code == 0, inspect_result.output
+    assert "approved: yes" in inspect_result.output
+
+
+def test_plan_status_reports_manifest_ready_after_approved_compile(tmp_path: Path):
+    video = tmp_path / "video"
+    video.mkdir()
+    (video / "script.md").write_text(
+        "## Scene 01\n\nVoiceover:\nHello.\n\nVisual:\nA quiet room.\n",
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    assert runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"]).exit_code == 0
+    assert runner.invoke(cli, ["plan", "approve", str(video)]).exit_code == 0
+    assert runner.invoke(cli, ["manifest", "compile", str(video), "--force"]).exit_code == 0
+
+    result = runner.invoke(cli, ["plan", "status", str(video)])
+
+    assert result.exit_code == 0, result.output
+    assert "Plan status: video" in result.output
+    assert "manifest provenance: yes" in result.output
+    assert "OK: manifest is ready for generation" in result.output
+
+
+def test_generate_all_blocks_manifest_without_plan_provenance(tmp_path: Path):
+    v = tmp_path / "v"
+    (v / "assets" / "voiceover").mkdir(parents=True)
+    (v / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": "v",
+        "slug": "v",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "voiceover": {
+                    "type": "generated",
+                    "output": "assets/voiceover/s1.mp3",
+                    "generation": {"provider": "fake", "text": "Hello."},
+                },
+                "visual": {"type": "still", "path": "assets/stills/img.png"},
+            },
+        ],
+    }))
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["generate", "all", str(v), "--provider", "fake"])
+
+    assert result.exit_code == 1
+    assert "manifest is not ready for generation" in result.output
+    assert not (v / "assets" / "voiceover" / "s1.mp3").exists()
+
+
+def test_manifest_compile_requires_approved_plan(tmp_path: Path):
+    video = tmp_path / "video"
+    video.mkdir()
+    (video / "script.md").write_text(
+        "## Scene 01\n\nVoiceover:\nHello.\n\nVisual:\nA quiet room.\n",
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    plan_result = runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"])
+    assert plan_result.exit_code == 0, plan_result.output
+
+    result = runner.invoke(cli, ["manifest", "compile", str(video), "--force"])
+
+    assert result.exit_code == 2
+    assert "plan is not approved" in result.output
+
+
+def test_manifest_compile_allows_unapproved_when_explicit(tmp_path: Path):
+    video = tmp_path / "video"
+    video.mkdir()
+    (video / "script.md").write_text(
+        "## Scene 01\n\nVoiceover:\nHello.\n\nVisual:\nA quiet room.\n",
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    plan_result = runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"])
+    assert plan_result.exit_code == 0, plan_result.output
+
+    result = runner.invoke(
+        cli,
+        ["manifest", "compile", str(video), "--force", "--allow-unapproved"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (video / "manifest.yaml").exists()

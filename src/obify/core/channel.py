@@ -74,7 +74,7 @@ def merge_manifest_with_channel_defaults(manifest_data: dict, defaults: dict) ->
     if not defaults:
         return manifest_data
     merged = dict(manifest_data)
-    for section in ("output", "audio"):
+    for section in ("output", "audio", "generation"):
         section_defaults = defaults.get(section) or {}
         if not section_defaults:
             continue

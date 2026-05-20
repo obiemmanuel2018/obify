@@ -38,6 +38,10 @@ def inspect_generated_output(job: GenerationJob) -> GeneratedOutputReport:
         return _inspect_motion(job)
     if job.asset_type == AssetType.VOICEOVER:
         return _inspect_voiceover(job.output_path)
+    if job.asset_type == AssetType.MUSIC:
+        return _inspect_music(job.output_path)
+    if job.asset_type == AssetType.SFX:
+        return _inspect_sfx(job.output_path)
     raise GenerationOutputError(f"unsupported generated asset type: {job.asset_type.value}")
 
 
@@ -94,6 +98,30 @@ def _inspect_voiceover(path: Path) -> GeneratedOutputReport:
     return GeneratedOutputReport(
         path=path,
         asset_type=AssetType.VOICEOVER,
+        ok=True,
+        detail="audio ok",
+    )
+
+
+def _inspect_music(path: Path) -> GeneratedOutputReport:
+    if path.suffix.lower() not in AUDIO_EXTENSIONS:
+        raise GenerationOutputError(f"generated music has unsupported extension: {path}")
+    _ffprobe(path)
+    return GeneratedOutputReport(
+        path=path,
+        asset_type=AssetType.MUSIC,
+        ok=True,
+        detail="audio ok",
+    )
+
+
+def _inspect_sfx(path: Path) -> GeneratedOutputReport:
+    if path.suffix.lower() not in AUDIO_EXTENSIONS:
+        raise GenerationOutputError(f"generated sound effect has unsupported extension: {path}")
+    _ffprobe(path)
+    return GeneratedOutputReport(
+        path=path,
+        asset_type=AssetType.SFX,
         ok=True,
         detail="audio ok",
     )

@@ -4,21 +4,24 @@ import inspect
 import time
 import traceback
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Callable, ContextManager
 
-from obify.core.assembler import assemble
 from obify.core.hashing import compute_input_hash, file_sha256
+from obify.core.operations import write_operation_event
+from obify.core.render_summary import write_render_summary
+from obify.core.run_context import new_run_id, utc_now_iso
 from obify.core.settings import Settings
-from obify.core.quality import inspect_output
+from obify.core.quality import default_quality_report_path, inspect_output, write_quality_report
+from obify.core.render_readiness import check_render_readiness, render_readiness_error_summary
 from obify.orchestration.state import (
     RenderStatus,
     VideoState,
     load_state,
     save_state,
 )
+from obify.planning import assert_manifest_from_approved_plan
 from obify.renderers.base import FakeRenderer, Renderer, RenderRequest
 
 
@@ -49,7 +52,7 @@ def _collect_asset_hashes(video_dir: Path) -> dict[str, str]:
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc_now_iso()
 
 
 def _render_with_optional_progress(renderer, request, progress_cb):
@@ -72,13 +75,17 @@ def _render_one(
     on_video_done: Callable[[str], None] | None = None,
     settings: Settings | None = None,
     status_cb: Callable[[str], None] | None = None,
+    require_approved_plan: bool = False,
 ) -> JobResult:
     state_path = video_dir / ".state.json"
     state = load_state(state_path).recover_from_crash()
     save_state(state_path, state)
+    run_id = new_run_id("render")
 
     try:
         manifest_path = video_dir / "manifest.yaml"
+        if require_approved_plan:
+            assert_manifest_from_approved_plan(video_dir)
         manifest_text = manifest_path.read_text(encoding="utf-8")
         asset_hashes = _collect_asset_hashes(video_dir)
         input_hash = compute_input_hash(manifest_text, asset_hashes)
@@ -91,10 +98,21 @@ def _render_one(
                               if state.output_path else None)
 
         save_state(state_path, state.with_status(RenderStatus.RENDERING))
+        write_operation_event(
+            video_dir,
+            event="render.started",
+            run_id=run_id,
+            status="running",
+            details={"force": force},
+        )
 
         if status_cb:
-            status_cb("loading manifest and assembling scenes")
-        scene_list = assemble(manifest_path, settings=settings, status_cb=status_cb)
+            status_cb("checking render readiness")
+        readiness = check_render_readiness(video_dir, settings=settings, status_cb=status_cb)
+        if not readiness.ok:
+            raise RuntimeError(render_readiness_error_summary(readiness))
+        assert readiness.scene_list is not None
+        scene_list = readiness.scene_list
         if status_cb:
             status_cb("rendering with ffmpeg")
         output_dir = video_dir / "output"
@@ -111,6 +129,7 @@ def _render_one(
 
         if not isinstance(renderer, FakeRenderer):
             quality = inspect_output(output_path, scene_list)
+            write_quality_report(quality, default_quality_report_path(video_dir))
             if not quality.ok:
                 failures = "; ".join(
                     f"{check.name}: {check.detail}" for check in quality.failures()
@@ -126,9 +145,32 @@ def _render_one(
             output_size_bytes=size,
             output_duration_sec=scene_list.total_duration_sec,
             render_time_sec=render_time,
+            run_id=run_id,
             last_run=_utc_now_iso(),
         )
         save_state(state_path, new_state)
+        summary_path = write_render_summary(
+            video_dir,
+            manifest_path=manifest_path,
+            output_path=output_path,
+            run_id=run_id,
+            renderer=type(renderer).__name__,
+            output_size_bytes=size,
+            output_duration_sec=scene_list.total_duration_sec,
+            render_time_sec=render_time,
+        )
+        write_operation_event(
+            video_dir,
+            event="render.completed",
+            run_id=run_id,
+            status="ok",
+            details={
+                "output_path": str(output_path.relative_to(video_dir)).replace("\\", "/"),
+                "output_size_bytes": size,
+                "render_time_sec": round(render_time, 3),
+                "summary_path": str(summary_path.relative_to(video_dir)).replace("\\", "/"),
+            },
+        )
         if on_video_done:
             on_video_done("rendered")
         return JobResult(video_dir, JobOutcome.RENDERED, output_path=output_path)
@@ -140,6 +182,13 @@ def _render_one(
                 RenderStatus.FAILED,
                 last_error=f"{type(e).__name__}: {e}\n{traceback.format_exc()}",
             ),
+        )
+        write_operation_event(
+            video_dir,
+            event="render.failed",
+            run_id=run_id,
+            status="failed",
+            details={"error": f"{type(e).__name__}: {e}"},
         )
         if on_video_done:
             on_video_done("failed")
@@ -156,6 +205,7 @@ def run_videos(
     on_video_done: Callable[[str], None] | None = None,
     settings: Settings | None = None,
     status_cb: Callable[[str], None] | None = None,
+    require_approved_plan: bool = False,
 ) -> list[JobResult]:
     results: list[JobResult] = []
     for video_dir in video_dirs:
@@ -167,6 +217,7 @@ def run_videos(
             on_video_done=on_video_done,
             settings=settings,
             status_cb=status_cb,
+            require_approved_plan=require_approved_plan,
         )
         results.append(result)
         if fail_fast and result.outcome == JobOutcome.FAILED:

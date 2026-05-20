@@ -18,32 +18,6 @@ class RendererSettings:
 
 
 @dataclass(frozen=True)
-class AgentApiKeyEnvSettings:
-    openai: str = "OPENAI_API_KEY"
-    anthropic: str = "ANTHROPIC_API_KEY"
-
-
-@dataclass(frozen=True)
-class AgentSettings:
-    model: str = "anthropic:claude-sonnet-4-6"
-    api_key_env: AgentApiKeyEnvSettings = field(default_factory=AgentApiKeyEnvSettings)
-
-
-@dataclass(frozen=True)
-class ManifestModelSettings:
-    episode_analysis: str | None = None
-    shot_plan: str | None = None
-    music_plan: str | None = None
-
-
-@dataclass(frozen=True)
-class ManifestSettings:
-    asset_coverage: str = "flexible"
-    min_fit_score: float = 0.8
-    models: ManifestModelSettings = field(default_factory=ManifestModelSettings)
-
-
-@dataclass(frozen=True)
 class ElevenLabsProviderSettings:
     api_key_env: str = "ELEVENLABS_API_KEY"
     base_url: str = "https://api.elevenlabs.io"
@@ -52,13 +26,68 @@ class ElevenLabsProviderSettings:
 
 
 @dataclass(frozen=True)
+class ElevenLabsMusicProviderSettings:
+    api_key_env: str = "ELEVENLABS_API_KEY"
+    base_url: str = "https://api.elevenlabs.io"
+    model_id: str = "music_v1"
+    output_format: str = "mp3_44100_128"
+    force_instrumental: bool = True
+
+
+@dataclass(frozen=True)
+class ElevenLabsSoundEffectsProviderSettings:
+    api_key_env: str = "ELEVENLABS_API_KEY"
+    base_url: str = "https://api.elevenlabs.io"
+    model_id: str = "eleven_text_to_sound_v2"
+    output_format: str = "mp3_44100_128"
+    prompt_influence: float = 0.3
+
+
+@dataclass(frozen=True)
+class FalProviderSettings:
+    api_key_env: str = "FAL_KEY"
+    image_model: str = "fal-ai/flux/schnell"
+    image_size: str = "landscape_16_9"
+    motion_model: str = "fal-ai/kling-video/v2.1/master/image-to-video"
+    motion_aspect_ratio: str = "16:9"
+    motion_cfg_scale: float = 0.5
+
+
+@dataclass(frozen=True)
 class GenerationProviderSettings:
     elevenlabs: ElevenLabsProviderSettings = field(default_factory=ElevenLabsProviderSettings)
+    elevenlabs_music: ElevenLabsMusicProviderSettings = field(
+        default_factory=ElevenLabsMusicProviderSettings
+    )
+    elevenlabs_sfx: ElevenLabsSoundEffectsProviderSettings = field(
+        default_factory=ElevenLabsSoundEffectsProviderSettings
+    )
+    fal: FalProviderSettings = field(default_factory=FalProviderSettings)
+
+
+@dataclass(frozen=True)
+class GenerationRetrySettings:
+    max_attempts: int = 3
+    initial_delay_sec: float = 1.0
+    backoff_factor: float = 2.0
 
 
 @dataclass(frozen=True)
 class GenerationSettings:
     providers: GenerationProviderSettings = field(default_factory=GenerationProviderSettings)
+    retry: GenerationRetrySettings = field(default_factory=GenerationRetrySettings)
+
+
+@dataclass(frozen=True)
+class PlanningSettings:
+    planner: str = "intelligent"
+    fallback: str = "deterministic"
+    provider: str = "openai"
+    model: str = "gpt-4o-mini"
+    api_key_env: str = "OPENAI_API_KEY"
+    temperature: float = 0.2
+    max_tokens: int | None = 4000
+    max_repair_attempts: int = 1
 
 
 def _default_content_root() -> Path:
@@ -70,11 +99,9 @@ class Settings:
     content_root: Path = field(default_factory=_default_content_root)
     renderer: RendererSettings = field(default_factory=RendererSettings)
     ffmpeg: FFmpegSettings = field(default_factory=FFmpegSettings)
-    agent: AgentSettings = field(default_factory=AgentSettings)
-    manifest: ManifestSettings = field(default_factory=ManifestSettings)
+    planning: PlanningSettings = field(default_factory=PlanningSettings)
     generation: GenerationSettings = field(default_factory=GenerationSettings)
     whisper_cache_dir: Path | None = None
-    agent_cache_dir: Path | None = None
 
 
 def default_settings_path() -> Path:
@@ -106,10 +133,7 @@ def load_settings(path: Path | None = None) -> Settings:
         path = default_settings_path()
     _load_dotenv_for_settings(path)
     if not path.exists():
-        agent = AgentSettings(
-            model="anthropic:claude-sonnet-4-6",
-        )
-        return Settings(agent=agent)
+        return Settings()
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as e:
@@ -120,81 +144,95 @@ def load_settings(path: Path | None = None) -> Settings:
     cr = raw.get("content_root")
     rd = raw.get("renderer", {}) or {}
     fm = raw.get("ffmpeg", {}) or {}
-    ag = raw.get("agent", {}) or {}
-    mf = raw.get("manifest", {}) or {}
+    pl = raw.get("planning", {}) or {}
     gn = raw.get("generation", {}) or {}
-    if not isinstance(ag, dict):
-        raise SettingsError("agent must be a mapping")
-    if "api_key" in ag:
-        raise SettingsError(
-            "agent.api_key is not supported; store secrets in .env and configure agent.api_key_env"
-        )
-    agent_api_key_env = _agent_api_key_env_settings(ag.get("api_key_env", {}) or {})
-
-    agent = AgentSettings(
-        model=ag.get("model", "anthropic:claude-sonnet-4-6"),
-        api_key_env=agent_api_key_env,
-    )
-
-    if not isinstance(mf, dict):
-        raise SettingsError("manifest must be a mapping")
-    manifest_min_fit_score = _manifest_min_fit_score(mf.get("min_fit_score", 0.8))
-    manifest_models = _manifest_model_settings(mf.get("models", {}) or {})
+    planning = _planning_settings(pl)
     generation = _generation_settings(gn)
 
     return Settings(
         content_root=Path(cr).expanduser() if cr else _default_content_root(),
         renderer=RendererSettings(default=rd.get("default", "ffmpeg")),
         ffmpeg=FFmpegSettings(exe=fm.get("exe")),
-        agent=agent,
-        manifest=ManifestSettings(
-            asset_coverage=mf.get("asset_coverage", "flexible"),
-            min_fit_score=manifest_min_fit_score,
-            models=manifest_models,
-        ),
+        planning=planning,
         generation=generation,
     )
 
 
-def _manifest_min_fit_score(value) -> float:
-    try:
-        score = float(value)
-    except (TypeError, ValueError) as exc:
-        raise SettingsError("manifest.min_fit_score must be a number between 0.0 and 1.0") from exc
-    if score < 0.0 or score > 1.0:
-        raise SettingsError("manifest.min_fit_score must be between 0.0 and 1.0")
-    return score
-
-
-def _manifest_model_settings(value) -> ManifestModelSettings:
+def _planning_settings(value) -> PlanningSettings:
     if not isinstance(value, dict):
-        raise SettingsError("manifest.models must be a mapping")
-    allowed = {"episode_analysis", "shot_plan", "music_plan"}
+        raise SettingsError("planning must be a mapping")
+    allowed = {
+        "planner",
+        "fallback",
+        "provider",
+        "model",
+        "api_key_env",
+        "temperature",
+        "max_tokens",
+        "max_repair_attempts",
+    }
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise SettingsError(
-            "manifest.models contains unsupported stage(s): "
+            "planning contains unsupported key(s): "
             + ", ".join(unknown)
         )
-    return ManifestModelSettings(
-        episode_analysis=_optional_model(value.get("episode_analysis")),
-        shot_plan=_optional_model(value.get("shot_plan")),
-        music_plan=_optional_model(value.get("music_plan")),
+    planner = _choice(
+        value.get("planner"),
+        default="intelligent",
+        label="planning.planner",
+        choices={"deterministic", "intelligent"},
     )
-
-
-def _optional_model(value) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value.strip():
-        raise SettingsError("manifest.models values must be non-empty strings")
-    return value.strip()
+    fallback = _choice(
+        value.get("fallback"),
+        default="deterministic",
+        label="planning.fallback",
+        choices={"deterministic", "fail"},
+    )
+    provider = _choice(
+        value.get("provider"),
+        default="openai",
+        label="planning.provider",
+        choices={"openai", "anthropic"},
+    )
+    default_key_env = "ANTHROPIC_API_KEY" if provider == "anthropic" else "OPENAI_API_KEY"
+    max_tokens = _int_at_least(
+        value.get("max_tokens"),
+        default=4000,
+        label="planning.max_tokens",
+        minimum=1,
+    )
+    return PlanningSettings(
+        planner=planner,
+        fallback=fallback,
+        provider=provider,
+        model=_non_empty_string(
+            value.get("model"),
+            default="gpt-4o-mini",
+            label="planning.model",
+        ),
+        api_key_env=_env_var_name(value.get("api_key_env"), default=default_key_env),
+        temperature=_float_between(
+            value.get("temperature"),
+            default=0.2,
+            label="planning.temperature",
+            minimum=0.0,
+            maximum=2.0,
+        ),
+        max_tokens=max_tokens,
+        max_repair_attempts=_int_at_least(
+            value.get("max_repair_attempts"),
+            default=1,
+            label="planning.max_repair_attempts",
+            minimum=0,
+        ),
+    )
 
 
 def _generation_settings(value) -> GenerationSettings:
     if not isinstance(value, dict):
         raise SettingsError("generation must be a mapping")
-    allowed = {"providers", "defaults"}
+    allowed = {"providers", "defaults", "retry"}
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise SettingsError(
@@ -204,7 +242,7 @@ def _generation_settings(value) -> GenerationSettings:
     providers = value.get("providers", {}) or {}
     if not isinstance(providers, dict):
         raise SettingsError("generation.providers must be a mapping")
-    allowed_providers = {"elevenlabs"}
+    allowed_providers = {"elevenlabs", "elevenlabs_music", "elevenlabs_sfx", "fal"}
     unknown_providers = sorted(set(providers) - allowed_providers)
     if unknown_providers:
         raise SettingsError(
@@ -214,7 +252,47 @@ def _generation_settings(value) -> GenerationSettings:
     return GenerationSettings(
         providers=GenerationProviderSettings(
             elevenlabs=_elevenlabs_provider_settings(providers.get("elevenlabs", {}) or {}),
+            elevenlabs_music=_elevenlabs_music_provider_settings(
+                providers.get("elevenlabs_music", {}) or {}
+            ),
+            elevenlabs_sfx=_elevenlabs_sfx_provider_settings(
+                providers.get("elevenlabs_sfx", {}) or {}
+            ),
+            fal=_fal_provider_settings(providers.get("fal", {}) or {}),
+        ),
+        retry=_generation_retry_settings(value.get("retry", {}) or {}),
+    )
+
+
+def _generation_retry_settings(value) -> GenerationRetrySettings:
+    if not isinstance(value, dict):
+        raise SettingsError("generation.retry must be a mapping")
+    allowed = {"max_attempts", "initial_delay_sec", "backoff_factor"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "generation.retry contains unsupported key(s): "
+            + ", ".join(unknown)
         )
+    return GenerationRetrySettings(
+        max_attempts=_int_at_least(
+            value.get("max_attempts"),
+            default=3,
+            label="generation.retry.max_attempts",
+            minimum=1,
+        ),
+        initial_delay_sec=_float_at_least(
+            value.get("initial_delay_sec"),
+            default=1.0,
+            label="generation.retry.initial_delay_sec",
+            minimum=0.0,
+        ),
+        backoff_factor=_float_at_least(
+            value.get("backoff_factor"),
+            default=2.0,
+            label="generation.retry.backoff_factor",
+            minimum=1.0,
+        ),
     )
 
 
@@ -248,6 +326,180 @@ def _elevenlabs_provider_settings(value) -> ElevenLabsProviderSettings:
     )
 
 
+def _elevenlabs_music_provider_settings(value) -> ElevenLabsMusicProviderSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("generation.providers.elevenlabs_music must be a mapping")
+    allowed = {
+        "api_key_env",
+        "base_url",
+        "model_id",
+        "output_format",
+        "force_instrumental",
+    }
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "generation.providers.elevenlabs_music contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    return ElevenLabsMusicProviderSettings(
+        api_key_env=_env_var_name(value.get("api_key_env"), default="ELEVENLABS_API_KEY"),
+        base_url=_non_empty_string(
+            value.get("base_url"),
+            default="https://api.elevenlabs.io",
+            label="generation.providers.elevenlabs_music.base_url",
+        ).rstrip("/"),
+        model_id=_non_empty_string(
+            value.get("model_id"),
+            default="music_v1",
+            label="generation.providers.elevenlabs_music.model_id",
+        ),
+        output_format=_non_empty_string(
+            value.get("output_format"),
+            default="mp3_44100_128",
+            label="generation.providers.elevenlabs_music.output_format",
+        ),
+        force_instrumental=_bool(
+            value.get("force_instrumental"),
+            default=True,
+            label="generation.providers.elevenlabs_music.force_instrumental",
+        ),
+    )
+
+
+def _elevenlabs_sfx_provider_settings(value) -> ElevenLabsSoundEffectsProviderSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("generation.providers.elevenlabs_sfx must be a mapping")
+    allowed = {"api_key_env", "base_url", "model_id", "output_format", "prompt_influence"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "generation.providers.elevenlabs_sfx contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    return ElevenLabsSoundEffectsProviderSettings(
+        api_key_env=_env_var_name(value.get("api_key_env"), default="ELEVENLABS_API_KEY"),
+        base_url=_non_empty_string(
+            value.get("base_url"),
+            default="https://api.elevenlabs.io",
+            label="generation.providers.elevenlabs_sfx.base_url",
+        ).rstrip("/"),
+        model_id=_non_empty_string(
+            value.get("model_id"),
+            default="eleven_text_to_sound_v2",
+            label="generation.providers.elevenlabs_sfx.model_id",
+        ),
+        output_format=_non_empty_string(
+            value.get("output_format"),
+            default="mp3_44100_128",
+            label="generation.providers.elevenlabs_sfx.output_format",
+        ),
+        prompt_influence=_float_between(
+            value.get("prompt_influence"),
+            default=0.3,
+            label="generation.providers.elevenlabs_sfx.prompt_influence",
+            minimum=0.0,
+            maximum=1.0,
+        ),
+    )
+
+
+def _fal_provider_settings(value) -> FalProviderSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("generation.providers.fal must be a mapping")
+    allowed = {
+        "api_key_env",
+        "image_model",
+        "image_size",
+        "motion_model",
+        "motion_aspect_ratio",
+        "motion_cfg_scale",
+    }
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "generation.providers.fal contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    return FalProviderSettings(
+        api_key_env=_env_var_name(value.get("api_key_env"), default="FAL_KEY"),
+        image_model=_non_empty_string(
+            value.get("image_model"),
+            default="fal-ai/flux/schnell",
+            label="generation.providers.fal.image_model",
+        ),
+        image_size=_non_empty_string(
+            value.get("image_size"),
+            default="landscape_16_9",
+            label="generation.providers.fal.image_size",
+        ),
+        motion_model=_non_empty_string(
+            value.get("motion_model"),
+            default="fal-ai/kling-video/v2.1/master/image-to-video",
+            label="generation.providers.fal.motion_model",
+        ),
+        motion_aspect_ratio=_non_empty_string(
+            value.get("motion_aspect_ratio"),
+            default="16:9",
+            label="generation.providers.fal.motion_aspect_ratio",
+        ),
+        motion_cfg_scale=_float_between(
+            value.get("motion_cfg_scale"),
+            default=0.5,
+            label="generation.providers.fal.motion_cfg_scale",
+            minimum=0.0,
+            maximum=1.0,
+        ),
+    )
+
+
+def _float_between(
+    value,
+    *,
+    default: float,
+    label: str,
+    minimum: float,
+    maximum: float,
+) -> float:
+    if value is None:
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise SettingsError(f"{label} must be a number between {minimum} and {maximum}") from exc
+    if parsed < minimum or parsed > maximum:
+        raise SettingsError(f"{label} must be between {minimum} and {maximum}")
+    return parsed
+
+
+def _int_at_least(value, *, default: int, label: str, minimum: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        raise SettingsError(f"{label} must be an integer greater than or equal to {minimum}")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise SettingsError(
+            f"{label} must be an integer greater than or equal to {minimum}"
+        ) from exc
+    if parsed < minimum:
+        raise SettingsError(f"{label} must be greater than or equal to {minimum}")
+    return parsed
+
+
+def _float_at_least(value, *, default: float, label: str, minimum: float) -> float:
+    if value is None:
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise SettingsError(f"{label} must be a number greater than or equal to {minimum}") from exc
+    if parsed < minimum:
+        raise SettingsError(f"{label} must be greater than or equal to {minimum}")
+    return parsed
+
+
 def _non_empty_string(value, *, default: str, label: str) -> str:
     if value is None:
         return default
@@ -256,27 +508,32 @@ def _non_empty_string(value, *, default: str, label: str) -> str:
     return value.strip()
 
 
-def _agent_api_key_env_settings(value) -> AgentApiKeyEnvSettings:
-    if not isinstance(value, dict):
-        raise SettingsError("agent.api_key_env must be a mapping")
-    allowed = {"openai", "anthropic"}
-    unknown = sorted(set(value) - allowed)
-    if unknown:
-        raise SettingsError(
-            "agent.api_key_env contains unsupported provider(s): "
-            + ", ".join(unknown)
-        )
-    return AgentApiKeyEnvSettings(
-        openai=_env_var_name(value.get("openai"), default="OPENAI_API_KEY"),
-        anthropic=_env_var_name(value.get("anthropic"), default="ANTHROPIC_API_KEY"),
-    )
+def _bool(value, *, default: bool, label: str) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise SettingsError(f"{label} must be true or false")
+
+
+def _choice(value, *, default: str, label: str, choices: set[str]) -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str) or value not in choices:
+        return _invalid_choice(label, choices)
+    return value
+
+
+def _invalid_choice(label: str, choices: set[str]) -> str:
+    expected = ", ".join(sorted(choices))
+    raise SettingsError(f"{label} must be one of: {expected}")
 
 
 def _env_var_name(value, *, default: str) -> str:
     if value is None:
         return default
     if not isinstance(value, str) or not value.strip():
-        raise SettingsError("agent.api_key_env values must be non-empty strings")
+        raise SettingsError("environment variable names must be non-empty strings")
     return value.strip()
 
 
@@ -317,19 +574,6 @@ def _parse_dotenv_value(value: str) -> str:
     if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
         return value[1:-1]
     return value
-
-
-def agent_api_key_from_env(
-    model: str,
-    api_key_env: AgentApiKeyEnvSettings | None = None,
-) -> str | None:
-    api_key_env = api_key_env or AgentApiKeyEnvSettings()
-    provider = model.split(":", 1)[0].lower() if ":" in model else ""
-    if provider == "openai":
-        return os.environ.get(api_key_env.openai)
-    if provider == "anthropic" or model.lower().startswith("claude"):
-        return os.environ.get(api_key_env.anthropic)
-    return os.environ.get(api_key_env.anthropic) or os.environ.get(api_key_env.openai)
 
 
 class SettingsError(Exception):

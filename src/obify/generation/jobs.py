@@ -11,6 +11,8 @@ class GenerationJobResult:
     status: JobStatus
     input_hash: str | None = None
     error: str | None = None
+    attempts: int = 1
+    provider_job_id: str | None = None
 
 
 @dataclass(frozen=True)

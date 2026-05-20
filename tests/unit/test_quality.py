@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from obify.core.models import AudioSettings, OutputSettings, Scene, SceneList, StillVisual, VisualClip
-from obify.core.quality import inspect_output
+from obify.core.quality import default_quality_report_path, inspect_output, write_quality_report
 
 
 def _scene_list() -> SceneList:
@@ -27,7 +27,7 @@ def _scene_list() -> SceneList:
 
 def test_inspect_output_passes_expected_media(monkeypatch, tmp_path: Path):
     out = tmp_path / "out.mp4"
-    out.write_bytes(b"x" * 2048)
+    out.write_bytes(b"x" * 32768)
 
     def fake_run(cmd, capture_output, text, **kwargs):
         class Result:
@@ -35,7 +35,7 @@ def test_inspect_output_passes_expected_media(monkeypatch, tmp_path: Path):
             if cmd[0] == "ffprobe":
                 stderr = ""
                 stdout = json.dumps({
-                    "format": {"duration": "5.02"},
+                    "format": {"duration": "5.02", "format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
                     "streams": [
                         {
                             "codec_type": "video",
@@ -60,7 +60,7 @@ def test_inspect_output_passes_expected_media(monkeypatch, tmp_path: Path):
 
 def test_inspect_output_reports_resolution_failure(monkeypatch, tmp_path: Path):
     out = tmp_path / "out.mp4"
-    out.write_bytes(b"x" * 2048)
+    out.write_bytes(b"x" * 32768)
 
     def fake_run(cmd, capture_output, text, **kwargs):
         class Result:
@@ -68,7 +68,7 @@ def test_inspect_output_reports_resolution_failure(monkeypatch, tmp_path: Path):
             if cmd[0] == "ffprobe":
                 stderr = ""
                 stdout = json.dumps({
-                    "format": {"duration": "5.0"},
+                    "format": {"duration": "5.0", "format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
                     "streams": [
                         {
                             "codec_type": "video",
@@ -94,7 +94,7 @@ def test_inspect_output_reports_resolution_failure(monkeypatch, tmp_path: Path):
 
 def test_inspect_output_warns_about_black_frames(monkeypatch, tmp_path: Path):
     out = tmp_path / "out.mp4"
-    out.write_bytes(b"x" * 2048)
+    out.write_bytes(b"x" * 32768)
 
     def fake_run(cmd, capture_output, text, **kwargs):
         class Result:
@@ -102,7 +102,7 @@ def test_inspect_output_warns_about_black_frames(monkeypatch, tmp_path: Path):
             if cmd[0] == "ffprobe":
                 stderr = ""
                 stdout = json.dumps({
-                    "format": {"duration": "5.0"},
+                    "format": {"duration": "5.0", "format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
                     "streams": [
                         {
                             "codec_type": "video",
@@ -127,12 +127,14 @@ def test_inspect_output_warns_about_black_frames(monkeypatch, tmp_path: Path):
     report = inspect_output(out, _scene_list())
     assert report.ok
     black_check = next(check for check in report.checks if check.name == "black_frames")
+    assert not black_check.ok
+    assert black_check.severity == "warning"
     assert black_check.detail == "1.00-2.20s (1.20s)"
 
 
 def test_inspect_output_reports_clipped_audio(monkeypatch, tmp_path: Path):
     out = tmp_path / "out.mp4"
-    out.write_bytes(b"x" * 2048)
+    out.write_bytes(b"x" * 32768)
 
     def fake_run(cmd, capture_output, text, **kwargs):
         class Result:
@@ -140,7 +142,7 @@ def test_inspect_output_reports_clipped_audio(monkeypatch, tmp_path: Path):
             if cmd[0] == "ffprobe":
                 stderr = ""
                 stdout = json.dumps({
-                    "format": {"duration": "5.0"},
+                    "format": {"duration": "5.0", "format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
                     "streams": [
                         {
                             "codec_type": "video",
@@ -162,3 +164,117 @@ def test_inspect_output_reports_clipped_audio(monkeypatch, tmp_path: Path):
     report = inspect_output(out, _scene_list())
     assert not report.ok
     assert [failure.name for failure in report.failures()] == ["audio_peak"]
+
+
+def test_inspect_output_reports_tiny_file(monkeypatch, tmp_path: Path):
+    out = tmp_path / "out.mp4"
+    out.write_bytes(b"x" * 128)
+
+    def fake_run(cmd, capture_output, text, **kwargs):
+        class Result:
+            returncode = 0
+            if cmd[0] == "ffprobe":
+                stderr = ""
+                stdout = json.dumps({
+                    "format": {"duration": "5.0", "format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "codec_name": "h264",
+                            "width": 1920,
+                            "height": 1080,
+                            "avg_frame_rate": "30/1",
+                            "pix_fmt": "yuv420p",
+                        },
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ],
+                })
+            else:
+                stdout = ""
+                stderr = "mean_volume: -20.0 dB\nmax_volume: -3.0 dB\n"
+        return Result()
+
+    monkeypatch.setattr("obify.core.quality.subprocess.run", fake_run)
+    report = inspect_output(out, _scene_list())
+    assert not report.ok
+    assert "output_size" in [failure.name for failure in report.failures()]
+
+
+def test_inspect_output_reports_silent_audio(monkeypatch, tmp_path: Path):
+    out = tmp_path / "out.mp4"
+    out.write_bytes(b"x" * 32768)
+
+    def fake_run(cmd, capture_output, text, **kwargs):
+        class Result:
+            returncode = 0
+            if cmd[0] == "ffprobe":
+                stderr = ""
+                stdout = json.dumps({
+                    "format": {"duration": "5.0", "format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "codec_name": "h264",
+                            "width": 1920,
+                            "height": 1080,
+                            "avg_frame_rate": "30/1",
+                            "pix_fmt": "yuv420p",
+                        },
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ],
+                })
+            else:
+                stdout = ""
+                stderr = "mean_volume: -60.0 dB\nmax_volume: -50.0 dB\n"
+        return Result()
+
+    monkeypatch.setattr("obify.core.quality.subprocess.run", fake_run)
+    report = inspect_output(out, _scene_list())
+    assert not report.ok
+    assert "audio_silence" in [failure.name for failure in report.failures()]
+
+
+def test_write_quality_report(monkeypatch, tmp_path: Path):
+    out = tmp_path / "out.mp4"
+    out.write_bytes(b"x" * 32768)
+
+    def fake_run(cmd, capture_output, text, **kwargs):
+        class Result:
+            returncode = 0
+            if cmd[0] == "ffprobe":
+                stderr = ""
+                stdout = json.dumps({
+                    "format": {"duration": "5.0", "format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "codec_name": "h264",
+                            "width": 1920,
+                            "height": 1080,
+                            "avg_frame_rate": "30/1",
+                            "pix_fmt": "yuv420p",
+                        },
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ],
+                })
+            else:
+                stdout = ""
+                stderr = "mean_volume: -20.0 dB\nmax_volume: -3.0 dB\n"
+        return Result()
+
+    monkeypatch.setattr("obify.core.quality.subprocess.run", fake_run)
+    report = inspect_output(out, _scene_list())
+    report = type(report)(
+        output_path=report.output_path,
+        checks=report.checks,
+        expected_duration_sec=report.expected_duration_sec,
+        actual_duration_sec=report.actual_duration_sec,
+        production={"plan_hash": "sha256:plan", "render_run_id": "render-test"},
+    )
+    report_path = write_quality_report(report, default_quality_report_path(tmp_path))
+
+    data = json.loads(report_path.read_text(encoding="utf-8"))
+    assert data["ok"] is True
+    assert data["checks"]
+    assert data["production"]["plan_hash"] == "sha256:plan"
+    assert data["production"]["render_run_id"] == "render-test"

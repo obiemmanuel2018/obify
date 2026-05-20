@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+
+AssetKind = Literal["voiceover", "still", "motion", "music", "sfx"]
+
+
+@dataclass(frozen=True)
+class PlannedAsset:
+    kind: AssetKind
+    output: str
+    prompt: str | None = None
+    text: str | None = None
+    source: str | None = None
+    duration: str | None = None
+    provider: str | None = None
+    model: str | None = None
+
+
+@dataclass(frozen=True)
+class ScenePlan:
+    id: str
+    title: str
+    duration: str | None
+    voiceover: PlannedAsset
+    still: PlannedAsset | None = None
+    motion: PlannedAsset | None = None
+    music: PlannedAsset | None = None
+    sfx: PlannedAsset | None = None
+    notes: str | None = None
+
+
+@dataclass(frozen=True)
+class ProductionPlan:
+    version: int
+    title: str
+    slug: str
+    source_script: str
+    defaults: dict[str, Any]
+    scenes: tuple[ScenePlan, ...]
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return _drop_none(asdict(self))
+
+
+def write_plan_json(plan: ProductionPlan, path: Path) -> None:
+    import json
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(plan.to_dict(), indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def load_plan_json(path: Path) -> ProductionPlan:
+    import json
+
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path}: plan JSON must be an object")
+    return plan_from_dict(raw)
+
+
+def plan_from_dict(data: dict[str, Any]) -> ProductionPlan:
+    scenes_raw = data.get("scenes")
+    if not isinstance(scenes_raw, list):
+        raise ValueError("plan JSON must contain a scenes list")
+    return ProductionPlan(
+        version=int(data.get("version", 1)),
+        title=_required_str(data, "title"),
+        slug=_required_str(data, "slug"),
+        source_script=_required_str(data, "source_script"),
+        defaults=_mapping(data.get("defaults")),
+        scenes=tuple(_scene_from_dict(scene) for scene in scenes_raw),
+        metadata=_mapping(data.get("metadata")),
+    )
+
+
+def _scene_from_dict(data: Any) -> ScenePlan:
+    if not isinstance(data, dict):
+        raise ValueError("each plan scene must be an object")
+    return ScenePlan(
+        id=_required_str(data, "id"),
+        title=_required_str(data, "title"),
+        duration=_optional_str(data.get("duration")),
+        voiceover=_asset_from_dict(data.get("voiceover"), "voiceover"),
+        still=_optional_asset_from_dict(data.get("still"), "still"),
+        motion=_optional_asset_from_dict(data.get("motion"), "motion"),
+        music=_optional_asset_from_dict(data.get("music"), "music"),
+        sfx=_optional_asset_from_dict(data.get("sfx"), "sfx"),
+        notes=_optional_str(data.get("notes")),
+    )
+
+
+def _optional_asset_from_dict(data: Any, kind: AssetKind) -> PlannedAsset | None:
+    if data is None:
+        return None
+    return _asset_from_dict(data, kind)
+
+
+def _asset_from_dict(data: Any, expected_kind: AssetKind) -> PlannedAsset:
+    if not isinstance(data, dict):
+        raise ValueError(f"{expected_kind} asset must be an object")
+    kind = data.get("kind", expected_kind)
+    if kind != expected_kind:
+        raise ValueError(f"expected {expected_kind} asset, got {kind!r}")
+    return PlannedAsset(
+        kind=expected_kind,
+        output=_required_str(data, "output"),
+        prompt=_optional_str(data.get("prompt")),
+        text=_optional_str(data.get("text")),
+        source=_optional_str(data.get("source")),
+        duration=_optional_str(data.get("duration")),
+        provider=_optional_str(data.get("provider")),
+        model=_optional_str(data.get("model")),
+    )
+
+
+def _required_str(data: dict[str, Any], key: str) -> str:
+    value = data.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"plan JSON must contain non-empty {key!r}")
+    return value.strip()
+
+
+def _optional_str(value: Any) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _drop_none(value):
+    if isinstance(value, dict):
+        return {k: _drop_none(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_drop_none(item) for item in value if item is not None]
+    if isinstance(value, tuple):
+        return [_drop_none(item) for item in value if item is not None]
+    return value

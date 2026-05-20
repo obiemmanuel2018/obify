@@ -1,0 +1,8 @@
+{
+  "plan_hash": "sha256:da2590b5e36b7a43c3b9e7b6fa06cb3861bfdaafbaf379b18fbeb112fdc92c7d",
+  "approved_at": "2026-05-20T20:22:04.667442+00:00",
+  "title": "Obify Intelligent Planning Smoke",
+  "slug": "obify-intelligent-planning-smoke",
+  "scene_count": 1,
+  "planner_mode": "intelligent"
+}

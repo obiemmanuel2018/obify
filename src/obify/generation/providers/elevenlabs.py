@@ -7,7 +7,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from obify.core.settings import ElevenLabsProviderSettings
+from obify.core.settings import (
+    ElevenLabsMusicProviderSettings,
+    ElevenLabsProviderSettings,
+    ElevenLabsSoundEffectsProviderSettings,
+)
 from obify.generation.errors import NonRetryableProviderError, RetryableProviderError
 from obify.generation.models import GenerationJob
 from obify.generation.providers.base import ProviderResult
@@ -75,6 +79,191 @@ class ElevenLabsVoiceProvider:
             provider_job_id=request_id,
             metadata={"voice_id": voice_id, "model_id": model_id},
         )
+
+
+@dataclass(frozen=True)
+class ElevenLabsMusicProvider:
+    settings: ElevenLabsMusicProviderSettings
+    timeout_sec: int = 600
+
+    def generate_music(self, job: GenerationJob) -> ProviderResult:
+        api_key = os.environ.get(self.settings.api_key_env)
+        if not api_key:
+            raise NonRetryableProviderError(
+                f"missing API key env var {self.settings.api_key_env}"
+            )
+        if not job.prompt or not job.prompt.strip():
+            raise NonRetryableProviderError(
+                f"music job {job.scene_id!r} requires a prompt"
+            )
+
+        model_id = str(job.model or self.settings.model_id)
+        output_format = str(job.params.get("output_format") or self.settings.output_format)
+        payload = {
+            "prompt": job.prompt,
+            "model_id": model_id,
+            "force_instrumental": bool(
+                job.params.get("force_instrumental", self.settings.force_instrumental)
+            ),
+        }
+        duration_sec = job.params.get("duration_sec")
+        if duration_sec is not None:
+            payload["music_length_ms"] = _music_length_ms(duration_sec)
+        if job.params.get("seed") is not None:
+            raise NonRetryableProviderError(
+                "ElevenLabs Music does not support seed with prompt-based generation"
+            )
+
+        request = Request(
+            f"{self.settings.base_url}/v1/music?output_format={quote(output_format, safe='')}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Accept": "audio/mpeg",
+                "Content-Type": "application/json",
+                "xi-api-key": api_key,
+            },
+            method="POST",
+        )
+
+        try:
+            with urlopen(request, timeout=self.timeout_sec) as response:
+                audio = response.read()
+                song_id = response.headers.get("song-id")
+                request_id = response.headers.get("request-id")
+        except HTTPError as exc:
+            detail = _read_error(exc)
+            if exc.code in {408, 409, 429, 500, 502, 503, 504}:
+                raise RetryableProviderError(
+                    f"ElevenLabs Music HTTP {exc.code}: {detail}"
+                ) from exc
+            raise NonRetryableProviderError(
+                f"ElevenLabs Music HTTP {exc.code}: {detail}"
+            ) from exc
+        except URLError as exc:
+            raise RetryableProviderError(f"ElevenLabs Music request failed: {exc}") from exc
+
+        if not audio:
+            raise RetryableProviderError("ElevenLabs Music returned empty audio")
+        job.output_path.parent.mkdir(parents=True, exist_ok=True)
+        job.output_path.write_bytes(audio)
+        return ProviderResult(
+            output_path=str(job.output_path),
+            provider_job_id=song_id or request_id,
+            metadata={
+                "model_id": model_id,
+                "output_format": output_format,
+                "song_id": song_id,
+            },
+        )
+
+
+@dataclass(frozen=True)
+class ElevenLabsSoundEffectsProvider:
+    settings: ElevenLabsSoundEffectsProviderSettings
+    timeout_sec: int = 180
+
+    def generate_sound_effect(self, job: GenerationJob) -> ProviderResult:
+        api_key = os.environ.get(self.settings.api_key_env)
+        if not api_key:
+            raise NonRetryableProviderError(
+                f"missing API key env var {self.settings.api_key_env}"
+            )
+        if not job.prompt or not job.prompt.strip():
+            raise NonRetryableProviderError(
+                f"sound effect job {job.scene_id!r} requires a prompt"
+            )
+
+        model_id = str(job.model or self.settings.model_id)
+        output_format = str(job.params.get("output_format") or self.settings.output_format)
+        payload = {
+            "text": job.prompt,
+            "model_id": model_id,
+            "loop": bool(job.params.get("loop", False)),
+            "prompt_influence": _prompt_influence(
+                job.params.get("prompt_influence", self.settings.prompt_influence)
+            ),
+        }
+        duration_sec = job.params.get("duration_sec")
+        if duration_sec is not None:
+            payload["duration_seconds"] = _sound_duration_sec(duration_sec)
+
+        request = Request(
+            f"{self.settings.base_url}/v1/sound-generation?output_format={quote(output_format, safe='')}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Accept": "audio/mpeg",
+                "Content-Type": "application/json",
+                "xi-api-key": api_key,
+            },
+            method="POST",
+        )
+
+        try:
+            with urlopen(request, timeout=self.timeout_sec) as response:
+                audio = response.read()
+                request_id = response.headers.get("request-id")
+                character_cost = response.headers.get("character-cost")
+        except HTTPError as exc:
+            detail = _read_error(exc)
+            if exc.code in {408, 409, 429, 500, 502, 503, 504}:
+                raise RetryableProviderError(
+                    f"ElevenLabs SFX HTTP {exc.code}: {detail}"
+                ) from exc
+            raise NonRetryableProviderError(
+                f"ElevenLabs SFX HTTP {exc.code}: {detail}"
+            ) from exc
+        except URLError as exc:
+            raise RetryableProviderError(f"ElevenLabs SFX request failed: {exc}") from exc
+
+        if not audio:
+            raise RetryableProviderError("ElevenLabs SFX returned empty audio")
+        job.output_path.parent.mkdir(parents=True, exist_ok=True)
+        job.output_path.write_bytes(audio)
+        return ProviderResult(
+            output_path=str(job.output_path),
+            provider_job_id=request_id,
+            metadata={
+                "model_id": model_id,
+                "output_format": output_format,
+                "character_cost": character_cost,
+            },
+        )
+
+
+def _music_length_ms(value: object) -> int:
+    try:
+        duration_ms = int(round(float(value) * 1000))
+    except (TypeError, ValueError) as exc:
+        raise NonRetryableProviderError("music duration_sec must be numeric") from exc
+    if duration_ms < 3000 or duration_ms > 600000:
+        raise NonRetryableProviderError(
+            "ElevenLabs Music duration must be between 3 and 600 seconds"
+        )
+    return duration_ms
+
+
+def _sound_duration_sec(value: object) -> float:
+    try:
+        duration = float(value)
+    except (TypeError, ValueError) as exc:
+        raise NonRetryableProviderError("sound effect duration_sec must be numeric") from exc
+    if duration < 0.5 or duration > 30:
+        raise NonRetryableProviderError(
+            "ElevenLabs SFX duration must be between 0.5 and 30 seconds"
+        )
+    return duration
+
+
+def _prompt_influence(value: object) -> float:
+    try:
+        influence = float(value)
+    except (TypeError, ValueError) as exc:
+        raise NonRetryableProviderError("sound effect prompt_influence must be numeric") from exc
+    if influence < 0.0 or influence > 1.0:
+        raise NonRetryableProviderError(
+            "sound effect prompt_influence must be between 0 and 1"
+        )
+    return influence
 
 
 def _read_error(exc: HTTPError) -> str:

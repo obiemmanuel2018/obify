@@ -1,0 +1,20 @@
+title: Obify Intelligent Planning Smoke
+slug: obify-intelligent-planning-smoke
+defaults:
+  generation:
+    defaults:
+      voiceover:
+        provider: elevenlabs
+        model: eleven_multilingual_v2
+      stills:
+        provider: fal
+        model: fal-ai/flux/schnell
+      motion:
+        provider: fal
+        model: fal-ai/kling-video/v2.1/master/image-to-video
+      music:
+        provider: elevenlabs_music
+        model: music_v1
+      sfx:
+        provider: elevenlabs_sfx
+        model: eleven_text_to_sound_v2

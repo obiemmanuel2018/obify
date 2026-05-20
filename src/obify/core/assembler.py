@@ -22,6 +22,7 @@ from obify.core.models import (
     OutputSettings,
     Scene,
     SceneList,
+    SoundEffectSettings,
     StillVisual,
     TextOverlay,
     Visual,
@@ -280,6 +281,10 @@ def _audio(
 ) -> AudioSettings:
     music: list[MusicSettings] = []
     for ms in spec.music:
+        if ms.duration_sec is None:
+            raise ValueError(
+                f"music cue {ms.path!r} with role {ms.role!r} did not resolve duration_sec"
+            )
         path = _resolve_asset(ms.path, base=base, asset_root=asset_root)
         music.append(MusicSettings(
             path=path,
@@ -288,6 +293,20 @@ def _audio(
             start_sec=ms.start_sec,
             duration_sec=ms.duration_sec,
         ))
+    sound_effects: list[SoundEffectSettings] = []
+    for effect in spec.sound_effects:
+        if effect.duration_sec is None:
+            raise ValueError(
+                f"sound effect {effect.path!r} did not resolve duration_sec"
+            )
+        path = _resolve_asset(effect.path, base=base, asset_root=asset_root)
+        sound_effects.append(SoundEffectSettings(
+            path=path,
+            volume_db=effect.volume_db,
+            loop=effect.loop,
+            start_sec=effect.start_sec,
+            duration_sec=effect.duration_sec,
+        ))
     cleanup = VoiceoverCleanupSettings(
         enabled=spec.voiceover_cleanup.enabled,
         highpass_hz=spec.voiceover_cleanup.highpass_hz,
@@ -295,6 +314,7 @@ def _audio(
     )
     return AudioSettings(
         music=music,
+        sound_effects=sound_effects,
         voiceover_gain_db=spec.voiceover_gain_db,
         voiceover_cleanup=cleanup,
     )
@@ -341,7 +361,6 @@ def assemble(
     settings = replace(
         settings,
         whisper_cache_dir=cache_root / "whisper",
-        agent_cache_dir=cache_root / "agent",
     )
     output = _output_settings(manifest.output)
 

@@ -75,6 +75,12 @@ For per-scene generated music and SFX, the compiler also writes the originating
 data, but once voiceover is generated Obify can realign those cues to the
 measured scene timeline during build.
 
+Repeated generated music or SFX prompts are reused when the generation
+signature matches. The signature includes asset type, provider, model, prompt,
+and generation duration. In that case, later cues keep their own `scene_id` and
+timing metadata but point to the first matching audio file, so Obify pays for
+one generation and reuses it in multiple scene positions.
+
 The compiler is intentionally strict. A scene with no visual asset, or generated
 motion without a still/source image, fails before asset generation starts.
 

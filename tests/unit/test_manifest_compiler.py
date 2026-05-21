@@ -120,6 +120,62 @@ def test_manifest_dict_from_plan_compiles_generated_assets(tmp_path: Path):
     assert data["audio"]["sound_effects"][0]["scene_id"] == "scene-01"
 
 
+def test_manifest_dict_from_plan_reuses_identical_scene_audio(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Reused Audio
+---
+
+## Scene 01: First
+duration: 10s
+
+Voiceover:
+First narration.
+
+Visual:
+First visual.
+
+Music:
+Sparse, tense strings.
+
+SFX:
+Low room tone.
+
+## Scene 02: Second
+duration: 10s
+
+Voiceover:
+Second narration.
+
+Visual:
+Second visual.
+
+Music:
+Sparse, tense strings.
+
+SFX:
+Low room tone.
+""",
+        encoding="utf-8",
+    )
+    plan = build_production_plan(video, planner="deterministic")
+
+    data = manifest_dict_from_plan(plan)
+
+    assert [cue["path"] for cue in data["audio"]["music"]] == [
+        "assets/music/scene-01.mp3",
+        "assets/music/scene-01.mp3",
+    ]
+    assert [cue["path"] for cue in data["audio"]["sound_effects"]] == [
+        "assets/sfx/scene-01.mp3",
+        "assets/sfx/scene-01.mp3",
+    ]
+    assert data["audio"]["music"][1]["scene_id"] == "scene-02"
+    assert data["audio"]["sound_effects"][1]["scene_id"] == "scene-02"
+
+
 def test_write_manifest_from_plan_writes_loadable_manifest(tmp_path: Path):
     video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
     _write_project(video)

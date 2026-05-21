@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from obify.core.manifest import (
     GeneratedMotionVisualClipSpec,
@@ -33,6 +35,7 @@ def plan_generation(
         round(sum(voiceover_durations.values()), 2) if voiceover_durations else None
     )
     jobs: list[GenerationJob] = []
+    reusable_audio: dict[tuple[Any, ...], GenerationJob] = {}
     for scene in manifest.scenes:
         if scene.still is not None:
             jobs.append(
@@ -67,28 +70,30 @@ def plan_generation(
 
     for index, music in enumerate(manifest.audio.music):
         if _is_generated_music(music):
-            jobs.append(
-                _music_job(
-                    video_dir,
-                    manifest,
-                    index,
-                    music,
-                    include_existing,
-                    voiceover_total_duration_sec=voiceover_total_duration_sec,
-                )
+            job = _music_job(
+                video_dir,
+                manifest,
+                index,
+                music,
+                include_existing,
+                voiceover_total_duration_sec=voiceover_total_duration_sec,
             )
+            reusable = _audio_reuse_job(job, reusable_audio)
+            if reusable is not None:
+                jobs.append(reusable)
     for index, effect in enumerate(manifest.audio.sound_effects):
         if _is_generated_sfx(effect):
-            jobs.append(
-                _sfx_job(
-                    video_dir,
-                    manifest,
-                    index,
-                    effect,
-                    include_existing,
-                    voiceover_total_duration_sec=voiceover_total_duration_sec,
-                )
+            job = _sfx_job(
+                video_dir,
+                manifest,
+                index,
+                effect,
+                include_existing,
+                voiceover_total_duration_sec=voiceover_total_duration_sec,
             )
+            reusable = _audio_reuse_job(job, reusable_audio)
+            if reusable is not None:
+                jobs.append(reusable)
 
     return GenerationPlan(video_dir=video_dir, jobs=jobs)
 
@@ -275,6 +280,51 @@ def _resolve(video_dir: Path, raw: str) -> Path:
     return (video_dir / raw).resolve()
 
 
+def _audio_reuse_job(
+    job: GenerationJob,
+    reusable_audio: dict[tuple[Any, ...], GenerationJob],
+) -> GenerationJob | None:
+    signature = _audio_reuse_signature(job)
+    if signature is None:
+        return job
+    canonical = reusable_audio.get(signature)
+    if canonical is None:
+        reusable_audio[signature] = job
+        return job
+    if canonical.output_path.resolve() == job.output_path.resolve():
+        return None
+    params = {
+        **job.params,
+        "reuse_from_output_path": str(canonical.output_path),
+        "reuse_from_scene_id": canonical.scene_id,
+    }
+    return replace(
+        job,
+        status=JobStatus.CACHED,
+        reason=f"reuses generated audio from {canonical.scene_id}",
+        params=params,
+    )
+
+
+def _audio_reuse_signature(job: GenerationJob) -> tuple[Any, ...] | None:
+    if job.asset_type not in {AssetType.MUSIC, AssetType.SFX}:
+        return None
+    prompt = _normalized_text(job.prompt)
+    if not prompt:
+        return None
+    return (
+        job.asset_type.value,
+        _normalized_text(job.provider),
+        _normalized_text(job.model),
+        _normalized_text(job.preset),
+        prompt,
+        _duration_key(job.params.get("duration_sec")),
+        _normalized_text(job.params.get("negative_prompt")),
+        job.params.get("seed"),
+        _duration_key(job.params.get("prompt_influence")),
+    )
+
+
 def _status(path: Path, include_existing: bool) -> JobStatus:
     if include_existing and path.exists():
         return JobStatus.SKIPPED
@@ -285,6 +335,20 @@ def _reason(path: Path, include_existing: bool) -> str:
     if include_existing and path.exists():
         return "output already exists"
     return "output missing"
+
+
+def _normalized_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = " ".join(value.strip().lower().split())
+    return normalized or None
+
+
+def _duration_key(value: Any) -> float | None:
+    try:
+        return round(float(value), 3)
+    except (TypeError, ValueError):
+        return None
 
 
 def _params(generation: GenerationSpec, defaults) -> dict[str, object]:

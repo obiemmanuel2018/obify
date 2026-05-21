@@ -441,6 +441,13 @@ audio:
         prompt: cinematic warm documentary underscore, no vocals
 ```
 
+When Obify compiles a plan, identical generated music cues reuse the same
+audio file when their provider, model, prompt, and generation duration match.
+The cues can still have different `scene_id`, `start_sec`, volume, and render
+placement. Hand-written manifests are also protected: duplicate generated audio
+jobs are copied from the first matching output instead of calling the provider
+again.
+
 Generated sound effects are declared on `audio.sound_effects[]`; `audio.sfx[]`
 is accepted as a short alias:
 

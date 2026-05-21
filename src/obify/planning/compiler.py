@@ -54,15 +54,28 @@ def manifest_dict_from_plan(
     scenes: list[dict[str, Any]] = []
     music: list[dict[str, Any]] = []
     sound_effects: list[dict[str, Any]] = []
+    reusable_audio: dict[tuple[Any, ...], str] = {}
     cursor_sec = 0.0
 
     for scene in plan.scenes:
         duration_sec = parse_duration_hint(scene.duration)
         scenes.append(_scene_manifest(scene, duration_sec))
         if scene.music:
-            music.append(_music_manifest(scene.id, scene.music, cursor_sec, duration_sec))
+            music.append(
+                _reuse_audio_path(
+                    _music_manifest(scene.id, scene.music, cursor_sec, duration_sec),
+                    reusable_audio,
+                    asset_type="music",
+                )
+            )
         if scene.sfx:
-            sound_effects.append(_sfx_manifest(scene.id, scene.sfx, cursor_sec, duration_sec))
+            sound_effects.append(
+                _reuse_audio_path(
+                    _sfx_manifest(scene.id, scene.sfx, cursor_sec, duration_sec),
+                    reusable_audio,
+                    asset_type="sfx",
+                )
+            )
         if duration_sec is not None:
             cursor_sec = round(cursor_sec + duration_sec, 2)
 
@@ -189,6 +202,39 @@ def _sfx_manifest(
     }
 
 
+def _reuse_audio_path(
+    cue: dict[str, Any],
+    reusable_audio: dict[tuple[Any, ...], str],
+    *,
+    asset_type: str,
+) -> dict[str, Any]:
+    signature = _audio_reuse_signature(asset_type, cue)
+    if signature is None:
+        return cue
+    existing = reusable_audio.get(signature)
+    if existing is None:
+        reusable_audio[signature] = cue["path"]
+        return cue
+    return {**cue, "path": existing}
+
+
+def _audio_reuse_signature(asset_type: str, cue: dict[str, Any]) -> tuple[Any, ...] | None:
+    generation = cue.get("generation")
+    if not isinstance(generation, dict):
+        return None
+    prompt = _normalized_text(generation.get("prompt") or generation.get("text"))
+    if not prompt:
+        return None
+    return (
+        asset_type,
+        _normalized_text(generation.get("provider")),
+        _normalized_text(generation.get("model")),
+        _normalized_text(generation.get("preset")),
+        prompt,
+        _duration_key(generation.get("duration_sec") or cue.get("duration_sec")),
+    )
+
+
 def _generation_spec(
     asset: PlannedAsset,
     *,
@@ -232,6 +278,20 @@ def _positive_duration(value: float, original: str) -> float:
     if value <= 0:
         raise ManifestCompileError(f"duration must be greater than zero: {original!r}")
     return value
+
+
+def _normalized_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = " ".join(value.strip().lower().split())
+    return normalized or None
+
+
+def _duration_key(value: Any) -> float | None:
+    try:
+        return round(float(value), 3)
+    except (TypeError, ValueError):
+        return None
 
 
 def _drop_none(value: Any) -> Any:

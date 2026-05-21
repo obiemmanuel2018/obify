@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+from shutil import copy2
 from time import sleep
 
 from obify.generation.cache import (
@@ -69,7 +71,17 @@ def run_generation_plan(
             provider_job_id = None
             error = None
             attempts = 0
-            if job.output_path.exists() and not force:
+            reuse_source = _reuse_source_path(job)
+            if reuse_source is not None:
+                try:
+                    job.output_path.parent.mkdir(parents=True, exist_ok=True)
+                    copy2(reuse_source, job.output_path)
+                    status = JobStatus.CACHED
+                except Exception as exc:
+                    status = JobStatus.FAILED
+                    error = f"{type(exc).__name__}: {exc}"
+                    attempts = 1
+            elif job.output_path.exists() and not force:
                 status = JobStatus.SKIPPED
             elif not force and cached_result_matches(plan.video_dir, job, input_hash=input_hash):
                 status = JobStatus.CACHED
@@ -120,12 +132,21 @@ def run_generation_plan(
 
 
 def _planned_status(plan: GenerationPlan, job, *, force: bool) -> JobStatus:
+    if _reuse_source_path(job) is not None:
+        return JobStatus.CACHED
     input_hash = generation_input_hash(job, video_dir=plan.video_dir)
     if job.output_path.exists() and not force:
         return JobStatus.SKIPPED
     if not force and cached_result_matches(plan.video_dir, job, input_hash=input_hash):
         return JobStatus.CACHED
     return JobStatus.PENDING
+
+
+def _reuse_source_path(job: GenerationJob) -> Path | None:
+    raw = job.params.get("reuse_from_output_path")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return Path(raw)
 
 
 def _execute_provider(

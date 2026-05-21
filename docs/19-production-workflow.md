@@ -170,6 +170,11 @@ draft `start_sec`, but `build` snaps those cues to the measured scene timeline
 before render. That keeps cue placement aligned even when the real voiceover
 length drifts from the script hint.
 
+Repeated generated music and reusable SFX are deduplicated by generation
+signature. If multiple scenes ask for the same provider/model/prompt/duration,
+Obify generates or materializes one audio file and lets multiple cues reference
+it. Scene-specific timing, volume, and placement remain separate.
+
 Non-dry-run generation stops before provider calls if `manifest.yaml` has no
 approved-plan provenance or was compiled from a stale plan. Use
 `--allow-unapproved-plan` only for manual recovery or local experiments.

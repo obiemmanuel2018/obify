@@ -175,6 +175,11 @@ result to stable paths:
 - Music: `assets/music/<scene-id>.mp3`
 - SFX: `assets/sfx/<scene-id>.mp3`
 
+During manifest compilation, repeated generated music or SFX with the same
+generation signature can collapse to one reusable audio path. The plan remains
+scene-oriented for review, but the compiled manifest avoids paying for duplicate
+audio generations when the prompt and duration are effectively the same.
+
 Before a live intelligent run, Obify checks the configured API key environment
 variable, the installed LangChain version, `create_agent`, LangChain tools, and
 the provider package. Invalid intelligent output is rejected before a plan is

@@ -202,6 +202,72 @@ def test_plan_generation_detects_generated_sound_effects(tmp_path: Path):
     assert sfx.params["prompt_influence"] == 0.4
 
 
+def test_plan_generation_reuses_duplicate_audio_prompts(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["music"] = {"provider": "fake", "model": "music-test"}
+    data["audio"] = {
+        "music": [
+            {
+                "path": "assets/music/scene-01.mp3",
+                "duration_sec": 8,
+                "generation": {"prompt": "Warm instrumental bed"},
+            },
+            {
+                "path": "assets/music/scene-02.mp3",
+                "duration_sec": 8,
+                "generation": {"prompt": "  warm   instrumental bed  "},
+            },
+        ]
+    }
+    (tmp_path / "assets" / "music").mkdir(parents=True)
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    jobs = plan_generation(tmp_path).jobs_for(AssetType.MUSIC)
+
+    assert [job.status for job in jobs] == [JobStatus.PENDING, JobStatus.CACHED]
+    assert jobs[1].params["reuse_from_scene_id"] == "music-01"
+    assert jobs[1].params["reuse_from_output_path"] == str(jobs[0].output_path)
+    estimate = estimate_plan_cost(GenerationPlan(video_dir=tmp_path, jobs=jobs))
+    assert estimate.total_usd == 0.25
+
+
+def test_run_generation_plan_copies_reused_audio_output(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["music"] = {"provider": "fake", "model": "music-test"}
+    data["audio"] = {
+        "music": [
+            {
+                "path": "assets/music/scene-01.mp3",
+                "duration_sec": 8,
+                "generation": {"prompt": "Warm instrumental bed"},
+            },
+            {
+                "path": "assets/music/scene-02.mp3",
+                "duration_sec": 8,
+                "generation": {"prompt": "Warm instrumental bed"},
+            },
+        ]
+    }
+    (tmp_path / "assets" / "music").mkdir(parents=True)
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    plan = GenerationPlan(
+        video_dir=tmp_path,
+        jobs=plan_generation(tmp_path).jobs_for(AssetType.MUSIC),
+    )
+
+    result = run_generation_plan(plan, providers=fake_provider_registry())
+
+    assert [item.status for item in result.results] == [JobStatus.SUCCEEDED, JobStatus.CACHED]
+    assert (tmp_path / "assets" / "music" / "scene-01.mp3").exists()
+    assert (tmp_path / "assets" / "music" / "scene-02.mp3").read_bytes() == (
+        tmp_path / "assets" / "music" / "scene-01.mp3"
+    ).read_bytes()
+
+
 def test_plan_generation_uses_channel_generation_defaults(tmp_path: Path):
     channel = tmp_path / "channels" / "brand"
     video = channel / "videos" / "episode"

@@ -3,7 +3,7 @@
 Obify keeps provider secrets out of YAML files. Put API keys in your shell or
 in `.env`.
 
-## Required Environment Variables
+## Generation Environment Variables
 
 ```env
 ELEVENLABS_API_KEY=...
@@ -21,6 +21,24 @@ fal is used for:
 - still images
 - still-to-motion video
 
+Story development can also use an LLM provider when you run:
+
+```powershell
+obify script develop story.md
+```
+
+## Story Development Environment Variables
+
+Set the key that matches `planning.provider` when using the default intelligent
+`obify script develop` mode:
+
+```env
+OPENAI_API_KEY=...
+ANTHROPIC_API_KEY=...
+```
+
+This is separate from planning. `obify plan` is local and does not call an LLM.
+
 ## Settings
 
 Copy:
@@ -34,6 +52,14 @@ to your own settings file and edit paths or provider defaults as needed.
 Important provider section:
 
 ```yaml
+planning:
+  provider: openai
+  model: gpt-4o-mini
+  api_key_env: OPENAI_API_KEY
+  temperature: 0.2
+  max_tokens: 8000
+  max_repair_attempts: 1
+
 generation:
   providers:
     elevenlabs:

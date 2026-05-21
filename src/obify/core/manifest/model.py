@@ -371,7 +371,7 @@ class ManifestGenerationSpec(_Strict):
 class ManifestProvenanceSpec(_Strict):
     source_plan: str
     plan_hash: str
-    approved_at: str
+    approved_at: str | None = None
     compiled_at: str
     planner_mode: str | None = None
 

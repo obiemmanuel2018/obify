@@ -4,6 +4,7 @@ obify is a script-first video production tool.
 
 You can give it:
 
+- `story.md` when you want Obify to develop a production script first
 - `script.md` with scene voiceover and creative direction
 - `obify.yaml` and `channel.yaml` defaults
 - optional existing assets and references
@@ -35,13 +36,13 @@ This is especially useful for channels that publish episodes regularly.
 
 obify does not currently:
 
-- Write the script for you
 - Upload the video to YouTube
 - Replace human review
 
-Obify can call providers for source assets, but you still need to review prompts
-and the final video. It can check technical quality, but it cannot fully judge
-taste, story clarity, pacing, or emotional impact.
+Obify can develop a rough `story.md` into `script.md` with a LangChain agent,
+and it can call providers for source assets. You still need to review the
+script, prompts, and final video. It can check technical quality, but it cannot
+fully judge taste, story clarity, pacing, or emotional impact.
 
 ## The Role of the Manifest
 

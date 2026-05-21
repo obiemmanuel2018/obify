@@ -82,13 +82,13 @@ class GenerationSettings:
 
 @dataclass(frozen=True)
 class PlanningSettings:
-    planner: str = "intelligent"
+    planner: str = "script"
     fallback: str = "deterministic"
     provider: str = "openai"
     model: str = "gpt-4o-mini"
     api_key_env: str = "OPENAI_API_KEY"
     temperature: float = 0.2
-    max_tokens: int | None = 4000
+    max_tokens: int | None = 8000
     max_repair_attempts: int = 1
 
 
@@ -181,9 +181,9 @@ def _planning_settings(value) -> PlanningSettings:
         )
     planner = _choice(
         value.get("planner"),
-        default="intelligent",
+        default="script",
         label="planning.planner",
-        choices={"deterministic", "intelligent"},
+        choices={"script", "deterministic", "intelligent"},
     )
     fallback = _choice(
         value.get("fallback"),
@@ -200,7 +200,7 @@ def _planning_settings(value) -> PlanningSettings:
     default_key_env = "ANTHROPIC_API_KEY" if provider == "anthropic" else "OPENAI_API_KEY"
     max_tokens = _int_at_least(
         value.get("max_tokens"),
-        default=4000,
+        default=8000,
         label="planning.max_tokens",
         minimum=1,
     )

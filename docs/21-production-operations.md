@@ -110,7 +110,6 @@ Use this pattern for paid provider runs:
 obify script validate episode-folder-name
 obify plan episode-folder-name
 obify plan inspect episode-folder-name
-obify plan approve episode-folder-name
 obify manifest compile episode-folder-name --force
 obify generate readiness episode-folder-name
 obify generate cost episode-folder-name

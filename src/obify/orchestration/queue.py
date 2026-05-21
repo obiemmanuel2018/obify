@@ -26,7 +26,7 @@ from obify.orchestration.state import (
     load_state,
     save_state,
 )
-from obify.planning import assert_manifest_from_approved_plan
+from obify.planning import assert_manifest_from_current_plan
 from obify.renderers.base import FakeRenderer, Renderer, RenderRequest
 
 
@@ -90,7 +90,7 @@ def _render_one(
     try:
         manifest_path = video_dir / "manifest.yaml"
         if require_approved_plan:
-            assert_manifest_from_approved_plan(video_dir)
+            assert_manifest_from_current_plan(video_dir)
         manifest_text = manifest_path.read_text(encoding="utf-8")
         asset_hashes = _collect_asset_hashes(video_dir)
         input_hash = compute_input_hash(manifest_text, asset_hashes)

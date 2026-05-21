@@ -1,7 +1,7 @@
 # Getting Started
 
-Use this page when you want the shortest path from "I have a script" to "I have
-a finished MP4".
+Use this page when you want the shortest path from "I have a story or script"
+to "I have a finished MP4".
 
 If you are new to obify, read these in order:
 
@@ -53,6 +53,14 @@ obify validate episode-folder-name
 obify build episode-folder-name --force
 obify qa episode-folder-name
 ```
+
+If you start from `story.md`, run this before `script validate`:
+
+```powershell
+obify script develop path\to\story.md
+```
+
+Use `--mode deterministic` for a free local draft that avoids an LLM call.
 
 Use `script validate`, `plan`, and `manifest compile` to turn `script.md` into
 the executable `manifest.yaml`.

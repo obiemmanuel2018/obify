@@ -1,19 +1,11 @@
-# Intelligent Planning Smoke Video
+# Historical Planning Fixture
 
-This fixture is for planning only. It checks the LangChain intelligent planner
-path without generating provider assets or rendering.
+This fixture is kept as a small script-planning example. The directory name is
+historical; active planning is script-first and local. The active planning smoke
+uses `examples/script-first-video`.
 
-Free dry run:
-
-```powershell
-obify plan smoke
-```
-
-Live agent run:
+Run local planning:
 
 ```powershell
-obify plan smoke --live
+obify plan examples/intelligent-plan-video
 ```
-
-The live run may call the configured LangChain model provider and can cost
-money. It writes `cache/planning/plan.json` plus agent diagnostics.

@@ -123,8 +123,7 @@ Deliverables:
 - `ScenePlan`.
 - `AssetPlan`.
 - `AudioPlan`.
-- Deterministic planner first.
-- Later AI-assisted planner.
+- Local script planner.
 - Cached planning output in `cache/planning/plan.json`.
 - Human-readable review output.
 
@@ -280,8 +279,7 @@ Status: implemented.
 
 Deliverables:
 
-- Approved-plan provenance check before channel batch rendering.
-- `--allow-unapproved-plan` escape hatch for local recovery.
+- Current-plan provenance check before channel batch rendering.
 - Tests for batch guard behavior.
 
 ## Phase 13: Production Status And Release Report
@@ -305,8 +303,7 @@ Status: implemented.
 
 Deliverables:
 
-- Approved-plan provenance check for `generate voiceover/stills/music/sfx/motion`.
-- `--allow-unapproved-plan` escape hatch for manual recovery.
+- Current-plan provenance check for `generate voiceover/stills/music/sfx/motion`.
 - Tests for blocking and explicit override behavior.
 
 ## Phase 15: Release Polish And Docs Sync
@@ -347,7 +344,7 @@ Deliverables:
 
 1. Phase 1: project and channel config structure.
 2. Phase 2: `script.md` parser.
-3. Phase 3: deterministic planning layer.
+3. Phase 3: script planning layer.
 4. Phase 4: manifest compiler.
 5. Phase 5: generation hardening.
 6. Phase 6: render hardening.

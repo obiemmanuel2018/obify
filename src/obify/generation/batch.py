@@ -11,7 +11,7 @@ from obify.generation.pipeline import generate_all_assets
 from obify.generation.planner import plan_generation
 from obify.generation.providers import ProviderRegistry
 from obify.generation.runner import RetryPolicy
-from obify.planning import assert_manifest_from_approved_plan
+from obify.planning import assert_manifest_from_current_plan
 
 
 @dataclass(frozen=True)
@@ -64,7 +64,7 @@ def generate_channel_assets(
     for video_dir in video_dirs:
         try:
             if require_approved_plan and not dry_run:
-                assert_manifest_from_approved_plan(video_dir)
+                assert_manifest_from_current_plan(video_dir)
             result = generate_all_assets(
                 video_dir,
                 force=force,

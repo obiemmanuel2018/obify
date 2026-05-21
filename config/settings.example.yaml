@@ -14,17 +14,22 @@ ffmpeg:
   # exe: 'C:\ffmpeg\bin\ffmpeg.exe'
 
 planning:
-  # `intelligent` uses a LangChain agent to turn script.md into production
-  # direction, then validates that output before writing cache/planning/plan.json.
-  planner: intelligent      # one of: deterministic, intelligent
-  fallback: deterministic   # one of: deterministic, fail
+  # Planning itself is local and always compiles script.md into
+  # cache/planning/plan.json. The provider/model settings below are only used
+  # by story development:
+  #   obify script develop story.md
+  # which turns a raw story into an Obify-ready script.md before planning.
+  #
+  # Older configs may still include planner/fallback. They are accepted for
+  # compatibility, but script planning does not use an LLM or approval gate.
   provider: openai          # one of: openai, anthropic
   model: gpt-4o-mini
   api_key_env: OPENAI_API_KEY
   temperature: 0.2
-  max_tokens: 4000
-  # Repair attempts are only used when the agent returns invalid JSON or a
-  # schema-invalid production direction. Keep low to control LLM spend.
+  # Story development can need enough room for visual/audio direction.
+  max_tokens: 8000
+  # Repair attempts are used by script development when the agent returns
+  # invalid JSON or invalid script output. Keep low to control LLM spend.
   max_repair_attempts: 1
 
 generation:

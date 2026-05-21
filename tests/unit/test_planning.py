@@ -2,12 +2,9 @@ from pathlib import Path
 
 import json
 import yaml
-
-from obify.core.settings import PlanningSettings
 from obify.planning import (
     build_planning_context,
     build_production_plan,
-    planner_for_mode,
     write_plan_json,
 )
 
@@ -80,7 +77,7 @@ def test_build_production_plan_from_script_and_project_config(tmp_path: Path):
     video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
     _write_project(video)
 
-    plan = build_production_plan(video, planner="deterministic")
+    plan = build_production_plan(video)
 
     assert plan.version == 1
     assert plan.title == "Episode 01"
@@ -99,38 +96,21 @@ def test_build_production_plan_from_script_and_project_config(tmp_path: Path):
     assert scene.motion.model == "fal-ai/kling-video/v2.1/master/image-to-video"
     assert scene.music.output == "assets/music/scene-01.mp3"
     assert scene.sfx.output == "assets/sfx/scene-01.mp3"
-    assert plan.metadata["planner_mode"] == "deterministic"
+    assert plan.metadata["planner_mode"] == "script"
 
 
-def test_planner_contract_runs_deterministic_planner(tmp_path: Path):
+def test_build_planning_context_supports_script_planning(tmp_path: Path):
     video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
     _write_project(video)
     context = build_planning_context(video)
 
-    plan = planner_for_mode("deterministic").plan(context)
-
-    assert plan.title == "Episode 01"
-    assert plan.metadata["planner_mode"] == "deterministic"
-
-
-def test_intelligent_planner_mode_can_fallback_to_deterministic(tmp_path: Path):
-    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
-    _write_project(video)
-
-    plan = build_production_plan(
-        video,
-        planner="intelligent",
-        planning_settings=PlanningSettings(api_key_env="MISSING_OBIFY_TEST_KEY"),
-    )
-
-    assert plan.metadata["planner_mode"] == "deterministic"
-    assert plan.metadata["requested_planner"] == "intelligent"
+    assert context.script.title == "Shiphrah and Puah"
 
 
 def test_write_plan_json_drops_none_values(tmp_path: Path):
     video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
     _write_project(video)
-    plan = build_production_plan(video, planner="deterministic")
+    plan = build_production_plan(video)
     path = video / "cache" / "planning" / "plan.json"
 
     write_plan_json(plan, path)
@@ -149,7 +129,6 @@ def test_build_production_plan_accepts_relative_video_path(monkeypatch, tmp_path
 
     plan = build_production_plan(
         Path("channels") / "the-footnoted" / "videos" / "episode-01",
-        planner="deterministic",
     )
 
     assert plan.source_script == "script.md"

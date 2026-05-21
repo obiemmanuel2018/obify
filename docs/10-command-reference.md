@@ -104,6 +104,43 @@ required `Voiceover:` blocks, and reports missing visual direction as warnings.
 Recurring scene characters can be declared with a `Characters:` block and are
 carried into the production plan.
 
+## Script Develop
+
+```powershell
+obify script develop story.md
+```
+
+Develops a raw `story.md` into an Obify-ready `script.md`, replacing any existing
+`script.md` beside the story after the new script passes validation. By default,
+this uses the LangChain story-development agent configured under `planning`.
+Use `--mode deterministic` for a free local draft that does not call an LLM.
+
+Useful options:
+
+```powershell
+obify script develop story.md --output custom-script.md
+obify script develop story.md --mode deterministic
+obify script develop story.md --dry-run
+```
+
+Try the free example:
+
+```powershell
+obify script develop examples/story-development-video/story.md --mode deterministic
+```
+
+Run the free story-development smoke:
+
+```powershell
+obify script smoke
+```
+
+The command validates the rendered script with the normal Obify script parser
+before writing. In intelligent mode, parser or validation failures are sent back
+through the agent repair loop before Obify accepts the draft. Agent diagnostics
+are written under `cache/development/development.*.json` beside the source story
+file.
+
 ## Plan
 
 ```powershell
@@ -111,26 +148,16 @@ obify plan episode-folder-name
 ```
 
 Creates a production plan from `script.md`, `obify.yaml`, and channel defaults.
-The planner mode comes from `planning.planner` in settings unless overridden.
-The default is `intelligent` with deterministic fallback, so local/offline runs
-still produce a reviewable plan when LangChain readiness is not satisfied.
 The default output is:
 
 ```text
 cache/planning/plan.json
 ```
 
-Choose a planner mode explicitly:
+Check planning readiness:
 
 ```powershell
-obify plan episode-folder-name --planner deterministic
-obify plan episode-folder-name --planner intelligent
-```
-
-Check planning readiness before running the intelligent planner:
-
-```powershell
-obify plan readiness episode-folder-name --planner intelligent
+obify plan readiness episode-folder-name
 ```
 
 Run the planning smoke fixture for free:
@@ -139,25 +166,8 @@ Run the planning smoke fixture for free:
 obify plan smoke
 ```
 
-Run a live intelligent planning smoke only when you are ready to call the
-configured LangChain provider:
-
-```powershell
-obify plan smoke --live
-```
-
-`intelligent` uses the LangChain planning agent configured under `planning`
-in `settings.yaml`. The agent can inspect the script, project defaults, and
-required output schema through tools. It can also extract top-level character
-directions from narration, link scenes to those character IDs, and write a draft
-`inputs/references/characters.yaml` registry for the reference approval workflow.
-Before a live run, Obify checks the API key environment variable, LangChain
-`create_agent`, LangChain tools, and the provider package. If the agent fails and
-`planning.fallback` is
-`deterministic`, Obify writes a deterministic plan and prints the fallback
-reason. Set `planning.fallback: fail` when production runs should stop instead.
-Agent input, raw attempts, and final errors are written under
-`cache/planning/intelligence.*.json`; API key values are not written.
+Planning is local and does not call an LLM. The intelligent work happens earlier
+in `obify script develop`, where `story.md` becomes `script.md`.
 
 Preview the plan without writing a file:
 
@@ -171,18 +181,15 @@ Write to a custom path:
 obify plan episode-folder-name --output cache/planning/draft-plan.json
 ```
 
-Inspect and approve the plan before compiling it:
+Inspect plan status before compiling it:
 
 ```powershell
 obify plan inspect episode-folder-name
-obify plan approve episode-folder-name
 obify plan status episode-folder-name
 ```
 
-Approval writes `cache/planning/approved.json` with the current plan hash. If
-`plan.json` changes after approval, inspect and approve it again. `plan status`
-checks whether `script.md`, `plan.json`, `approved.json`, and `manifest.yaml`
-are aligned before generation.
+`plan status` checks whether `script.md`, `plan.json`, and `manifest.yaml` are
+aligned before generation.
 
 ## Health Check
 
@@ -214,23 +221,14 @@ Checks the manifest and assets more deeply.
 obify manifest compile episode-folder-name --force
 ```
 
-`manifest compile` requires a matching `cache/planning/approved.json` approval
-marker before writing `manifest.yaml`. Approved compiles also write planning
-provenance into the manifest:
+`manifest compile` writes planning provenance into the manifest so generation
+and rendering can detect stale plans:
 
 ```yaml
 provenance:
   source_plan: cache/planning/plan.json
   plan_hash: sha256:...
-  approved_at: "..."
   compiled_at: "..."
-  planner_mode: intelligent
-```
-
-For emergency/manual workflows, bypass the approval gate explicitly:
-
-```powershell
-obify manifest compile episode-folder-name --force --allow-unapproved
 ```
 
 ## Generation Report
@@ -390,13 +388,9 @@ Generate every pending asset in dependency order:
 obify generate all episode-folder-name --max-cost 10
 ```
 
-`generate all` requires `manifest.yaml` to contain current approved-plan
+`generate all` requires `manifest.yaml` to contain current plan
 provenance before non-dry-run provider execution. This prevents stale or manual
-manifests from triggering paid calls. For local/manual recovery only:
-
-```powershell
-obify generate all episode-folder-name --allow-unapproved-plan
-```
+manifests from triggering paid calls.
 
 When generated stills name recurring characters, non-dry-run generation also
 requires approved character references. Define them in `characters.yaml`,
@@ -420,9 +414,8 @@ obify generate sfx episode-folder-name
 obify generate motion episode-folder-name
 ```
 
-Each of these commands also requires current approved-plan provenance before a
-non-dry-run provider call. Use `--allow-unapproved-plan` only for manual
-recovery or local experiments.
+Each of these commands also requires current plan provenance before a non-dry-run
+provider call.
 
 Generated music is declared on `audio.music[]`; the same `path` is both the
 provider output target and the file used later by the renderer:
@@ -489,8 +482,7 @@ Batch generation runs the same pipeline for each video in a channel:
 obify batch-generate channel-name --max-cost 25 --fail-fast
 ```
 
-Use `--allow-unapproved-plan` with `batch-generate` only when deliberately
-running manifests that were not compiled from approved plans.
+Batch generation uses the same current-plan provenance check for each video.
 
 Completed non-dry-run generation writes an audit summary:
 
@@ -621,18 +613,12 @@ obify build episode-folder-name
 ```
 
 Renders the MP4. Non-dry-run builds require `manifest.yaml` to contain current
-approved-plan provenance, the same gate used by `generate all`.
+plan provenance, the same gate used by `generate all`.
 
 Force a fresh render:
 
 ```powershell
 obify build episode-folder-name --force
-```
-
-For manual recovery or local experiments only:
-
-```powershell
-obify build episode-folder-name --allow-unapproved-plan
 ```
 
 Completed renders write:
@@ -642,8 +628,7 @@ cache/render/summary.json
 ```
 
 The render summary includes the render run ID, manifest hash, source plan hash,
-approval timestamp, output path, output size, duration, renderer, and render
-time.
+output path, output size, duration, renderer, and render time.
 
 ## QA
 
@@ -665,7 +650,7 @@ QA verifies the output file, stream presence, size, duration, resolution,
 framerate, codecs, MP4-compatible container, black-frame warnings, clipping,
 and near-silent audio. The QA report also includes production metadata from the
 render summary: render run ID, manifest hash, source plan hash, output path,
-approval timestamp, compile timestamp, planner mode, and renderer.
+compile timestamp, renderer, and render timing metadata.
 
 ## Production Status
 
@@ -676,7 +661,7 @@ obify production status episode-folder-name
 Checks the full release chain for one video:
 
 - `script.md`
-- approved `cache/planning/plan.json`
+- current `cache/planning/plan.json`
 - `manifest.yaml` provenance
 - `cache/generation/summary.json`
 - timed generation locked to measured voiceover duration
@@ -713,18 +698,12 @@ obify batch channel-name
 ```
 
 Renders all videos in a channel. Like `build`, batch rendering requires each
-video manifest to contain current approved-plan provenance.
+video manifest to contain current plan provenance.
 
 Stop on the first failure:
 
 ```powershell
 obify batch channel-name --fail-fast
-```
-
-For manual recovery or local experiments only:
-
-```powershell
-obify batch channel-name --allow-unapproved-plan
 ```
 
 ## List Channel State
@@ -795,7 +774,6 @@ obify plan episode-02-naamans-slave-girl
 obify script validate episode-01-shiphrah-puah
 obify plan episode-01-shiphrah-puah
 obify plan inspect episode-01-shiphrah-puah
-obify plan approve episode-01-shiphrah-puah
 obify manifest compile episode-01-shiphrah-puah --force
 obify plan status episode-01-shiphrah-puah
 obify generate readiness episode-01-shiphrah-puah

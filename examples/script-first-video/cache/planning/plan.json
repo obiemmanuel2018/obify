@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "title": "Obify Script First Example",
+  "slug": "obify-script-first-example",
+  "source_script": "script.md",
+  "defaults": {
+    "output": {
+      "resolution": "1920x1080",
+      "framerate": 30,
+      "format": "mp4",
+      "codec": "h264",
+      "style": "cinematic",
+      "default_ken_burns": "subtle_zoom_in",
+      "transition_dur_sec": 0
+    },
+    "audio": {
+      "voiceover_gain_db": 0
+    },
+    "generation": {
+      "defaults": {
+        "voiceover": {
+          "provider": "elevenlabs",
+          "model": "eleven_multilingual_v2"
+        },
+        "stills": {
+          "provider": "fal",
+          "model": "fal-ai/flux/schnell"
+        },
+        "motion": {
+          "provider": "fal",
+          "model": "fal-ai/kling-video/v2.1/master/image-to-video"
+        },
+        "music": {
+          "provider": "elevenlabs_music",
+          "model": "music_v1"
+        },
+        "sfx": {
+          "provider": "elevenlabs_sfx",
+          "model": "eleven_text_to_sound_v2"
+        }
+      }
+    }
+  },
+  "scenes": [
+    {
+      "id": "scene-01",
+      "title": "Opening",
+      "duration": "5s",
+      "voiceover": {
+        "kind": "voiceover",
+        "output": "assets/voiceover/scene-01.mp3",
+        "text": "Obify starts with a simple script and turns each scene into a production plan.",
+        "provider": "elevenlabs",
+        "model": "eleven_multilingual_v2"
+      },
+      "characters": [],
+      "still": {
+        "kind": "still",
+        "output": "assets/stills/scene-01.png",
+        "prompt": "A clean creative desk with a laptop showing a video timeline, warm studio light, cinematic but practical.",
+        "provider": "fal",
+        "model": "fal-ai/flux/schnell"
+      },
+      "motion": {
+        "kind": "motion",
+        "output": "assets/motion/scene-01.mp4",
+        "prompt": "Slow push in with subtle parallax, stable camera, no text in frame.",
+        "source": "assets/stills/scene-01.png",
+        "duration": "5s",
+        "provider": "fal",
+        "model": "fal-ai/kling-video/v2.1/master/image-to-video"
+      },
+      "music": {
+        "kind": "music",
+        "output": "assets/music/scene-01.mp3",
+        "prompt": "Short warm technology underscore, soft pulse, instrumental, no vocals.",
+        "duration": "5s",
+        "provider": "elevenlabs_music",
+        "model": "music_v1"
+      },
+      "sfx": {
+        "kind": "sfx",
+        "output": "assets/sfx/scene-01.mp3",
+        "prompt": "Gentle interface chime at the start of the scene.",
+        "duration": "5s",
+        "provider": "elevenlabs_sfx",
+        "model": "eleven_text_to_sound_v2"
+      }
+    }
+  ],
+  "metadata": {
+    "planner": "obify script planner",
+    "planner_mode": "script",
+    "scene_count": 1
+  }
+}

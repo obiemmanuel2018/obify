@@ -1,0 +1,40 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+@dataclass(frozen=True)
+class StoryDevelopmentRequest:
+    path: Path
+    frontmatter: dict[str, Any]
+    title: str | None
+    body: str
+    target_duration: str | None = None
+    tone: str | None = None
+    visual_style: str | None = None
+    audience: str | None = None
+    constraints: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class DevelopedScene:
+    id: str
+    title: str
+    voiceover: str
+    visual: str
+    motion: str | None = None
+    music: str | None = None
+    sfx: str | None = None
+    characters: tuple[str, ...] = ()
+    duration: str | None = None
+    notes: str | None = None
+
+
+@dataclass(frozen=True)
+class DevelopedScript:
+    title: str
+    scenes: tuple[DevelopedScene, ...]
+    frontmatter: dict[str, Any] = field(default_factory=dict)
+    notes: tuple[str, ...] = ()

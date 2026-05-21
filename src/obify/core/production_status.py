@@ -157,20 +157,20 @@ def _plan_checks(status: PlanStatus) -> list[ProductionCheck]:
             f"obify create video <channel> {video_dir.name}" if not status.script_exists else None,
         ),
         ProductionCheck(
-            "plan_approved",
-            status.plan_exists and status.approved,
+            "plan",
+            status.plan_exists,
             (
-                "current approved plan found"
-                if status.plan_exists and status.approved
-                else "plan is missing, unapproved, or approval is stale"
+                "current plan found"
+                if status.plan_exists
+                else "plan is missing"
             ),
-            f"obify plan {video_dir}" if not status.plan_exists else f"obify plan approve {video_dir}",
+            f"obify plan {video_dir}" if not status.plan_exists else None,
         ),
         ProductionCheck(
             "manifest_provenance",
             status.ok_for_generation,
             (
-                "manifest was compiled from the approved plan"
+                "manifest was compiled from the current plan"
                 if status.ok_for_generation
                 else "; ".join(issue.message for issue in status.issues if issue.level == "error")
             ),

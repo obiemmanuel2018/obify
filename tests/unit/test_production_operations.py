@@ -318,8 +318,7 @@ def _write_ready_production_video(tmp_path: Path, *, timing_source: str = "measu
         encoding="utf-8",
     )
     runner = CliRunner()
-    assert runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"]).exit_code == 0
-    assert runner.invoke(cli, ["plan", "approve", str(video)]).exit_code == 0
+    assert runner.invoke(cli, ["plan", str(video)]).exit_code == 0
     assert runner.invoke(cli, ["manifest", "compile", str(video), "--force"]).exit_code == 0
 
     manifest_path = video / "manifest.yaml"
@@ -380,9 +379,8 @@ def _write_ready_production_video(tmp_path: Path, *, timing_source: str = "measu
                 "manifest_hash": manifest_hash,
                 "source_plan": provenance["source_plan"],
                 "plan_hash": provenance["plan_hash"],
-                "approved_at": provenance["approved_at"],
                 "compiled_at": provenance["compiled_at"],
-                "planner_mode": provenance["planner_mode"],
+                "planner_mode": provenance.get("planner_mode"),
                 "output_path": "output/video.mp4",
                 "output_size_bytes": output_path.stat().st_size,
                 "output_duration_sec": 1.0,

@@ -106,6 +106,13 @@ The script-first input for a video. This is the user-facing writing file:
 voiceover text, scene headings, and optional creative notes. Planning commands
 compile this into a production plan and then into `manifest.yaml`.
 
+`story.md`
+
+Optional rough-story input. Run `obify script develop story.md` to create or
+replace the episode `script.md` before planning. This is the only LangChain
+agent step in the production workflow; planning itself stays
+local and script-first.
+
 `obify.yaml`
 
 Optional episode-level config. Use this for video-specific defaults and

@@ -2,7 +2,7 @@
 
 Obify includes two smoke paths:
 
-- `obify plan smoke` checks the intelligent planning path.
+- `obify plan smoke` checks the local script planning path.
 - `obify smoke run` checks provider generation, render, and QA.
 
 ## Planning Smoke
@@ -10,7 +10,7 @@ Obify includes two smoke paths:
 The planning smoke fixture is:
 
 ```text
-examples/intelligent-plan-video
+examples/script-first-video
 ```
 
 Free dry run:
@@ -19,21 +19,10 @@ Free dry run:
 obify plan smoke
 ```
 
-This validates the fixture, reports intelligent planner readiness, and prints a
-deterministic preview. It does not call LangChain.
-
-Live intelligent planning smoke:
-
-```powershell
-obify plan smoke --live
-```
-
-The live run calls the configured LangChain agent and may cost money. It writes:
+This validates the fixture and writes:
 
 ```text
-examples/intelligent-plan-video/cache/planning/plan.json
-examples/intelligent-plan-video/cache/planning/intelligence.input.json
-examples/intelligent-plan-video/cache/planning/intelligence.raw.json
+examples/script-first-video/cache/planning/plan.json
 ```
 
 ## Provider Smoke

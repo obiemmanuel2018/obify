@@ -199,6 +199,150 @@ def script_validate_cmd(ctx: click.Context, video_path: Path) -> None:
     click.secho("OK: script is ready for planning", fg="green")
 
 
+@script_cmd.command(name="smoke")
+def script_smoke_cmd() -> None:
+    """Run the free story-to-script smoke test."""
+    from obify.planning.development import develop_story, parse_story_file, render_developed_script
+    from obify.planning.development.story import StoryParseError
+    from obify.planning.script import parse_script, validate_script
+
+    story_path = Path("examples/story-development-video/story.md")
+    target = story_path.with_name("script.md")
+    click.secho(f"Script smoke: {story_path}", fg="cyan")
+    if not story_path.exists():
+        click.secho(f"script smoke error: missing example story at {story_path}", fg="red")
+        raise SystemExit(2)
+
+    try:
+        request = parse_story_file(story_path)
+        developed = develop_story(request)
+        rendered = render_developed_script(developed)
+        document = parse_script(rendered, path=target)
+    except StoryParseError as exc:
+        click.secho(f"story parse error: {exc}", fg="red")
+        raise SystemExit(1)
+    except Exception as exc:
+        click.secho(f"script smoke error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    issues = validate_script(document)
+    errors = [issue for issue in issues if issue.level == "error"]
+    if errors:
+        click.secho("script smoke error: generated script failed validation", fg="red")
+        for issue in errors:
+            location = f"line {issue.line}: " if issue.line else ""
+            click.secho(f"- ERROR: {location}{issue.message}", fg="red")
+        raise SystemExit(1)
+
+    target.write_text(rendered, encoding="utf-8")
+    click.secho(f"wrote: {target}", fg="green")
+    _print_script_development_summary(document, developed.title, issues)
+    click.secho("OK: script smoke passed", fg="green")
+
+
+@script_cmd.command(name="develop")
+@click.argument("story_path", type=click.Path(exists=False, dir_okay=False, path_type=Path))
+@click.option(
+    "--output",
+    "output_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Output script path. Defaults to script.md beside the story file.",
+)
+@click.option(
+    "--mode",
+    type=click.Choice(["intelligent", "deterministic"]),
+    default="intelligent",
+    show_default=True,
+    help="Development mode. Intelligent uses the LangChain story development agent.",
+)
+@click.option("--dry-run", is_flag=True, help="Print the developed script without writing it.")
+@click.pass_context
+def script_develop_cmd(
+    ctx: click.Context,
+    story_path: Path,
+    output_path: Path | None,
+    mode: str,
+    dry_run: bool,
+) -> None:
+    """Develop story.md into an Obify-ready script.md."""
+    from obify.planning.development import (
+        LangChainStoryDevelopmentAgent,
+        StoryDevelopmentAgentError,
+        develop_story,
+        parse_story_file,
+        render_developed_script,
+    )
+    from obify.planning.development.story import StoryParseError
+    from obify.planning.script import parse_script, validate_script
+
+    try:
+        request = parse_story_file(story_path)
+        settings: Settings = ctx.obj["settings"]
+        if mode == "intelligent":
+            try:
+                developed = LangChainStoryDevelopmentAgent(settings.planning).develop(request)
+            except StoryDevelopmentAgentError as exc:
+                if settings.planning.fallback != "deterministic":
+                    raise
+                click.secho(f"developer fallback: {exc}", fg="yellow")
+                developed = develop_story(request)
+        else:
+            developed = develop_story(request)
+        rendered = render_developed_script(developed)
+        document = parse_script(rendered, path=output_path)
+    except StoryParseError as exc:
+        click.secho(f"story parse error: {exc}", fg="red")
+        raise SystemExit(1)
+    except StoryDevelopmentAgentError as exc:
+        click.secho(f"story development error: {exc}", fg="red")
+        raise SystemExit(1)
+    except Exception as exc:
+        click.secho(f"script develop error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    issues = validate_script(document)
+    errors = [issue for issue in issues if issue.level == "error"]
+    if errors:
+        click.secho("script develop error: generated script failed validation", fg="red")
+        for issue in errors:
+            location = f"line {issue.line}: " if issue.line else ""
+            click.secho(f"- ERROR: {location}{issue.message}", fg="red")
+        raise SystemExit(1)
+
+    target = output_path or story_path.with_name("script.md")
+    if dry_run:
+        click.echo(rendered)
+    else:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(rendered, encoding="utf-8")
+        click.secho(f"wrote: {target}", fg="green")
+
+    _print_script_development_summary(document, developed.title, issues)
+    click.secho("OK: script is ready for planning", fg="green")
+
+
+def _print_script_development_summary(document, fallback_title: str, issues) -> None:
+    total_duration = sum(
+        int(scene.duration[:-1])
+        for scene in document.scenes
+        if scene.duration and scene.duration.endswith("s") and scene.duration[:-1].isdigit()
+    )
+    click.secho(f"Developed script: {document.title or fallback_title}", fg="cyan")
+    click.echo(f"scenes: {len(document.scenes)}")
+    if total_duration:
+        click.echo(f"estimated duration: {total_duration}s")
+    click.echo(f"motion cues: {sum(1 for scene in document.scenes if scene.motion)}")
+    click.echo(f"music cues: {sum(1 for scene in document.scenes if scene.music)}")
+    click.echo(f"sfx cues: {sum(1 for scene in document.scenes if scene.sfx)}")
+    warnings = [issue for issue in issues if issue.level == "warning"]
+    if warnings:
+        click.echo("warnings:")
+        for issue in warnings:
+            location = f"line {issue.line}: " if issue.line else ""
+            click.secho(f"- WARNING: {location}{issue.message}", fg="yellow")
+
+
 @cli.command(
     name="plan",
     context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
@@ -209,7 +353,7 @@ def plan_cmd(
     ctx: click.Context,
     args: tuple[str, ...],
 ) -> None:
-    """Create a production plan or check planning readiness."""
+    """Create a production plan from script.md."""
     if not args:
         raise click.UsageError("missing video path")
     if args[0] == "inspect":
@@ -217,12 +361,6 @@ def plan_cmd(
             raise click.UsageError("missing video path")
         plan_path = _parse_plan_path_args(list(args[2:]), default=None)
         _run_plan_inspect(ctx, Path(args[1]), plan_path)
-        return
-    if args[0] == "approve":
-        if len(args) < 2:
-            raise click.UsageError("missing video path")
-        plan_path = _parse_plan_path_args(list(args[2:]), default=None)
-        _run_plan_approve(ctx, Path(args[1]), plan_path)
         return
     if args[0] == "status":
         if len(args) < 2:
@@ -232,41 +370,38 @@ def plan_cmd(
         _run_plan_status(ctx, Path(args[1]))
         return
     if args[0] == "smoke":
-        video_path, live = _parse_plan_smoke_args(list(args[1:]))
-        _run_plan_smoke(ctx, video_path, live=live)
+        video_path = _parse_plan_smoke_args(list(args[1:]))
+        _run_plan_smoke(ctx, video_path)
         return
     if args[0] == "readiness":
         if len(args) < 2:
             raise click.UsageError("missing video path")
-        planner_mode = _parse_plan_readiness_args(list(args[2:]))
-        _run_plan_readiness(ctx, Path(args[1]), planner_mode)
+        if len(args) > 2:
+            raise click.UsageError(f"unknown plan readiness option: {args[2]}")
+        _run_plan_readiness(ctx, Path(args[1]))
         return
     video_path = Path(args[0])
-    output_path, dry_run, planner_mode = _merge_plan_extra_args(
+    output_path, dry_run = _merge_plan_extra_args(
         list(args[1:]),
         output_path=None,
         dry_run=False,
-        planner_mode=None,
     )
-    _run_plan(ctx, video_path, output_path, dry_run, planner_mode)
+    _run_plan(ctx, video_path, output_path, dry_run)
 
 
 def _run_plan_readiness(
     ctx: click.Context,
     video_path: Path,
-    planner_mode: str | None,
 ) -> None:
-    """Check planning readiness before running the planner."""
+    """Check whether script.md can be planned."""
     from obify.planning import (
         PlanningError,
         build_planning_context,
-        check_intelligent_planning_readiness,
     )
     from obify.planning.script import ScriptParseError
 
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
-    mode = planner_mode or settings.planning.planner
     issues: list[tuple[str, str]] = []
 
     click.secho(f"Planning readiness: {video_path.name}", fg="cyan")
@@ -282,24 +417,7 @@ def _run_plan_readiness(
         click.secho("OK: script is ready", fg="green")
         click.secho("OK: project config loaded", fg="green")
 
-    click.secho(f"OK: planning.planner={mode}", fg="green")
-    click.secho(f"OK: planning.fallback={settings.planning.fallback}", fg="green")
-    click.secho(f"OK: planning.provider={settings.planning.provider}", fg="green")
-    click.secho(f"OK: planning.model={settings.planning.model}", fg="green")
-    click.secho(
-        f"OK: planning.max_repair_attempts={settings.planning.max_repair_attempts}",
-        fg="green",
-    )
-
-    if mode == "intelligent":
-        for issue in check_intelligent_planning_readiness(settings.planning):
-            issues.append((issue.level, issue.message))
-        if not any(settings.planning.api_key_env in message for _, message in issues):
-            click.secho(f"OK: {settings.planning.api_key_env} is set", fg="green")
-    else:
-        click.secho("OK: deterministic planner does not require an Agent", fg="green")
-
-    click.echo("Diagnostics path: cache/planning/intelligence.*.json")
+    click.secho("OK: script planner is local and requires no agent", fg="green")
     for level, message in issues:
         fg = "red" if level == "error" else "yellow"
         click.secho(f"{level.upper()}: {message}", fg=fg)
@@ -330,8 +448,6 @@ def _run_plan_inspect(
     plan = report.plan
     click.secho(f"Plan inspect: {plan.title} - {len(plan.scenes)} scenes", fg=color)
     click.echo(f"slug: {plan.slug}")
-    click.echo(f"planner: {plan.metadata.get('planner_mode', plan.metadata.get('planner', 'unknown'))}")
-    click.echo(f"approved: {'yes' if report.approved else 'no'}")
     click.echo(f"plan hash: {report.plan_hash}")
     if report.total_duration_sec is not None:
         click.echo(f"duration: {report.total_duration_sec:g}s")
@@ -358,37 +474,6 @@ def _run_plan_inspect(
         raise SystemExit(1)
 
 
-def _run_plan_approve(
-    ctx: click.Context,
-    video_path: Path,
-    plan_path: Path | None,
-) -> None:
-    from obify.planning import approve_plan, inspect_plan
-
-    settings: Settings = ctx.obj["settings"]
-    video_path = _resolve_video_path(video_path, settings)
-    target = _resolve_plan_path(video_path, plan_path)
-    if not target.exists():
-        click.secho(f"error: no plan JSON at {target}", fg="red")
-        raise SystemExit(2)
-    try:
-        report = inspect_plan(target)
-    except Exception as exc:
-        click.secho(f"plan approve error: {exc}", fg="red")
-        raise SystemExit(1)
-    if not report.ok:
-        click.secho("plan approve error: inspect failed; fix plan issues first", fg="red")
-        for issue in report.issues:
-            if issue.level == "error":
-                scene = f"{issue.scene_id}: " if issue.scene_id else ""
-                click.secho(f"- ERROR: {scene}{issue.message}", fg="red")
-        raise SystemExit(1)
-    payload = approve_plan(target)
-    click.secho(f"approved: {target}", fg="green")
-    click.echo(f"approval: {target.parent / 'approved.json'}")
-    click.echo(f"plan hash: {payload['plan_hash']}")
-
-
 def _run_plan_status(ctx: click.Context, video_path: Path) -> None:
     from obify.planning import inspect_plan_status
 
@@ -399,7 +484,6 @@ def _run_plan_status(ctx: click.Context, video_path: Path) -> None:
     click.secho(f"Plan status: {video_path.name}", fg=color)
     click.echo(f"script.md: {'yes' if status.script_exists else 'no'}")
     click.echo(f"plan.json: {'yes' if status.plan_exists else 'no'}")
-    click.echo(f"approved: {'yes' if status.approved else 'no'}")
     click.echo(f"manifest.yaml: {'yes' if status.manifest_exists else 'no'}")
     click.echo(f"manifest provenance: {'yes' if status.manifest_has_provenance else 'no'}")
     if status.current_plan_hash:
@@ -417,19 +501,15 @@ def _run_plan_status(ctx: click.Context, video_path: Path) -> None:
     click.echo("next:")
     if not status.plan_exists:
         click.echo(f"obify plan {video_path}")
-    elif not status.approved:
-        click.echo(f"obify plan inspect {video_path}")
-        click.echo(f"obify plan approve {video_path}")
     click.echo(f"obify manifest compile {video_path} --force")
     raise SystemExit(1)
 
 
-def _run_plan_smoke(ctx: click.Context, video_path: Path, *, live: bool) -> None:
+def _run_plan_smoke(ctx: click.Context, video_path: Path) -> None:
     from obify.planning import (
         PlanningError,
         build_planning_context,
         build_production_plan,
-        check_intelligent_planning_readiness,
         write_plan_json,
     )
     from obify.planning.script import ScriptParseError
@@ -447,81 +527,27 @@ def _run_plan_smoke(ctx: click.Context, video_path: Path, *, live: bool) -> None
         click.secho(f"planning smoke error: {exc}", fg="red")
         raise SystemExit(1)
 
-    readiness_issues = check_intelligent_planning_readiness(settings.planning)
-    if readiness_issues:
-        click.secho("Intelligent planner readiness:", fg="cyan")
-        for issue in readiness_issues:
-            fg = "red" if issue.level == "error" else "yellow"
-            click.secho(f"{issue.level.upper()}: {issue.message}", fg=fg)
-    else:
-        click.secho("OK: intelligent planner readiness passed", fg="green")
-
-    if not live:
-        plan = build_production_plan(video_path, planner="deterministic")
-        click.secho("Dry run only. No LangChain agent call was made.", fg="yellow")
-        click.secho(
-            f"Deterministic preview: {plan.title} - {len(plan.scenes)} scenes",
-            fg="cyan",
-        )
-        for scene in plan.scenes:
-            assets = ["voiceover"]
-            if scene.still:
-                assets.append("still")
-            if scene.motion:
-                assets.append("motion")
-            if scene.music:
-                assets.append("music")
-            if scene.sfx:
-                assets.append("sfx")
-            click.echo(f"- {scene.id}: {scene.title} ({', '.join(assets)})")
-        click.echo("Live command:")
-        click.echo(f"obify plan smoke {video_path} --live")
-        click.echo("Diagnostics path:")
-        click.echo(f"{video_path / 'cache' / 'planning' / 'intelligence.input.json'}")
-        click.echo(f"{video_path / 'cache' / 'planning' / 'intelligence.raw.json'}")
-        click.echo(f"{video_path / 'cache' / 'planning' / 'intelligence.error.json'}")
-        return
-
-    if any(issue.level == "error" for issue in readiness_issues):
-        click.secho("planning smoke blocked; fix readiness errors before --live", fg="red")
-        raise SystemExit(1)
-
-    live_settings = replace(settings.planning, planner="intelligent", fallback="fail")
     try:
-        plan = build_production_plan(
-            video_path,
-            planner="intelligent",
-            planning_settings=live_settings,
-        )
+        plan = build_production_plan(video_path, planning_settings=settings.planning)
     except (PlanningError, ScriptParseError, ValueError) as exc:
         click.secho(f"planning smoke error: {exc}", fg="red")
         raise SystemExit(1)
 
     target = video_path / "cache" / "planning" / "plan.json"
     write_plan_json(plan, target)
-    click.secho(
-        f"Live intelligent plan: {plan.title} - {len(plan.scenes)} scenes",
-        fg="green",
-    )
+    click.secho(f"Plan smoke: {plan.title} - {len(plan.scenes)} scenes", fg="green")
     click.secho(f"wrote: {target}", fg="green")
-    click.echo("Diagnostics path:")
-    click.echo(f"{video_path / 'cache' / 'planning' / 'intelligence.input.json'}")
-    click.echo(f"{video_path / 'cache' / 'planning' / 'intelligence.raw.json'}")
 
 
-def _parse_plan_smoke_args(args: list[str]) -> tuple[Path, bool]:
-    video_path = Path("examples/intelligent-plan-video")
-    live = False
+def _parse_plan_smoke_args(args: list[str]) -> Path:
+    video_path = Path("examples/script-first-video")
     remaining = list(args)
     while remaining:
         token = remaining.pop(0)
-        if token == "--live":
-            live = True
-            continue
         if token.startswith("--"):
             raise click.UsageError(f"unknown plan smoke option: {token}")
         video_path = Path(token)
-    return video_path, live
+    return video_path
 
 
 def _parse_plan_path_args(args: list[str], *, default: Path | None) -> Path | None:
@@ -538,29 +564,11 @@ def _parse_plan_path_args(args: list[str], *, default: Path | None) -> Path | No
     return plan_path
 
 
-def _parse_plan_readiness_args(args: list[str]) -> str | None:
-    planner_mode = None
-    remaining = list(args)
-    while remaining:
-        token = remaining.pop(0)
-        if token == "--planner":
-            if not remaining:
-                raise click.UsageError("--planner requires an argument")
-            value = remaining.pop(0)
-            if value not in {"intelligent", "deterministic"}:
-                raise click.UsageError("--planner must be one of: intelligent, deterministic")
-            planner_mode = value
-            continue
-        raise click.UsageError(f"unknown plan readiness option: {token}")
-    return planner_mode
-
-
 def _run_plan(
     ctx: click.Context,
     video_path: Path,
     output_path: Path | None,
     dry_run: bool,
-    planner_mode: str | None,
 ) -> None:
     from obify.planning import PlanningError, build_production_plan, write_plan_json
     from obify.planning.script import ScriptParseError
@@ -570,11 +578,9 @@ def _run_plan(
     if not video_path.exists():
         click.secho(f"error: video folder not found: {video_path}", fg="red")
         raise SystemExit(2)
-    mode = planner_mode or settings.planning.planner
     try:
         plan = build_production_plan(
             video_path,
-            planner=mode,
             planning_settings=settings.planning,
         )
     except (PlanningError, ScriptParseError, ValueError) as exc:
@@ -582,15 +588,9 @@ def _run_plan(
         raise SystemExit(1)
 
     click.secho(
-        f"Production plan: {plan.title} - {len(plan.scenes)} scenes "
-        f"({plan.metadata.get('planner_mode', mode)})",
+        f"Production plan: {plan.title} - {len(plan.scenes)} scenes",
         fg="cyan",
     )
-    if plan.metadata.get("fallback_reason"):
-        click.secho(
-            f"planner fallback: {plan.metadata['fallback_reason']}",
-            fg="yellow",
-        )
     for scene in plan.scenes:
         assets = ["voiceover"]
         if scene.still:
@@ -627,21 +627,12 @@ def _merge_plan_extra_args(
     *,
     output_path: Path | None,
     dry_run: bool,
-    planner_mode: str | None,
-) -> tuple[Path | None, bool, str | None]:
+) -> tuple[Path | None, bool]:
     remaining = list(args)
     while remaining:
         token = remaining.pop(0)
         if token == "--dry-run":
             dry_run = True
-            continue
-        if token == "--planner":
-            if not remaining:
-                raise click.UsageError("--planner requires an argument")
-            value = remaining.pop(0)
-            if value not in {"intelligent", "deterministic"}:
-                raise click.UsageError("--planner must be one of: intelligent, deterministic")
-            planner_mode = value
             continue
         if token == "--output":
             if not remaining:
@@ -649,7 +640,7 @@ def _merge_plan_extra_args(
             output_path = Path(remaining.pop(0))
             continue
         raise click.UsageError(f"unknown plan option: {token}")
-    return output_path, dry_run, planner_mode
+    return output_path, dry_run
 
 
 @cli.group(name="manifest")
@@ -675,11 +666,6 @@ def manifest_cmd() -> None:
 )
 @click.option("--force", is_flag=True, help="Overwrite an existing manifest output.")
 @click.option("--dry-run", is_flag=True, help="Validate and summarize without writing YAML.")
-@click.option(
-    "--allow-unapproved",
-    is_flag=True,
-    help="Compile without a matching cache/planning/approved.json approval marker.",
-)
 @click.pass_context
 def manifest_compile_cmd(
     ctx: click.Context,
@@ -688,16 +674,13 @@ def manifest_compile_cmd(
     output_path: Path | None,
     force: bool,
     dry_run: bool,
-    allow_unapproved: bool,
 ) -> None:
     """Compile cache/planning/plan.json into manifest.yaml."""
     from obify.planning import (
         ManifestCompileError,
-        PlanApprovalError,
-        assert_plan_approved,
         load_plan_json,
         manifest_from_plan,
-        provenance_for_approved_plan,
+        provenance_for_plan,
     )
     from obify.planning import write_manifest_from_plan
 
@@ -715,17 +698,10 @@ def manifest_compile_cmd(
     if not plan_file.exists():
         click.secho(f"error: no plan JSON at {plan_file}", fg="red")
         raise SystemExit(2)
-    provenance = None
-    if not dry_run and not allow_unapproved:
-        try:
-            assert_plan_approved(plan_file)
-            provenance = provenance_for_approved_plan(
-                plan_file,
-                source_plan=_relative_to_video(plan_file, video_path),
-            )
-        except PlanApprovalError as exc:
-            click.secho(f"error: {exc}", fg="red")
-            raise SystemExit(2)
+    provenance = None if dry_run else provenance_for_plan(
+        plan_file,
+        source_plan=_relative_to_video(plan_file, video_path),
+    )
     if manifest_file.exists() and not force and not dry_run:
         click.secho(
             f"error: {manifest_file} already exists; pass --force to overwrite",
@@ -803,7 +779,7 @@ def _generation_retry_policy(
     )
 
 
-def _require_approved_plan_for_generation(
+def _require_current_plan_for_generation(
     video_path: Path,
     *,
     allow_unapproved_plan: bool,
@@ -811,9 +787,9 @@ def _require_approved_plan_for_generation(
 ) -> None:
     if dry_run or allow_unapproved_plan:
         return
-    from obify.planning import assert_manifest_from_approved_plan
+    from obify.planning import assert_manifest_from_current_plan
 
-    assert_manifest_from_approved_plan(video_path)
+    assert_manifest_from_current_plan(video_path)
 
 
 def _validate_retry_options(
@@ -1240,7 +1216,7 @@ def generate_all_cmd(
 ) -> None:
     """Prepare generation jobs for all declared generated assets."""
     from obify.generation import generate_all_assets
-    from obify.planning import assert_manifest_from_approved_plan
+    from obify.planning import assert_manifest_from_current_plan
 
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
@@ -1253,7 +1229,7 @@ def generate_all_cmd(
         providers = _generation_provider_registry(settings, provider_override=provider_override)
         if not dry_run:
             if not allow_unapproved_plan:
-                assert_manifest_from_approved_plan(video_path)
+                assert_manifest_from_current_plan(video_path)
             from obify.generation import check_generation_readiness
 
             readiness = check_generation_readiness(
@@ -1556,7 +1532,7 @@ def generate_voiceover_cmd(
         raise SystemExit(2)
 
     try:
-        _require_approved_plan_for_generation(
+        _require_current_plan_for_generation(
             video_path,
             allow_unapproved_plan=allow_unapproved_plan,
             dry_run=dry_run,
@@ -1641,7 +1617,7 @@ def generate_stills_cmd(
         raise SystemExit(2)
 
     try:
-        _require_approved_plan_for_generation(
+        _require_current_plan_for_generation(
             video_path,
             allow_unapproved_plan=allow_unapproved_plan,
             dry_run=dry_run,
@@ -1726,7 +1702,7 @@ def generate_motion_cmd(
         raise SystemExit(2)
 
     try:
-        _require_approved_plan_for_generation(
+        _require_current_plan_for_generation(
             video_path,
             allow_unapproved_plan=allow_unapproved_plan,
             dry_run=dry_run,
@@ -1811,7 +1787,7 @@ def generate_music_cmd(
         raise SystemExit(2)
 
     try:
-        _require_approved_plan_for_generation(
+        _require_current_plan_for_generation(
             video_path,
             allow_unapproved_plan=allow_unapproved_plan,
             dry_run=dry_run,
@@ -1896,7 +1872,7 @@ def generate_sfx_cmd(
         raise SystemExit(2)
 
     try:
-        _require_approved_plan_for_generation(
+        _require_current_plan_for_generation(
             video_path,
             allow_unapproved_plan=allow_unapproved_plan,
             dry_run=dry_run,
@@ -2169,7 +2145,7 @@ def build(
     allow_unapproved_plan: bool,
 ) -> None:
     """Render a single video."""
-    from obify.planning import assert_manifest_from_approved_plan
+    from obify.planning import assert_manifest_from_current_plan
 
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
@@ -2178,7 +2154,7 @@ def build(
         raise SystemExit(2)
     if not allow_unapproved_plan:
         try:
-            assert_manifest_from_approved_plan(video_path)
+            assert_manifest_from_current_plan(video_path)
         except Exception as exc:
             click.secho(f"build error: {exc}", fg="red")
             raise SystemExit(1)

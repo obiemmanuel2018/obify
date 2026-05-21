@@ -38,12 +38,12 @@ def test_smoke_command_dry_run_is_free():
     assert "obify generate all" in result.output
 
 
-def test_intelligent_plan_smoke_fixture_compiles_deterministically():
-    video_dir = Path("examples/intelligent-plan-video")
+def test_script_plan_smoke_fixture_compiles():
+    video_dir = Path("examples/script-first-video")
 
-    plan = build_production_plan(video_dir, planner="deterministic")
+    plan = build_production_plan(video_dir)
 
-    assert plan.title == "Obify Intelligent Planning Smoke"
+    assert plan.title == "Obify Script First Example"
     assert len(plan.scenes) == 1
     assert plan.scenes[0].voiceover.provider == "elevenlabs"
     assert plan.scenes[0].still is not None
@@ -59,6 +59,5 @@ def test_plan_smoke_dry_run_is_free():
 
     assert result.exit_code == 0, result.output
     assert "Planning smoke:" in result.output
-    assert "Dry run only. No LangChain agent call was made." in result.output
-    assert "Deterministic preview:" in result.output
-    assert "obify plan smoke" in result.output
+    assert "Plan smoke:" in result.output
+    assert "wrote:" in result.output

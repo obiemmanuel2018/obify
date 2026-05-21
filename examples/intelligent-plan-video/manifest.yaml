@@ -12,9 +12,7 @@ output:
 provenance:
   source_plan: cache/planning/plan.json
   plan_hash: sha256:da2590b5e36b7a43c3b9e7b6fa06cb3861bfdaafbaf379b18fbeb112fdc92c7d
-  approved_at: '2026-05-20T20:22:04.667442+00:00'
   compiled_at: '2026-05-20T20:32:42.505002+00:00'
-  planner_mode: intelligent
 generation:
   defaults:
     stills:

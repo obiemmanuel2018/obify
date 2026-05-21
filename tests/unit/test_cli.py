@@ -836,7 +836,7 @@ def test_build_blocks_manifest_without_plan_provenance(tmp_path: Path, stub_dura
     assert not (v / "output" / "v.mp4").exists()
 
 
-def test_build_allows_manifest_with_current_approved_plan(tmp_path: Path, stub_duration):
+def test_build_allows_manifest_with_current_plan(tmp_path: Path, stub_duration):
     video = tmp_path / "video"
     video.mkdir()
     (video / "script.md").write_text(
@@ -844,8 +844,7 @@ def test_build_allows_manifest_with_current_approved_plan(tmp_path: Path, stub_d
         encoding="utf-8",
     )
     runner = CliRunner()
-    assert runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"]).exit_code == 0
-    assert runner.invoke(cli, ["plan", "approve", str(video)]).exit_code == 0
+    assert runner.invoke(cli, ["plan", str(video)]).exit_code == 0
     assert runner.invoke(cli, ["manifest", "compile", str(video), "--force"]).exit_code == 0
     (video / "assets" / "voiceover").mkdir(parents=True, exist_ok=True)
     (video / "assets" / "stills").mkdir(parents=True, exist_ok=True)
@@ -1516,14 +1515,14 @@ def test_plan_command_dry_run_does_not_write(tmp_path: Path):
     )
 
     runner = CliRunner()
-    result = runner.invoke(cli, ["plan", str(video), "--dry-run", "--planner", "deterministic"])
+    result = runner.invoke(cli, ["plan", str(video), "--dry-run"])
 
     assert result.exit_code == 0, result.output
     assert "no file written" in result.output
     assert not (video / "cache" / "planning" / "plan.json").exists()
 
 
-def test_plan_command_accepts_deterministic_planner_option(tmp_path: Path):
+def test_plan_command_uses_script_planner(tmp_path: Path):
     video = tmp_path / "video"
     video.mkdir()
     (video / "script.md").write_text(
@@ -1532,13 +1531,13 @@ def test_plan_command_accepts_deterministic_planner_option(tmp_path: Path):
     )
 
     runner = CliRunner()
-    result = runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"])
+    result = runner.invoke(cli, ["plan", str(video)])
 
     assert result.exit_code == 0, result.output
-    assert "Production plan: video - 1 scenes (deterministic)" in result.output
+    assert "Production plan: video - 1 scenes" in result.output
 
 
-def test_plan_command_reports_intelligent_planner_fallback(tmp_path: Path):
+def test_plan_command_ignores_legacy_planning_settings(tmp_path: Path):
     video = tmp_path / "video"
     video.mkdir()
     settings = tmp_path / "settings.yaml"
@@ -1557,12 +1556,12 @@ def test_plan_command_reports_intelligent_planner_fallback(tmp_path: Path):
     runner = CliRunner()
     result = runner.invoke(
         cli,
-        ["--settings", str(settings), "plan", str(video), "--planner", "intelligent"],
+        ["--settings", str(settings), "plan", str(video)],
     )
 
     assert result.exit_code == 0, result.output
-    assert "Production plan: video - 1 scenes (deterministic)" in result.output
-    assert "planner fallback:" in result.output
+    assert "Production plan: video - 1 scenes" in result.output
+    assert "planner fallback:" not in result.output
 
 
 def test_plan_readiness_command_reports_deterministic_ready(tmp_path: Path):
@@ -1574,17 +1573,16 @@ def test_plan_readiness_command_reports_deterministic_ready(tmp_path: Path):
     )
 
     runner = CliRunner()
-    result = runner.invoke(cli, ["plan", "readiness", str(video), "--planner", "deterministic"])
+    result = runner.invoke(cli, ["plan", "readiness", str(video)])
 
     assert result.exit_code == 0, result.output
     assert "Planning readiness: video" in result.output
     assert "OK: script is ready" in result.output
     assert "OK: project config loaded" in result.output
-    assert "deterministic planner does not require an Agent" in result.output
-    assert "Diagnostics path: cache/planning/intelligence.*.json" in result.output
+    assert "script planner is local and requires no agent" in result.output
 
 
-def test_plan_readiness_command_reports_intelligent_errors(tmp_path: Path):
+def test_plan_readiness_command_does_not_require_llm_settings(tmp_path: Path):
     video = tmp_path / "video"
     video.mkdir()
     settings = tmp_path / "settings.yaml"
@@ -1602,11 +1600,11 @@ def test_plan_readiness_command_reports_intelligent_errors(tmp_path: Path):
     runner = CliRunner()
     result = runner.invoke(cli, ["--settings", str(settings), "plan", "readiness", str(video)])
 
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 0, result.output
     assert "Planning readiness: video" in result.output
     assert "OK: script is ready" in result.output
-    assert "ERROR:" in result.output
-    assert "MISSING_OBIFY_TEST_KEY" in result.output
+    assert "ERROR:" not in result.output
+    assert "MISSING_OBIFY_TEST_KEY" not in result.output
 
 
 def test_manifest_compile_command_writes_manifest_from_plan(tmp_path: Path):
@@ -1631,11 +1629,6 @@ def test_manifest_compile_command_writes_manifest_from_plan(tmp_path: Path):
         ["--settings", str(s), "plan", "episode-03-hidden-footnote"],
     )
     assert plan_result.exit_code == 0, plan_result.output
-    approve_result = runner.invoke(
-        cli,
-        ["--settings", str(s), "plan", "approve", "episode-03-hidden-footnote"],
-    )
-    assert approve_result.exit_code == 0, approve_result.output
 
     result = runner.invoke(
         cli,
@@ -1652,7 +1645,6 @@ def test_manifest_compile_command_writes_manifest_from_plan(tmp_path: Path):
     assert "Manifest: The Hidden Footnote - 1 scenes" in result.output
     assert data["provenance"]["source_plan"] == "cache/planning/plan.json"
     assert data["provenance"]["plan_hash"].startswith("sha256:")
-    assert data["provenance"]["approved_at"]
     assert data["provenance"]["compiled_at"]
     assert data["scenes"][0]["voiceover"]["type"] == "generated"
     assert data["scenes"][0]["still"]["type"] == "generated"
@@ -1667,10 +1659,8 @@ def test_manifest_compile_requires_force_when_manifest_exists(tmp_path: Path):
         encoding="utf-8",
     )
     runner = CliRunner()
-    plan_result = runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"])
+    plan_result = runner.invoke(cli, ["plan", str(video)])
     assert plan_result.exit_code == 0, plan_result.output
-    approve_result = runner.invoke(cli, ["plan", "approve", str(video)])
-    assert approve_result.exit_code == 0, approve_result.output
     (video / "manifest.yaml").write_text("existing", encoding="utf-8")
 
     result = runner.invoke(cli, ["manifest", "compile", str(video)])
@@ -1679,7 +1669,7 @@ def test_manifest_compile_requires_force_when_manifest_exists(tmp_path: Path):
     assert "pass --force" in result.output
 
 
-def test_plan_inspect_and_approve_commands(tmp_path: Path):
+def test_plan_inspect_command(tmp_path: Path):
     video = tmp_path / "video"
     video.mkdir()
     (video / "script.md").write_text(
@@ -1687,26 +1677,17 @@ def test_plan_inspect_and_approve_commands(tmp_path: Path):
         encoding="utf-8",
     )
     runner = CliRunner()
-    plan_result = runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"])
+    plan_result = runner.invoke(cli, ["plan", str(video)])
     assert plan_result.exit_code == 0, plan_result.output
 
     inspect_result = runner.invoke(cli, ["plan", "inspect", str(video)])
     assert inspect_result.exit_code == 0, inspect_result.output
     assert "Plan inspect: video - 1 scenes" in inspect_result.output
-    assert "approved: no" in inspect_result.output
     assert "OK: plan is ready for manifest compile" in inspect_result.output
-
-    approve_result = runner.invoke(cli, ["plan", "approve", str(video)])
-    assert approve_result.exit_code == 0, approve_result.output
-    assert "approved:" in approve_result.output
-    assert (video / "cache" / "planning" / "approved.json").exists()
-
-    inspect_result = runner.invoke(cli, ["plan", "inspect", str(video)])
-    assert inspect_result.exit_code == 0, inspect_result.output
-    assert "approved: yes" in inspect_result.output
+    assert "approved:" not in inspect_result.output
 
 
-def test_plan_status_reports_manifest_ready_after_approved_compile(tmp_path: Path):
+def test_plan_status_reports_manifest_ready_after_compile(tmp_path: Path):
     video = tmp_path / "video"
     video.mkdir()
     (video / "script.md").write_text(
@@ -1714,8 +1695,7 @@ def test_plan_status_reports_manifest_ready_after_approved_compile(tmp_path: Pat
         encoding="utf-8",
     )
     runner = CliRunner()
-    assert runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"]).exit_code == 0
-    assert runner.invoke(cli, ["plan", "approve", str(video)]).exit_code == 0
+    assert runner.invoke(cli, ["plan", str(video)]).exit_code == 0
     assert runner.invoke(cli, ["manifest", "compile", str(video), "--force"]).exit_code == 0
 
     result = runner.invoke(cli, ["plan", "status", str(video)])
@@ -1760,7 +1740,7 @@ def test_generate_all_blocks_manifest_without_plan_provenance(tmp_path: Path):
     assert not (v / "assets" / "voiceover" / "s1.mp3").exists()
 
 
-def test_manifest_compile_requires_approved_plan(tmp_path: Path):
+def test_manifest_compile_writes_current_plan_provenance(tmp_path: Path):
     video = tmp_path / "video"
     video.mkdir()
     (video / "script.md").write_text(
@@ -1768,16 +1748,18 @@ def test_manifest_compile_requires_approved_plan(tmp_path: Path):
         encoding="utf-8",
     )
     runner = CliRunner()
-    plan_result = runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"])
+    plan_result = runner.invoke(cli, ["plan", str(video)])
     assert plan_result.exit_code == 0, plan_result.output
 
     result = runner.invoke(cli, ["manifest", "compile", str(video), "--force"])
 
-    assert result.exit_code == 2
-    assert "plan is not approved" in result.output
+    assert result.exit_code == 0, result.output
+    data = yaml.safe_load((video / "manifest.yaml").read_text(encoding="utf-8"))
+    assert data["provenance"]["plan_hash"].startswith("sha256:")
+    assert "approved_at" not in data["provenance"]
 
 
-def test_manifest_compile_allows_unapproved_when_explicit(tmp_path: Path):
+def test_manifest_compile_rejects_removed_approval_option(tmp_path: Path):
     video = tmp_path / "video"
     video.mkdir()
     (video / "script.md").write_text(
@@ -1785,7 +1767,7 @@ def test_manifest_compile_allows_unapproved_when_explicit(tmp_path: Path):
         encoding="utf-8",
     )
     runner = CliRunner()
-    plan_result = runner.invoke(cli, ["plan", str(video), "--planner", "deterministic"])
+    plan_result = runner.invoke(cli, ["plan", str(video)])
     assert plan_result.exit_code == 0, plan_result.output
 
     result = runner.invoke(
@@ -1793,5 +1775,5 @@ def test_manifest_compile_allows_unapproved_when_explicit(tmp_path: Path):
         ["manifest", "compile", str(video), "--force", "--allow-unapproved"],
     )
 
-    assert result.exit_code == 0, result.output
-    assert (video / "manifest.yaml").exists()
+    assert result.exit_code == 2
+    assert "No such option: --allow-unapproved" in result.output

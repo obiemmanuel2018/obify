@@ -5,6 +5,17 @@ describe what the video says and give optional creative direction for planning.
 It should not contain provider-specific instructions like "paste this into
 ElevenLabs" or "save as scene-01.mp3".
 
+If you start with a rough story instead of a finished production script, put it
+in `story.md` and run:
+
+```powershell
+obify script develop story.md
+```
+
+That command writes a validated `script.md`. The default mode uses the
+LangChain story-development agent; `--mode deterministic` creates a free local
+draft without an LLM call.
+
 ## Minimal Script
 
 ```md

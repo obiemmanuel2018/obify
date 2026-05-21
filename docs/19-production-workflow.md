@@ -12,7 +12,42 @@ obify create video the-footnoted episode-01-shiphrah-puah --title "Episode 01"
 This creates the video folder, `script.md`, `obify.yaml`, `manifest.yaml`,
 `inputs/`, `assets/`, `cache/`, and `output/`.
 
-## 2. Write `script.md`
+## 2. Develop or Write `script.md`
+
+If you are starting from a rough story, put it in `story.md` and run:
+
+```powershell
+obify script develop story.md
+```
+
+This writes `script.md`, replacing the previous script after the new script
+passes validation. The default mode uses the LangChain
+story-development agent to split the story into production scenes with
+voiceover, visual prompts, motion cues, music, and SFX where useful. To avoid an
+LLM call, use:
+
+```powershell
+obify script develop story.md --mode deterministic
+```
+
+The copyable free example is:
+
+```powershell
+obify script develop examples/story-development-video/story.md --mode deterministic
+```
+
+The free smoke check is:
+
+```powershell
+obify script smoke
+```
+
+The command validates its own output before writing. In intelligent mode, rendered
+script parser or validation errors are sent back to the agent for repair before
+the draft is accepted. Agent input, raw attempts, and errors are stored under
+`cache/development/development.*.json`.
+
+If you already have a production script, write `script.md` directly.
 
 Use one scene per major beat:
 
@@ -38,11 +73,8 @@ SFX:
 Distant footsteps in a stone hallway.
 ```
 
-When using the intelligent planner, the script can be more narration-focused.
-The planner can extract recurring characters, create top-level character
-directions, and link each scene to the character IDs it believes are present.
-Use an explicit `Characters:` block when you want to override or constrain that
-decision.
+Use an explicit `Characters:` block when a scene needs recurring character
+references for still generation.
 
 ## 3. Plan
 
@@ -51,17 +83,13 @@ obify script validate episode-01-shiphrah-puah
 obify plan readiness episode-01-shiphrah-puah
 obify plan episode-01-shiphrah-puah
 obify plan inspect episode-01-shiphrah-puah
-obify plan approve episode-01-shiphrah-puah
 ```
 
-For a controlled pre-production check of the intelligent planner, run:
+For a controlled pre-production check of the script planner, run:
 
 ```powershell
 obify plan smoke
 ```
-
-Use `obify plan smoke --live` only when the configured LangChain provider key is
-set and you are ready to make a paid LLM call.
 
 Output:
 
@@ -70,19 +98,7 @@ cache/planning/plan.json
 ```
 
 Review this file with `plan inspect` to confirm provider choices, output paths,
-scene IDs, and generated prompts before making a manifest. `plan approve` writes
-`cache/planning/approved.json`, which is required before `manifest compile`
-writes `manifest.yaml`.
-
-If the intelligent planner returns top-level character directions, Obify also
-writes a draft registry to:
-
-```text
-inputs/references/characters.yaml
-```
-
-Those entries start with `approved: false` and must go through the reference
-generation and approval workflow before character-locked stills can run.
+scene IDs, and generated prompts before making a manifest.
 
 For recurring characters, define approved references before paid still
 generation. Video-level references can be stored in `characters.yaml` or
@@ -129,9 +145,9 @@ manifest.yaml
 ```
 
 `manifest.yaml` is the execution contract for generation and rendering. When it
-is compiled from an approved plan, it records the source plan path, plan hash,
-approval time, compile time, and planner mode. `plan status` verifies that the
-manifest still matches the current approved plan before generation.
+is compiled from a plan, it records the source plan path, plan hash, and compile
+time. `plan status` verifies that the manifest still matches the current plan
+before generation.
 
 ## 5. Generate Assets
 
@@ -176,8 +192,7 @@ Obify generates or materializes one audio file and lets multiple cues reference
 it. Scene-specific timing, volume, and placement remain separate.
 
 Non-dry-run generation stops before provider calls if `manifest.yaml` has no
-approved-plan provenance or was compiled from a stale plan. Use
-`--allow-unapproved-plan` only for manual recovery or local experiments.
+plan provenance or was compiled from a stale plan.
 Stills with character IDs also stop before provider calls unless the referenced
 characters have approved reference images. Dry-runs still show the planned jobs
 without requiring those files.
@@ -208,12 +223,11 @@ output/<slug>.mp4
 cache/render/summary.json
 ```
 
-`build` stops before rendering if the manifest has no approved-plan provenance
+`build` stops before rendering if the manifest has no plan provenance
 or was compiled from a stale plan. The render summary records the render run ID,
 manifest hash, source plan hash, output path, output size, duration, renderer,
 render time, and cue-alignment state for scene-anchored music/SFX. Channel-wide
-`obify batch` enforces the same provenance guard for every video unless
-`--allow-unapproved-plan` is passed.
+`obify batch` enforces the same provenance guard for every video.
 
 `build motion` depends on voiceover readiness as well. If the voiceover output
 for a scene is missing, Obify will not guess a motion duration from the script
@@ -233,9 +247,9 @@ cache/qa/report.json
 
 QA verifies that `cache/render/summary.json` matches the current manifest before
 probing the MP4. The QA report includes the render run ID, manifest hash, source
-plan hash, output path, approval timestamp, compile timestamp, planner mode, and
-renderer. QA also verifies that scene-anchored music and SFX cues still match
-the measured scene timeline used at render time. Then watch the full MP4.
+plan hash, output path, compile timestamp, and renderer. QA also verifies that
+scene-anchored music and SFX cues still match the measured scene timeline used
+at render time. Then watch the full MP4.
 Automated QA catches technical defects; human review still decides whether the
 video is good.
 
@@ -253,7 +267,7 @@ cache/production/report.json
 ```
 
 `production status` is the final operational answer to whether the video is
-ready to publish. It checks the script, approved plan, manifest provenance,
+ready to publish. It checks the script, current plan, manifest provenance,
 generation summary, generation timing mode, character reference readiness,
 generated files, render summary, QA report, and final MP4. When a check is
 blocked, it prints the next command to run.

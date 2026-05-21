@@ -9,7 +9,7 @@ from obify.planning.models import ProductionPlan
 from obify.planning.script import ScriptDocument
 
 
-PlannerMode = Literal["deterministic", "intelligent"]
+PlannerMode = Literal["script"]
 
 
 @dataclass(frozen=True)
@@ -24,4 +24,3 @@ class Planner(Protocol):
 
     def plan(self, context: PlanningContext) -> ProductionPlan:
         ...
-

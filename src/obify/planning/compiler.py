@@ -60,9 +60,9 @@ def manifest_dict_from_plan(
         duration_sec = parse_duration_hint(scene.duration)
         scenes.append(_scene_manifest(scene, duration_sec))
         if scene.music:
-            music.append(_music_manifest(scene.music, cursor_sec, duration_sec))
+            music.append(_music_manifest(scene.id, scene.music, cursor_sec, duration_sec))
         if scene.sfx:
-            sound_effects.append(_sfx_manifest(scene.sfx, cursor_sec, duration_sec))
+            sound_effects.append(_sfx_manifest(scene.id, scene.sfx, cursor_sec, duration_sec))
         if duration_sec is not None:
             cursor_sec = round(cursor_sec + duration_sec, 2)
 
@@ -121,10 +121,13 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
             "generation": _generation_spec(scene.voiceover, text=scene.voiceover.text),
         },
     }
+    if scene.characters:
+        data["characters"] = list(scene.characters)
     if scene.still:
         data["still"] = {
             "type": "generated",
             "output": scene.still.output,
+            "characters": list(scene.characters),
             "generation": _generation_spec(scene.still, prompt=scene.still.prompt),
         }
     if scene.motion:
@@ -155,19 +158,31 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
     raise ManifestCompileError(f"scene {scene.id!r} needs a visual or motion asset")
 
 
-def _music_manifest(asset: PlannedAsset, start_sec: float, duration_sec: float | None) -> dict[str, Any]:
+def _music_manifest(
+    scene_id: str,
+    asset: PlannedAsset,
+    start_sec: float,
+    duration_sec: float | None,
+) -> dict[str, Any]:
     return {
         "path": asset.output,
         "role": "timed",
+        "scene_id": scene_id,
         "start_sec": start_sec,
         "duration_sec": duration_sec,
         "generation": _generation_spec(asset, prompt=asset.prompt, duration_sec=duration_sec),
     }
 
 
-def _sfx_manifest(asset: PlannedAsset, start_sec: float, duration_sec: float | None) -> dict[str, Any]:
+def _sfx_manifest(
+    scene_id: str,
+    asset: PlannedAsset,
+    start_sec: float,
+    duration_sec: float | None,
+) -> dict[str, Any]:
     return {
         "path": asset.output,
+        "scene_id": scene_id,
         "start_sec": start_sec,
         "duration_sec": duration_sec,
         "generation": _generation_spec(asset, prompt=asset.prompt, duration_sec=duration_sec),

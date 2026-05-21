@@ -162,7 +162,7 @@ def _job_summary_payload(
     cost: dict,
 ) -> dict:
     job = item.job
-    return {
+    payload = {
         "stage": stage_name,
         "asset_type": job.asset_type.value,
         "scene_id": job.scene_id,
@@ -177,7 +177,25 @@ def _job_summary_payload(
         "provider_job_id": item.provider_job_id,
         "error": item.error,
         "params": dict(sorted(job.params.items())),
+        "timing_source": _job_timing_source(job),
         "cost": cost,
+    }
+    character_lock = _job_character_lock(job)
+    if character_lock is not None:
+        payload["character_lock"] = character_lock
+    return payload
+
+
+def _job_character_lock(job) -> dict | None:
+    characters = job.params.get("characters") or []
+    if not characters:
+        return None
+    references = job.params.get("character_reference_images") or []
+    return {
+        "characters": list(characters),
+        "lock_strength": job.params.get("character_lock_strength"),
+        "reference_image_count": len(references),
+        "approved": bool(job.params.get("character_references_approved")),
     }
 
 
@@ -189,6 +207,7 @@ def _job_cost_payload(item: GenerationJobResult) -> dict:
             "unit_label": "job",
             "quantity": 0.0,
             "estimated": False,
+            "timing_source": _job_timing_source(item.job),
         }
     line = estimate_job_cost(item.job)
     quantity = line.quantity if line.quantity is not None else line.count
@@ -198,4 +217,10 @@ def _job_cost_payload(item: GenerationJobResult) -> dict:
         "unit_label": line.unit_label,
         "quantity": quantity,
         "estimated": True,
+        "timing_source": line.timing_source,
     }
+
+
+def _job_timing_source(job) -> str | None:
+    value = job.params.get("timing_source")
+    return str(value) if value is not None else None

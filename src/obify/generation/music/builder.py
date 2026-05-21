@@ -9,6 +9,7 @@ from obify.generation.planner import plan_generation
 from obify.generation.providers import ProviderRegistry
 from obify.generation.qa import inspect_generated_output
 from obify.generation.runner import RetryPolicy, run_generation_plan
+from obify.generation.timing import refresh_voiceover_timing_cache
 
 
 def build_music(
@@ -21,7 +22,14 @@ def build_music(
     retry_policy: RetryPolicy | None = None,
     run_id: str | None = None,
 ) -> MusicBuildResult:
-    full_plan = plan_generation(video_dir, include_existing=not force)
+    voiceover_durations = None
+    if not dry_run:
+        voiceover_durations = refresh_voiceover_timing_cache(video_dir, require_complete=True)
+    full_plan = plan_generation(
+        video_dir,
+        include_existing=not force,
+        voiceover_durations=voiceover_durations,
+    )
     music_jobs = full_plan.jobs_for(AssetType.MUSIC)
     for job in music_jobs:
         validate_music_job(job)

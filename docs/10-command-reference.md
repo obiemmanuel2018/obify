@@ -47,6 +47,8 @@ content/channels/the-footnoted/
     existing-assets/
   assets/
     brand/
+    references/
+      characters/
     stills/
     motion/
     music/
@@ -78,6 +80,8 @@ content/channels/the-footnoted/videos/episode-01-shiphrah-puah/
     brand/
     existing-assets/
   assets/
+    references/
+      characters/
     voiceover/
     stills/
     motion/
@@ -97,6 +101,8 @@ obify script validate episode-folder-name
 
 Checks `script.md` before planning. It validates frontmatter, scene headings,
 required `Voiceover:` blocks, and reports missing visual direction as warnings.
+Recurring scene characters can be declared with a `Characters:` block and are
+carried into the production plan.
 
 ## Plan
 
@@ -142,9 +148,12 @@ obify plan smoke --live
 
 `intelligent` uses the LangChain planning agent configured under `planning`
 in `settings.yaml`. The agent can inspect the script, project defaults, and
-required output schema through tools. Before a live run, Obify checks the API key
-environment variable, LangChain `create_agent`, LangChain tools, and the provider
-package. If the agent fails and `planning.fallback` is
+required output schema through tools. It can also extract top-level character
+directions from narration, link scenes to those character IDs, and write a draft
+`inputs/references/characters.yaml` registry for the reference approval workflow.
+Before a live run, Obify checks the API key environment variable, LangChain
+`create_agent`, LangChain tools, and the provider package. If the agent fails and
+`planning.fallback` is
 `deterministic`, Obify writes a deterministic plan and prints the fallback
 reason. Set `planning.fallback: fail` when production runs should stop instead.
 Agent input, raw attempts, and final errors are written under
@@ -231,7 +240,51 @@ obify generate report episode-folder-name
 ```
 
 Reads `cache/generation/summary.json` and reports provider usage, model usage,
-job counts, run ID, and estimated successful generation cost.
+job counts, run ID, estimated successful generation cost, and the timing source
+used by timed jobs. If generated stills used character locking, it also lists
+the locked characters, lock strength, approved state, and reference image count
+per still job.
+
+## Character References
+
+Plan the character registry from `script.md` or `cache/planning/plan.json`:
+
+```powershell
+obify characters plan episode-folder-name
+```
+
+Check whether character references are ready for still generation:
+
+```powershell
+obify characters status episode-folder-name
+```
+
+Generate candidate reference images:
+
+```powershell
+obify characters generate episode-folder-name
+obify characters generate episode-folder-name --provider fake
+```
+
+Approve a candidate image:
+
+```powershell
+obify characters approve episode-folder-name shiphrah
+```
+
+The default candidate path is:
+
+```text
+assets/references/characters/<character-id>/candidate.png
+```
+
+Approval copies that image to:
+
+```text
+assets/references/characters/<character-id>/approved.png
+```
+
+and updates `inputs/references/characters.yaml` with `approved: true`.
 
 ## Cache Clean
 
@@ -282,7 +335,9 @@ obify generate readiness episode-folder-name
 Checks the compiled manifest before paid provider calls. It reports generated
 asset counts, pending/skipped status counts, provider routing, missing API key
 environment variables, required prompts, output folders, and motion source
-dependencies.
+dependencies. Pending generated stills with character IDs are blocked unless
+their character references are approved; `high` locks also require at least one
+approved reference image.
 
 Check a fake-provider smoke run:
 
@@ -325,6 +380,10 @@ Estimate pending provider cost before running:
 obify generate cost episode-folder-name
 ```
 
+If `cache/timing/voiceover.json` exists, timed jobs such as motion, music beds,
+and timed SFX are costed from measured voiceover durations. Otherwise the
+estimate falls back to script/manifest duration hints.
+
 Generate every pending asset in dependency order:
 
 ```powershell
@@ -338,6 +397,12 @@ manifests from triggering paid calls. For local/manual recovery only:
 ```powershell
 obify generate all episode-folder-name --allow-unapproved-plan
 ```
+
+When generated stills name recurring characters, non-dry-run generation also
+requires approved character references. Define them in `characters.yaml`,
+`inputs/references/characters.yaml`, or at channel level in
+`inputs/references/characters.yaml`. Dry-runs remain available without approved
+reference files.
 
 The full pipeline runs in this order:
 
@@ -517,6 +582,8 @@ generation:
       api_key_env: FAL_KEY
       image_model: fal-ai/flux/schnell
       image_size: landscape_16_9
+      image_reference_argument: image_urls
+      image_reference_mode: list
       motion_model: fal-ai/kling-video/v2.1/master/image-to-video
       motion_aspect_ratio: "16:9"
       motion_cfg_scale: 0.5
@@ -533,6 +600,12 @@ API. Both require a paid ElevenLabs account for API generation.
 
 The default fal motion model is Kling 2.1 Master image-to-video. Quote YAML
 aspect ratios like `"16:9"` or `"9:16"` so they remain strings.
+
+For character-locked stills, use a reference-capable fal image model and set
+`image_reference_argument` / `image_reference_mode` to the payload shape that
+model expects. Obify uploads approved character reference images before the
+provider call and sends the uploaded URL or URL list under that configured
+argument.
 
 ## Build
 
@@ -599,6 +672,8 @@ Checks the full release chain for one video:
 - approved `cache/planning/plan.json`
 - `manifest.yaml` provenance
 - `cache/generation/summary.json`
+- timed generation locked to measured voiceover duration
+- character reference readiness for manifest scenes that use characters
 - generated asset outputs
 - current `cache/render/summary.json`
 - `cache/qa/report.json`
@@ -620,7 +695,9 @@ cache/production/report.json
 
 The report includes readiness status, next command, check details, generation
 run metadata, render metadata, QA metadata, manifest hash, plan hash, final
-output path, and cost summary.
+output path, cost summary, generation timing mode, character reference registry
+status, scene character usage, and cue-alignment metadata for scene-anchored
+music/SFX.
 
 ## Batch Render
 

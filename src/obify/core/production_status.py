@@ -5,12 +5,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from obify.core.characters import CharacterStatusReport, inspect_character_status
+from obify.core.manifest import load_manifest
 from obify.core.quality import default_quality_report_path
 from obify.core.render_summary import (
     RenderSummaryError,
     assert_render_summary_current,
 )
 from obify.core.run_context import utc_now_iso
+from obify.generation.cost import timing_mode_from_sources
 from obify.generation.report import generation_summary_path
 from obify.planning.review import PlanStatus, inspect_plan_status
 
@@ -74,6 +77,8 @@ def inspect_production_status(video_dir: Path) -> ProductionStatus:
         "generation_summary_path": "cache/generation/summary.json",
         "render_summary_path": "cache/render/summary.json",
         "qa_report_path": "cache/qa/report.json",
+        "voiceover_timing_path": "cache/timing/voiceover.json",
+        "character_registry_path": "inputs/references/characters.yaml",
     }
 
     plan_status = inspect_plan_status(video_dir)
@@ -81,7 +86,22 @@ def inspect_production_status(video_dir: Path) -> ProductionStatus:
 
     generation_summary = _load_json(generation_summary_path(video_dir))
     checks.extend(_generation_checks(video_dir, generation_summary))
+    checks.extend(_generation_timing_checks(video_dir, generation_summary))
     artifacts["generation"] = _generation_artifacts(generation_summary)
+
+    character_usage = _manifest_character_usage(video_dir)
+    character_report, character_error = _load_character_status(video_dir)
+    checks.extend(_character_reference_checks(
+        video_dir,
+        character_report,
+        character_usage,
+        registry_error=character_error,
+    ))
+    artifacts["character_references"] = _character_reference_artifacts(
+        character_report,
+        character_usage,
+        registry_error=character_error,
+    )
 
     render_summary, render_error = _load_current_render_summary(video_dir)
     if render_summary is None:
@@ -191,6 +211,83 @@ def _generation_checks(video_dir: Path, summary: dict[str, Any] | None) -> list[
     )]
 
 
+def _generation_timing_checks(video_dir: Path, summary: dict[str, Any] | None) -> list[ProductionCheck]:
+    if summary is None:
+        return []
+    timing_sources = _generation_timing_sources(summary)
+    if not timing_sources:
+        return [ProductionCheck(
+            "generation_timing",
+            True,
+            "no timed generated assets require a locked voiceover duration",
+        )]
+    timing_mode = timing_mode_from_sources(timing_sources)
+    if timing_mode == "measured_voiceover":
+        return [ProductionCheck(
+            "generation_timing",
+            True,
+            "timed generation was locked to measured voiceover duration",
+        )]
+    if timing_mode == "mixed":
+        detail = "timed generation mixed measured voiceover timing with hint-based durations"
+    else:
+        detail = f"timed generation used {timing_mode}-based durations"
+    return [ProductionCheck(
+        "generation_timing",
+        False,
+        detail,
+        f"obify generate all {video_dir} --force",
+    )]
+
+
+def _character_reference_checks(
+    video_dir: Path,
+    report: CharacterStatusReport | None,
+    usage: dict[str, tuple[str, ...]],
+    *,
+    registry_error: str | None = None,
+) -> list[ProductionCheck]:
+    used_ids = sorted({character for characters in usage.values() for character in characters})
+    if not used_ids:
+        return [ProductionCheck(
+            "character_references",
+            True,
+            "no manifest scenes require locked character references",
+        )]
+    if report is None:
+        return [ProductionCheck(
+            "character_references",
+            False,
+            registry_error or "character registry could not be inspected",
+            f"obify characters status {video_dir}",
+        )]
+
+    by_id = {item.id: item for item in report.characters}
+    missing = [character_id for character_id in used_ids if character_id not in by_id]
+    blocked = [item for item in by_id.values() if item.id in used_ids and not item.ready]
+    if missing:
+        return [ProductionCheck(
+            "character_references",
+            False,
+            "missing character registry entries: " + ", ".join(missing),
+            f"obify characters plan {video_dir}",
+        )]
+    if blocked:
+        first_next = next((item.next_command for item in blocked if item.next_command), None)
+        return [ProductionCheck(
+            "character_references",
+            False,
+            "unapproved or missing character references: "
+            + ", ".join(item.id for item in blocked),
+            first_next or f"obify characters status {video_dir}",
+        )]
+    return [ProductionCheck(
+        "character_references",
+        True,
+        f"{len(used_ids)} character reference(s) ready",
+    )]
+
+
 def _qa_checks(
     video_dir: Path,
     report: dict[str, Any] | None,
@@ -260,6 +357,7 @@ def _missing_generated_outputs(video_dir: Path, jobs: list[Any]) -> list[str]:
 def _generation_artifacts(summary: dict[str, Any] | None) -> dict[str, Any] | None:
     if summary is None:
         return None
+    timing_sources = _generation_timing_sources(summary)
     return {
         "run_id": summary.get("run_id"),
         "generated_at": summary.get("generated_at"),
@@ -267,6 +365,57 @@ def _generation_artifacts(summary: dict[str, Any] | None) -> dict[str, Any] | No
         "total_jobs": summary.get("total_jobs"),
         "counts": summary.get("counts"),
         "estimated_total_usd": summary.get("estimated_total_usd"),
+        "timing_mode": timing_mode_from_sources(timing_sources),
+        "timing_sources": sorted(timing_sources),
+    }
+
+
+def _character_reference_artifacts(
+    report: CharacterStatusReport | None,
+    usage: dict[str, tuple[str, ...]],
+    *,
+    registry_error: str | None = None,
+) -> dict[str, Any]:
+    used_ids = {character for characters in usage.values() for character in characters}
+    characters = []
+    if report is not None:
+        characters = [
+            {
+                "id": item.id,
+                "name": item.name,
+                "lock_strength": item.lock_strength,
+                "approved": item.approved,
+                "reference_images": list(item.reference_images),
+                "missing_reference_images": list(item.missing_reference_images),
+                "ready": item.ready,
+                "used": item.id in used_ids,
+                "next_command": item.next_command,
+            }
+            for item in report.characters
+        ]
+    used_ready = (
+        report is not None
+        and all(
+            item.ready
+            for item in report.characters
+            if item.id in used_ids
+        )
+        and used_ids.issubset({item.id for item in report.characters})
+    )
+    return {
+        "registry_path": (
+            _relative_to_video(report.registry_path, report.video_dir)
+            if report is not None
+            else "inputs/references/characters.yaml"
+        ),
+        "ready": used_ready if used_ids else True,
+        "registry_ready": report.ready if report is not None else False,
+        "error": registry_error,
+        "usage": [
+            {"scene_id": scene_id, "characters": list(characters)}
+            for scene_id, characters in sorted(usage.items())
+        ],
+        "characters": characters,
     }
 
 
@@ -282,6 +431,7 @@ def _render_artifacts(summary: dict[str, Any] | None) -> dict[str, Any] | None:
         "output_path": summary.get("output_path"),
         "output_size_bytes": summary.get("output_size_bytes"),
         "output_duration_sec": summary.get("output_duration_sec"),
+        "cue_alignment": summary.get("cue_alignment"),
     }
 
 
@@ -293,6 +443,11 @@ def _qa_artifacts(report: dict[str, Any] | None) -> dict[str, Any] | None:
         "summary": report.get("summary"),
         "created_at": report.get("created_at"),
         "output_path": report.get("output_path"),
+        "cue_alignment": (
+            report.get("production", {}).get("cue_alignment")
+            if isinstance(report.get("production"), dict)
+            else None
+        ),
     }
 
 
@@ -310,6 +465,58 @@ def _load_json(path: Path) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         return None
     return data if isinstance(data, dict) else None
+
+
+def _generation_timing_sources(summary: dict[str, Any]) -> set[str]:
+    sources: set[str] = set()
+    for job in summary.get("jobs") or summary.get("outputs") or []:
+        if not isinstance(job, dict):
+            continue
+        if job.get("asset_type") not in {"motion", "music", "sfx"}:
+            continue
+        if job.get("status") not in {"succeeded", "cached", "skipped"}:
+            continue
+        value = job.get("timing_source")
+        if value is None:
+            params = job.get("params")
+            if isinstance(params, dict):
+                value = params.get("timing_source")
+        if value is not None:
+            sources.add(str(value))
+    return sources
+
+
+def _load_character_status(video_dir: Path) -> tuple[CharacterStatusReport | None, str | None]:
+    try:
+        return inspect_character_status(video_dir), None
+    except Exception as exc:
+        return None, str(exc)
+
+
+def _manifest_character_usage(video_dir: Path) -> dict[str, tuple[str, ...]]:
+    try:
+        manifest = load_manifest(video_dir / "manifest.yaml")
+    except Exception:
+        return {}
+    usage: dict[str, tuple[str, ...]] = {}
+    for scene in manifest.scenes:
+        characters = _dedupe(
+            list(scene.characters)
+            + (list(scene.still.characters) if scene.still is not None else [])
+        )
+        if characters:
+            usage[scene.id] = tuple(characters)
+    return usage
+
+
+def _dedupe(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for value in values:
+        if value not in seen:
+            result.append(value)
+            seen.add(value)
+    return result
 
 
 def _resolve_video_relative(video_dir: Path, raw: Any) -> Path | None:

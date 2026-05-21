@@ -55,6 +55,10 @@ generation:
       api_key_env: FAL_KEY
       image_model: fal-ai/flux/schnell
       image_size: landscape_16_9
+      # For character-locked stills, use a reference-capable image model and
+      # set the provider argument name it expects for uploaded reference images.
+      image_reference_argument: image_urls
+      image_reference_mode: list      # one of: list, single
       # Default motion model for Obify: Kling 2.1 Master image-to-video.
       motion_model: fal-ai/kling-video/v2.1/master/image-to-video
       # Quote aspect ratios in YAML so "16:9" is read as a string.

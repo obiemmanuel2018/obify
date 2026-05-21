@@ -9,11 +9,23 @@ from obify.generation.stills import build_stills
 from obify.generation.stills.validation import StillValidationError
 
 
-def _write_stills_manifest(video_dir: Path, *, prompt: str | None = "Premium sneaker") -> None:
+def _write_stills_manifest(
+    video_dir: Path,
+    *,
+    prompt: str | None = "Premium sneaker",
+    characters: list[str] | None = None,
+) -> None:
     (video_dir / "assets" / "stills").mkdir(parents=True)
     still_generation = {"provider": "fake", "prompt": prompt}
     if prompt is None:
         del still_generation["prompt"]
+    still = {
+        "type": "generated",
+        "output": "assets/stills/scene-01.png",
+        "generation": still_generation,
+    }
+    if characters:
+        still["characters"] = characters
     (video_dir / "manifest.yaml").write_text(
         yaml.safe_dump(
             {
@@ -29,11 +41,7 @@ def _write_stills_manifest(video_dir: Path, *, prompt: str | None = "Premium sne
                 "scenes": [
                     {
                         "id": "scene-01",
-                        "still": {
-                            "type": "generated",
-                            "output": "assets/stills/scene-01.png",
-                            "generation": still_generation,
-                        },
+                        "still": still,
                         "voiceover": "assets/voiceover/scene-01.mp3",
                         "visual": {
                             "type": "still",
@@ -83,3 +91,66 @@ def test_build_stills_rejects_missing_prompt(tmp_path: Path):
             providers=fake_provider_registry(),
             provider_override="fake",
         )
+
+
+def test_build_stills_blocks_unapproved_character_reference(tmp_path: Path):
+    _write_stills_manifest(tmp_path, characters=["shiphrah"])
+    (tmp_path / "characters.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "characters": [
+                    {
+                        "id": "shiphrah",
+                        "lock_strength": "high",
+                        "reference_images": ["assets/references/characters/shiphrah/missing.png"],
+                        "approved": True,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(StillValidationError, match="character references"):
+        build_stills(
+            tmp_path,
+            providers=fake_provider_registry(),
+            provider_override="fake",
+        )
+
+
+def test_build_stills_passes_character_reference_params_to_provider(tmp_path: Path):
+    _write_stills_manifest(tmp_path, characters=["shiphrah"])
+    reference = tmp_path / "assets" / "references" / "characters" / "shiphrah" / "approved.png"
+    reference.parent.mkdir(parents=True)
+    reference.write_bytes(b"image")
+    (tmp_path / "characters.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "characters": [
+                    {
+                        "id": "shiphrah",
+                        "lock_strength": "high",
+                        "reference_images": ["assets/references/characters/shiphrah/approved.png"],
+                        "approved": True,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = build_stills(
+        tmp_path,
+        providers=fake_provider_registry(),
+        provider_override="fake",
+    )
+
+    job = result.plan.jobs[0]
+    assert result.run.ok
+    assert job.params["characters"] == ["shiphrah"]
+    assert job.params["character_lock_strength"] == "high"
+    assert job.params["character_references_approved"] is True
+    assert job.params["character_reference_images"] == [reference.resolve().as_posix()]

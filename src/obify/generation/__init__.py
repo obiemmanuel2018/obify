@@ -21,6 +21,7 @@ from obify.generation.readiness import (
     check_generation_readiness,
 )
 from obify.generation.report import (
+    CharacterLockUsage,
     GenerationUsageReport,
     ProviderUsage,
     load_generation_usage_report,
@@ -33,6 +34,7 @@ __all__ = [
     "AssetType",
     "BatchGenerationItem",
     "BatchGenerationResult",
+    "CharacterLockUsage",
     "CostEstimate",
     "GenerationJob",
     "GenerationJobResult",

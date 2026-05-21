@@ -139,7 +139,7 @@ def test_generate_plan_command_prints_generated_assets(tmp_path: Path):
         },
         "generation": {
             "defaults": {
-                "motion": {"provider": "fal", "model": "wan-2.7-i2v"},
+                "motion": {"provider": "fal", "model": "wan-2.7-i2v", "duration_sec": 5},
             },
         },
         "scenes": [
@@ -168,6 +168,99 @@ def test_generate_plan_command_prints_generated_assets(tmp_path: Path):
     assert "motion" in result.output
     assert "assets/motion/s1.mp4" in result.output
     assert "fal/wan-2.7-i2v" in result.output
+    assert "using script/manifest duration hints" in result.output
+
+
+def test_generate_cost_command_reports_measured_voiceover_timing(tmp_path: Path):
+    from obify.generation.timing import VoiceoverTimingEntry, write_voiceover_timing_cache
+
+    v = tmp_path / "v"
+    (v / "assets" / "stills").mkdir(parents=True)
+    (v / "assets" / "motion").mkdir(parents=True)
+    (v / "assets" / "voiceover").mkdir(parents=True)
+    (v / "assets" / "voiceover" / "s1.mp3").write_bytes(b"voice")
+    (v / "manifest.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "title": "v",
+        "slug": "v",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+        },
+        "scenes": [
+            {
+                "id": "s1",
+                "voiceover": {
+                    "type": "generated",
+                    "output": "assets/voiceover/s1.mp3",
+                    "generation": {"provider": "fake", "text": "Hello."},
+                },
+                "visual": {
+                    "type": "generated_motion",
+                    "source": "assets/stills/img.png",
+                    "output": "assets/motion/s1.mp4",
+                    "generation": {"provider": "fal", "model": "wan-2.7-i2v"},
+                },
+            },
+        ],
+    }))
+    write_voiceover_timing_cache(
+        v,
+        [VoiceoverTimingEntry(scene_id="s1", voiceover="assets/voiceover/s1.mp3", duration_sec=10.2)],
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["generate", "cost", str(v)])
+
+    assert result.exit_code == 0, result.output
+    assert "Generation cost estimate" in result.output
+    assert "Timing: locked to measured voiceover" in result.output
+
+
+def test_characters_plan_status_generate_and_approve(tmp_path: Path):
+    v = tmp_path / "v"
+    v.mkdir()
+    (v / "script.md").write_text(
+        """## Scene 01
+
+Characters:
+shiphrah
+
+Voiceover:
+Story.
+
+Visual:
+Ancient courtyard.
+""",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    planned = runner.invoke(cli, ["characters", "plan", str(v)])
+    assert planned.exit_code == 0, planned.output
+    assert "shiphrah" in planned.output
+    assert (v / "inputs" / "references" / "characters.yaml").exists()
+
+    status = runner.invoke(cli, ["characters", "status", str(v)])
+    assert status.exit_code == 1
+    assert "blocked" in status.output
+    assert "characters generate" in status.output
+
+    generated = runner.invoke(cli, ["characters", "generate", str(v), "--provider", "fake"])
+    assert generated.exit_code == 0, generated.output
+    candidate = v / "assets" / "references" / "characters" / "shiphrah" / "candidate.png"
+    assert candidate.exists()
+
+    approved = runner.invoke(cli, ["characters", "approve", str(v), "shiphrah"])
+    assert approved.exit_code == 0, approved.output
+    assert "approved character: shiphrah" in approved.output
+    assert (v / "assets" / "references" / "characters" / "shiphrah" / "approved.png").exists()
+
+    ready = runner.invoke(cli, ["characters", "status", str(v)])
+    assert ready.exit_code == 0, ready.output
+    assert "ready" in ready.output
 
 
 def test_generate_all_dry_run_prints_jobs_without_cache(tmp_path: Path):
@@ -516,7 +609,11 @@ def test_generate_motion_with_fake_provider_writes_output(tmp_path: Path):
 
 def test_generate_music_with_fake_provider_writes_output(tmp_path: Path):
     v = tmp_path / "v"
+    (v / "assets" / "voiceover").mkdir(parents=True)
     (v / "assets" / "music").mkdir(parents=True)
+    (v / "assets" / "voiceover" / "vo.mp3").write_bytes(
+        b'obify fake generation\n{"asset_type": "voiceover", "prompt": "A calm voiceover."}'
+    )
     (v / "manifest.yaml").write_text(yaml.safe_dump({
         "version": 1,
         "title": "v",
@@ -561,7 +658,11 @@ def test_generate_music_with_fake_provider_writes_output(tmp_path: Path):
 
 def test_generate_sfx_with_fake_provider_writes_output(tmp_path: Path):
     v = tmp_path / "v"
+    (v / "assets" / "voiceover").mkdir(parents=True)
     (v / "assets" / "sfx").mkdir(parents=True)
+    (v / "assets" / "voiceover" / "vo.mp3").write_bytes(
+        b'obify fake generation\n{"asset_type": "voiceover", "prompt": "A calm voiceover."}'
+    )
     (v / "manifest.yaml").write_text(yaml.safe_dump({
         "version": 1,
         "title": "v",

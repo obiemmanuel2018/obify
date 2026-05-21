@@ -1,7 +1,14 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+from obify.core.characters import (
+    CharacterReference,
+    CharacterRegistry,
+    local_character_registry_path,
+    write_character_registry,
+)
 from obify.planning.context import PlanningContext
 from obify.planning.deterministic import _default_model, _default_provider, _defaults_from_config, _first_str
 from obify.planning.intelligence.models import AssetDirection, IntelligenceResult
@@ -55,6 +62,30 @@ def production_plan_from_intelligence(
         scenes=scenes,
         metadata=metadata,
     )
+
+
+def write_character_registry_from_intelligence(
+    context: PlanningContext,
+    result: IntelligenceResult,
+) -> Path | None:
+    if not result.characters:
+        return None
+    registry = CharacterRegistry(
+        version=1,
+        characters=tuple(
+            CharacterReference(
+                id=character.id,
+                name=character.name,
+                description=character.description,
+                prompt=character.reference_prompt,
+                visual_traits=character.visual_traits,
+                lock_strength=character.lock_strength,
+                approved=False,
+            )
+            for character in result.characters
+        ),
+    )
+    return write_character_registry(registry, local_character_registry_path(context.video_dir))
 
 
 def _scene_plan(scene, defaults: dict[str, Any]) -> ScenePlan:
@@ -115,6 +146,7 @@ def _scene_plan(scene, defaults: dict[str, Any]) -> ScenePlan:
         title=scene.title,
         duration=scene.duration,
         voiceover=voiceover,
+        characters=scene.characters,
         still=still,
         motion=motion,
         music=music,

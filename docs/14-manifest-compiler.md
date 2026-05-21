@@ -59,9 +59,21 @@ For each planned scene, the compiler writes:
 - generated motion when the scene has a motion prompt and a still/source asset
 - still visual fallback when the scene has a still but no motion
 - generated music and sound effect cues under `audio`
+- scene and still `characters` IDs when the plan names recurring characters
 
 Scene duration hints such as `25s`, `1m 30s`, and `2 minutes` become
 `duration_sec` values in the manifest.
+
+Character IDs do not duplicate the full character description in the manifest.
+They point to the approved character registry in `characters.yaml` or
+`inputs/references/characters.yaml`. During still generation, Obify resolves
+those IDs to approved reference images and blocks non-dry-run generation when a
+high-lock character reference is missing.
+
+For per-scene generated music and SFX, the compiler also writes the originating
+`scene_id`. The initial `start_sec` and `duration_sec` remain useful planning
+data, but once voiceover is generated Obify can realign those cues to the
+measured scene timeline during build.
 
 The compiler is intentionally strict. A scene with no visual asset, or generated
 motion without a still/source image, fails before asset generation starts.

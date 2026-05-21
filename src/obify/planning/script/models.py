@@ -15,6 +15,7 @@ class ScriptScene:
     motion: str | None = None
     music: str | None = None
     sfx: str | None = None
+    characters: tuple[str, ...] = ()
     duration: str | None = None
     notes: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)

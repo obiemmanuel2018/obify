@@ -76,11 +76,26 @@ def _valid_result() -> dict:
             "provider": "openai",
             "model": "planning-model",
         },
+        "characters": [
+            {
+                "id": "shiphrah",
+                "name": "Shiphrah",
+                "role": "Hebrew midwife",
+                "description": "Resolute Hebrew midwife with a calm presence.",
+                "visual_traits": {
+                    "hair": "dark braided hair",
+                    "wardrobe": "simple earth-toned linen",
+                },
+                "reference_prompt": "Character reference portrait of Shiphrah.",
+                "lock_strength": "high",
+            }
+        ],
         "scenes": [
             {
                 "id": "scene-01",
                 "title": "Cold Open",
                 "duration": "25s",
+                "characters": ["shiphrah"],
                 "voiceover": {
                     "text": "The king thought fear would be enough.",
                 },
@@ -118,6 +133,7 @@ def test_intelligence_result_converts_to_production_plan(tmp_path: Path):
     assert plan.metadata["production_style"] == "cinematic docudrama with restrained tension"
     scene = plan.scenes[0]
     assert scene.id == "scene-01"
+    assert scene.characters == ("shiphrah",)
     assert scene.voiceover.output == "assets/voiceover/scene-01.mp3"
     assert scene.voiceover.text == "The king thought fear would be enough."
     assert scene.voiceover.provider == "elevenlabs"
@@ -127,6 +143,28 @@ def test_intelligence_result_converts_to_production_plan(tmp_path: Path):
     assert scene.music.output == "assets/music/scene-01.mp3"
     assert scene.sfx.duration == "25s"
     assert "Keep the throne empty." in scene.notes
+
+
+def test_intelligence_registry_from_top_level_characters(tmp_path: Path):
+    from obify.core.characters import load_character_registry
+    from obify.planning import write_character_registry_from_intelligence
+
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    context = build_planning_context(video)
+    result = intelligence_result_from_dict(_valid_result())
+
+    path = write_character_registry_from_intelligence(context, result)
+    registry = load_character_registry(video)
+
+    assert path == video / "inputs" / "references" / "characters.yaml"
+    character = registry.by_id()["shiphrah"]
+    assert character.name == "Shiphrah"
+    assert character.description == "Resolute Hebrew midwife with a calm presence."
+    assert character.prompt == "Character reference portrait of Shiphrah."
+    assert character.visual_traits["hair"] == "dark braided hair"
+    assert character.lock_strength == "high"
+    assert character.approved is False
 
 
 def test_intelligence_validation_rejects_scene_identity_changes(tmp_path: Path):
@@ -179,3 +217,30 @@ def test_intelligence_validation_rejects_model_without_provider(tmp_path: Path):
     issues = validate_intelligence_result(context, result)
 
     assert any("motion model override requires provider override" in issue.message for issue in issues)
+
+
+def test_intelligence_validation_rejects_unknown_scene_character(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    context = build_planning_context(video)
+    data = _valid_result()
+    data["scenes"][0]["characters"] = ["puah"]
+    result = intelligence_result_from_dict(data)
+
+    issues = validate_intelligence_result(context, result)
+
+    assert any("unknown character id 'puah'" in issue.message for issue in issues)
+
+
+def test_intelligence_validation_rejects_invalid_character_id(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    context = build_planning_context(video)
+    data = _valid_result()
+    data["characters"][0]["id"] = "ShipHrah"
+    data["scenes"][0]["characters"] = ["ShipHrah"]
+    result = intelligence_result_from_dict(data)
+
+    issues = validate_intelligence_result(context, result)
+
+    assert any("lowercase-kebab-case" in issue.message for issue in issues)

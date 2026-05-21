@@ -12,8 +12,12 @@ from obify.core.manifest import (
     SoundEffectSpec,
     load_manifest,
 )
+from obify.core.characters import character_lock_context, load_character_registry
 from obify.generation.models import AssetType, GenerationJob, GenerationPlan, JobStatus
 from obify.generation.timing import load_voiceover_timing_cache
+
+TIMING_SOURCE_HINT = "hint"
+TIMING_SOURCE_MEASURED_VOICEOVER = "measured_voiceover"
 
 
 def plan_generation(
@@ -23,11 +27,25 @@ def plan_generation(
     voiceover_durations: dict[str, float] | None = None,
 ) -> GenerationPlan:
     manifest = load_manifest(video_dir / "manifest.yaml")
+    character_registry = load_character_registry(video_dir)
     voiceover_durations = voiceover_durations or load_voiceover_timing_cache(video_dir)
+    voiceover_total_duration_sec = (
+        round(sum(voiceover_durations.values()), 2) if voiceover_durations else None
+    )
     jobs: list[GenerationJob] = []
     for scene in manifest.scenes:
         if scene.still is not None:
-            jobs.append(_still_job(video_dir, manifest, scene.id, scene.still, include_existing))
+            jobs.append(
+                _still_job(
+                    video_dir,
+                    manifest,
+                    scene.id,
+                    scene.still,
+                    include_existing,
+                    character_ids=tuple(scene.characters) + tuple(scene.still.characters),
+                    character_registry=character_registry,
+                )
+            )
 
         if isinstance(scene.voiceover, GeneratedVoiceoverSpec):
             jobs.append(
@@ -49,10 +67,28 @@ def plan_generation(
 
     for index, music in enumerate(manifest.audio.music):
         if _is_generated_music(music):
-            jobs.append(_music_job(video_dir, manifest, index, music, include_existing))
+            jobs.append(
+                _music_job(
+                    video_dir,
+                    manifest,
+                    index,
+                    music,
+                    include_existing,
+                    voiceover_total_duration_sec=voiceover_total_duration_sec,
+                )
+            )
     for index, effect in enumerate(manifest.audio.sound_effects):
         if _is_generated_sfx(effect):
-            jobs.append(_sfx_job(video_dir, manifest, index, effect, include_existing))
+            jobs.append(
+                _sfx_job(
+                    video_dir,
+                    manifest,
+                    index,
+                    effect,
+                    include_existing,
+                    voiceover_total_duration_sec=voiceover_total_duration_sec,
+                )
+            )
 
     return GenerationPlan(video_dir=video_dir, jobs=jobs)
 
@@ -63,9 +99,17 @@ def _still_job(
     scene_id: str,
     spec: GeneratedStillSpec,
     include_existing: bool,
+    *,
+    character_ids: tuple[str, ...] = (),
+    character_registry=None,
 ) -> GenerationJob:
     defaults = manifest.generation.defaults.stills
     output = _resolve(video_dir, spec.output)
+    lock = character_lock_context(
+        video_dir,
+        character_ids,
+        registry=character_registry,
+    )
     return GenerationJob(
         scene_id=scene_id,
         asset_type=AssetType.STILL,
@@ -76,7 +120,7 @@ def _still_job(
         prompt=spec.generation.prompt,
         status=_status(output, include_existing),
         reason=_reason(output, include_existing),
-        params=_params(spec.generation, defaults),
+        params={**_params(spec.generation, defaults), **lock.to_params()},
     )
 
 
@@ -114,6 +158,12 @@ def _motion_job(
 ) -> GenerationJob:
     defaults = manifest.generation.defaults.motion
     output = _resolve(video_dir, spec.output)
+    params = _params(spec.generation, defaults)
+    if duration_sec is not None:
+        params["duration_sec"] = duration_sec
+        params["timing_source"] = TIMING_SOURCE_MEASURED_VOICEOVER
+    elif "duration_sec" in params:
+        params["timing_source"] = TIMING_SOURCE_HINT
     return GenerationJob(
         scene_id=scene_id,
         asset_type=AssetType.MOTION,
@@ -125,10 +175,7 @@ def _motion_job(
         prompt=spec.generation.prompt,
         status=_status(output, include_existing),
         reason=_reason(output, include_existing),
-        params={
-            **_params(spec.generation, defaults),
-            **({"duration_sec": duration_sec} if duration_sec is not None else {}),
-        },
+        params=params,
     )
 
 
@@ -138,10 +185,18 @@ def _music_job(
     index: int,
     spec: MusicSpec,
     include_existing: bool,
+    *,
+    voiceover_total_duration_sec: float | None = None,
 ) -> GenerationJob:
     defaults = manifest.generation.defaults.music
     output = _resolve(video_dir, spec.path)
     generation = spec.generation
+    duration_sec, timing_source = _music_duration(
+        spec,
+        generation,
+        defaults,
+        voiceover_total_duration_sec=voiceover_total_duration_sec,
+    )
     return GenerationJob(
         scene_id=f"music-{index + 1:02d}",
         asset_type=AssetType.MUSIC,
@@ -161,7 +216,8 @@ def _music_job(
                     "volume_db": spec.volume_db,
                     "loop": spec.loop,
                     "start_sec": spec.start_sec,
-                    "duration_sec": generation.duration_sec or spec.duration_sec or defaults.duration_sec,
+                    "duration_sec": duration_sec,
+                    "timing_source": timing_source,
                 }.items()
                 if value is not None
             },
@@ -175,10 +231,18 @@ def _sfx_job(
     index: int,
     spec: SoundEffectSpec,
     include_existing: bool,
+    *,
+    voiceover_total_duration_sec: float | None = None,
 ) -> GenerationJob:
     defaults = manifest.generation.defaults.sfx
     output = _resolve(video_dir, spec.path)
     generation = spec.generation
+    duration_sec, timing_source = _sfx_duration(
+        spec,
+        generation,
+        defaults,
+        voiceover_total_duration_sec=voiceover_total_duration_sec,
+    )
     return GenerationJob(
         scene_id=f"sfx-{index + 1:02d}",
         asset_type=AssetType.SFX,
@@ -197,7 +261,8 @@ def _sfx_job(
                     "volume_db": spec.volume_db,
                     "loop": spec.loop,
                     "start_sec": spec.start_sec,
-                    "duration_sec": generation.duration_sec or spec.duration_sec or defaults.duration_sec,
+                    "duration_sec": duration_sec,
+                    "timing_source": timing_source,
                     "prompt_influence": spec.prompt_influence,
                 }.items()
                 if value is not None
@@ -232,6 +297,39 @@ def _params(generation: GenerationSpec, defaults) -> dict[str, object]:
         "seed": generation.seed,
     }
     return {key: value for key, value in values.items() if value is not None}
+
+
+def _music_duration(
+    spec: MusicSpec,
+    generation: GenerationSpec,
+    defaults,
+    *,
+    voiceover_total_duration_sec: float | None,
+) -> tuple[float | None, str | None]:
+    if spec.role == "bed":
+        if voiceover_total_duration_sec is not None:
+            return voiceover_total_duration_sec, TIMING_SOURCE_MEASURED_VOICEOVER
+    duration = generation.duration_sec or spec.duration_sec or defaults.duration_sec
+    if duration is not None:
+        return duration, TIMING_SOURCE_HINT
+    if voiceover_total_duration_sec is not None:
+        return voiceover_total_duration_sec, TIMING_SOURCE_MEASURED_VOICEOVER
+    return None, None
+
+
+def _sfx_duration(
+    spec: SoundEffectSpec,
+    generation: GenerationSpec,
+    defaults,
+    *,
+    voiceover_total_duration_sec: float | None,
+) -> tuple[float | None, str | None]:
+    duration = generation.duration_sec or spec.duration_sec or defaults.duration_sec
+    if duration is not None:
+        return duration, TIMING_SOURCE_HINT
+    if voiceover_total_duration_sec is not None:
+        return voiceover_total_duration_sec, TIMING_SOURCE_MEASURED_VOICEOVER
+    return None, None
 
 
 def _is_generated_music(spec: MusicSpec) -> bool:

@@ -15,7 +15,7 @@ class ScriptParseError(ValueError):
 
 _SCENE_HEADING_RE = re.compile(r"^##\s+(?P<heading>.+?)\s*$")
 _FIELD_RE = re.compile(
-    r"^(?P<label>voiceover|visual|motion|music|sfx|sound effects?|duration|notes?)\s*:\s*(?P<value>.*)$",
+    r"^(?P<label>voiceover|visual|motion|music|sfx|sound effects?|characters?|duration|notes?)\s*:\s*(?P<value>.*)$",
     re.IGNORECASE,
 )
 _SCENE_NUMBER_RE = re.compile(
@@ -102,6 +102,7 @@ def _parse_scenes(body: str, *, body_start_line: int) -> list[ScriptScene]:
                 motion=fields["motion"],
                 music=fields["music"],
                 sfx=fields["sfx"],
+                characters=_parse_character_ids(fields["characters"]),
                 duration=fields["duration"],
                 notes=fields["notes"],
                 metadata=metadata,
@@ -118,6 +119,7 @@ def _parse_scene_fields(lines: list[str]) -> dict[str, Any]:
         "motion": None,
         "music": None,
         "sfx": None,
+        "characters": None,
         "duration": None,
         "notes": None,
         "metadata": {},
@@ -171,6 +173,8 @@ def _canonical_field(label: str) -> str:
     normalized = label.lower().strip()
     if normalized.startswith("sound effect"):
         return "sfx"
+    if normalized == "character":
+        return "characters"
     if normalized == "note":
         return "notes"
     return normalized
@@ -199,6 +203,12 @@ def _clean_block(lines: list[str]) -> str:
     while lines and not lines[-1].strip():
         lines.pop()
     return "\n".join(line.rstrip() for line in lines).strip()
+
+
+def _parse_character_ids(value: str | None) -> tuple[str, ...]:
+    if not value:
+        return ()
+    return tuple(part.strip() for part in value.split(",") if part.strip())
 
 
 def _scene_identity(heading: str, index: int) -> tuple[str, str]:

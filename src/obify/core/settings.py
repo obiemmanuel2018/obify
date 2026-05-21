@@ -48,6 +48,8 @@ class FalProviderSettings:
     api_key_env: str = "FAL_KEY"
     image_model: str = "fal-ai/flux/schnell"
     image_size: str = "landscape_16_9"
+    image_reference_argument: str = "image_urls"
+    image_reference_mode: str = "list"
     motion_model: str = "fal-ai/kling-video/v2.1/master/image-to-video"
     motion_aspect_ratio: str = "16:9"
     motion_cfg_scale: float = 0.5
@@ -411,6 +413,8 @@ def _fal_provider_settings(value) -> FalProviderSettings:
         "api_key_env",
         "image_model",
         "image_size",
+        "image_reference_argument",
+        "image_reference_mode",
         "motion_model",
         "motion_aspect_ratio",
         "motion_cfg_scale",
@@ -432,6 +436,17 @@ def _fal_provider_settings(value) -> FalProviderSettings:
             value.get("image_size"),
             default="landscape_16_9",
             label="generation.providers.fal.image_size",
+        ),
+        image_reference_argument=_non_empty_string(
+            value.get("image_reference_argument"),
+            default="image_urls",
+            label="generation.providers.fal.image_reference_argument",
+        ),
+        image_reference_mode=_choice(
+            value.get("image_reference_mode"),
+            default="list",
+            label="generation.providers.fal.image_reference_mode",
+            choices={"list", "single"},
         ),
         motion_model=_non_empty_string(
             value.get("motion_model"),

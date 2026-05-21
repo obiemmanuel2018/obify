@@ -16,6 +16,7 @@ CHANNEL_INPUT_SUBDIRS = (
 )
 CHANNEL_ASSET_SUBDIRS = (
     "assets/brand",
+    "assets/references/characters",
     "assets/stills",
     "assets/motion",
     "assets/music",
@@ -27,6 +28,7 @@ VIDEO_INPUT_SUBDIRS = (
     "inputs/existing-assets",
 )
 VIDEO_ASSET_SUBDIRS = (
+    "assets/references/characters",
     "assets/voiceover",
     "assets/stills",
     "assets/motion",

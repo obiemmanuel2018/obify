@@ -322,6 +322,27 @@ Deliverables:
 - Add a concise release checklist.
 - Sweep stale references from examples and docs.
 
+## Future Phase: Character Lock QA
+
+Add output-side review for generated stills that used locked character
+references. The current system gates the input side by requiring approved
+reference images before paid still generation; this future phase should verify
+that the generated stills actually respect those references.
+
+Deliverables:
+
+- Add character lock metadata into QA reports:
+  - characters used per scene
+  - approved references used
+  - generated still/motion outputs that need review
+- Add a manual review workflow such as `obify characters review <video>`.
+- Store review decisions in `cache/characters/review.json`.
+- Block `obify production status` when character-locked stills are unreviewed
+  or rejected.
+- Add a regeneration path for rejected locked stills.
+- Later optional enhancement: AI-assisted visual consistency review using a
+  vision model, with human approval remaining the final authority.
+
 ## Recommended Implementation Order
 
 1. Phase 1: project and channel config structure.

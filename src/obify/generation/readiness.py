@@ -65,6 +65,7 @@ def check_generation_readiness(
         _check_output_parent(job, issues)
         _check_motion_source(job, planned_outputs, issues)
         if job.status == JobStatus.PENDING:
+            _check_character_lock(job, issues)
             _check_provider(
                 job,
                 settings=settings,
@@ -122,6 +123,34 @@ def _check_motion_source(
     if source.exists() or source in planned_outputs:
         return
     _issue(issues, "error", f"motion source image is missing: {job.source_path}", job)
+
+
+def _check_character_lock(
+    job: GenerationJob,
+    issues: list[GenerationReadinessIssue],
+) -> None:
+    if job.asset_type != AssetType.STILL:
+        return
+    characters = job.params.get("characters") or []
+    if not characters:
+        return
+    approved = bool(job.params.get("character_references_approved"))
+    references = job.params.get("character_reference_images") or []
+    lock_strength = job.params.get("character_lock_strength")
+    if not approved:
+        _issue(
+            issues,
+            "error",
+            "character references must be approved before paid still generation",
+            job,
+        )
+    if lock_strength == "high" and not references:
+        _issue(
+            issues,
+            "error",
+            "high character lock requires at least one approved reference image",
+            job,
+        )
 
 
 def _check_provider(

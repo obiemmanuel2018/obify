@@ -1,8 +1,22 @@
 import json
 from pathlib import Path
 
-from obify.core.models import AudioSettings, OutputSettings, Scene, SceneList, StillVisual, VisualClip
-from obify.core.quality import default_quality_report_path, inspect_output, write_quality_report
+from obify.core.models import (
+    AudioSettings,
+    MusicSettings,
+    OutputSettings,
+    Scene,
+    SceneList,
+    SoundEffectSettings,
+    StillVisual,
+    VisualClip,
+)
+from obify.core.quality import (
+    cue_alignment_state,
+    default_quality_report_path,
+    inspect_output,
+    write_quality_report,
+)
 
 
 def _scene_list() -> SceneList:
@@ -278,3 +292,154 @@ def test_write_quality_report(monkeypatch, tmp_path: Path):
     assert data["checks"]
     assert data["production"]["plan_hash"] == "sha256:plan"
     assert data["production"]["render_run_id"] == "render-test"
+
+
+def test_cue_alignment_state_counts_scene_anchored_cues():
+    scene_list = _scene_list()
+    scene_list = SceneList(
+        title=scene_list.title,
+        slug=scene_list.slug,
+        output=scene_list.output,
+        scenes=scene_list.scenes,
+        audio=AudioSettings(
+            music=[
+                MusicSettings(
+                    path=Path("/abs/cue.mp3"),
+                    volume_db=-12,
+                    scene_id="s0",
+                    timing_source="measured_voiceover",
+                    start_sec=0.0,
+                    duration_sec=5.0,
+                )
+            ],
+            sound_effects=[
+                SoundEffectSettings(
+                    path=Path("/abs/hit.mp3"),
+                    volume_db=-10,
+                    scene_id="s0",
+                    timing_source="measured_voiceover",
+                    start_sec=0.0,
+                    duration_sec=5.0,
+                )
+            ],
+        ),
+        intro=scene_list.intro,
+        outro=scene_list.outro,
+    )
+
+    state = cue_alignment_state(scene_list)
+
+    assert state["anchored_music_cues"] == 1
+    assert state["anchored_sfx_cues"] == 1
+    assert state["anchored_total"] == 2
+    assert state["timing_locked"] is True
+
+
+def test_inspect_output_checks_scene_anchored_music_alignment(monkeypatch, tmp_path: Path):
+    out = tmp_path / "out.mp4"
+    out.write_bytes(b"x" * 32768)
+    scene_list = _scene_list()
+    scene_list = SceneList(
+        title=scene_list.title,
+        slug=scene_list.slug,
+        output=scene_list.output,
+        scenes=scene_list.scenes,
+        audio=AudioSettings(
+            music=[
+                MusicSettings(
+                    path=Path("/abs/cue.mp3"),
+                    volume_db=-12,
+                    scene_id="s0",
+                    timing_source="measured_voiceover",
+                    start_sec=1.0,
+                    duration_sec=4.0,
+                )
+            ]
+        ),
+        intro=scene_list.intro,
+        outro=scene_list.outro,
+    )
+
+    def fake_run(cmd, capture_output, text, **kwargs):
+        class Result:
+            returncode = 0
+            if cmd[0] == "ffprobe":
+                stderr = ""
+                stdout = json.dumps({
+                    "format": {"duration": "5.0", "format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "codec_name": "h264",
+                            "width": 1920,
+                            "height": 1080,
+                            "avg_frame_rate": "30/1",
+                            "pix_fmt": "yuv420p",
+                        },
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ],
+                })
+            else:
+                stdout = ""
+                stderr = "mean_volume: -20.0 dB\nmax_volume: -3.0 dB\n"
+        return Result()
+
+    monkeypatch.setattr("obify.core.quality.subprocess.run", fake_run)
+    report = inspect_output(out, scene_list)
+    assert not report.ok
+    assert "music_cue_alignment_01" in [failure.name for failure in report.failures()]
+
+
+def test_inspect_output_checks_scene_anchored_sfx_alignment(monkeypatch, tmp_path: Path):
+    out = tmp_path / "out.mp4"
+    out.write_bytes(b"x" * 32768)
+    scene_list = _scene_list()
+    scene_list = SceneList(
+        title=scene_list.title,
+        slug=scene_list.slug,
+        output=scene_list.output,
+        scenes=scene_list.scenes,
+        audio=AudioSettings(
+            sound_effects=[
+                SoundEffectSettings(
+                    path=Path("/abs/hit.mp3"),
+                    volume_db=-10,
+                    scene_id="s0",
+                    timing_source="measured_voiceover",
+                    start_sec=0.0,
+                    duration_sec=5.0,
+                )
+            ]
+        ),
+        intro=scene_list.intro,
+        outro=scene_list.outro,
+    )
+
+    def fake_run(cmd, capture_output, text, **kwargs):
+        class Result:
+            returncode = 0
+            if cmd[0] == "ffprobe":
+                stderr = ""
+                stdout = json.dumps({
+                    "format": {"duration": "5.0", "format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "codec_name": "h264",
+                            "width": 1920,
+                            "height": 1080,
+                            "avg_frame_rate": "30/1",
+                            "pix_fmt": "yuv420p",
+                        },
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ],
+                })
+            else:
+                stdout = ""
+                stderr = "mean_volume: -20.0 dB\nmax_volume: -3.0 dB\n"
+        return Result()
+
+    monkeypatch.setattr("obify.core.quality.subprocess.run", fake_run)
+    report = inspect_output(out, scene_list)
+    assert report.ok
+    assert "sfx_cue_alignment_01" == next(check.name for check in report.checks if check.name == "sfx_cue_alignment_01")

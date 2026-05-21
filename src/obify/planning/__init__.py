@@ -32,6 +32,7 @@ from obify.planning.review import (
 )
 from obify.planning.intelligence import (
     AssetDirection,
+    CharacterIntelligence,
     IntelligenceIssue,
     IntelligenceMetadata,
     IntelligenceResult,
@@ -39,6 +40,7 @@ from obify.planning.intelligence import (
     SceneIntelligence,
     intelligence_result_from_dict,
     production_plan_from_intelligence,
+    write_character_registry_from_intelligence,
     validate_intelligence_result,
 )
 from obify.planning.intelligence.agent import (
@@ -73,6 +75,7 @@ __all__ = [
     "ScriptParseError",
     "ScriptScene",
     "AssetDirection",
+    "CharacterIntelligence",
     "IntelligenceIssue",
     "IntelligenceMetadata",
     "IntelligenceResult",
@@ -119,6 +122,7 @@ __all__ = [
     "plan_from_script",
     "plan_from_dict",
     "production_plan_from_intelligence",
+    "write_character_registry_from_intelligence",
     "provenance_for_approved_plan",
     "parse_script",
     "parse_script_file",

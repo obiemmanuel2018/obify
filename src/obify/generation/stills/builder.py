@@ -8,7 +8,11 @@ from obify.generation.providers import ProviderRegistry
 from obify.generation.qa import inspect_generated_output
 from obify.generation.runner import RetryPolicy, run_generation_plan
 from obify.generation.stills.models import StillsBuildResult
-from obify.generation.stills.validation import validate_still_job, validate_still_output
+from obify.generation.stills.validation import (
+    validate_still_character_lock,
+    validate_still_job,
+    validate_still_output,
+)
 
 
 def build_stills(
@@ -25,6 +29,8 @@ def build_stills(
     still_jobs = full_plan.jobs_for(AssetType.STILL)
     for job in still_jobs:
         validate_still_job(job)
+        if not dry_run and job.status == JobStatus.PENDING:
+            validate_still_character_lock(job)
 
     plan = GenerationPlan(video_dir=full_plan.video_dir, jobs=still_jobs)
     run = run_generation_plan(

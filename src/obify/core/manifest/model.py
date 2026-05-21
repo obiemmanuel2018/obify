@@ -73,6 +73,7 @@ class GenerationSpec(_Strict):
 class GeneratedStillSpec(_Strict):
     type: Literal["generated"]
     output: str
+    characters: list[str] = Field(default_factory=list)
     generation: GenerationSpec = Field(default_factory=GenerationSpec)
 
 
@@ -201,6 +202,7 @@ class TextOverlaySpec(_Strict):
 class SceneSpec(_Strict):
     id: str
     voiceover: VoiceoverSpec
+    characters: list[str] = Field(default_factory=list)
     still: GeneratedStillSpec | None = None
     visuals: list[VisualClipSpec]
     transition_in: Literal[
@@ -258,6 +260,7 @@ class SceneSpec(_Strict):
 class MusicSpec(_Strict):
     path: str
     role: Literal["bed", "timed"] = "timed"
+    scene_id: str | None = None
     volume_db: float | None = None
     loop: bool = False
     start_sec: float = Field(default=0.0, ge=0)
@@ -267,6 +270,7 @@ class MusicSpec(_Strict):
 
 class SoundEffectSpec(_Strict):
     path: str
+    scene_id: str | None = None
     volume_db: float = -10.0
     start_sec: float = Field(default=0.0, ge=0)
     duration_sec: float | None = Field(default=None, gt=0)

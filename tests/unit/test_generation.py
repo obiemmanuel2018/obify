@@ -5,7 +5,11 @@ import yaml
 from obify.generation import (
     AssetType,
     GenerationJob,
+    GenerationJobResult,
+    GenerationPipelineResult,
     GenerationPlan,
+    GenerationRunResult,
+    GenerationStageResult,
     JobStatus,
     check_generation_readiness,
     estimate_plan_cost,
@@ -22,6 +26,8 @@ from obify.generation.errors import RetryableProviderError
 from obify.generation.providers.base import ProviderRegistry, ProviderResult
 from obify.generation.providers import fake_provider_registry
 from obify.generation.runner import RetryPolicy, run_generation_plan
+from obify.generation.timing import VoiceoverTimingEntry, write_voiceover_timing_cache
+from obify.generation.pipeline import _summary_payload
 
 
 def _write_generated_manifest(video_dir: Path) -> None:
@@ -95,6 +101,7 @@ def test_plan_generation_detects_generated_assets(tmp_path: Path):
     assert motion.provider == "fal"
     assert motion.model == "wan-2.7-i2v"
     assert motion.params["duration_sec"] == 5
+    assert motion.params["timing_source"] == "hint"
     assert motion.params["resolution"] == "720p"
 
 
@@ -124,6 +131,41 @@ def test_plan_generation_detects_generated_music(tmp_path: Path):
     assert music.prompt == "Warm instrumental bed"
     assert music.params["role"] == "bed"
     assert music.params["duration_sec"] == 8
+
+
+def test_plan_generation_uses_measured_voiceover_runtime_for_bed_music(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    (tmp_path / "assets" / "voiceover" / "scene-01.mp3").write_bytes(b"voice")
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["music"] = {"provider": "fake", "model": "music-test"}
+    data["audio"] = {
+        "music": [
+            {
+                "path": "assets/music/main-bed.mp3",
+                "role": "bed",
+                "duration_sec": 8,
+                "generation": {"prompt": "Warm instrumental bed"},
+            }
+        ]
+    }
+    (tmp_path / "assets" / "music").mkdir(parents=True)
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    write_voiceover_timing_cache(
+        tmp_path,
+        [
+            VoiceoverTimingEntry(
+                scene_id="scene-01",
+                voiceover="assets/voiceover/scene-01.mp3",
+                duration_sec=12.5,
+            )
+        ],
+    )
+
+    music = plan_generation(tmp_path).jobs_for(AssetType.MUSIC)[0]
+
+    assert music.params["duration_sec"] == 12.5
+    assert music.params["timing_source"] == "measured_voiceover"
 
 
 def test_plan_generation_detects_generated_sound_effects(tmp_path: Path):
@@ -299,6 +341,87 @@ def test_generation_readiness_reports_missing_api_key(tmp_path: Path, monkeypatc
     assert not report.ok
     assert any("FAL_KEY" in issue.message for issue in report.errors)
     assert any("ELEVENLABS_API_KEY" in issue.message for issue in report.errors)
+
+
+def test_generation_readiness_blocks_unapproved_character_locked_still(
+    tmp_path: Path,
+):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["scenes"][0]["characters"] = ["shiphrah"]
+    data["scenes"][0]["still"]["characters"] = ["shiphrah"]
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    (tmp_path / "inputs" / "references").mkdir(parents=True)
+    (tmp_path / "inputs" / "references" / "characters.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "characters": [
+                    {"id": "shiphrah", "lock_strength": "high", "approved": False}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = check_generation_readiness(
+        tmp_path,
+        settings=Settings(),
+        providers=fake_provider_registry(),
+        provider_override="fake",
+    )
+
+    assert not report.ok
+    assert any(
+        issue.asset_type == AssetType.STILL
+        and "character references must be approved" in issue.message
+        for issue in report.errors
+    )
+
+
+def test_generation_summary_includes_character_lock_metadata(tmp_path: Path):
+    job = GenerationJob(
+        scene_id="scene-01",
+        asset_type=AssetType.STILL,
+        output_path=tmp_path / "assets" / "stills" / "scene-01.png",
+        provider="fake",
+        model="fake",
+        prompt="reference-locked still",
+        status=JobStatus.PENDING,
+        params={
+            "characters": ["shiphrah"],
+            "character_lock_strength": "high",
+            "character_reference_images": ["assets/references/characters/shiphrah/approved.png"],
+            "character_references_approved": True,
+        },
+    )
+    payload = _summary_payload(
+        GenerationPipelineResult(
+            stages=[
+                GenerationStageResult(
+                    name="stills",
+                    run=GenerationRunResult(
+                        results=[
+                            GenerationJobResult(
+                                job=job,
+                                status=JobStatus.CACHED,
+                            )
+                        ]
+                    ),
+                )
+            ]
+        ),
+        run_id="generation-test",
+    )
+
+    lock = payload["jobs"][0]["character_lock"]
+    assert lock == {
+        "characters": ["shiphrah"],
+        "lock_strength": "high",
+        "reference_image_count": 1,
+        "approved": True,
+    }
 
 
 def test_generation_readiness_skips_existing_output_api_key_check(

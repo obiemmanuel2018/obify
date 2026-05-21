@@ -87,6 +87,23 @@ def test_fal_generation_provider_settings_parsed(tmp_path: Path):
     )
 
 
+def test_fal_reference_generation_provider_settings_parsed(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "generation:\n"
+        "  providers:\n"
+        "    fal:\n"
+        "      image_reference_argument: reference_image_urls\n"
+        "      image_reference_mode: single\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.generation.providers.fal.image_reference_argument == "reference_image_urls"
+    assert s.generation.providers.fal.image_reference_mode == "single"
+
+
 def test_fal_motion_generation_provider_settings_parsed(tmp_path: Path):
     p = tmp_path / "settings.yaml"
     p.write_text(

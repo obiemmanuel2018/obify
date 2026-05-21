@@ -68,6 +68,7 @@ def production_metadata_from_render_summary(summary: dict[str, Any]) -> dict[str
         "planner_mode": summary.get("planner_mode"),
         "rendered_output_path": summary.get("output_path"),
         "rendered_at": summary.get("rendered_at"),
+        "cue_alignment": summary.get("cue_alignment"),
     }
 
 
@@ -81,6 +82,7 @@ def write_render_summary(
     output_size_bytes: int,
     output_duration_sec: float,
     render_time_sec: float,
+    cue_alignment: dict[str, Any] | None = None,
 ) -> Path:
     path = default_render_summary_path(video_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -101,6 +103,7 @@ def write_render_summary(
         "output_size_bytes": output_size_bytes,
         "output_duration_sec": output_duration_sec,
         "render_time_sec": round(render_time_sec, 3),
+        "cue_alignment": cue_alignment,
     }
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return path

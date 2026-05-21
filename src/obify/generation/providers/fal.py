@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -28,10 +29,17 @@ class FalImageProvider:
             raise NonRetryableProviderError(f"image job {job.scene_id!r} requires prompt")
 
         model_id = str(job.model or self.settings.image_model)
-        arguments = _image_arguments(job, default_size=self.settings.image_size)
         fal_client = _fal_client(api_key)
 
         try:
+            reference_urls = _upload_reference_images(fal_client, job)
+            arguments = _image_arguments(
+                job,
+                default_size=self.settings.image_size,
+                reference_urls=reference_urls,
+                reference_argument=self.settings.image_reference_argument,
+                reference_mode=self.settings.image_reference_mode,
+            )
             result = fal_client.subscribe(model_id, arguments=arguments)
         except Exception as exc:
             raise RetryableProviderError(f"fal image generation failed: {exc}") from exc
@@ -46,7 +54,11 @@ class FalImageProvider:
         return ProviderResult(
             output_path=str(job.output_path),
             provider_job_id=_request_id(result),
-            metadata={"model_id": model_id, "image_url": image_url},
+            metadata={
+                "model_id": model_id,
+                "image_url": image_url,
+                "character_reference_count": len(reference_urls),
+            },
         )
 
     def generate_video(self, job: GenerationJob) -> ProviderResult:
@@ -116,17 +128,44 @@ def _fal_client(api_key: str):
     return importlib.import_module("fal_client")
 
 
-def _image_arguments(job: GenerationJob, *, default_size: str) -> dict[str, Any]:
+def _image_arguments(
+    job: GenerationJob,
+    *,
+    default_size: str,
+    reference_urls: list[str] | None = None,
+    reference_argument: str = "image_urls",
+    reference_mode: str = "list",
+) -> dict[str, Any]:
     arguments: dict[str, Any] = {
         "prompt": job.prompt.strip() if job.prompt else "",
         "image_size": job.params.get("size") or default_size,
         "num_images": 1,
     }
+    if reference_urls:
+        if reference_mode == "single":
+            arguments[reference_argument] = reference_urls[0]
+        else:
+            arguments[reference_argument] = reference_urls
     if job.params.get("negative_prompt"):
         arguments["negative_prompt"] = job.params["negative_prompt"]
     if job.params.get("seed") is not None:
         arguments["seed"] = job.params["seed"]
     return arguments
+
+
+def _upload_reference_images(fal_client: Any, job: GenerationJob) -> list[str]:
+    references = job.params.get("character_reference_images") or []
+    if not references:
+        return []
+    if not hasattr(fal_client, "upload_file"):
+        raise NonRetryableProviderError("fal client cannot upload character reference images")
+    urls: list[str] = []
+    for raw in references:
+        path = Path(str(raw))
+        if not path.exists():
+            raise NonRetryableProviderError(f"character reference image missing: {path}")
+        urls.append(str(fal_client.upload_file(path)))
+    return urls
 
 
 def _motion_arguments(

@@ -230,6 +230,7 @@ def inspect_output(output_path: Path, scene_list: SceneList) -> QualityReport:
         audio is not None,
         audio.get("codec_name", "present") if audio else "missing",
     ))
+    checks.extend(_timing_alignment_checks(scene_list))
 
     expected = scene_list.output
     if video:
@@ -340,3 +341,83 @@ def write_quality_report(report: QualityReport, path: Path) -> Path:
 
 def default_quality_report_path(video_dir: Path) -> Path:
     return Path(video_dir) / "cache" / "qa" / "report.json"
+
+
+def cue_alignment_state(scene_list: SceneList) -> dict[str, Any]:
+    music = _cue_alignment_counts(scene_list.audio.music)
+    sfx = _cue_alignment_counts(scene_list.audio.sound_effects)
+    return {
+        "anchored_music_cues": music,
+        "anchored_sfx_cues": sfx,
+        "anchored_total": music + sfx,
+        "timing_locked": (music + sfx) > 0,
+    }
+
+
+def _timing_alignment_checks(scene_list: SceneList) -> list[QualityCheck]:
+    scene_map = {scene.id: scene for scene in scene_list.scenes}
+    checks: list[QualityCheck] = []
+    for index, cue in enumerate(scene_list.audio.music, start=1):
+        check = _cue_alignment_check(
+            kind="music",
+            index=index,
+            scene_map=scene_map,
+            scene_id=cue.scene_id,
+            start_sec=cue.start_sec,
+            duration_sec=cue.duration_sec,
+            timing_source=cue.timing_source,
+        )
+        if check is not None:
+            checks.append(check)
+    for index, cue in enumerate(scene_list.audio.sound_effects, start=1):
+        check = _cue_alignment_check(
+            kind="sfx",
+            index=index,
+            scene_map=scene_map,
+            scene_id=cue.scene_id,
+            start_sec=cue.start_sec,
+            duration_sec=cue.duration_sec,
+            timing_source=cue.timing_source,
+        )
+        if check is not None:
+            checks.append(check)
+    return checks
+
+
+def _cue_alignment_counts(cues: list[Any]) -> int:
+    return sum(
+        1
+        for cue in cues
+        if getattr(cue, "scene_id", None) and getattr(cue, "timing_source", None) == "measured_voiceover"
+    )
+
+
+def _cue_alignment_check(
+    *,
+    kind: str,
+    index: int,
+    scene_map: dict[str, Any],
+    scene_id: str | None,
+    start_sec: float,
+    duration_sec: float,
+    timing_source: str | None,
+) -> QualityCheck | None:
+    if not scene_id or timing_source != "measured_voiceover":
+        return None
+    scene = scene_map.get(scene_id)
+    if scene is None:
+        return QualityCheck(
+            f"{kind}_cue_alignment_{index:02d}",
+            False,
+            f"scene_id {scene_id!r} does not exist in assembled scene timeline",
+        )
+    start_ok = abs(start_sec - scene.start_sec) <= 0.05
+    duration_ok = abs(duration_sec - scene.duration_sec) <= 0.05
+    return QualityCheck(
+        f"{kind}_cue_alignment_{index:02d}",
+        start_ok and duration_ok,
+        (
+            f"scene {scene_id}: start {start_sec:.2f}s vs {scene.start_sec:.2f}s, "
+            f"duration {duration_sec:.2f}s vs {scene.duration_sec:.2f}s"
+        ),
+    )

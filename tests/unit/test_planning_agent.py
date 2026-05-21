@@ -85,11 +85,23 @@ def _valid_llm_json() -> str:
   "title": "Directed Test Episode",
   "slug": "directed-test-episode",
   "production_style": "restrained cinematic realism",
+  "characters": [
+    {
+      "id": "shiphrah",
+      "name": "Shiphrah",
+      "role": "midwife",
+      "description": "Calm, resolute Hebrew midwife.",
+      "visual_traits": {"wardrobe": "earth-toned linen"},
+      "reference_prompt": "Character reference portrait of Shiphrah.",
+      "lock_strength": "high"
+    }
+  ],
   "scenes": [
     {
       "id": "scene-01",
       "title": "Opening",
       "duration": "12s",
+      "characters": ["shiphrah"],
       "voiceover": {"text": "Hello from the script."},
       "still": {"prompt": "A quiet room, cinematic soft light."},
       "motion": {"prompt": "Slow dolly toward the doorway."}
@@ -115,9 +127,15 @@ def test_langchain_intelligent_planner_uses_agent_output(tmp_path: Path):
     assert plan.metadata["planner_mode"] == "intelligent"
     assert plan.metadata["planner_provider"] == "openai"
     assert plan.metadata["planner_model"] == "test-model"
+    assert plan.scenes[0].characters == ("shiphrah",)
     assert plan.scenes[0].motion.prompt == "Slow dolly toward the doorway."
     assert "messages" in runtime.input
     assert "input" in runtime.input
+    registry_path = video / "inputs" / "references" / "characters.yaml"
+    assert registry_path.exists()
+    registry = yaml.safe_load(registry_path.read_text(encoding="utf-8"))
+    assert registry["characters"][0]["id"] == "shiphrah"
+    assert registry["characters"][0]["approved"] is False
 
 
 def test_planning_agent_rejects_invalid_json(tmp_path: Path):

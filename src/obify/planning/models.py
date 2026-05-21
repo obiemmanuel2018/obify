@@ -26,6 +26,7 @@ class ScenePlan:
     title: str
     duration: str | None
     voiceover: PlannedAsset
+    characters: tuple[str, ...] = ()
     still: PlannedAsset | None = None
     motion: PlannedAsset | None = None
     music: PlannedAsset | None = None
@@ -89,6 +90,7 @@ def _scene_from_dict(data: Any) -> ScenePlan:
         title=_required_str(data, "title"),
         duration=_optional_str(data.get("duration")),
         voiceover=_asset_from_dict(data.get("voiceover"), "voiceover"),
+        characters=_string_tuple(data.get("characters")),
         still=_optional_asset_from_dict(data.get("still"), "still"),
         motion=_optional_asset_from_dict(data.get("motion"), "motion"),
         music=_optional_asset_from_dict(data.get("music"), "music"),
@@ -134,6 +136,16 @@ def _optional_str(value: Any) -> str | None:
 
 def _mapping(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _string_tuple(value: Any) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        return tuple(part.strip() for part in value.split(",") if part.strip())
+    if isinstance(value, list):
+        return tuple(item.strip() for item in value if isinstance(item, str) and item.strip())
+    return ()
 
 
 def _drop_none(value):

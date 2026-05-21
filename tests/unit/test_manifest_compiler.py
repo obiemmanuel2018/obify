@@ -66,6 +66,7 @@ title: Shiphrah and Puah
 
 ## Scene 01: Cold Open
 duration: 25s
+characters: shiphrah, puah
 
 Voiceover:
 The king thought fear would be enough.
@@ -104,15 +105,19 @@ def test_manifest_dict_from_plan_compiles_generated_assets(tmp_path: Path):
     assert data["title"] == "Episode 01"
     assert data["output"]["style"] == "documentary"
     scene = data["scenes"][0]
+    assert scene["characters"] == ["shiphrah", "puah"]
     assert scene["voiceover"]["type"] == "generated"
     assert scene["voiceover"]["generation"]["provider"] == "elevenlabs"
     assert scene["still"]["generation"]["provider"] == "fal"
+    assert scene["still"]["characters"] == ["shiphrah", "puah"]
     assert scene["visual"]["type"] == "generated_motion"
     assert scene["visual"]["generation"]["model"] == "fal-ai/kling-video/v2.1/master/image-to-video"
     assert scene["visual"]["duration_sec"] == 25
     assert data["audio"]["music"][0]["generation"]["provider"] == "elevenlabs_music"
+    assert data["audio"]["music"][0]["scene_id"] == "scene-01"
     assert data["audio"]["music"][0]["start_sec"] == 0
     assert data["audio"]["sound_effects"][0]["generation"]["provider"] == "elevenlabs_sfx"
+    assert data["audio"]["sound_effects"][0]["scene_id"] == "scene-01"
 
 
 def test_write_manifest_from_plan_writes_loadable_manifest(tmp_path: Path):

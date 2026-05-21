@@ -1,6 +1,10 @@
-from obify.planning.intelligence.conversion import production_plan_from_intelligence
+from obify.planning.intelligence.conversion import (
+    production_plan_from_intelligence,
+    write_character_registry_from_intelligence,
+)
 from obify.planning.intelligence.models import (
     AssetDirection,
+    CharacterIntelligence,
     IntelligenceMetadata,
     IntelligenceResult,
     SceneIntelligence,
@@ -14,6 +18,7 @@ from obify.planning.intelligence.validation import (
 
 __all__ = [
     "AssetDirection",
+    "CharacterIntelligence",
     "IntelligenceIssue",
     "IntelligenceMetadata",
     "IntelligenceResult",
@@ -21,5 +26,6 @@ __all__ = [
     "SceneIntelligence",
     "intelligence_result_from_dict",
     "production_plan_from_intelligence",
+    "write_character_registry_from_intelligence",
     "validate_intelligence_result",
 ]

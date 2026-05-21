@@ -843,6 +843,9 @@ def _print_generation_plan(plan, video_path: Path) -> None:
         )
         if job.source_path is not None:
             click.echo(f"  source: {_relative_to_video(job.source_path, video_path)}")
+        timing_source = job.params.get("timing_source")
+        if timing_source:
+            click.echo(f"  timing: {_format_timing_mode(str(timing_source))}")
         if job.reason:
             click.echo(f"  reason: {job.reason}")
 
@@ -859,7 +862,192 @@ def _print_generation_cost(estimate) -> None:
             f"${line.unit_cost_usd:.4f} = ${line.total_usd:.2f}"
         )
     click.echo(f"Total: ${estimate.total_usd:.2f}")
+    if estimate.timing_mode != "not_applicable":
+        click.echo(f"Timing: {_format_timing_mode(estimate.timing_mode)}")
     click.secho("Note: estimates use configured provider/model pricing and may drift.", fg="yellow")
+
+
+def _format_timing_mode(mode: str) -> str:
+    if mode == "measured_voiceover":
+        return "locked to measured voiceover"
+    if mode == "hint":
+        return "using script/manifest duration hints"
+    if mode == "mixed":
+        return "mixed measured voiceover and hint-based durations"
+    return mode.replace("_", " ")
+
+
+@cli.group(name="characters")
+def characters_cmd() -> None:
+    """Plan, generate, approve, and inspect character references."""
+
+
+@characters_cmd.command(name="plan")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.pass_context
+def characters_plan_cmd(ctx: click.Context, video_path: Path) -> None:
+    """Create or update the character registry for a video."""
+    from obify.core.characters import plan_character_registry
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    try:
+        registry = plan_character_registry(video_path)
+    except Exception as exc:
+        click.secho(f"characters plan error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    click.secho(f"Character plan: {video_path.name}", fg="cyan")
+    click.echo(f"registry: {video_path / 'inputs' / 'references' / 'characters.yaml'}")
+    if not registry.characters:
+        click.echo("No characters declared in script.md or plan.json.")
+        return
+    for character in registry.characters:
+        state = "approved" if character.approved else "draft"
+        click.echo(f"- {character.id:<20} {state:<8} lock={character.lock_strength}")
+
+
+@characters_cmd.command(name="status")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.pass_context
+def characters_status_cmd(ctx: click.Context, video_path: Path) -> None:
+    """Show character reference readiness for a video."""
+    from obify.core.characters import inspect_character_status
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    try:
+        report = inspect_character_status(video_path)
+    except Exception as exc:
+        click.secho(f"characters status error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    color = "green" if report.ready else "red"
+    click.secho(f"Character status: {video_path.name}", fg=color)
+    click.echo(f"registry: {report.registry_path}")
+    if not report.characters:
+        click.echo("No characters declared.")
+        return
+    for item in report.characters:
+        state = "ready" if item.ready else "blocked"
+        fg = "green" if item.ready else "red"
+        refs = len(item.reference_images)
+        click.secho(
+            f"- {state:<7} {item.id:<20} lock={item.lock_strength} refs={refs} "
+            f"approved={'yes' if item.approved else 'no'}",
+            fg=fg,
+        )
+        for missing in item.missing_reference_images:
+            click.secho(f"  missing: {missing}", fg="red")
+        if item.next_command:
+            click.secho(f"  next: {item.next_command}", fg="yellow")
+    if not report.ready:
+        raise SystemExit(1)
+
+
+@characters_cmd.command(name="generate")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option("--dry-run", is_flag=True, default=False, help="Preview character reference jobs.")
+@click.option("--force", is_flag=True, help="Regenerate candidate references.")
+@click.option(
+    "--provider",
+    "provider_override",
+    type=_GEN_PROVIDER_CHOICE,
+    default="fal",
+    show_default=True,
+    help="Provider used for reference image generation.",
+)
+@click.option("--retry-attempts", type=int, default=None, help="Override provider retry attempts.")
+@click.option("--retry-delay", type=float, default=None, help="Override initial retry delay in seconds.")
+@click.option("--retry-backoff", type=float, default=None, help="Override retry backoff factor.")
+@click.pass_context
+def characters_generate_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    dry_run: bool,
+    force: bool,
+    provider_override: str | None,
+    retry_attempts: int | None,
+    retry_delay: float | None,
+    retry_backoff: float | None,
+) -> None:
+    """Generate candidate reference images for planned characters."""
+    from obify.generation.references import build_character_references
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    try:
+        _validate_retry_options(retry_attempts, retry_delay, retry_backoff)
+        providers = _generation_provider_registry(settings, provider_override=provider_override)
+        retry_policy = _generation_retry_policy(
+            settings,
+            max_attempts=retry_attempts,
+            initial_delay_sec=retry_delay,
+            backoff_factor=retry_backoff,
+        )
+        result = build_character_references(
+            video_path,
+            force=force,
+            dry_run=dry_run,
+            providers=providers,
+            provider_override=provider_override,
+            retry_policy=retry_policy,
+        )
+    except Exception as exc:
+        click.secho(f"characters generate error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    label = "Character reference dry run" if dry_run else "Character reference generation"
+    click.secho(f"{label}: {video_path.name}", fg="cyan")
+    if not result.run.results:
+        click.echo("No characters declared.")
+        return
+    for item in result.run.results:
+        rel_output = _relative_to_video(item.job.output_path, video_path)
+        click.echo(f"- {item.status.value:<9} {item.job.scene_id:<24} {rel_output}")
+        if item.error:
+            click.echo(f"  error: {item.error}")
+    if result.run.failed:
+        raise SystemExit(1)
+
+
+@characters_cmd.command(name="approve")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.argument("character_id")
+@click.option(
+    "--candidate",
+    "candidate_path",
+    type=click.Path(exists=False, dir_okay=False, path_type=Path),
+    default=None,
+    help="Candidate image to approve. Defaults to assets/references/characters/<id>/candidate.png.",
+)
+@click.pass_context
+def characters_approve_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    character_id: str,
+    candidate_path: Path | None,
+) -> None:
+    """Approve a candidate reference image for one character."""
+    from obify.core.characters import approve_character_reference
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    try:
+        if candidate_path is not None and not candidate_path.is_absolute():
+            candidate_path = video_path / candidate_path
+        character = approve_character_reference(
+            video_path,
+            character_id,
+            candidate_path=candidate_path,
+        )
+    except Exception as exc:
+        click.secho(f"characters approve error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    click.secho(f"approved character: {character.id}", fg="green")
+    for image in character.reference_images:
+        click.echo(f"reference: {image}")
 
 
 @generate_cmd.command(name="plan")
@@ -976,11 +1164,23 @@ def generate_report_cmd(ctx: click.Context, video_path: Path) -> None:
     click.echo(f"Status: {'ok' if report.ok else 'failed'}")
     click.echo(f"Total jobs: {report.total_jobs}")
     click.echo(f"Estimated successful cost: ${report.estimated_total_usd:.2f}")
+    if report.timing_mode != "not_applicable":
+        click.echo(f"Timing: {_format_timing_mode(report.timing_mode)}")
     if report.counts:
         click.echo(
             "Counts: "
             + ", ".join(f"{name}={count}" for name, count in sorted(report.counts.items()))
         )
+    if report.character_locks:
+        click.echo("Character locks:")
+        for lock in report.character_locks:
+            approved = "approved" if lock.approved else "unapproved"
+            characters = ", ".join(lock.characters)
+            click.echo(
+                f"- {lock.asset_type:<9} {lock.scene_id}: {characters} "
+                f"lock={lock.lock_strength or 'unknown'} refs={lock.reference_image_count} "
+                f"{approved}"
+            )
     if not report.providers:
         return
     click.echo("Providers:")
@@ -990,6 +1190,8 @@ def generate_report_cmd(ctx: click.Context, video_path: Path) -> None:
             f"{provider.jobs} job(s), {provider.succeeded} succeeded, "
             f"{provider.failed} failed, ${provider.estimated_total_usd:.2f}"
         )
+        if provider.timing_mode != "not_applicable":
+            click.echo(f"  timing: {_format_timing_mode(provider.timing_mode)}")
 
 
 @generate_cmd.command(name="all")

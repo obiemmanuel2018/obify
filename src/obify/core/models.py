@@ -80,6 +80,8 @@ class Scene:
 class MusicSettings:
     path: Path
     volume_db: float
+    scene_id: str | None = None
+    timing_source: str | None = None
     loop: bool = False
     start_sec: float = 0.0
     duration_sec: float = 0.01
@@ -89,6 +91,8 @@ class MusicSettings:
 class SoundEffectSettings:
     path: Path
     volume_db: float
+    scene_id: str | None = None
+    timing_source: str | None = None
     loop: bool = False
     start_sec: float = 0.0
     duration_sec: float = 0.01

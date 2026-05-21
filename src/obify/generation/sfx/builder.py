@@ -9,6 +9,7 @@ from obify.generation.qa import inspect_generated_output
 from obify.generation.runner import RetryPolicy, run_generation_plan
 from obify.generation.sfx.models import SoundEffectsBuildResult
 from obify.generation.sfx.validation import validate_sfx_job, validate_sfx_output
+from obify.generation.timing import refresh_voiceover_timing_cache
 
 
 def build_sound_effects(
@@ -21,7 +22,14 @@ def build_sound_effects(
     retry_policy: RetryPolicy | None = None,
     run_id: str | None = None,
 ) -> SoundEffectsBuildResult:
-    full_plan = plan_generation(video_dir, include_existing=not force)
+    voiceover_durations = None
+    if not dry_run:
+        voiceover_durations = refresh_voiceover_timing_cache(video_dir, require_complete=True)
+    full_plan = plan_generation(
+        video_dir,
+        include_existing=not force,
+        voiceover_durations=voiceover_durations,
+    )
     sfx_jobs = full_plan.jobs_for(AssetType.SFX)
     for job in sfx_jobs:
         validate_sfx_job(job)

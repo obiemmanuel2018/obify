@@ -70,6 +70,7 @@ def test_generation_report_reads_summary(tmp_path: Path):
                         "status": "succeeded",
                         "provider": "fal",
                         "model": "kling",
+                        "timing_source": "measured_voiceover",
                         "cost": {"estimated_total_usd": 0.5},
                     },
                     {
@@ -77,6 +78,7 @@ def test_generation_report_reads_summary(tmp_path: Path):
                         "status": "failed",
                         "provider": "fal",
                         "model": "kling",
+                        "timing_source": "measured_voiceover",
                         "cost": {"estimated_total_usd": 0.0},
                     },
                 ],
@@ -92,6 +94,50 @@ def test_generation_report_reads_summary(tmp_path: Path):
     assert report.providers[0].succeeded == 1
     assert report.providers[0].failed == 1
     assert report.providers[0].estimated_total_usd == 0.5
+    assert report.timing_mode == "measured_voiceover"
+
+
+def test_generation_report_surfaces_character_locks(tmp_path: Path):
+    video = tmp_path / "video"
+    (video / "cache" / "generation").mkdir(parents=True)
+    (video / "cache" / "generation" / "summary.json").write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "run_id": "generation-test",
+                "ok": True,
+                "total_jobs": 1,
+                "counts": {"succeeded": 1},
+                "estimated_total_usd": 0.01,
+                "jobs": [
+                    {
+                        "asset_type": "still",
+                        "scene_id": "scene-01",
+                        "status": "succeeded",
+                        "provider": "fal",
+                        "model": "flux",
+                        "cost": {"estimated_total_usd": 0.01},
+                        "character_lock": {
+                            "characters": ["shiphrah"],
+                            "lock_strength": "high",
+                            "reference_image_count": 1,
+                            "approved": True,
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = load_generation_usage_report(video)
+    result = CliRunner().invoke(cli, ["generate", "report", str(video)])
+
+    assert report.character_locks[0].characters == ("shiphrah",)
+    assert report.character_locks[0].reference_image_count == 1
+    assert result.exit_code == 0, result.output
+    assert "Character locks:" in result.output
+    assert "shiphrah" in result.output
 
 
 def test_cache_clean_dry_run_does_not_delete(tmp_path: Path):
@@ -156,6 +202,7 @@ def test_generate_report_command_prints_usage(tmp_path: Path):
                         "status": "succeeded",
                         "provider": "fal",
                         "model": "kling",
+                        "timing_source": "measured_voiceover",
                         "cost": {"estimated_total_usd": 0.28},
                     }
                 ],
@@ -170,6 +217,7 @@ def test_generate_report_command_prints_usage(tmp_path: Path):
     assert "Generation usage report" in result.output
     assert "generation-test" in result.output
     assert "fal/kling" in result.output
+    assert "locked to measured voiceover" in result.output
 
 
 def test_production_status_blocks_missing_artifacts(tmp_path: Path):
@@ -192,7 +240,45 @@ def test_production_status_passes_when_artifacts_are_current(tmp_path: Path):
     assert result.exit_code == 0, result.output
     assert "Production status: video" in result.output
     assert "OK      manifest_provenance" in result.output
+    assert "OK      generation_timing" in result.output
     assert "OK      final_output" in result.output
+
+
+def test_production_status_blocks_hint_timed_generation(tmp_path: Path):
+    video = _write_ready_production_video(tmp_path, timing_source="hint")
+
+    result = CliRunner().invoke(cli, ["production", "status", str(video)])
+
+    assert result.exit_code == 1
+    assert "BLOCKED generation_timing" in result.output
+    assert "hint-based durations" in result.output
+
+
+def test_production_status_blocks_unready_character_references(tmp_path: Path):
+    video = _write_ready_production_video(tmp_path)
+    manifest_path = video / "manifest.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest["scenes"][0]["characters"] = ["shiphrah"]
+    manifest["scenes"][0]["still"]["characters"] = ["shiphrah"]
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (video / "inputs" / "references").mkdir(parents=True)
+    (video / "inputs" / "references" / "characters.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "characters": [
+                    {"id": "shiphrah", "lock_strength": "high", "approved": False}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(cli, ["production", "status", str(video)])
+
+    assert result.exit_code == 1
+    assert "BLOCKED character_references" in result.output
+    assert "shiphrah" in result.output
 
 
 def test_production_report_writes_consolidated_json(tmp_path: Path):
@@ -207,6 +293,8 @@ def test_production_report_writes_consolidated_json(tmp_path: Path):
     assert data["artifacts"]["generation"]["run_id"] == "generation-test"
     assert data["artifacts"]["render"]["run_id"] == "render-test"
     assert data["artifacts"]["qa"]["ok"] is True
+    assert data["artifacts"]["render"]["cue_alignment"]["anchored_total"] == 1
+    assert data["artifacts"]["qa"]["cue_alignment"]["timing_locked"] is True
 
 
 def test_production_status_blocks_stale_render_summary(tmp_path: Path):
@@ -222,7 +310,7 @@ def test_production_status_blocks_stale_render_summary(tmp_path: Path):
     assert "render summary is stale" in result.output
 
 
-def _write_ready_production_video(tmp_path: Path) -> Path:
+def _write_ready_production_video(tmp_path: Path, *, timing_source: str = "measured_voiceover") -> Path:
     video = tmp_path / "video"
     video.mkdir()
     (video / "script.md").write_text(
@@ -245,6 +333,8 @@ def _write_ready_production_video(tmp_path: Path) -> Path:
     generated_output = video / "assets" / "voiceover" / "scene-01.mp3"
     generated_output.parent.mkdir(parents=True)
     generated_output.write_bytes(b"voiceover")
+    (video / "assets" / "motion").mkdir(parents=True, exist_ok=True)
+    (video / "assets" / "motion" / "scene-01.mp4").write_bytes(b"motion")
     (video / "cache" / "generation").mkdir(parents=True)
     (video / "cache" / "generation" / "summary.json").write_text(
         json.dumps(
@@ -263,6 +353,14 @@ def _write_ready_production_video(tmp_path: Path) -> Path:
                         "provider": "fake",
                         "model": "fake",
                         "output_path": "assets/voiceover/scene-01.mp3",
+                    },
+                    {
+                        "asset_type": "motion",
+                        "status": "succeeded",
+                        "provider": "fake",
+                        "model": "fake",
+                        "output_path": "assets/motion/scene-01.mp4",
+                        "timing_source": timing_source,
                     }
                 ],
             }
@@ -289,6 +387,12 @@ def _write_ready_production_video(tmp_path: Path) -> Path:
                 "output_size_bytes": output_path.stat().st_size,
                 "output_duration_sec": 1.0,
                 "render_time_sec": 0.1,
+                "cue_alignment": {
+                    "anchored_music_cues": 1,
+                    "anchored_sfx_cues": 0,
+                    "anchored_total": 1,
+                    "timing_locked": True,
+                },
             }
         ),
         encoding="utf-8",
@@ -310,6 +414,12 @@ def _write_ready_production_video(tmp_path: Path) -> Path:
                     "manifest_hash": manifest_hash,
                     "plan_hash": provenance["plan_hash"],
                     "rendered_output_path": "output/video.mp4",
+                    "cue_alignment": {
+                        "anchored_music_cues": 1,
+                        "anchored_sfx_cues": 0,
+                        "anchored_total": 1,
+                        "timing_locked": True,
+                    },
                 },
                 "checks": [],
             }

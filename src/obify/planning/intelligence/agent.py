@@ -278,8 +278,9 @@ def _system_prompt() -> str:
         "answer. Return only valid JSON. Do not use markdown. Preserve every scene id "
         "exactly. Do not add, remove, or rename scenes. Do not include output paths. "
         "Obify owns paths and manifest structure. "
+        "Extract recurring characters into top-level characters with stable lowercase-kebab-case ids. "
         "For each scene, provide voiceover.text, still.prompt, motion.prompt when motion is "
-        "useful, and optional music.prompt, sfx.prompt, duration, notes, and continuity. "
+        "useful, characters, and optional music.prompt, sfx.prompt, duration, notes, and continuity. "
         "Use cinematic, specific prompts suitable for high-quality generated video."
     )
 
@@ -303,11 +304,23 @@ def _expected_schema() -> dict[str, Any]:
         "title": "string",
         "slug": "string",
         "production_style": "string",
+        "characters": [
+            {
+                "id": "stable lowercase-kebab-case character id",
+                "name": "display name",
+                "role": "story role",
+                "description": "concise identity description",
+                "visual_traits": {"face": "text", "hair": "text", "wardrobe": "text"},
+                "reference_prompt": "prompt for generating the character reference image",
+                "lock_strength": "low|medium|high",
+            }
+        ],
         "scenes": [
             {
                 "id": "existing scene id",
                 "title": "scene title",
                 "duration": "duration hint such as 25s",
+                "characters": ["top-level character ids present in the scene"],
                 "voiceover": {"text": "narration text"},
                 "still": {"prompt": "image generation prompt"},
                 "motion": {"prompt": "image-to-video motion prompt"},
@@ -335,6 +348,7 @@ def _script_payload(context: PlanningContext) -> dict[str, Any]:
                 "motion": scene.motion,
                 "music": scene.music,
                 "sfx": scene.sfx,
+                "characters": list(scene.characters),
                 "duration": scene.duration,
                 "notes": scene.notes,
                 "metadata": scene.metadata,

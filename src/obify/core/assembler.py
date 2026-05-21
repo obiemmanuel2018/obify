@@ -278,7 +278,9 @@ def _audio(
     base: Path,
     asset_root: Path,
     total_duration_sec: float,
+    scenes: list[Scene],
 ) -> AudioSettings:
+    scene_map = {scene.id: scene for scene in scenes}
     music: list[MusicSettings] = []
     for ms in spec.music:
         if ms.duration_sec is None:
@@ -286,12 +288,24 @@ def _audio(
                 f"music cue {ms.path!r} with role {ms.role!r} did not resolve duration_sec"
             )
         path = _resolve_asset(ms.path, base=base, asset_root=asset_root)
+        start_sec = ms.start_sec
+        duration_sec = ms.duration_sec
+        timing_source = None
+        if ms.scene_id and ms.role == "timed":
+            anchored_scene = scene_map.get(ms.scene_id)
+            if anchored_scene is None:
+                raise ValueError(f"music cue {ms.path!r} references unknown scene_id {ms.scene_id!r}")
+            start_sec = anchored_scene.start_sec
+            duration_sec = anchored_scene.duration_sec
+            timing_source = "measured_voiceover"
         music.append(MusicSettings(
             path=path,
             volume_db=ms.volume_db,
+            scene_id=ms.scene_id,
+            timing_source=timing_source,
             loop=ms.loop,
-            start_sec=ms.start_sec,
-            duration_sec=ms.duration_sec,
+            start_sec=start_sec,
+            duration_sec=duration_sec,
         ))
     sound_effects: list[SoundEffectSettings] = []
     for effect in spec.sound_effects:
@@ -300,12 +314,26 @@ def _audio(
                 f"sound effect {effect.path!r} did not resolve duration_sec"
             )
         path = _resolve_asset(effect.path, base=base, asset_root=asset_root)
+        start_sec = effect.start_sec
+        duration_sec = effect.duration_sec
+        timing_source = None
+        if effect.scene_id:
+            anchored_scene = scene_map.get(effect.scene_id)
+            if anchored_scene is None:
+                raise ValueError(
+                    f"sound effect {effect.path!r} references unknown scene_id {effect.scene_id!r}"
+                )
+            start_sec = anchored_scene.start_sec
+            duration_sec = anchored_scene.duration_sec
+            timing_source = "measured_voiceover"
         sound_effects.append(SoundEffectSettings(
             path=path,
             volume_db=effect.volume_db,
+            scene_id=effect.scene_id,
+            timing_source=timing_source,
             loop=effect.loop,
-            start_sec=effect.start_sec,
-            duration_sec=effect.duration_sec,
+            start_sec=start_sec,
+            duration_sec=duration_sec,
         ))
     cleanup = VoiceoverCleanupSettings(
         enabled=spec.voiceover_cleanup.enabled,
@@ -409,6 +437,7 @@ def assemble(
             base=base,
             asset_root=asset_root,
             total_duration_sec=total_duration_sec,
+            scenes=scenes,
         ),
         intro=intro,
         outro=outro,

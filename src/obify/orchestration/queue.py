@@ -13,7 +13,12 @@ from obify.core.operations import write_operation_event
 from obify.core.render_summary import write_render_summary
 from obify.core.run_context import new_run_id, utc_now_iso
 from obify.core.settings import Settings
-from obify.core.quality import default_quality_report_path, inspect_output, write_quality_report
+from obify.core.quality import (
+    cue_alignment_state,
+    default_quality_report_path,
+    inspect_output,
+    write_quality_report,
+)
 from obify.core.render_readiness import check_render_readiness, render_readiness_error_summary
 from obify.orchestration.state import (
     RenderStatus,
@@ -158,6 +163,7 @@ def _render_one(
             output_size_bytes=size,
             output_duration_sec=scene_list.total_duration_sec,
             render_time_sec=render_time,
+            cue_alignment=cue_alignment_state(scene_list),
         )
         write_operation_event(
             video_dir,

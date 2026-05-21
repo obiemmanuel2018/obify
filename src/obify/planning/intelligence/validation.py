@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Literal
 
 from obify.planning.compiler import ManifestCompileError, parse_duration_hint
@@ -29,6 +30,12 @@ def validate_intelligence_result(
     issues: list[IntelligenceIssue] = []
     script_scenes = {scene.id: scene for scene in context.script.scenes}
     result_scenes = {scene.id: scene for scene in result.scenes}
+    character_ids = {character.id for character in result.characters}
+
+    if len(character_ids) != len(result.characters):
+        issues.append(IntelligenceIssue("error", "character ids must be unique"))
+    for character in result.characters:
+        _validate_character(issues, character)
 
     if len(result_scenes) != len(result.scenes):
         issues.append(IntelligenceIssue("error", "scene ids must be unique"))
@@ -61,8 +68,45 @@ def validate_intelligence_result(
             _validate_duration(issues, scene.id, label, duration)
         for label, direction in _directions(scene):
             _validate_provider_model_pair(issues, scene.id, label, direction)
+        for character_id in scene.characters:
+            if character_id not in character_ids:
+                issues.append(
+                    IntelligenceIssue(
+                        "error",
+                        f"scene references unknown character id {character_id!r}",
+                        scene.id,
+                    )
+                )
+            _validate_character_id(issues, character_id, scene_id=scene.id)
 
     return issues
+
+
+def _validate_character(issues: list[IntelligenceIssue], character) -> None:
+    _validate_character_id(issues, character.id, scene_id=None)
+    if character.lock_strength not in {"low", "medium", "high"}:
+        issues.append(
+            IntelligenceIssue(
+                "error",
+                f"character {character.id!r} lock_strength is unsupported: {character.lock_strength!r}",
+            )
+        )
+
+
+def _validate_character_id(
+    issues: list[IntelligenceIssue],
+    character_id: str,
+    *,
+    scene_id: str | None,
+) -> None:
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", character_id):
+        issues.append(
+            IntelligenceIssue(
+                "error",
+                f"character id must be lowercase-kebab-case: {character_id!r}",
+                scene_id,
+            )
+        )
 
 
 def _durations(scene):

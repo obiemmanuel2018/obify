@@ -106,6 +106,7 @@ def _scene_plan(scene, defaults: dict[str, Any]) -> ScenePlan:
         title=scene.title,
         duration=scene.duration,
         voiceover=voiceover,
+        characters=scene.characters or _characters_from_metadata(scene.metadata),
         still=still,
         motion=motion,
         music=music,
@@ -144,9 +145,17 @@ def _generation_default(defaults: dict[str, Any], asset_key: str) -> dict[str, A
     return spec if isinstance(spec, dict) else {}
 
 
+def _characters_from_metadata(metadata: dict[str, Any]) -> tuple[str, ...]:
+    value = metadata.get("characters")
+    if isinstance(value, str):
+        return tuple(part.strip() for part in value.split(",") if part.strip())
+    if isinstance(value, list):
+        return tuple(item.strip() for item in value if isinstance(item, str) and item.strip())
+    return ()
+
+
 def _first_str(*values: object) -> str:
     for value in values:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return "Untitled"
-

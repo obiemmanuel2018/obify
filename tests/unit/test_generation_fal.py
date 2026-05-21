@@ -84,6 +84,109 @@ def test_fal_image_provider_writes_downloaded_image(monkeypatch, tmp_path: Path)
     assert captured["timeout"] == 120
 
 
+def test_fal_image_provider_uploads_character_references(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
+    captured = {"uploads": []}
+    reference = tmp_path / "shiphrah.png"
+    reference.write_bytes(PNG_BYTES)
+
+    def fake_upload_file(path):
+        captured["uploads"].append(path)
+        return f"https://fal.storage/{path.name}"
+
+    def fake_subscribe(model_id, arguments):
+        captured["model_id"] = model_id
+        captured["arguments"] = arguments
+        return {
+            "request_id": "req-ref-123",
+            "images": [{"url": "https://cdn.example.test/image.png"}],
+        }
+
+    fake_module = types.SimpleNamespace(
+        subscribe=fake_subscribe,
+        upload_file=fake_upload_file,
+    )
+    monkeypatch.setitem(sys.modules, "fal_client", fake_module)
+
+    def fake_urlopen(request, timeout):
+        return _FakeResponse()
+
+    monkeypatch.setattr("obify.generation.providers.fal.urlopen", fake_urlopen)
+    provider = FalImageProvider(
+        FalProviderSettings(
+            api_key_env="OBIFY_FAL_KEY",
+            image_model="fal-ai/reference-capable",
+            image_reference_argument="reference_image_urls",
+            image_reference_mode="list",
+        )
+    )
+    output = tmp_path / "still.png"
+    job = GenerationJob(
+        scene_id="s1",
+        asset_type=AssetType.STILL,
+        output_path=output,
+        prompt="Shiphrah in a courtyard",
+        params={
+            "characters": ["shiphrah"],
+            "character_lock_strength": "high",
+            "character_references_approved": True,
+            "character_reference_images": [reference.resolve().as_posix()],
+        },
+    )
+
+    result = provider.generate_image(job)
+
+    assert result.provider_job_id == "req-ref-123"
+    assert result.metadata["character_reference_count"] == 1
+    assert captured["uploads"] == [reference.resolve()]
+    assert captured["arguments"]["reference_image_urls"] == [
+        "https://fal.storage/shiphrah.png"
+    ]
+
+
+def test_fal_image_provider_can_send_single_reference_argument(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
+    reference = tmp_path / "shiphrah.png"
+    reference.write_bytes(PNG_BYTES)
+    captured = {}
+
+    def fake_upload_file(path):
+        return "https://fal.storage/shiphrah.png"
+
+    def fake_subscribe(model_id, arguments):
+        captured["arguments"] = arguments
+        return {
+            "request_id": "req-ref-single",
+            "images": [{"url": "https://cdn.example.test/image.png"}],
+        }
+
+    fake_module = types.SimpleNamespace(
+        subscribe=fake_subscribe,
+        upload_file=fake_upload_file,
+    )
+    monkeypatch.setitem(sys.modules, "fal_client", fake_module)
+    monkeypatch.setattr("obify.generation.providers.fal.urlopen", lambda request, timeout: _FakeResponse())
+    provider = FalImageProvider(
+        FalProviderSettings(
+            api_key_env="OBIFY_FAL_KEY",
+            image_reference_argument="image_url",
+            image_reference_mode="single",
+        )
+    )
+
+    provider.generate_image(
+        GenerationJob(
+            scene_id="s1",
+            asset_type=AssetType.STILL,
+            output_path=tmp_path / "still.png",
+            prompt="Shiphrah in a courtyard",
+            params={"character_reference_images": [reference.resolve().as_posix()]},
+        )
+    )
+
+    assert captured["arguments"]["image_url"] == "https://fal.storage/shiphrah.png"
+
+
 def test_fal_motion_provider_uploads_source_and_writes_downloaded_video(
     monkeypatch,
     tmp_path: Path,

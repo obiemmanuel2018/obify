@@ -16,6 +16,9 @@ duration: 8m
 ## Scene 01: Cold Open
 duration: 25s
 
+Characters:
+shiphrah, puah
+
 Voiceover:
 The king thought fear would be enough.
 
@@ -50,6 +53,7 @@ def test_parse_script_reads_frontmatter_and_scene_blocks():
     assert first.id == "scene-01"
     assert first.title == "Cold Open"
     assert first.duration == "25s"
+    assert first.characters == ("shiphrah", "puah")
     assert "fear would be enough" in first.voiceover
     assert "royal court" in first.visual
     assert "Slow push" in first.motion

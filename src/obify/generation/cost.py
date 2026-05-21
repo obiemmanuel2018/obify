@@ -46,6 +46,7 @@ class CostLine:
     model: str | None = None
     unit_label: str = "job"
     quantity: float | None = None
+    timing_source: str | None = None
 
     @property
     def total_usd(self) -> float:
@@ -70,9 +71,18 @@ class CostEstimate:
     def total_usd(self) -> float:
         return sum(line.total_usd for line in self.lines)
 
+    @property
+    def timing_sources(self) -> tuple[str, ...]:
+        sources = {line.timing_source for line in self.lines if line.timing_source}
+        return tuple(sorted(str(source) for source in sources))
+
+    @property
+    def timing_mode(self) -> str:
+        return timing_mode_from_sources(self.timing_sources)
+
 
 def estimate_plan_cost(plan: GenerationPlan) -> CostEstimate:
-    grouped: dict[tuple[AssetType, str | None, str | None, str, float], CostLine] = {}
+    grouped: dict[tuple[AssetType, str | None, str | None, str, float, str | None], CostLine] = {}
     for job in plan.jobs:
         if job.status != JobStatus.PENDING:
             continue
@@ -83,6 +93,7 @@ def estimate_plan_cost(plan: GenerationPlan) -> CostEstimate:
             line.model,
             line.unit_label,
             line.unit_cost_usd,
+            line.timing_source,
         )
         previous = grouped.get(key)
         if previous is None:
@@ -96,6 +107,7 @@ def estimate_plan_cost(plan: GenerationPlan) -> CostEstimate:
             model=previous.model,
             unit_label=previous.unit_label,
             quantity=(previous.quantity or previous.count) + (line.quantity or line.count),
+            timing_source=previous.timing_source,
         )
     return CostEstimate(lines=list(grouped.values()))
 
@@ -103,17 +115,18 @@ def estimate_plan_cost(plan: GenerationPlan) -> CostEstimate:
 def estimate_job_cost(job: GenerationJob) -> CostLine:
     provider = job.provider
     model = job.model
+    timing_source = _timing_source(job)
 
     if provider == "fal" and job.asset_type == AssetType.STILL and _is_fal_flux_schnell(model):
         return _fal_still_cost(job)
     if provider == "fal" and job.asset_type == AssetType.MOTION and _is_fal_kling_21_master(model):
-        return _fal_motion_cost(job)
+        return _fal_motion_cost(job, timing_source=timing_source)
     if provider == "elevenlabs" and job.asset_type == AssetType.VOICEOVER:
         return _elevenlabs_voiceover_cost(job)
     if provider == "elevenlabs_music" and job.asset_type == AssetType.MUSIC:
-        return _elevenlabs_music_cost(job)
+        return _elevenlabs_music_cost(job, timing_source=timing_source)
     if provider == "elevenlabs_sfx" and job.asset_type == AssetType.SFX:
-        return _elevenlabs_sfx_cost(job)
+        return _elevenlabs_sfx_cost(job, timing_source=timing_source)
 
     return CostLine(
         asset_type=job.asset_type,
@@ -122,6 +135,7 @@ def estimate_job_cost(job: GenerationJob) -> CostLine:
         provider=provider,
         model=model,
         unit_label="job",
+        timing_source=timing_source,
     )
 
 
@@ -139,7 +153,7 @@ def _fal_still_cost(job: GenerationJob) -> CostLine:
     )
 
 
-def _fal_motion_cost(job: GenerationJob) -> CostLine:
+def _fal_motion_cost(job: GenerationJob, *, timing_source: str | None) -> CostLine:
     duration = _duration_sec(job.params.get("duration_sec"))
     return CostLine(
         asset_type=job.asset_type,
@@ -149,6 +163,7 @@ def _fal_motion_cost(job: GenerationJob) -> CostLine:
         model=job.model,
         unit_label="second",
         quantity=duration,
+        timing_source=timing_source,
     )
 
 
@@ -168,7 +183,7 @@ def _elevenlabs_voiceover_cost(job: GenerationJob) -> CostLine:
     )
 
 
-def _elevenlabs_music_cost(job: GenerationJob) -> CostLine:
+def _elevenlabs_music_cost(job: GenerationJob, *, timing_source: str | None) -> CostLine:
     duration_min = _duration_sec(job.params.get("duration_sec")) / 60
     return CostLine(
         asset_type=job.asset_type,
@@ -178,10 +193,11 @@ def _elevenlabs_music_cost(job: GenerationJob) -> CostLine:
         model=job.model,
         unit_label="minute",
         quantity=duration_min,
+        timing_source=timing_source,
     )
 
 
-def _elevenlabs_sfx_cost(job: GenerationJob) -> CostLine:
+def _elevenlabs_sfx_cost(job: GenerationJob, *, timing_source: str | None) -> CostLine:
     if job.params.get("duration_sec") is None:
         return CostLine(
             asset_type=job.asset_type,
@@ -190,6 +206,7 @@ def _elevenlabs_sfx_cost(job: GenerationJob) -> CostLine:
             provider=job.provider,
             model=job.model,
             unit_label="generation",
+            timing_source=timing_source,
         )
     return CostLine(
         asset_type=job.asset_type,
@@ -199,7 +216,26 @@ def _elevenlabs_sfx_cost(job: GenerationJob) -> CostLine:
         model=job.model,
         unit_label="second",
         quantity=_duration_sec(job.params.get("duration_sec")),
+        timing_source=timing_source,
     )
+
+
+def timing_mode_from_sources(sources: tuple[str, ...] | list[str] | set[str]) -> str:
+    normalized = tuple(sorted(str(source) for source in sources if source))
+    if not normalized:
+        return "not_applicable"
+    if normalized == ("measured_voiceover",):
+        return "measured_voiceover"
+    if len(normalized) == 1:
+        return normalized[0]
+    return "mixed"
+
+
+def _timing_source(job: GenerationJob) -> str | None:
+    if job.asset_type not in {AssetType.MOTION, AssetType.MUSIC, AssetType.SFX}:
+        return None
+    value = job.params.get("timing_source")
+    return str(value) if value is not None else None
 
 
 def _duration_sec(value: object) -> float:

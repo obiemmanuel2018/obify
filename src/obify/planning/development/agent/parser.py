@@ -71,6 +71,7 @@ def developed_script_from_json(
                 id=string(item.get("id")) or f"scene-{index:02d}",
                 title=string(item.get("title")) or f"Scene {index:02d}",
                 voiceover=required_string(item, "voiceover", index),
+                voiceover_direction=string(item.get("voiceover_direction")),
                 visual=required_string(item, "visual", index),
                 motion=string(item.get("motion")),
                 music=string(item.get("music")),

@@ -28,6 +28,10 @@ title: Shiphrah and Puah
 Voiceover:
 The king thought fear would be enough.
 
+Voiceover Direction:
+tone: serious, intimate
+pause after: The king thought fear would be enough. 0.8s
+
 Visual:
 A dark royal court, torchlight, tense atmosphere.
 ```
@@ -49,6 +53,7 @@ or:
 Inside a scene, Obify recognizes these labels:
 
 - `Voiceover:` required narration text for the scene.
+- `Voiceover Direction:` optional provider-neutral delivery direction.
 - `Visual:` still image direction.
 - `Motion:` still-to-motion or clip direction.
 - `Music:` music bed direction.
@@ -58,6 +63,23 @@ Inside a scene, Obify recognizes these labels:
 
 You can also write `duration: 25s` as a standalone scene metadata line before
 the labeled blocks.
+
+Keep delivery cues out of `Voiceover:`. Use `Voiceover Direction:` instead:
+
+```md
+Voiceover:
+She stood at the gate. Then she waited.
+
+Voiceover Direction:
+tone: serious, intimate
+pause after: She stood at the gate. 0.8s
+emphasize: waited
+```
+
+Obify keeps this provider-neutral in the script and plan. During voiceover
+generation it compiles the direction for the selected provider/model. For
+example, an ElevenLabs v3-style model can receive bracket tags such as
+`[serious]` and `[pause]`; older models fall back to safer plain-text pacing.
 
 ## Validation
 

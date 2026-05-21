@@ -49,6 +49,7 @@ class GenerationSpec(_Strict):
     size: str | None = None
     voice: str | None = None
     text: str | None = None
+    voiceover_direction: str | None = None
     seed: int | None = None
 
     @field_validator(
@@ -61,6 +62,7 @@ class GenerationSpec(_Strict):
         "size",
         "voice",
         "text",
+        "voiceover_direction",
     )
     @classmethod
     def _strip_optional_text(cls, value: str | None) -> str | None:

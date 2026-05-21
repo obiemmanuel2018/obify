@@ -60,6 +60,10 @@ shiphrah, puah
 Voiceover:
 The king thought fear would be enough.
 
+Voiceover Direction:
+tone: serious, intimate
+pause after: The king thought fear would be enough. 0.8s
+
 Visual:
 A dark royal court, torchlight, tense atmosphere.
 
@@ -74,7 +78,9 @@ Distant footsteps in a stone hallway.
 ```
 
 Use an explicit `Characters:` block when a scene needs recurring character
-references for still generation.
+references for still generation. Use `Voiceover Direction:` for delivery
+intent such as tone, emphasis, and pauses instead of putting bracket tags inside
+the narration text.
 
 ## 3. Plan
 

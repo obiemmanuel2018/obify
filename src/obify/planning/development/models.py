@@ -24,6 +24,7 @@ class DevelopedScene:
     title: str
     voiceover: str
     visual: str
+    voiceover_direction: str | None = None
     motion: str | None = None
     music: str | None = None
     sfx: str | None = None

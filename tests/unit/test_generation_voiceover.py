@@ -3,15 +3,27 @@ from pathlib import Path
 import pytest
 import yaml
 
-from obify.generation import JobStatus
+from obify.generation import AssetType, JobStatus
+from obify.generation.planner import plan_generation
 from obify.generation.providers import fake_provider_registry
 from obify.generation.voiceover import build_voiceovers
 from obify.generation.voiceover.validation import VoiceoverValidationError
 
 
-def _write_voiceover_manifest(video_dir: Path, *, text: str | None = "Hello world.") -> None:
+def _write_voiceover_manifest(
+    video_dir: Path,
+    *,
+    text: str | None = "Hello world.",
+    provider: str = "fake",
+    model: str | None = None,
+    direction: str | None = None,
+) -> None:
     (video_dir / "assets" / "voiceover").mkdir(parents=True)
-    voice_generation = {"provider": "fake", "text": text}
+    voice_generation = {"provider": provider, "text": text}
+    if model:
+        voice_generation["model"] = model
+    if direction:
+        voice_generation["voiceover_direction"] = direction
     if text is None:
         del voice_generation["text"]
     (video_dir / "manifest.yaml").write_text(
@@ -82,3 +94,20 @@ def test_build_voiceovers_rejects_missing_text(tmp_path: Path):
             providers=fake_provider_registry(),
             provider_override="fake",
         )
+
+
+def test_voiceover_direction_compiles_for_elevenlabs_v3(tmp_path: Path):
+    _write_voiceover_manifest(
+        tmp_path,
+        text="She stood at the gate. Then she waited.",
+        provider="elevenlabs",
+        model="eleven_v3",
+        direction="tone: serious, intimate\npause after: She stood at the gate. 0.8s",
+    )
+
+    plan = plan_generation(tmp_path)
+    job = plan.jobs_for(AssetType.VOICEOVER)[0]
+
+    assert job.prompt == "[serious] [softly] She stood at the gate. [pause] Then she waited."
+    assert job.params["voiceover_text"] == "She stood at the gate. Then she waited."
+    assert job.params["voiceover_direction_mode"] == "elevenlabs_audio_tags"

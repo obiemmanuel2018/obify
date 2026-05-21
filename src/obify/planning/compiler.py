@@ -131,7 +131,11 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
         "voiceover": {
             "type": "generated",
             "output": scene.voiceover.output,
-            "generation": _generation_spec(scene.voiceover, text=scene.voiceover.text),
+            "generation": _generation_spec(
+                scene.voiceover,
+                text=scene.voiceover.text,
+                voiceover_direction=scene.voiceover.voiceover_direction,
+            ),
         },
     }
     if scene.characters:
@@ -240,6 +244,7 @@ def _generation_spec(
     *,
     prompt: str | None = None,
     text: str | None = None,
+    voiceover_direction: str | None = None,
     duration_sec: float | None = None,
 ) -> dict[str, Any]:
     return _drop_none({
@@ -247,6 +252,7 @@ def _generation_spec(
         "model": asset.model,
         "prompt": prompt,
         "text": text,
+        "voiceover_direction": voiceover_direction,
         "duration_sec": duration_sec,
     })
 

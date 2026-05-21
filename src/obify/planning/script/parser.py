@@ -15,7 +15,7 @@ class ScriptParseError(ValueError):
 
 _SCENE_HEADING_RE = re.compile(r"^##\s+(?P<heading>.+?)\s*$")
 _FIELD_RE = re.compile(
-    r"^(?P<label>voiceover|visual|motion|music|sfx|sound effects?|characters?|duration|notes?)\s*:\s*(?P<value>.*)$",
+    r"^(?P<label>voiceover direction|voiceover|visual|motion|music|sfx|sound effects?|characters?|duration|notes?)\s*:\s*(?P<value>.*)$",
     re.IGNORECASE,
 )
 _SCENE_NUMBER_RE = re.compile(
@@ -98,6 +98,7 @@ def _parse_scenes(body: str, *, body_start_line: int) -> list[ScriptScene]:
                 title=title,
                 heading=heading,
                 voiceover=fields["voiceover"] or "",
+                voiceover_direction=fields["voiceover_direction"],
                 visual=fields["visual"],
                 motion=fields["motion"],
                 music=fields["music"],
@@ -115,6 +116,7 @@ def _parse_scenes(body: str, *, body_start_line: int) -> list[ScriptScene]:
 def _parse_scene_fields(lines: list[str]) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "voiceover": None,
+        "voiceover_direction": None,
         "visual": None,
         "motion": None,
         "music": None,
@@ -173,6 +175,8 @@ def _canonical_field(label: str) -> str:
     normalized = label.lower().strip()
     if normalized.startswith("sound effect"):
         return "sfx"
+    if normalized == "voiceover direction":
+        return "voiceover_direction"
     if normalized == "character":
         return "characters"
     if normalized == "note":

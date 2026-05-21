@@ -71,6 +71,10 @@ characters: shiphrah, puah
 Voiceover:
 The king thought fear would be enough.
 
+Voiceover Direction:
+tone: serious, intimate
+pause after: The king thought fear would be enough. 0.8s
+
 Visual:
 A dark royal court, torchlight, tense atmosphere.
 
@@ -108,6 +112,7 @@ def test_manifest_dict_from_plan_compiles_generated_assets(tmp_path: Path):
     assert scene["characters"] == ["shiphrah", "puah"]
     assert scene["voiceover"]["type"] == "generated"
     assert scene["voiceover"]["generation"]["provider"] == "elevenlabs"
+    assert "tone: serious" in scene["voiceover"]["generation"]["voiceover_direction"]
     assert scene["still"]["generation"]["provider"] == "fal"
     assert scene["still"]["characters"] == ["shiphrah", "puah"]
     assert scene["visual"]["type"] == "generated_motion"

@@ -15,19 +15,53 @@ def build_story_development_messages(request: StoryDevelopmentRequest) -> list[t
 
 def system_prompt() -> str:
     return (
-        "You are Obify's script development agent. Convert a raw story into a "
-        "production-ready Obify script plan. Return only valid JSON. Do not use markdown. "
-        "Split the story into visual production beats, usually 6-15 seconds per scene. "
+        "You are Obify's story development agent, acting as an executive producer, "
+        "director, editor, and sound supervisor for a high-retention cinematic video. "
+        "Convert a raw story into a production-ready Obify script JSON object. "
+        "Return only valid JSON. Do not use markdown. Do not merely summarize, paste, "
+        "or mechanically split the source. Adapt the story into emotionally shaped "
+        "visual beats that protect meaning, pacing, tension, release, and audience "
+        "attention. Open with a strong hook, build curiosity and emotional stakes, "
+        "vary scene energy, and land a clear payoff. Split into watchable production "
+        "beats, usually 6-15 seconds per scene, with one primary visual idea per scene. "
         "Every scene must include voiceover narration and a specific visual prompt. "
-        "Add motion only where movement improves the scene. Add music and SFX only where useful. "
-        "Preserve the story's meaning and voice. Use stable lowercase-kebab-case character ids. "
-        "Avoid output paths, provider names, or generated asset filenames."
+        "Voiceover should feel written for screen narration: clear, concise, human, "
+        "and emotionally precise. Visual prompts should be cinematic, concrete, and "
+        "continuity-aware, including subject, action, environment, mood, composition, "
+        "and visual style where useful. Add motion only when it improves attention, "
+        "emotion, or meaning; prefer restraint over constant movement. Add music and "
+        "SFX only where they improve the audience's emotional experience. Maintain "
+        "character, location, era, tone, and visual continuity across scenes. Use "
+        "stable lowercase-kebab-case character ids. Avoid output paths, provider "
+        "names, generated asset filenames, and provider-specific instructions."
     )
 
 
 def development_payload(request: StoryDevelopmentRequest) -> dict[str, Any]:
     return {
-        "task": "Develop this story into an Obify-ready script JSON object.",
+        "task": (
+            "Develop this story into an Obify-ready script JSON object with the "
+            "judgment of a top-level producer/director. Preserve truth and meaning, "
+            "but shape pacing, scene order, visual emphasis, music, and SFX for an "
+            "excellent audience experience."
+        ),
+        "creative_direction": {
+            "goal": "Create a cinematic, emotionally clear, production-ready script.md plan.",
+            "do_not": [
+                "Do not paste the source story into large blocks.",
+                "Do not create generic visual prompts.",
+                "Do not add motion, music, or SFX just to fill fields.",
+                "Do not include provider names, file paths, or asset filenames.",
+            ],
+            "scene_guidance": [
+                "Start with a hook that gives the audience a reason to keep watching.",
+                "Break long narration into smaller visual beats with one main idea each.",
+                "Escalate curiosity, tension, revelation, or emotion across the sequence.",
+                "Keep scene duration hints mostly between 6s and 15s.",
+                "Use recurring character ids consistently whenever people return.",
+                "End with a clean payoff, question, reveal, or emotional release.",
+            ],
+        },
         "expected_schema": expected_schema(),
         "story": {
             "path": str(request.path),
@@ -66,6 +100,8 @@ def repair_agent_input(
                 "Use unique sequential scene ids like scene-01.",
                 "Keep scene duration hints between 6s and 15s unless strongly justified.",
                 "Do not include markdown headings inside field values.",
+                "Do not paste the story into large blocks; adapt it into cinematic production beats.",
+                "Keep motion, music, and SFX intentional and emotionally useful.",
             ],
         },
         indent=2,
@@ -99,15 +135,23 @@ def expected_schema() -> dict[str, Any]:
         "scenes": [
             {
                 "id": "scene-01",
-                "title": "scene title",
-                "duration": "6s to 15s duration hint",
-                "characters": ["stable lowercase-kebab-case ids"],
-                "voiceover": "narration for this visual beat",
-                "visual": "specific still image prompt",
-                "motion": "optional image-to-video motion prompt",
-                "music": "optional music prompt",
-                "sfx": "optional sound effect prompt",
-                "notes": "optional production note",
+                "title": "scene title with dramatic or editorial purpose",
+                "duration": "6s to 15s duration hint unless strongly justified",
+                "characters": ["stable lowercase-kebab-case ids for recurring people"],
+                "voiceover": "screen-ready narration for this visual beat",
+                "voiceover_direction": (
+                    "optional provider-neutral delivery direction such as "
+                    "'tone: serious, intimate' or 'pause after first sentence: 0.8s'; "
+                    "do not put bracket tags like [serious] inside voiceover"
+                ),
+                "visual": (
+                    "specific cinematic still prompt with subject, action, environment, "
+                    "mood, composition, continuity, and style"
+                ),
+                "motion": "optional intentional image-to-video motion prompt",
+                "music": "optional music prompt when it improves emotion or pacing",
+                "sfx": "optional sound effect prompt when it improves place, tension, or impact",
+                "notes": "optional production note explaining intent, continuity, or restraint",
             }
         ],
     }

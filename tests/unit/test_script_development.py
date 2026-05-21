@@ -290,6 +290,9 @@ def test_story_development_messages_include_schema(tmp_path: Path):
 
     messages = build_story_development_messages(request)
 
-    assert "script development agent" in messages[0][1]
+    assert "story development agent" in messages[0][1]
+    assert "executive producer" in messages[0][1]
+    assert "Do not merely summarize" in messages[0][1]
     assert '"expected_schema"' in messages[1][1]
+    assert '"creative_direction"' in messages[1][1]
     assert "Story body." in messages[1][1]

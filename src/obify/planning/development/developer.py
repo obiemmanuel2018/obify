@@ -24,6 +24,7 @@ def develop_story(request: StoryDevelopmentRequest) -> DevelopedScript:
             id=f"scene-{index:02d}",
             title=_scene_title(chunk, index),
             voiceover=chunk,
+            voiceover_direction=_voiceover_direction(index, len(chunks)),
             visual=_visual_direction(chunk, request),
             motion=_motion_direction(index, len(chunks)),
             music=_music_direction(index),
@@ -89,6 +90,16 @@ def _visual_direction(text: str, request: StoryDevelopmentRequest) -> str:
     if len(subject) > 180:
         subject = subject[:177].rstrip() + "..."
     return f"{style}. Visualize this story beat with strong character continuity and clear historical atmosphere: {subject}"
+
+
+def _voiceover_direction(index: int, scene_count: int) -> str:
+    if scene_count == 1:
+        return "tone: intimate, reflective"
+    if index == 1:
+        return "tone: serious, intimate\npause after first sentence: 0.6s"
+    if index == scene_count:
+        return "tone: reflective, resolved\npause after first sentence: 0.8s"
+    return "tone: thoughtful, restrained"
 
 
 def _motion_direction(index: int, scene_count: int) -> str | None:

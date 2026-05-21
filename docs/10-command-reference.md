@@ -102,7 +102,9 @@ obify script validate episode-folder-name
 Checks `script.md` before planning. It validates frontmatter, scene headings,
 required `Voiceover:` blocks, and reports missing visual direction as warnings.
 Recurring scene characters can be declared with a `Characters:` block and are
-carried into the production plan.
+carried into the production plan. Optional `Voiceover Direction:` blocks are
+also carried forward and compiled into provider-safe voiceover text during
+generation.
 
 ## Script Develop
 

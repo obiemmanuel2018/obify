@@ -14,6 +14,7 @@ class PlannedAsset:
     output: str
     prompt: str | None = None
     text: str | None = None
+    voiceover_direction: str | None = None
     source: str | None = None
     duration: str | None = None
     provider: str | None = None
@@ -116,6 +117,7 @@ def _asset_from_dict(data: Any, expected_kind: AssetKind) -> PlannedAsset:
         output=_required_str(data, "output"),
         prompt=_optional_str(data.get("prompt")),
         text=_optional_str(data.get("text")),
+        voiceover_direction=_optional_str(data.get("voiceover_direction")),
         source=_optional_str(data.get("source")),
         duration=_optional_str(data.get("duration")),
         provider=_optional_str(data.get("provider")),

@@ -22,6 +22,10 @@ shiphrah, puah
 Voiceover:
 The king thought fear would be enough.
 
+Voiceover Direction:
+tone: serious, intimate
+pause after: The king thought fear would be enough. 0.8s
+
 Visual:
 A dark royal court, torchlight, tense atmosphere.
 
@@ -55,6 +59,7 @@ def test_parse_script_reads_frontmatter_and_scene_blocks():
     assert first.duration == "25s"
     assert first.characters == ("shiphrah", "puah")
     assert "fear would be enough" in first.voiceover
+    assert "tone: serious" in first.voiceover_direction
     assert "royal court" in first.visual
     assert "Slow push" in first.motion
     assert "distant footsteps" in first.sfx

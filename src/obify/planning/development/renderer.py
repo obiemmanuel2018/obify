@@ -29,6 +29,10 @@ def render_developed_script(script: DevelopedScript) -> str:
             lines.append("")
         lines.append("Voiceover:")
         lines.append(scene.voiceover.strip())
+        if scene.voiceover_direction:
+            lines.append("")
+            lines.append("Voiceover Direction:")
+            lines.append(scene.voiceover_direction.strip())
         lines.append("")
         lines.append("Visual:")
         lines.append(scene.visual.strip())

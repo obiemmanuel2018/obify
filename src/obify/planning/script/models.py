@@ -11,6 +11,7 @@ class ScriptScene:
     title: str
     heading: str
     voiceover: str
+    voiceover_direction: str | None = None
     visual: str | None = None
     motion: str | None = None
     music: str | None = None

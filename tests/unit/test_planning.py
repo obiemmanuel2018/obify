@@ -57,6 +57,10 @@ duration: 25s
 Voiceover:
 The king thought fear would be enough.
 
+Voiceover Direction:
+tone: serious, intimate
+pause after: The king thought fear would be enough. 0.8s
+
 Visual:
 A dark royal court, torchlight, tense atmosphere.
 
@@ -87,6 +91,7 @@ def test_build_production_plan_from_script_and_project_config(tmp_path: Path):
     scene = plan.scenes[0]
     assert scene.id == "scene-01"
     assert scene.voiceover.output == "assets/voiceover/scene-01.mp3"
+    assert "tone: serious" in scene.voiceover.voiceover_direction
     assert scene.voiceover.provider == "elevenlabs"
     assert scene.voiceover.model == "eleven_multilingual_v2"
     assert scene.still.output == "assets/stills/scene-01.png"

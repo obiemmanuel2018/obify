@@ -17,6 +17,7 @@ from obify.core.manifest import (
 from obify.core.characters import character_lock_context, load_character_registry
 from obify.generation.models import AssetType, GenerationJob, GenerationPlan, JobStatus
 from obify.generation.timing import load_voiceover_timing_cache
+from obify.voiceover.direction import compile_voiceover
 
 TIMING_SOURCE_HINT = "hint"
 TIMING_SOURCE_MEASURED_VOICEOVER = "measured_voiceover"
@@ -138,17 +139,30 @@ def _voiceover_job(
 ) -> GenerationJob:
     defaults = manifest.generation.defaults.voiceover
     output = _resolve(video_dir, spec.output)
+    provider = spec.generation.provider or defaults.provider
+    model = spec.generation.model or defaults.model
+    compiled = compile_voiceover(
+        spec.generation.text or "",
+        spec.generation.voiceover_direction,
+        provider=provider,
+        model=model,
+    )
+    params = _params(spec.generation, defaults)
+    if spec.generation.voiceover_direction:
+        params["voiceover_text"] = spec.generation.text
+        params["voiceover_direction"] = spec.generation.voiceover_direction
+        params["voiceover_direction_mode"] = compiled.mode
     return GenerationJob(
         scene_id=scene_id,
         asset_type=AssetType.VOICEOVER,
         output_path=output,
-        provider=spec.generation.provider or defaults.provider,
-        model=spec.generation.model or defaults.model,
+        provider=provider,
+        model=model,
         preset=spec.generation.preset or defaults.preset,
-        prompt=spec.generation.text,
+        prompt=compiled.text,
         status=_status(output, include_existing),
         reason=_reason(output, include_existing),
-        params=_params(spec.generation, defaults),
+        params=params,
     )
 
 

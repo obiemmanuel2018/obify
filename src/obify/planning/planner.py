@@ -84,6 +84,7 @@ def _scene_plan(scene, defaults: dict[str, Any]) -> ScenePlan:
         kind="voiceover",
         output=f"assets/voiceover/{scene.id}.mp3",
         text=scene.voiceover,
+        voiceover_direction=scene.voiceover_direction,
         provider=_default_provider(defaults, "voiceover"),
         model=_default_model(defaults, "voiceover"),
     )

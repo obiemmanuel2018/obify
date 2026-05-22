@@ -1,0 +1,35 @@
+{
+  "name": "obify",
+  "version": "0.1.0",
+  "description": "Operate Obify video production workflows through the Obify MCP server.",
+  "author": {
+    "name": "Obify"
+  },
+  "keywords": [
+    "video",
+    "production",
+    "mcp",
+    "media-generation"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Obify",
+    "shortDescription": "Operate Obify production workflows",
+    "longDescription": "Develop stories into Obify scripts, plan episodes, lock characters, generate media assets, render MP4s, and inspect production readiness through the Obify MCP server.",
+    "developerName": "Obify",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "composerIcon": "./assets/obify-icon.svg",
+    "logo": "./assets/obify-icon.png",
+    "defaultPrompt": [
+      "Use Obify to inspect this episode and tell me the next production step.",
+      "Use Obify to develop this story into a production-ready script.",
+      "Use Obify to check generation readiness and estimate cost before paid generation."
+    ],
+    "brandColor": "#2F6BFF"
+  }
+}

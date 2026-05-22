@@ -113,13 +113,17 @@ obify script develop story.md
 ```
 
 Develops a raw `story.md` into an Obify-ready `script.md`, replacing any existing
-`script.md` beside the story after the new script passes validation. By default,
-this uses the LangChain story-development agent configured under `planning`.
-Use `--mode deterministic` for a free local draft that does not call an LLM.
+`script.md` beside the story after the new script passes validation. The input
+can be a direct `story.md` path, an episode folder containing `story.md`, or an
+episode slug resolved under `content_root`. By default, this uses the LangChain
+story-development agent configured under `planning`. Use `--mode deterministic`
+for a free local draft that does not call an LLM.
 
 Useful options:
 
 ```powershell
+obify script develop episode-04-widow-of-zarephath
+obify script develop path\to\episode-folder
 obify script develop story.md --output custom-script.md
 obify script develop story.md --mode deterministic
 obify script develop story.md --dry-run
@@ -142,6 +146,57 @@ before writing. In intelligent mode, parser or validation failures are sent back
 through the agent repair loop before Obify accepts the draft. Agent diagnostics
 are written under `cache/development/development.*.json` beside the source story
 file.
+
+Story development also respects production budgets from `obify.settings.yaml`:
+
+```yaml
+planning:
+  development:
+    budgets:
+      motion_scenes:
+        mode: max
+        count: 4
+        strategy: highest_impact
+      music_tracks:
+        mode: max
+        count: 2
+        strategy: reusable_beds
+      sfx_cues:
+        mode: max
+        count: 6
+        strategy: story_beats_only
+```
+
+`max` means the developed script may use up to that many cues. `exact` means the
+developed script must use exactly that many cues or the agent repair loop will
+try again.
+
+Supported motion strategies:
+
+- `highest_impact`: choose scenes where motion most improves retention, emotion,
+  or meaning.
+- `hook_and_turning_points`: prioritize the hook, reveals, decisions, danger,
+  miracles, and climax beats.
+- `evenly_spaced`: spread motion across the episode for pacing.
+- `motion_first`: apply motion to the earliest scenes until the budget is used.
+- `motion_last`: reserve motion for the later scenes or climax.
+- `none`: disable motion cues; count is treated as `0`.
+
+Supported music strategies:
+
+- `reusable_beds`: prefer a small number of reusable music beds across the video.
+- `highest_impact`: place music only where it most improves emotion or pacing.
+- `scene_specific`: allow scene-specific music cues until the budget is used.
+- `none`: disable music cues; count is treated as `0`.
+
+Supported SFX strategies:
+
+- `story_beats_only`: use SFX only for beats where sound matters to place,
+  tension, impact, or realism.
+- `highest_impact`: place SFX where it most improves audience attention or
+  emotional clarity.
+- `scene_specific`: allow scene-specific SFX cues until the budget is used.
+- `none`: disable SFX cues; count is treated as `0`.
 
 ## Plan
 

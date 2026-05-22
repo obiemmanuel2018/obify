@@ -25,9 +25,13 @@ dev = [
     "pytest-cov>=4.1",
     "ruff>=0.4",
 ]
+mcp = [
+    "mcp>=1.0",
+]
 
 [project.scripts]
 obify = "obify.cli.main:cli"
+obify-mcp = "obify.mcp.server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

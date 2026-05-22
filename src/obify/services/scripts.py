@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from obify.core.settings import PlanningSettings, Settings
+from obify.planning.development import (
+    LangChainStoryDevelopmentAgent,
+    StoryDevelopmentAgentError,
+    develop_story,
+    parse_story_file,
+    render_developed_script,
+)
+from obify.planning.development.agent.validator import validate_developed_script
+from obify.planning.development.models import DevelopedScript
+from obify.planning.script import ScriptDocument, ScriptIssue, parse_script, parse_script_file
+from obify.planning.script import validate_script as validate_script_document
+from obify.services.projects import resolve_story_path, resolve_video_path
+
+
+@dataclass(frozen=True)
+class ScriptValidationResult:
+    video_dir: Path
+    script_path: Path
+    document: ScriptDocument
+    issues: tuple[ScriptIssue, ...]
+
+    @property
+    def errors(self) -> tuple[ScriptIssue, ...]:
+        return tuple(issue for issue in self.issues if issue.level == "error")
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+
+@dataclass(frozen=True)
+class ScriptDevelopmentResult:
+    story_path: Path
+    output_path: Path
+    request_title: str | None
+    developed: DevelopedScript
+    rendered: str
+    document: ScriptDocument
+    issues: tuple[ScriptIssue, ...]
+    fallback_message: str | None = None
+    wrote: bool = False
+
+    @property
+    def errors(self) -> tuple[ScriptIssue, ...]:
+        return tuple(issue for issue in self.issues if issue.level == "error")
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+
+def validate_project_script(video_dir: Path, *, settings: Settings) -> ScriptValidationResult:
+    video_dir = resolve_video_path(video_dir, settings)
+    script_path = video_dir / "script.md"
+    document = parse_script_file(script_path)
+    issues = validate_script_document(document)
+    return ScriptValidationResult(
+        video_dir=video_dir,
+        script_path=script_path,
+        document=document,
+        issues=issues,
+    )
+
+
+def develop_script(
+    story_path: Path,
+    *,
+    settings: Settings,
+    mode: str = "intelligent",
+    output_path: Path | None = None,
+    dry_run: bool = False,
+) -> ScriptDevelopmentResult:
+    story_path = resolve_story_path(story_path, settings)
+    target = output_path or story_path.with_name("script.md")
+    if not target.is_absolute():
+        target = story_path.parent / target
+
+    request = parse_story_file(story_path)
+    developed, fallback_message = _develop_story(request, settings.planning, mode=mode)
+    development_errors = validate_developed_script(developed, settings=settings.planning)
+    if development_errors:
+        raise ValueError("; ".join(development_errors))
+
+    rendered = render_developed_script(developed)
+    document = parse_script(rendered, path=target)
+    issues = validate_script_document(document)
+    errors = [issue for issue in issues if issue.level == "error"]
+    if errors:
+        messages = []
+        for issue in errors:
+            location = f"line {issue.line}: " if issue.line else ""
+            messages.append(f"{location}{issue.message}")
+        raise ValueError("generated script failed validation: " + "; ".join(messages))
+
+    wrote = False
+    if not dry_run:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(rendered, encoding="utf-8")
+        wrote = True
+
+    return ScriptDevelopmentResult(
+        story_path=story_path,
+        output_path=target,
+        request_title=request.title,
+        developed=developed,
+        rendered=rendered,
+        document=document,
+        issues=issues,
+        fallback_message=fallback_message,
+        wrote=wrote,
+    )
+
+
+def _develop_story(request, settings: PlanningSettings, *, mode: str) -> tuple[DevelopedScript, str | None]:
+    if mode == "intelligent":
+        try:
+            return LangChainStoryDevelopmentAgent(settings).develop(request), None
+        except StoryDevelopmentAgentError as exc:
+            if settings.fallback != "deterministic":
+                raise
+            return develop_story(request, settings=settings), str(exc)
+    if mode == "deterministic":
+        return develop_story(request, settings=settings), None
+    raise ValueError(f"unsupported script development mode: {mode}")

@@ -97,6 +97,22 @@ def _resolve_video_path(raw: Path, settings: Settings) -> Path:
     return raw
 
 
+def _resolve_story_path(raw: Path, settings: Settings) -> Path:
+    """Resolve a script-development input to a story.md file.
+
+    Accepts a direct story file path, an episode directory, or an episode slug
+    that can be found under content_root.
+    """
+    if raw.exists() and raw.is_file():
+        return raw
+    if raw.exists() and raw.is_dir():
+        return raw / "story.md"
+    video_path = _resolve_video_path(raw, settings)
+    if video_path != raw or video_path.exists() and video_path.is_dir():
+        return video_path / "story.md"
+    return raw
+
+
 def _resolve_channel_path(raw: Path, settings: Settings) -> Path:
     """Resolve a channel argument to its directory under content_root.
 
@@ -241,7 +257,7 @@ def script_smoke_cmd() -> None:
 
 
 @script_cmd.command(name="develop")
-@click.argument("story_path", type=click.Path(exists=False, dir_okay=False, path_type=Path))
+@click.argument("story_path", type=click.Path(exists=False, path_type=Path))
 @click.option(
     "--output",
     "output_path",
@@ -273,12 +289,15 @@ def script_develop_cmd(
         parse_story_file,
         render_developed_script,
     )
+    from obify.planning.development.agent.validator import validate_developed_script
     from obify.planning.development.story import StoryParseError
     from obify.planning.script import parse_script, validate_script
 
+    settings: Settings = ctx.obj["settings"]
+    story_path = _resolve_story_path(story_path, settings)
+
     try:
         request = parse_story_file(story_path)
-        settings: Settings = ctx.obj["settings"]
         if mode == "intelligent":
             try:
                 developed = LangChainStoryDevelopmentAgent(settings.planning).develop(request)
@@ -286,9 +305,12 @@ def script_develop_cmd(
                 if settings.planning.fallback != "deterministic":
                     raise
                 click.secho(f"developer fallback: {exc}", fg="yellow")
-                developed = develop_story(request)
+                developed = develop_story(request, settings=settings.planning)
         else:
-            developed = develop_story(request)
+            developed = develop_story(request, settings=settings.planning)
+        development_errors = validate_developed_script(developed, settings=settings.planning)
+        if development_errors:
+            raise ValueError("; ".join(development_errors))
         rendered = render_developed_script(developed)
         document = parse_script(rendered, path=output_path)
     except StoryParseError as exc:

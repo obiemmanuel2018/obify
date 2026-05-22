@@ -50,7 +50,7 @@ class LangChainStoryDevelopmentAgent:
     def develop(self, request: StoryDevelopmentRequest) -> DevelopedScript:
         attempts: list[dict[str, Any]] = []
         cache_dir = request.path.parent / "cache" / "development"
-        current_input = agent_input(request)
+        current_input = agent_input(request, self.settings)
         write_diagnostic(cache_dir, "development.input.json", input_diagnostic(self.settings, current_input))
 
         errors = check_story_development_readiness(self.settings)
@@ -75,18 +75,28 @@ class LangChainStoryDevelopmentAgent:
                 attempt["status"] = "invalid_json"
                 attempt["error"] = str(exc)
                 if attempt_number + 1 < max_attempts:
-                    current_input = repair_agent_input(request, payload=payload, errors=[str(exc)])
+                    current_input = repair_agent_input(
+                        request,
+                        payload=payload,
+                        errors=[str(exc)],
+                        settings=self.settings,
+                    )
                     continue
                 message = "LLM story developer returned invalid JSON for the Obify script schema"
                 write_diagnostic(cache_dir, "development.error.json", error_diagnostic(self.settings, attempts, message))
                 raise StoryDevelopmentAgentError(message) from exc
 
-            validation_errors = validate_developed_script(developed)
+            validation_errors = validate_developed_script(developed, settings=self.settings)
             if validation_errors:
                 attempt["status"] = "invalid_schema"
                 attempt["error"] = "; ".join(validation_errors)
                 if attempt_number + 1 < max_attempts:
-                    current_input = repair_agent_input(request, payload=payload, errors=validation_errors)
+                    current_input = repair_agent_input(
+                        request,
+                        payload=payload,
+                        errors=validation_errors,
+                        settings=self.settings,
+                    )
                     continue
                 message = "; ".join(validation_errors)
                 write_diagnostic(cache_dir, "development.error.json", error_diagnostic(self.settings, attempts, message))
@@ -97,7 +107,12 @@ class LangChainStoryDevelopmentAgent:
                 attempt["status"] = "invalid_script"
                 attempt["error"] = "; ".join(script_errors)
                 if attempt_number + 1 < max_attempts:
-                    current_input = repair_agent_input(request, payload=payload, errors=script_errors)
+                    current_input = repair_agent_input(
+                        request,
+                        payload=payload,
+                        errors=script_errors,
+                        settings=self.settings,
+                    )
                     continue
                 message = "; ".join(script_errors)
                 write_diagnostic(cache_dir, "development.error.json", error_diagnostic(self.settings, attempts, message))

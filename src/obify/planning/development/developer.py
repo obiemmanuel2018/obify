@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 
+from obify.core.settings import PlanningSettings
 from obify.planning.development.models import (
     DevelopedScene,
     DevelopedScript,
@@ -12,13 +13,32 @@ from obify.planning.development.models import (
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 
 
-def develop_story(request: StoryDevelopmentRequest) -> DevelopedScript:
+def develop_story(
+    request: StoryDevelopmentRequest,
+    settings: PlanningSettings | None = None,
+) -> DevelopedScript:
     """Create an Obify-ready draft script from a raw story.
 
     This deterministic developer is intentionally conservative. The agent phase
     can replace this while keeping the same renderer and validation contract.
     """
     chunks = _story_chunks(request.body)
+    budgets = (settings or PlanningSettings()).development.budgets
+    motion_indexes = _selected_indexes(
+        len(chunks),
+        budgets.motion_scenes.count,
+        budgets.motion_scenes.strategy,
+    )
+    music_indexes = _selected_indexes(
+        len(chunks),
+        budgets.music_tracks.count,
+        budgets.music_tracks.strategy,
+    )
+    sfx_indexes = _selected_indexes(
+        len(chunks),
+        budgets.sfx_cues.count,
+        budgets.sfx_cues.strategy,
+    )
     scenes = tuple(
         DevelopedScene(
             id=f"scene-{index:02d}",
@@ -26,9 +46,9 @@ def develop_story(request: StoryDevelopmentRequest) -> DevelopedScript:
             voiceover=chunk,
             voiceover_direction=_voiceover_direction(index, len(chunks)),
             visual=_visual_direction(chunk, request),
-            motion=_motion_direction(index, len(chunks)),
-            music=_music_direction(index),
-            sfx=_sfx_direction(chunk),
+            motion=_motion_direction(index, len(chunks)) if index in motion_indexes else None,
+            music=_music_direction(index) if index in music_indexes else None,
+            sfx=_sfx_direction(chunk) if index in sfx_indexes else None,
             duration=_duration_hint(chunk),
         )
         for index, chunk in enumerate(chunks, start=1)
@@ -103,15 +123,11 @@ def _voiceover_direction(index: int, scene_count: int) -> str:
 
 
 def _motion_direction(index: int, scene_count: int) -> str | None:
-    if scene_count == 1 or index in (1, scene_count) or index % 3 == 0:
-        return "Subtle cinematic push-in with restrained environmental movement."
-    return None
+    return "Subtle cinematic push-in with restrained environmental movement."
 
 
 def _music_direction(index: int) -> str | None:
-    if index == 1:
-        return "Quiet cinematic bed, restrained and reflective."
-    return None
+    return "Quiet cinematic bed, restrained and reflective."
 
 
 def _sfx_direction(text: str) -> str | None:
@@ -134,3 +150,30 @@ def _duration_hint(text: str) -> str:
     words = len(text.split())
     seconds = max(6, min(15, round(words / 2.4)))
     return f"{seconds}s"
+
+
+def _selected_indexes(scene_count: int, count: int, strategy: str) -> set[int]:
+    count = min(max(count, 0), scene_count)
+    if count == 0 or strategy == "none":
+        return set()
+    if strategy in {"motion_first", "scene_specific"}:
+        return set(range(1, count + 1))
+    if strategy == "motion_last":
+        return set(range(scene_count - count + 1, scene_count + 1))
+    if strategy == "evenly_spaced":
+        if count == 1:
+            return {1}
+        return {
+            round(1 + step * (scene_count - 1) / (count - 1))
+            for step in range(count)
+        }
+    if strategy in {"hook_and_turning_points", "highest_impact", "reusable_beds", "story_beats_only"}:
+        preferred = [1, scene_count, max(1, round(scene_count * 0.35)), max(1, round(scene_count * 0.7))]
+        selected: list[int] = []
+        for index in preferred + list(range(1, scene_count + 1)):
+            if index not in selected:
+                selected.append(index)
+            if len(selected) == count:
+                break
+        return set(selected)
+    return set(range(1, count + 1))

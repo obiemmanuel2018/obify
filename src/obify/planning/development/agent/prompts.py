@@ -3,13 +3,17 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from obify.core.settings import PlanningSettings
 from obify.planning.development.models import StoryDevelopmentRequest
 
 
-def build_story_development_messages(request: StoryDevelopmentRequest) -> list[tuple[str, str]]:
+def build_story_development_messages(
+    request: StoryDevelopmentRequest,
+    settings: PlanningSettings | None = None,
+) -> list[tuple[str, str]]:
     return [
         ("system", system_prompt()),
-        ("human", json.dumps(development_payload(request), indent=2, ensure_ascii=False)),
+        ("human", json.dumps(development_payload(request, settings), indent=2, ensure_ascii=False)),
     ]
 
 
@@ -37,7 +41,11 @@ def system_prompt() -> str:
     )
 
 
-def development_payload(request: StoryDevelopmentRequest) -> dict[str, Any]:
+def development_payload(
+    request: StoryDevelopmentRequest,
+    settings: PlanningSettings | None = None,
+) -> dict[str, Any]:
+    planning_settings = settings or PlanningSettings()
     return {
         "task": (
             "Develop this story into an Obify-ready script JSON object with the "
@@ -62,6 +70,7 @@ def development_payload(request: StoryDevelopmentRequest) -> dict[str, Any]:
                 "End with a clean payoff, question, reveal, or emotional release.",
             ],
         },
+        "production_budgets": budget_payload(planning_settings),
         "expected_schema": expected_schema(),
         "story": {
             "path": str(request.path),
@@ -82,11 +91,14 @@ def repair_agent_input(
     *,
     payload: str,
     errors: list[str],
+    settings: PlanningSettings | None = None,
 ) -> dict[str, Any]:
+    planning_settings = settings or PlanningSettings()
     content = json.dumps(
         {
             "task": "Repair the previous Obify script development response. Return valid JSON only.",
             "errors": errors,
+            "production_budgets": budget_payload(planning_settings),
             "expected_schema": expected_schema(),
             "story": {
                 "title": request.title,
@@ -102,6 +114,7 @@ def repair_agent_input(
                 "Do not include markdown headings inside field values.",
                 "Do not paste the story into large blocks; adapt it into cinematic production beats.",
                 "Keep motion, music, and SFX intentional and emotionally useful.",
+                "Respect the production budgets exactly: max means do not exceed count; exact means use exactly count.",
             ],
         },
         indent=2,
@@ -113,11 +126,50 @@ def repair_agent_input(
     }
 
 
-def agent_input(request: StoryDevelopmentRequest) -> dict[str, Any]:
-    content = json.dumps(development_payload(request), indent=2, ensure_ascii=False)
+def agent_input(
+    request: StoryDevelopmentRequest,
+    settings: PlanningSettings | None = None,
+) -> dict[str, Any]:
+    content = json.dumps(development_payload(request, settings), indent=2, ensure_ascii=False)
     return {
         "messages": [{"role": "user", "content": content}],
         "input": content,
+    }
+
+
+def budget_payload(settings: PlanningSettings) -> dict[str, Any]:
+    budgets = settings.development.budgets
+    return {
+        "motion_scenes": {
+            "field": "motion",
+            "mode": budgets.motion_scenes.mode,
+            "count": budgets.motion_scenes.count,
+            "strategy": budgets.motion_scenes.strategy,
+            "rule": (
+                "Include Motion only on the selected scenes. Omit the motion field "
+                "or set it null on every other scene."
+            ),
+        },
+        "music_tracks": {
+            "field": "music",
+            "mode": budgets.music_tracks.mode,
+            "count": budgets.music_tracks.count,
+            "strategy": budgets.music_tracks.strategy,
+            "rule": (
+                "Use reusable music beds where possible. Omit the music field or "
+                "set it null after the budget is used."
+            ),
+        },
+        "sfx_cues": {
+            "field": "sfx",
+            "mode": budgets.sfx_cues.mode,
+            "count": budgets.sfx_cues.count,
+            "strategy": budgets.sfx_cues.strategy,
+            "rule": (
+                "Use SFX only for story beats where sound meaningfully improves "
+                "place, tension, impact, or realism."
+            ),
+        },
     }
 
 

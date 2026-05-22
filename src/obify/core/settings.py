@@ -81,6 +81,31 @@ class GenerationSettings:
 
 
 @dataclass(frozen=True)
+class DevelopmentBudgetSettings:
+    mode: str = "max"
+    count: int = 4
+    strategy: str = "highest_impact"
+
+
+@dataclass(frozen=True)
+class DevelopmentBudgetsSettings:
+    motion_scenes: DevelopmentBudgetSettings = field(
+        default_factory=DevelopmentBudgetSettings
+    )
+    music_tracks: DevelopmentBudgetSettings = field(
+        default_factory=lambda: DevelopmentBudgetSettings(count=2, strategy="reusable_beds")
+    )
+    sfx_cues: DevelopmentBudgetSettings = field(
+        default_factory=lambda: DevelopmentBudgetSettings(count=6, strategy="story_beats_only")
+    )
+
+
+@dataclass(frozen=True)
+class DevelopmentSettings:
+    budgets: DevelopmentBudgetsSettings = field(default_factory=DevelopmentBudgetsSettings)
+
+
+@dataclass(frozen=True)
 class PlanningSettings:
     planner: str = "script"
     fallback: str = "deterministic"
@@ -90,6 +115,7 @@ class PlanningSettings:
     temperature: float = 0.2
     max_tokens: int | None = 8000
     max_repair_attempts: int = 1
+    development: DevelopmentSettings = field(default_factory=DevelopmentSettings)
 
 
 def _default_content_root() -> Path:
@@ -172,6 +198,7 @@ def _planning_settings(value) -> PlanningSettings:
         "temperature",
         "max_tokens",
         "max_repair_attempts",
+        "development",
     }
     unknown = sorted(set(value) - allowed)
     if unknown:
@@ -228,6 +255,104 @@ def _planning_settings(value) -> PlanningSettings:
             label="planning.max_repair_attempts",
             minimum=0,
         ),
+        development=_development_settings(value.get("development", {}) or {}),
+    )
+
+
+def _development_settings(value) -> DevelopmentSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("planning.development must be a mapping")
+    allowed = {"budgets"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "planning.development contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    return DevelopmentSettings(
+        budgets=_development_budgets_settings(value.get("budgets", {}) or {})
+    )
+
+
+def _development_budgets_settings(value) -> DevelopmentBudgetsSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("planning.development.budgets must be a mapping")
+    allowed = {"motion_scenes", "music_tracks", "sfx_cues"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "planning.development.budgets contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    return DevelopmentBudgetsSettings(
+        motion_scenes=_development_budget_settings(
+            value.get("motion_scenes", {}) or {},
+            label="planning.development.budgets.motion_scenes",
+            default_count=4,
+            default_strategy="highest_impact",
+            strategies={
+                "highest_impact",
+                "hook_and_turning_points",
+                "evenly_spaced",
+                "motion_first",
+                "motion_last",
+                "none",
+            },
+        ),
+        music_tracks=_development_budget_settings(
+            value.get("music_tracks", {}) or {},
+            label="planning.development.budgets.music_tracks",
+            default_count=2,
+            default_strategy="reusable_beds",
+            strategies={"reusable_beds", "highest_impact", "scene_specific", "none"},
+        ),
+        sfx_cues=_development_budget_settings(
+            value.get("sfx_cues", {}) or {},
+            label="planning.development.budgets.sfx_cues",
+            default_count=6,
+            default_strategy="story_beats_only",
+            strategies={"story_beats_only", "highest_impact", "scene_specific", "none"},
+        ),
+    )
+
+
+def _development_budget_settings(
+    value,
+    *,
+    label: str,
+    default_count: int,
+    default_strategy: str,
+    strategies: set[str],
+) -> DevelopmentBudgetSettings:
+    if not isinstance(value, dict):
+        raise SettingsError(f"{label} must be a mapping")
+    allowed = {"mode", "count", "strategy"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(f"{label} contains unsupported key(s): " + ", ".join(unknown))
+    strategy = _choice(
+        value.get("strategy"),
+        default=default_strategy,
+        label=f"{label}.strategy",
+        choices=strategies,
+    )
+    count = _int_at_least(
+        value.get("count"),
+        default=default_count,
+        label=f"{label}.count",
+        minimum=0,
+    )
+    if strategy == "none":
+        count = 0
+    return DevelopmentBudgetSettings(
+        mode=_choice(
+            value.get("mode"),
+            default="max",
+            label=f"{label}.mode",
+            choices={"max", "exact"},
+        ),
+        count=count,
+        strategy=strategy,
     )
 
 

@@ -31,6 +31,27 @@ planning:
   # Repair attempts are used by script development when the agent returns
   # invalid JSON or invalid script output. Keep low to control LLM spend.
   max_repair_attempts: 1
+  development:
+    # These budgets control how many generated-cost cues the story-development
+    # agent is allowed to place in script.md. `max` means "up to count"; `exact`
+    # means the agent output must contain exactly count cues.
+    budgets:
+      motion_scenes:
+        mode: max
+        count: 4
+        # one of: highest_impact, hook_and_turning_points, evenly_spaced,
+        # motion_first, motion_last, none
+        strategy: highest_impact
+      music_tracks:
+        mode: max
+        count: 2
+        # one of: reusable_beds, highest_impact, scene_specific, none
+        strategy: reusable_beds
+      sfx_cues:
+        mode: max
+        count: 6
+        # one of: story_beats_only, highest_impact, scene_specific, none
+        strategy: story_beats_only
 
 generation:
   # `obify generate readiness` checks these provider settings and verifies

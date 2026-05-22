@@ -2,12 +2,17 @@ from __future__ import annotations
 
 from typing import Any
 
+from obify.core.settings import PlanningSettings
 from obify.planning.development.models import DevelopedScript, StoryDevelopmentRequest
 from obify.planning.development.renderer import render_developed_script
 from obify.planning.script import ScriptParseError, parse_script, validate_script
 
 
-def validate_developed_script(script: DevelopedScript) -> list[str]:
+def validate_developed_script(
+    script: DevelopedScript,
+    *,
+    settings: PlanningSettings | None = None,
+) -> list[str]:
     errors: list[str] = []
     seen: set[str] = set()
     for scene in script.scenes:
@@ -20,6 +25,7 @@ def validate_developed_script(script: DevelopedScript) -> list[str]:
             errors.append(f"{scene.id} missing voiceover")
         if not scene.visual.strip():
             errors.append(f"{scene.id} missing visual")
+    errors.extend(_budget_errors(script, settings or PlanningSettings()))
     return errors
 
 
@@ -43,3 +49,28 @@ def validate_rendered_script(
 def script_issue_message(issue: Any) -> str:
     location = f"line {issue.line}: " if issue.line else ""
     return f"rendered script validation error: {location}{issue.message}"
+
+
+def _budget_errors(script: DevelopedScript, settings: PlanningSettings) -> list[str]:
+    budgets = settings.development.budgets
+    checks = (
+        ("motion", "motion_scenes", budgets.motion_scenes.mode, budgets.motion_scenes.count),
+        ("music", "music_tracks", budgets.music_tracks.mode, budgets.music_tracks.count),
+        ("sfx", "sfx_cues", budgets.sfx_cues.mode, budgets.sfx_cues.count),
+    )
+    errors: list[str] = []
+    for field, label, mode, count in checks:
+        actual = sum(1 for scene in script.scenes if _has_value(getattr(scene, field)))
+        if mode == "max" and actual > count:
+            errors.append(
+                f"budget exceeded for {label}: expected at most {count}, got {actual}"
+            )
+        if mode == "exact" and actual != count:
+            errors.append(
+                f"budget mismatch for {label}: expected exactly {count}, got {actual}"
+            )
+    return errors
+
+
+def _has_value(value: str | None) -> bool:
+    return bool(value and value.strip())

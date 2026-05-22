@@ -1,0 +1,15 @@
+{
+  "name": "obify",
+  "displayName": "Obify",
+  "version": "0.1.0",
+  "description": "Operate Obify video production workflows through the Obify MCP server.",
+  "author": {
+    "name": "Obify"
+  },
+  "keywords": [
+    "video",
+    "production",
+    "mcp",
+    "media-generation"
+  ]
+}

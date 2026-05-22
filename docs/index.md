@@ -33,6 +33,8 @@ This documentation is organized for two audiences:
 20. [Production workflow](19-production-workflow.md)
 21. [Provider setup](20-provider-setup.md)
 22. [Production operations](21-production-operations.md)
+23. [MCP server](24-mcp-server.md)
+24. [MCP client setup](25-mcp-client-setup.md)
 
 ## The Big Picture
 

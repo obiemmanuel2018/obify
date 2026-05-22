@@ -60,6 +60,12 @@ If you start from `story.md`, run this before `script validate`:
 obify script develop path\to\story.md
 ```
 
+With `content_root` configured, the same command can take an episode slug:
+
+```powershell
+obify script develop episode-04-widow-of-zarephath
+```
+
 Use `--mode deterministic` for a free local draft that avoids an LLM call.
 
 Use `script validate`, `plan`, and `manifest compile` to turn `script.md` into

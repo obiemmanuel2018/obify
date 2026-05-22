@@ -4,6 +4,9 @@ import os
 import pytest
 
 from obify.core.settings import (
+    DevelopmentBudgetSettings,
+    DevelopmentBudgetsSettings,
+    DevelopmentSettings,
     ElevenLabsProviderSettings,
     FalProviderSettings,
     FFmpegSettings,
@@ -172,7 +175,67 @@ def test_planning_settings_parsed(tmp_path: Path):
         temperature=0.4,
         max_tokens=3000,
         max_repair_attempts=2,
+        development=DevelopmentSettings(),
     )
+
+
+def test_planning_development_budgets_parsed(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  development:\n"
+        "    budgets:\n"
+        "      motion_scenes:\n"
+        "        mode: exact\n"
+        "        count: 4\n"
+        "        strategy: highest_impact\n"
+        "      music_tracks:\n"
+        "        mode: max\n"
+        "        count: 2\n"
+        "        strategy: reusable_beds\n"
+        "      sfx_cues:\n"
+        "        mode: max\n"
+        "        count: 6\n"
+        "        strategy: story_beats_only\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.planning.development == DevelopmentSettings(
+        budgets=DevelopmentBudgetsSettings(
+            motion_scenes=DevelopmentBudgetSettings(
+                mode="exact",
+                count=4,
+                strategy="highest_impact",
+            ),
+            music_tracks=DevelopmentBudgetSettings(
+                mode="max",
+                count=2,
+                strategy="reusable_beds",
+            ),
+            sfx_cues=DevelopmentBudgetSettings(
+                mode="max",
+                count=6,
+                strategy="story_beats_only",
+            ),
+        )
+    )
+
+
+def test_planning_development_budget_rejects_invalid_strategy(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  development:\n"
+        "    budgets:\n"
+        "      motion_scenes:\n"
+        "        strategy: random\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SettingsError, match="planning.development.budgets.motion_scenes.strategy"):
+        load_settings(p)
 
 
 def test_planning_settings_reject_invalid_planner(tmp_path: Path):

@@ -20,6 +20,13 @@ If you are starting from a rough story, put it in `story.md` and run:
 obify script develop story.md
 ```
 
+You can also pass the episode folder, or the episode slug when `content_root`
+is configured:
+
+```powershell
+obify script develop episode-04-widow-of-zarephath
+```
+
 This writes `script.md`, replacing the previous script after the new script
 passes validation. The default mode uses the LangChain
 story-development agent to split the story into production scenes with
@@ -46,6 +53,33 @@ The command validates its own output before writing. In intelligent mode, render
 script parser or validation errors are sent back to the agent for repair before
 the draft is accepted. Agent input, raw attempts, and errors are stored under
 `cache/development/development.*.json`.
+
+Use script-development budgets in `obify.settings.yaml` to control paid
+generation cues before they reach the script:
+
+```yaml
+planning:
+  development:
+    budgets:
+      motion_scenes:
+        mode: max
+        count: 4
+        strategy: highest_impact
+      music_tracks:
+        mode: max
+        count: 2
+        strategy: reusable_beds
+      sfx_cues:
+        mode: max
+        count: 6
+        strategy: story_beats_only
+```
+
+Supported motion strategies are `highest_impact`, `hook_and_turning_points`,
+`evenly_spaced`, `motion_first`, `motion_last`, and `none`. Supported music
+strategies are `reusable_beds`, `highest_impact`, `scene_specific`, and `none`.
+Supported SFX strategies are `story_beats_only`, `highest_impact`,
+`scene_specific`, and `none`.
 
 If you already have a production script, write `script.md` directly.
 

@@ -11,8 +11,15 @@ from obify.planning.development import (
     parse_story_file,
     render_developed_script,
 )
+from obify.planning.development.agent.validator import validate_developed_script
+from obify.planning.development.models import DevelopedScene, DevelopedScript
 from obify.planning.script import parse_script, validate_script
-from obify.core.settings import PlanningSettings
+from obify.core.settings import (
+    DevelopmentBudgetSettings,
+    DevelopmentBudgetsSettings,
+    DevelopmentSettings,
+    PlanningSettings,
+)
 
 
 class _FakeAgent:
@@ -118,6 +125,39 @@ Then a prophet asked for bread before her last meal. Her quiet choice became the
     assert not [issue for issue in issues if issue.level == "error"]
 
 
+def test_develop_story_respects_motion_music_sfx_budgets(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text(
+        """---
+title: Budgeted Story
+---
+
+A door opened in the wind. The city waited.
+
+Fire moved in the courtyard. Water ran beside the stone.
+
+Night came over the gate. The crowd fell silent.
+""",
+        encoding="utf-8",
+    )
+    request = parse_story_file(story)
+    settings = PlanningSettings(
+        development=DevelopmentSettings(
+            budgets=DevelopmentBudgetsSettings(
+                motion_scenes=DevelopmentBudgetSettings(count=1, strategy="highest_impact"),
+                music_tracks=DevelopmentBudgetSettings(count=1, strategy="reusable_beds"),
+                sfx_cues=DevelopmentBudgetSettings(count=2, strategy="story_beats_only"),
+            )
+        )
+    )
+
+    developed = develop_story(request, settings=settings)
+
+    assert sum(1 for scene in developed.scenes if scene.motion) <= 1
+    assert sum(1 for scene in developed.scenes if scene.music) <= 1
+    assert sum(1 for scene in developed.scenes if scene.sfx) <= 2
+
+
 def test_script_develop_command_writes_script(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text(
@@ -140,6 +180,68 @@ At the gate, the whole story narrowed into one choice. A woman held the last pie
     document = parse_script(script.read_text(encoding="utf-8"))
     assert document.title == "The Gate"
     assert len(document.scenes) == 1
+
+
+def test_script_develop_command_accepts_episode_slug_from_content_root(tmp_path: Path):
+    content_root = tmp_path / "content"
+    video = content_root / "channels" / "the-footnoted" / "videos" / "episode-04"
+    video.mkdir(parents=True)
+    (video / "story.md").write_text(
+        """---
+title: Episode Four
+---
+
+The woman stood at the gate with two sticks and one final decision.
+""",
+        encoding="utf-8",
+    )
+    settings = tmp_path / "obify.settings.yaml"
+    settings.write_text(f"content_root: {content_root.as_posix()}\n", encoding="utf-8")
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        [
+            "--settings",
+            str(settings),
+            "script",
+            "develop",
+            "episode-04",
+            "--mode",
+            "deterministic",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Developed script: Episode Four" in result.output
+    script = video / "script.md"
+    assert script.exists()
+    document = parse_script(script.read_text(encoding="utf-8"))
+    assert document.title == "Episode Four"
+
+
+def test_script_develop_command_accepts_episode_directory(tmp_path: Path):
+    video = tmp_path / "episode-04"
+    video.mkdir()
+    (video / "story.md").write_text(
+        """---
+title: Episode Directory
+---
+
+The story waited inside an episode folder.
+""",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        ["script", "develop", str(video), "--mode", "deterministic"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Developed script: Episode Directory" in result.output
+    assert (video / "script.md").exists()
 
 
 def test_script_develop_command_replaces_existing_script(tmp_path: Path):
@@ -295,4 +397,37 @@ def test_story_development_messages_include_schema(tmp_path: Path):
     assert "Do not merely summarize" in messages[0][1]
     assert '"expected_schema"' in messages[1][1]
     assert '"creative_direction"' in messages[1][1]
+    assert '"production_budgets"' in messages[1][1]
     assert "Story body." in messages[1][1]
+
+
+def test_validate_developed_script_enforces_exact_budget():
+    script = DevelopedScript(
+        title="Budget",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="One",
+                voiceover="One.",
+                visual="Visual one.",
+                motion="Move.",
+            ),
+            DevelopedScene(
+                id="scene-02",
+                title="Two",
+                voiceover="Two.",
+                visual="Visual two.",
+            ),
+        ),
+    )
+    settings = PlanningSettings(
+        development=DevelopmentSettings(
+            budgets=DevelopmentBudgetsSettings(
+                motion_scenes=DevelopmentBudgetSettings(mode="exact", count=2),
+            )
+        )
+    )
+
+    errors = validate_developed_script(script, settings=settings)
+
+    assert "budget mismatch for motion_scenes: expected exactly 2, got 1" in errors

@@ -48,6 +48,16 @@ python -m obify.mcp.server
 That means users do not need to clone the repo manually for Codex to run the MCP server.
 They only need GitHub access and a Python environment where the package above is installed.
 
+For first-run configuration, ask the Obify agent to initialize config or run:
+
+```powershell
+obify init-config
+```
+
+This creates `~/.config/obify/settings.yaml`, `~/.config/obify/.env`, and a
+default content root. Users fill provider keys into `.env` locally, then restart
+Codex so the MCP server reloads configuration.
+
 ## Local Development
 
 For development against a local checkout:

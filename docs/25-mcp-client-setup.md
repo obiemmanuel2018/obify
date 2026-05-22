@@ -30,6 +30,19 @@ env_vars = [
 
 Then restart Codex and inspect MCP tools from the client. Keep paid provider API keys in your shell environment, not in the config file.
 
+## First-Run Configuration
+
+After the MCP server is available, the agent can call:
+
+```text
+initialize_config
+```
+
+This creates `~/.config/obify/settings.yaml`, `~/.config/obify/.env`, and the
+default content root. The user should fill provider keys into `.env` locally,
+then restart Codex so the MCP server reloads configuration. See
+[Configuration setup](26-configuration-setup.md) for the full workflow.
+
 ## Agent Instructions
 
 After connecting the MCP server, install the Codex plugin in `plugins/obify` or give Codex the operating guide from `plugins/obify/skills/obify/SKILL.md`. This tells the agent which tools to call, when to ask for paid-generation approval, and when a production is actually complete.

@@ -29,6 +29,7 @@ The MCP server uses the same settings discovery as the CLI. Tools also accept op
 
 These tools prepare, inspect, lock, and generate a production through the same service layer used by the CLI.
 
+- `initialize_config`: create user-level `settings.yaml`, `.env` template, and content root for first-run setup.
 - `resolve_project`: resolve an episode slug or path to a video directory.
 - `project_status`: report whether `story.md`, `script.md`, `plan.json`, and `manifest.yaml` exist.
 - `list_channels`: list channels under the configured `content_root`.

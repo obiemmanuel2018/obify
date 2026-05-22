@@ -5,6 +5,27 @@ import yaml
 from obify.mcp import tools
 
 
+def test_mcp_initialize_config_creates_settings_and_env_template(tmp_path: Path):
+    config_dir = tmp_path / "config"
+    content_root = tmp_path / "content"
+
+    result = tools.initialize_config(
+        config_dir=str(config_dir),
+        content_root=str(content_root),
+    )
+
+    assert result["ok"] is True
+    assert result["settings_path"] == str(config_dir / "settings.yaml")
+    assert result["env_path"] == str(config_dir / ".env")
+    assert (config_dir / "settings.yaml").exists()
+    assert (config_dir / ".env").exists()
+    assert (content_root / "channels").is_dir()
+    data = yaml.safe_load((config_dir / "settings.yaml").read_text(encoding="utf-8"))
+    assert data["content_root"] == content_root.as_posix()
+    assert data["generation"]["providers"]["elevenlabs"]["api_key_env"] == "ELEVENLABS_API_KEY"
+    assert "Run generation_readiness before paid generation." in result["next_steps"]
+
+
 def _write_project(video: Path) -> None:
     channel = video.parents[1]
     channel.mkdir(parents=True, exist_ok=True)

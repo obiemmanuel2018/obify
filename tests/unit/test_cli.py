@@ -1295,10 +1295,15 @@ def test_init_creates_workspace_skeleton(tmp_path: Path):
 
     assert result.exit_code == 0, result.output
     assert (workspace / "obify.settings.yaml").exists()
+    assert (workspace / ".env").exists()
     assert (workspace / "content" / "channels").is_dir()
     data = yaml.safe_load((workspace / "obify.settings.yaml").read_text(encoding="utf-8"))
     assert data["content_root"] == "./content"
     assert data["renderer"]["default"] == "ffmpeg"
+    env = (workspace / ".env").read_text(encoding="utf-8")
+    assert "OPENAI_API_KEY=" in env
+    assert "ELEVENLABS_API_KEY=" in env
+    assert "FAL_KEY=" in env
 
 
 def test_init_does_not_overwrite_settings(tmp_path: Path):
@@ -1311,6 +1316,50 @@ def test_init_does_not_overwrite_settings(tmp_path: Path):
     assert result.exit_code != 0
     assert "already exists" in result.output.lower()
     assert (workspace / "obify.settings.yaml").read_text(encoding="utf-8") == "content_root: old\n"
+
+
+def test_init_config_creates_user_settings_and_env_template(tmp_path: Path):
+    config_dir = tmp_path / "config"
+    content_root = tmp_path / "content"
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        [
+            "init-config",
+            "--config-dir",
+            str(config_dir),
+            "--content-root",
+            str(content_root),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    settings_path = config_dir / "settings.yaml"
+    env_path = config_dir / ".env"
+    assert settings_path.exists()
+    assert env_path.exists()
+    assert (content_root / "channels").is_dir()
+    data = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+    assert data["content_root"] == content_root.as_posix()
+    assert data["planning"]["api_key_env"] == "OPENAI_API_KEY"
+    assert data["generation"]["providers"]["fal"]["api_key_env"] == "FAL_KEY"
+    assert "Fill in provider keys" in result.output
+
+
+def test_init_config_does_not_overwrite_existing_files(tmp_path: Path):
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    settings_path = config_dir / "settings.yaml"
+    env_path = config_dir / ".env"
+    settings_path.write_text("content_root: old\n", encoding="utf-8")
+    env_path.write_text("FAL_KEY=old\n", encoding="utf-8")
+    runner = CliRunner()
+    result = runner.invoke(cli, ["init-config", "--config-dir", str(config_dir)])
+
+    assert result.exit_code == 0, result.output
+    assert "skipped existing files" in result.output
+    assert settings_path.read_text(encoding="utf-8") == "content_root: old\n"
+    assert env_path.read_text(encoding="utf-8") == "FAL_KEY=old\n"
 
 
 def test_create_channel_uses_content_root(tmp_path: Path):

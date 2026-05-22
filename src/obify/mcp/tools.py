@@ -6,6 +6,7 @@ from typing import Any
 
 from obify.mcp.context import load_tool_settings
 from obify.mcp.responses import error, ok, to_jsonable
+from obify.services.configuration import init_user_config
 from obify.services import (
     approve_character_reference as approve_character_reference_service,
     build_plan,
@@ -41,6 +42,36 @@ from obify.services import (
     write_story as write_story_service,
     write_final_production_report,
 )
+
+
+def initialize_config(
+    *,
+    config_dir: str | None = None,
+    content_root: str | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Create user-level settings.yaml and .env template for first-run setup."""
+    try:
+        result = init_user_config(
+            config_dir=Path(config_dir) if config_dir else None,
+            content_root=Path(content_root) if content_root else None,
+            force=force,
+        )
+        return ok(
+            config_dir=result.config_dir,
+            settings_path=result.settings_path,
+            env_path=result.env_path,
+            content_root=result.content_root,
+            created=result.created,
+            skipped=result.skipped,
+            next_steps=[
+                "Fill in provider keys in .env locally.",
+                "Restart Codex or the MCP client so the Obify server reloads configuration.",
+                "Run generation_readiness before paid generation.",
+            ],
+        )
+    except Exception as exc:
+        return error(exc)
 
 
 def resolve_project(

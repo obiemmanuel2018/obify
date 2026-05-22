@@ -17,6 +17,7 @@ def create_server():
 
     server = FastMCP(SERVER_NAME)
 
+    server.tool()(tools.initialize_config)
     server.tool()(tools.list_channels)
     server.tool()(tools.channel_status)
     server.tool()(tools.create_channel)

@@ -2038,8 +2038,11 @@ def _write_text_new(path: Path, text: str) -> None:
 @click.argument("workspace", type=click.Path(file_okay=False, path_type=Path))
 def init_workspace(workspace: Path) -> None:
     """Create an obify workspace in a directory."""
+    from obify.services.configuration import write_env_template
+
     workspace.mkdir(parents=True, exist_ok=True)
     settings_path = workspace / "obify.settings.yaml"
+    env_path = workspace / ".env"
     content_dir = workspace / "content"
     (content_dir / "channels").mkdir(parents=True, exist_ok=True)
     _write_yaml_new(settings_path, {
@@ -2049,6 +2052,40 @@ def init_workspace(workspace: Path) -> None:
     click.secho(f"created workspace: {workspace.resolve()}", fg="green")
     click.echo(f"settings: {settings_path}")
     click.echo(f"content: {content_dir}")
+    if write_env_template(env_path):
+        click.echo(f"env template: {env_path}")
+    else:
+        click.echo(f"env template exists: {env_path}")
+
+
+@cli.command(name="init-config")
+@click.option(
+    "--config-dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="User config directory. Defaults to ~/.config/obify.",
+)
+@click.option(
+    "--content-root",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Content root to write into settings.yaml. Defaults to ~/obify/content.",
+)
+@click.option("--force", is_flag=True, help="Overwrite existing settings.yaml and .env template.")
+def init_config(config_dir: Path | None, content_root: Path | None, force: bool) -> None:
+    """Create user-level settings.yaml and .env template."""
+    from obify.services.configuration import init_user_config
+
+    result = init_user_config(config_dir=config_dir, content_root=content_root, force=force)
+    click.secho(f"created config directory: {result.config_dir}", fg="green")
+    click.echo(f"settings: {result.settings_path}")
+    click.echo(f"env template: {result.env_path}")
+    click.echo(f"content root: {result.content_root}")
+    if result.skipped:
+        click.secho("skipped existing files; pass --force to overwrite:", fg="yellow")
+        for path in result.skipped:
+            click.echo(f"- {path}")
+    click.echo("Fill in provider keys in .env, then restart Codex/MCP clients.")
 
 
 @cli.group()

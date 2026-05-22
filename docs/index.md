@@ -35,6 +35,7 @@ This documentation is organized for two audiences:
 22. [Production operations](21-production-operations.md)
 23. [MCP server](24-mcp-server.md)
 24. [MCP client setup](25-mcp-client-setup.md)
+25. [Configuration setup](26-configuration-setup.md)
 
 ## The Big Picture
 

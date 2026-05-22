@@ -30,6 +30,34 @@ obify init "C:\Users\YourName\Desktop\Automation"
 
 `init` does not overwrite an existing `obify.settings.yaml`.
 
+It also creates a local `.env` template with the provider environment variable
+names Obify expects. Fill that file in locally; do not put raw provider keys in
+`obify.settings.yaml`.
+
+## Initialize User Configuration
+
+```powershell
+obify init-config
+```
+
+Creates:
+
+```text
+~/.config/obify/settings.yaml
+~/.config/obify/.env
+~/obify/content/channels/
+```
+
+Choose a content root:
+
+```powershell
+obify init-config --content-root "C:\Users\YourName\Desktop\Automation\content"
+```
+
+`init-config` does not overwrite existing `settings.yaml` or `.env` unless
+`--force` is passed. After filling in `.env`, restart Codex or any MCP client so
+the Obify server reloads provider keys.
+
 ## Create Channel
 
 ```powershell

@@ -3,6 +3,15 @@
 Obify keeps provider secrets out of YAML files. Put API keys in your shell or
 in `.env`.
 
+For a new install, create the settings file and `.env` template with:
+
+```powershell
+obify init-config
+```
+
+See [Configuration setup](26-configuration-setup.md) for the full first-run
+workflow.
+
 ## Generation Environment Variables
 
 ```env

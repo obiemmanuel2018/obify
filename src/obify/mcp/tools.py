@@ -50,7 +50,13 @@ def initialize_config(
     content_root: str | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
-    """Create user-level settings.yaml and .env template for first-run setup."""
+    """Create Obify user configuration for first-run setup.
+
+    Use when Obify has not been configured yet or the user asks to initialize
+    local settings. This writes a settings.yaml and .env template, but does not
+    fill provider keys. Pass force=True only when the user wants existing config
+    files overwritten.
+    """
     try:
         result = init_user_config(
             config_dir=Path(config_dir) if config_dir else None,
@@ -80,6 +86,13 @@ def resolve_project(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Resolve an Obify project identifier to its video directory.
+
+    Call before operating on an existing project. The project may be a path or
+    channel/episode-style project identifier understood by Obify settings. Use
+    the returned exists flag to decide whether to inspect, create, or ask the
+    user for a different project.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         video_dir = resolve_video_path(Path(project), settings)
@@ -94,6 +107,12 @@ def project_status(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Inspect whether core project artifacts exist.
+
+    Use after resolve_project and before deciding the next workflow step. This
+    is read-only and reports story, script, production plan, and manifest
+    presence without inventing project state.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         video_dir = resolve_video_path(Path(project), settings)
@@ -120,6 +139,12 @@ def list_channels(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """List available Obify channels under the configured content root.
+
+    Use when the user is starting from nothing, does not specify a channel, or
+    when choosing where to create a new episode. Do not invent channel names if
+    this list shows multiple possible targets.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         channels = list_channels_service(settings)
@@ -138,6 +163,12 @@ def channel_status(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Inspect one Obify channel and its metadata.
+
+    Use when the user names a channel and you need to verify its folder,
+    display name, episodes, or configuration before creating, renaming, or
+    updating metadata.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         return ok(channel=inspect_channel_service(channel, settings))
@@ -153,6 +184,13 @@ def create_channel(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Create a new Obify channel folder and channel config.
+
+    Use only after list_channels when the target channel does not already
+    exist or the user clearly wants a new channel. channel_slug is the folder
+    slug; name is the human-readable display name. ken_burns_quality controls
+    default still-image motion quality for the channel.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = create_channel_service(
@@ -180,6 +218,12 @@ def rename_channel(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Rename a channel folder slug, optionally updating its display name.
+
+    Use only when the user wants the actual folder slug changed. For display
+    name changes, prefer update_channel_metadata. Pass force=True only after
+    the user approves renaming a channel that may contain production artifacts.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = rename_channel_service(
@@ -206,6 +250,12 @@ def update_channel_metadata(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Update channel display metadata without changing the folder slug.
+
+    Use when the user wants to change a channel name/title as shown in Obify,
+    while keeping the existing folder path stable. This is safer than
+    rename_channel for ordinary display-name edits.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = update_channel_metadata_service(channel, settings=settings, name=name)
@@ -220,6 +270,12 @@ def list_episodes(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """List episodes in a channel.
+
+    Use before creating a new episode in an existing channel, or when the user
+    asks what projects already exist. This is read-only and helps avoid
+    duplicate episode slugs.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         episodes = list_episodes_service(channel, settings)
@@ -237,6 +293,13 @@ def create_episode(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Create a new episode project inside a channel.
+
+    Use after the channel is known and, for existing channels, after
+    list_episodes. title is the human-readable episode title. episode_slug is
+    the optional folder slug. story may contain the approved starting story; if
+    the story is still rough, develop it with the user before passing it here.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = create_episode_service(
@@ -267,6 +330,13 @@ def rename_episode(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Rename an episode project folder slug, optionally updating its title.
+
+    Use only when the user wants the actual episode folder slug changed. For
+    title-only edits, prefer update_episode_metadata. Pass force=True only
+    after the user approves renaming an episode that may contain production
+    artifacts.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = rename_episode_service(
@@ -293,6 +363,11 @@ def update_episode_metadata(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Update episode display metadata without changing the folder slug.
+
+    Use when the user wants to change the episode title while keeping the
+    project path stable. This is safer than rename_episode for title changes.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = update_episode_metadata_service(project, settings=settings, title=title)
@@ -309,6 +384,14 @@ def write_story(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Write the approved story.md for an Obify project.
+
+    Use only after the story has been developed enough for production or the
+    user explicitly wants to preserve the supplied text. content is the full
+    story markdown, not a file path. If story.md already exists, pass
+    force=True only after the user approves replacement in the current
+    conversation.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = write_story_service(project, content=content, settings=settings, force=force)
@@ -329,6 +412,11 @@ def read_story(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Read the current story.md for an Obify project.
+
+    Use before rewriting, scripting, planning, or discussing the existing story.
+    This is read-only and returns the story content plus its resolved path.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         story_path = resolve_story_path(Path(project), settings)
@@ -345,6 +433,11 @@ def read_script(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Read the current script.md for an Obify project.
+
+    Use before validating, revising, or explaining an existing script. This is
+    read-only and returns the script content plus its resolved path.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         video_dir = resolve_video_path(Path(project), settings)
@@ -365,6 +458,13 @@ def develop_script(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Develop a production script from a story file.
+
+    Use after story.md exists and the story is clear enough for cinematic
+    scripting. The story argument is a story file path, not raw story text and
+    not a project slug. mode controls script-development behavior. Use
+    dry_run=True to preview rendered output without writing script.md.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = develop_script_service(
@@ -397,6 +497,12 @@ def validate_script(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Validate an Obify project's script.md for production planning.
+
+    Use after develop_script or before plan_production. This is read-only and
+    reports scene count, title, and script issues the agent should fix before
+    planning.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = validate_project_script(Path(project), settings=settings)
@@ -420,6 +526,13 @@ def plan_production(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Build a scene-level production plan from the project script.
+
+    Use after validate_script succeeds or after script issues have been handled.
+    The plan defines scenes and required asset types for later manifest
+    compilation and generation. Use dry_run=True to inspect the plan without
+    writing it.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = build_plan(
@@ -457,6 +570,13 @@ def compile_project_manifest(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Compile the project manifest from the production plan.
+
+    Use after plan_production succeeds. The manifest is the render/generation
+    contract for the project. Pass force=True when intentionally replacing an
+    existing generated manifest after a fresh plan. Use dry_run=True to preview
+    without writing.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = compile_manifest(
@@ -487,6 +607,12 @@ def character_status(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Inspect character registry and reference readiness for a project.
+
+    Use after plan_characters or before asset generation when character
+    continuity matters. This is read-only and identifies characters that still
+    need approved references.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         report = inspect_characters(Path(project), settings=settings)
@@ -506,6 +632,12 @@ def plan_characters(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Extract and plan reusable character identities for the project.
+
+    Use after the script or manifest is ready enough to identify recurring
+    characters. This writes/updates the character registry so later generation
+    can preserve visual continuity.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         registry = plan_characters_service(Path(project), settings=settings)
@@ -524,6 +656,11 @@ def list_character_references(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """List generated character reference candidates for approval.
+
+    Use after generate_character_references, or when the user needs to choose
+    which reference image should define a character. This is read-only.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         video_dir = resolve_video_path(Path(project), settings)
@@ -543,6 +680,13 @@ def generate_character_references(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Generate candidate reference images for planned characters.
+
+    Use after plan_characters and character_status show missing references.
+    This may call paid providers unless dry_run=True or provider_override="fake".
+    Never pass confirm_paid_generation=True until the user has approved the
+    paid character-reference generation in the current conversation.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = generate_character_references_service(
@@ -573,6 +717,14 @@ def approve_character_reference(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Approve one character reference candidate for continuity.
+
+    Use only after the user chooses a candidate or clearly approves a specific
+    character reference. character_id identifies the planned character.
+    candidate_path can select a specific generated candidate; omit it only when
+    the service can infer the intended candidate. Use force=True only when the
+    user approves replacing an existing approved reference.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         video_dir = resolve_video_path(Path(project), settings)
@@ -596,6 +748,13 @@ def generation_readiness(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Check whether a project is ready for media asset generation.
+
+    Use before estimating cost or generating assets. This is read-only and
+    reports missing manifests, unapproved plans, character issues, existing
+    assets, provider readiness, and other blockers. provider_override can test
+    readiness for a specific provider such as "fake".
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = inspect_generation_readiness(
@@ -623,6 +782,12 @@ def estimate_generation_cost(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Estimate the cost of generating pending project assets.
+
+    Use after generation_readiness and before asking the user to approve paid
+    generation. This is read-only. Show total_usd and relevant estimate details
+    to the user before any live provider call.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = estimate_generation_cost_service(Path(project), settings=settings, force=force)
@@ -643,6 +808,12 @@ def plan_generation_assets(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Plan concrete asset-generation jobs for a project.
+
+    Use after generation_readiness and cost estimation to show pending job
+    count, skipped jobs, providers/models, and total estimated cost. This helps
+    the user approve a scoped generation run.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = plan_generation_assets_service(Path(project), settings=settings, force=force)
@@ -675,6 +846,15 @@ def generate_assets(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Generate pending media assets for an Obify project.
+
+    Use only after readiness, estimated cost, and pending jobs have been shown
+    to the user. This may call paid providers unless dry_run=True or
+    provider_override="fake". stage selects which assets to generate, usually
+    "all". max_cost_usd is the user-approved hard spend cap. Never pass
+    confirm_paid_generation=True until the user approves paid generation in the
+    current conversation.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = generate_assets_service(
@@ -713,6 +893,12 @@ def render_readiness(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Check whether a project is ready to render into a video.
+
+    Use after asset generation and before build_video. This is read-only and
+    reports missing assets, manifest issues, stale plans, or other render
+    blockers that must be fixed first.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = inspect_render_readiness(Path(project), settings=settings)
@@ -733,6 +919,13 @@ def build_video(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Render the project into a final video file.
+
+    Use only after render_readiness reports the project is ready. renderer can
+    select a supported renderer when the user or config requires it. force=True
+    overwrites/rebuilds an existing render. allow_unapproved_plan=True is only
+    for legacy or intentionally hand-authored manifests.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = build_video_service(
@@ -761,6 +954,12 @@ def quality_check(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Run final quality checks on a rendered Obify video.
+
+    Use after build_video and before claiming the production is complete.
+    allow_stale_render=True should be used only when the user accepts checking
+    a render that may not reflect the latest source artifacts.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = run_quality_check(
@@ -783,6 +982,12 @@ def production_status(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Inspect final production readiness for delivery.
+
+    Use after quality_check or whenever the user asks if the video is ready.
+    Do not claim the production is complete unless the returned status reports
+    ok: true and includes the expected final output artifacts.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = inspect_final_production_status(Path(project), settings=settings)
@@ -798,6 +1003,12 @@ def production_report(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
+    """Write a final production report for an Obify project.
+
+    Use when the user asks for a persisted readiness/delivery report, or after
+    quality_check and production_status confirm final status. output_path can
+    override the default report path.
+    """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         result = write_final_production_report(

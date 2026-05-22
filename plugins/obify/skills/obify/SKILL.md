@@ -96,6 +96,19 @@ If multiple story directions are possible, offer 2-3 developed directions and re
 
 When the user explicitly says to "just use this story as-is," respect that instruction, but still warn briefly if it creates production, continuity, or emotional clarity problems.
 
+## Script Generation Contract
+
+Use the agent's reasoning for story development, creative choices, critique, and user-facing recommendations. Use Obify MCP tools for the canonical production script.
+
+- The agent may draft loglines, beat outlines, story rewrites, and proposed scene direction in conversation.
+- Once the story direction is approved, write or preserve `story.md` with `write_story`.
+- Generate `script.md` through `develop_script`, using the resolved `story.md` path as the `story` argument.
+- Do not manually create or edit `script.md` in freeform text unless the MCP tool is unavailable or the user explicitly requests manual script authoring.
+- Always call `validate_script` after script generation or manual script edits.
+- Treat the rendered script format as a production contract for planning: scene headings, voiceover, visual direction, motion, SFX, music, characters, duration, and notes should remain parseable.
+
+This keeps the agent creative where judgment matters while preserving Obify's structured script format for planning, characters, assets, rendering, and QA.
+
 ## Creative Quality Bar
 
 A production-ready Obify episode should have:
@@ -145,7 +158,7 @@ Use Obify's workflow to reduce risk before spending money or rendering:
    - If the story is rough or the user supplied only an idea, perform a story development pass and get the user's approval before replacing or writing `story.md`.
    - If the user approves the developed story and no story exists, call `write_story(project, content)`.
    - If a story exists, call `write_story(project, content, force=true)` only after the user approves replacing it in the current conversation.
-   - If `script.md` is missing or the user asks to redevelop it, call `develop_script(project)`.
+   - If `script.md` is missing or the user asks to redevelop it, call `develop_script(story=<resolved story.md path>)`.
    - Call `validate_script(project)` before planning.
 
 4. Plan and manifest:

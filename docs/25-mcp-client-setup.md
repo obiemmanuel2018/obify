@@ -15,8 +15,6 @@ python -m pip install -e ".[mcp]"
 The examples run the MCP server as a Python module. The `python` command must resolve to
 the environment where Obify is installed.
 
-## Codex
-
 Codex configures MCP servers in `~/.codex/config.toml`.
 
 ```toml
@@ -32,37 +30,9 @@ env_vars = [
 
 Then restart Codex and inspect MCP tools from the client. Keep paid provider API keys in your shell environment, not in the config file.
 
-## Claude Code
-
-Add Obify as a local stdio MCP server:
-
-```powershell
-claude mcp add --transport stdio obify -- python -m obify.mcp.server
-```
-
-For a project-scoped JSON setup, use `.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "obify": {
-      "type": "stdio",
-      "command": "python",
-      "args": [
-        "-m",
-        "obify.mcp.server"
-      ],
-      "env": {}
-    }
-  }
-}
-```
-
-Then restart Claude Code or run `/mcp` inside Claude Code to confirm the server is connected.
-
 ## Agent Instructions
 
-After connecting the MCP server, install the Claude Code plugin in `plugins/claude-code`, install the Codex plugin in `plugins/codex/obify`, or give the client the operating guide from the matching plugin skill. This tells the agent which tools to call, when to ask for paid-generation approval, and when a production is actually complete.
+After connecting the MCP server, install the Codex plugin in `plugins/obify` or give Codex the operating guide from `plugins/obify/skills/obify/SKILL.md`. This tells the agent which tools to call, when to ask for paid-generation approval, and when a production is actually complete.
 
 ## Tool Flow
 

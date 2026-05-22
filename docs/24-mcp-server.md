@@ -2,7 +2,7 @@
 
 Obify exposes an optional MCP server so AI agents can operate production workflows through structured tools instead of parsing CLI output.
 
-For Codex and Claude Code client configuration examples, see [MCP client setup](25-mcp-client-setup.md). For reusable agent operating instructions
+For Codex client configuration examples, see [MCP client setup](25-mcp-client-setup.md).
 
 For users installing from the private GitHub repo, first authenticate with GitHub and then
 install the optional MCP runtime into the Python environment the MCP client will use:

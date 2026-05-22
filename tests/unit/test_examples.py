@@ -43,33 +43,11 @@ def test_story_development_example_can_create_valid_script():
     assert all(scene.visual for scene in document.scenes)
 
 
-def test_claude_code_plugin_structure_is_valid():
-    plugin_dir = Path("plugins/claude-code")
-    manifest_path = plugin_dir / ".claude-plugin" / "plugin.json"
-    mcp_path = plugin_dir / ".mcp.json"
-    skill_path = plugin_dir / "skills" / "obify-production" / "SKILL.md"
-
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    mcp_config = json.loads(mcp_path.read_text(encoding="utf-8"))
-    skill = skill_path.read_text(encoding="utf-8")
-
-    assert manifest["name"] == "obify"
-    assert manifest["description"]
-    assert mcp_config["mcpServers"]["obify"]["command"] == "obify-mcp"
-    assert skill.startswith("---\ndescription:")
-    assert "list_channels" in skill
-    assert "create_episode" in skill
-    assert "rename_episode" in skill
-    assert "update_episode_metadata" in skill
-    assert "resolve_project" in skill
-    assert "confirm_paid_generation=True" in skill
-
-
 def test_codex_plugin_structure_is_valid():
-    plugin_dir = Path("plugins/codex/obify")
+    plugin_dir = Path("plugins/obify")
     manifest_path = plugin_dir / ".codex-plugin" / "plugin.json"
     mcp_path = plugin_dir / ".mcp.json"
-    skill_path = plugin_dir / "skills" / "obify-production" / "SKILL.md"
+    skill_path = plugin_dir / "skills" / "obify" / "SKILL.md"
     marketplace_path = Path(".agents/plugins/marketplace.json")
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -81,7 +59,8 @@ def test_codex_plugin_structure_is_valid():
     assert manifest["skills"] == "./skills/"
     assert manifest["mcpServers"] == "./.mcp.json"
     assert manifest["interface"]["displayName"] == "Obify"
-    assert mcp_config["mcpServers"]["obify"]["command"] == "obify-mcp"
+    assert mcp_config["mcpServers"]["obify"]["command"] == "python"
+    assert mcp_config["mcpServers"]["obify"]["args"] == ["-m", "obify.mcp.server"]
     assert skill.startswith("---\nname: obify-production\n")
     assert "list_channels" in skill
     assert "create_episode" in skill
@@ -89,4 +68,4 @@ def test_codex_plugin_structure_is_valid():
     assert "update_episode_metadata" in skill
     assert "resolve_project" in skill
     assert "confirm_paid_generation=True" in skill
-    assert marketplace["plugins"][0]["source"]["path"] == "./plugins/codex/obify"
+    assert marketplace["plugins"][0]["source"]["path"] == "./plugins/obify"

@@ -9,7 +9,7 @@
       "name": "obify",
       "source": {
         "source": "local",
-        "path": "./plugins/codex/obify"
+        "path": "./plugins/obify"
       },
       "policy": {
         "installation": "AVAILABLE",

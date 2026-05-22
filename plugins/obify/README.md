@@ -5,7 +5,7 @@ This plugin turns Codex into an Obify production operator: a story-to-video assi
 It follows the Codex plugin structure:
 
 ```text
-plugins/codex/obify/
+plugins/obify/
   .codex-plugin/
     plugin.json
   .mcp.json
@@ -14,7 +14,7 @@ plugins/codex/obify/
       SKILL.md
 ```
 
-The plugin root is `plugins/codex/obify` so the folder name matches the plugin manifest name, while still keeping Codex-specific packaging under `plugins/codex/`.
+The plugin root is `plugins/obify`, so the package has one canonical Codex plugin location.
 
 ## Install From Private GitHub
 
@@ -82,5 +82,6 @@ The plugin bundles:
 When Obify adds or changes MCP tools, update:
 
 - `skills/obify/SKILL.md`
-- `docs/26-mcp-agent-workflow.md`
+- `docs/24-mcp-server.md`
+- `docs/25-mcp-client-setup.md`
 - MCP service/tool tests

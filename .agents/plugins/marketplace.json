@@ -1,7 +1,8 @@
 {
-  "name": "obify",
+  "name": "emmanuel-obi",
   "interface": {
-    "displayName": "Obify"
+    "displayName": "Emmanuel Obi",
+    "shortDescription": "Software products and AI automation tools by Emmanuel Obi"
   },
   "plugins": [
     {

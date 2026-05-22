@@ -1,13 +1,14 @@
 {
   "name": "obify",
   "version": "0.1.0",
-  "description": "Operate Obify video production workflows through the Obify MCP server.",
+  "description": "Turn stories into production-ready cinematic video packages with Obify's AI production command center.",
   "author": {
-    "name": "Obify"
+    "name": "Emmanuel Obi"
   },
   "keywords": [
-    "video",
-    "production",
+    "cinematic-video",
+    "ai-production",
+    "story-development",
     "mcp",
     "media-generation"
   ],
@@ -15,21 +16,21 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Obify",
-    "shortDescription": "Operate Obify production workflows",
-    "longDescription": "Develop stories into Obify scripts, plan episodes, lock characters, generate media assets, render MP4s, and inspect production readiness through the Obify MCP server.",
+    "shortDescription": "AI production command center for cinematic videos",
+    "longDescription": "Obify helps creators move from raw story ideas to production-ready video episodes: develop scripts, plan scenes, lock character references, control media-generation budgets, generate stills, motion, voiceover, music, and SFX, render MP4s, and inspect delivery readiness through the Obify MCP server.",
     "developerName": "Obify",
     "category": "Productivity",
     "capabilities": [
       "Read",
       "Write"
     ],
-    "composerIcon": "./assets/obify-icon.svg",
+    "composerIcon": "./assets/obify-icon.png",
     "logo": "./assets/obify-icon.png",
     "defaultPrompt": [
-      "Use Obify to inspect this episode and tell me the next production step.",
-      "Use Obify to develop this story into a production-ready script.",
-      "Use Obify to check generation readiness and estimate cost before paid generation."
+      "Use Obify to turn my story into a production-ready cinematic video episode.",
+      "Use Obify to inspect this production and tell me the highest-impact next step.",
+      "Use Obify to prepare this episode for generation, including readiness, character locks, and estimated spend."
     ],
-    "brandColor": "#2F6BFF"
+    "brandColor": "#C9A961"
   }
 }

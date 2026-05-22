@@ -1,6 +1,6 @@
 # Obify Claude Code Plugin
 
-This plugin teaches Claude Code how to operate Obify through the `obify` MCP server.
+This plugin turns Claude Code into an Obify production operator: a story-to-video assistant that can develop raw stories into cinematic scripts, plan scenes, prepare character locks, control generation spend, render MP4s, and report final delivery readiness through the `obify` MCP server.
 
 It follows the Claude Code plugin structure:
 

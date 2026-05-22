@@ -3,10 +3,17 @@
 Use these examples after installing Obify with the MCP extra:
 
 ```powershell
-pip install -e .[mcp]
+python -m pip install "obify[mcp] @ git+https://github.com/obiemmanuel2018/obify.git@main"
 ```
 
-The examples assume `obify-mcp` is on your `PATH`. If it is not, run the client from the same Python environment where Obify is installed.
+For local development from a checkout, use:
+
+```powershell
+python -m pip install -e ".[mcp]"
+```
+
+The examples run the MCP server as a Python module. The `python` command must resolve to
+the environment where Obify is installed.
 
 ## Codex
 
@@ -14,9 +21,9 @@ Codex configures MCP servers in `~/.codex/config.toml`.
 
 ```toml
 [mcp_servers.obify]
-command = "obify-mcp"
+command = "python"
+args = ["-m", "obify.mcp.server"]
 enabled = true
-cwd = "C:\\Users\\Emmanuel Obi\\Desktop\\Automation\\obify"
 env_vars = [
   "FAL_KEY",
   "ELEVENLABS_API_KEY",
@@ -30,7 +37,7 @@ Then restart Codex and inspect MCP tools from the client. Keep paid provider API
 Add Obify as a local stdio MCP server:
 
 ```powershell
-claude mcp add --transport stdio obify -- obify-mcp
+claude mcp add --transport stdio obify -- python -m obify.mcp.server
 ```
 
 For a project-scoped JSON setup, use `.mcp.json`:
@@ -40,8 +47,11 @@ For a project-scoped JSON setup, use `.mcp.json`:
   "mcpServers": {
     "obify": {
       "type": "stdio",
-      "command": "obify-mcp",
-      "args": [],
+      "command": "python",
+      "args": [
+        "-m",
+        "obify.mcp.server"
+      ],
       "env": {}
     }
   }

@@ -857,12 +857,16 @@ def _print_generation_cost(estimate) -> None:
         click.echo(
             f"- {line.asset_type.value:<9} {line.count:>3} job(s) "
             f"{line.label} {quantity:g} {line.unit_label}(s) x "
-            f"${line.unit_cost_usd:.4f} = ${line.total_usd:.2f}"
+            f"${line.unit_cost_usd:.4f} = {_format_estimated_usd(line.total_usd)}"
         )
-    click.echo(f"Total: ${estimate.total_usd:.2f}")
+    click.echo(f"Total: {_format_estimated_usd(estimate.total_usd)}")
     if estimate.timing_mode != "not_applicable":
         click.echo(f"Timing: {_format_timing_mode(estimate.timing_mode)}")
     click.secho("Note: estimates use configured provider/model pricing and may drift.", fg="yellow")
+
+
+def _format_estimated_usd(value: float) -> str:
+    return f"~${value:.2f}"
 
 
 def _format_timing_mode(mode: str) -> str:
@@ -1161,7 +1165,7 @@ def generate_report_cmd(ctx: click.Context, video_path: Path) -> None:
         click.echo(f"Generated at: {report.generated_at}")
     click.echo(f"Status: {'ok' if report.ok else 'failed'}")
     click.echo(f"Total jobs: {report.total_jobs}")
-    click.echo(f"Estimated successful cost: ${report.estimated_total_usd:.2f}")
+    click.echo(f"Estimated successful cost: {_format_estimated_usd(report.estimated_total_usd)}")
     if report.timing_mode != "not_applicable":
         click.echo(f"Timing: {_format_timing_mode(report.timing_mode)}")
     if report.counts:
@@ -1186,7 +1190,7 @@ def generate_report_cmd(ctx: click.Context, video_path: Path) -> None:
         click.echo(
             f"- {provider.asset_type:<9} {provider.label}: "
             f"{provider.jobs} job(s), {provider.succeeded} succeeded, "
-            f"{provider.failed} failed, ${provider.estimated_total_usd:.2f}"
+            f"{provider.failed} failed, {_format_estimated_usd(provider.estimated_total_usd)}"
         )
         if provider.timing_mode != "not_applicable":
             click.echo(f"  timing: {_format_timing_mode(provider.timing_mode)}")
@@ -2477,7 +2481,7 @@ def batch_generate(
     if not result.items:
         click.echo("No videos found.")
         return
-    click.echo(f"Estimated pending cost: ${result.estimate.total_usd:.2f}")
+    click.echo(f"Estimated pending cost: {_format_estimated_usd(result.estimate.total_usd)}")
     for item in result.items:
         if item.error:
             click.secho(f"- failed   {item.video_dir.name}: {item.error}", fg="red")

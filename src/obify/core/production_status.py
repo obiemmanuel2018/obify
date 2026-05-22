@@ -207,7 +207,7 @@ def _generation_checks(video_dir: Path, summary: dict[str, Any] | None) -> list[
     return [ProductionCheck(
         "generation",
         True,
-        f"{int(summary.get('total_jobs') or len(jobs))} job(s), ${float(summary.get('estimated_total_usd') or 0.0):.4f} estimated",
+        f"{int(summary.get('total_jobs') or len(jobs))} job(s), ~${float(summary.get('estimated_total_usd') or 0.0):.4f} estimated",
     )]
 
 

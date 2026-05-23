@@ -386,6 +386,7 @@ class _ScriptDevelopmentLoader:
         self._stage = "starting development"
         self._status = None
         self._console = Console()
+        self._last_logged_stage = ""
 
     def __enter__(self):
         self._started_at = time.monotonic()
@@ -409,9 +410,15 @@ class _ScriptDevelopmentLoader:
             self._set_stage(stage)
 
     def _set_stage(self, stage: str) -> None:
+        if stage == self._stage:
+            return
         self._stage = stage
         if self._status is not None:
             self._status.update(self._message())
+        if stage != self._last_logged_stage:
+            self._last_logged_stage = stage
+            message = f"developing script with {self._provider_label()}: {stage} {self._elapsed()}"
+            self._console.print(message, style=_development_stage_style(stage))
 
     def _message(self) -> str:
         return f"developing script with {self._provider_label()}: {self._stage} {self._elapsed()}"
@@ -435,6 +442,9 @@ class _ScriptDevelopmentLoader:
             if block_type == "thinking":
                 return "analyzing story"
             if block_type == "tool_use":
+                tool = event.get("tool")
+                if isinstance(tool, str) and tool:
+                    return f"checking context with {tool}"
                 return "checking context"
             if block_type == "text":
                 return "drafting script"
@@ -453,6 +463,16 @@ class _ScriptDevelopmentLoader:
         return None
 
 
+def _development_stage_style(stage: str) -> str:
+    if stage in {"development complete", "building final script structure", "finalizing output"}:
+        return "green"
+    if stage.startswith("checking context") or stage in {"preparing tool input", "finalizing reasoning"}:
+        return "yellow"
+    if stage in {"analyzing story", "drafting script", "assembling response"}:
+        return "cyan"
+    return "cyan"
+
+
 def _story_development_service(service_cls, planning_settings, *, stream_callback):
     try:
         return service_cls(planning_settings, stream_callback=stream_callback)
@@ -469,11 +489,12 @@ class _GenerationLoader:
         self._stage = "starting"
         self._status = None
         self._console = Console()
+        self._last_logged_stage = ""
 
     def __enter__(self):
         self._started_at = time.monotonic()
         if self._console.is_terminal:
-            self._status = self._console.status(self._message(), spinner="dots")
+            self._status = self._console.status(self._spinner_message(), spinner="dots")
             self._status.__enter__()
         else:
             click.echo(f"{self.label}...")
@@ -492,12 +513,26 @@ class _GenerationLoader:
             self._set_stage(stage)
 
     def _set_stage(self, stage: str) -> None:
+        if stage == self._stage:
+            return
         self._stage = stage
         if self._status is not None:
-            self._status.update(self._message())
+            self._status.update(self._spinner_message())
+        if stage != self._last_logged_stage:
+            self._last_logged_stage = stage
+            message = f"{self.label}: {stage} {self._elapsed()}"
+            if self._status is not None:
+                self._console.print(message)
+            else:
+                click.echo(message)
 
     def _message(self) -> str:
         return f"{self.label}: {self._stage} {self._elapsed()}"
+
+    def _spinner_message(self) -> str:
+        if self._stage == "complete":
+            return f"{self.label}: complete {self._elapsed()}"
+        return f"{self.label}: running {self._elapsed()}"
 
     def _elapsed(self) -> str:
         seconds = int(time.monotonic() - self._started_at)
@@ -513,7 +548,7 @@ def _generation_stage_from_event(event: dict) -> str | None:
     provider_label = provider.replace("_", " ")
     stage = event.get("stage")
     if isinstance(stage, str) and stage.strip():
-        return f"{stage.strip()} [{scene_id}]"
+        return f"{scene_id} / {asset_type} / {provider_label}: {stage.strip()}"
     if name == "job_start":
         return f"preparing {asset_type} for {scene_id}"
     if name == "provider_attempt":

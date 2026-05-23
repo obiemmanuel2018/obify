@@ -9,6 +9,10 @@ _PAUSE_LINE_RE = re.compile(
     r"^pause(?:\s+after)?\s*:?\s*(?P<target>.*?)(?:\s+|:\s*)(?P<duration>\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?$",
     re.IGNORECASE,
 )
+_PAUSE_DURATION_AFTER_RE = re.compile(
+    r"\bpause\s+(?P<duration>\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?\s+after\s+(?:(?P<quoted_target>['\"].+?['\"])|(?P<target>.+?))(?:\.|$)",
+    re.IGNORECASE,
+)
 
 
 def parse_voiceover_direction(value: str | None) -> VoiceoverDirection:
@@ -51,12 +55,27 @@ def _key_value(line: str) -> tuple[str | None, str]:
 
 
 def _pause_from_line(line: str) -> PauseCue | None:
+    duration_after_match = _PAUSE_DURATION_AFTER_RE.search(line)
+    if duration_after_match:
+        return _pause_from_match(duration_after_match)
     match = _PAUSE_LINE_RE.match(line)
     if not match:
         return None
-    target = match.group("target").strip()
+    return _pause_from_match(match)
+
+
+def _pause_from_match(match: re.Match[str]) -> PauseCue:
+    target = (match.groupdict().get("quoted_target") or match.group("target")).strip()
     duration = float(match.group("duration"))
-    return PauseCue(after=target or None, duration_sec=max(0.1, min(duration, 5.0)))
+    return PauseCue(
+        after=_clean_pause_target(target),
+        duration_sec=max(0.1, min(duration, 5.0)),
+    )
+
+
+def _clean_pause_target(value: str) -> str | None:
+    target = value.strip().strip("\"'")
+    return target or None
 
 
 def _split_values(value: str) -> list[str]:

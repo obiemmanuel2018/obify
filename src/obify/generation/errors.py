@@ -10,6 +10,10 @@ class GenerationCostError(GenerationError):
     """Raised when a generation run would exceed a configured cost limit."""
 
 
+class GenerationExecutionError(GenerationError):
+    """Raised when a generation job fails during provider execution."""
+
+
 class GenerationOutputError(GenerationError):
     """Raised when a generated output fails media validation."""
 

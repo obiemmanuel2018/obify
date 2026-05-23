@@ -46,7 +46,8 @@ class ElevenLabsSoundEffectsProviderSettings:
 @dataclass(frozen=True)
 class FalProviderSettings:
     api_key_env: str = "FAL_KEY"
-    image_model: str = "fal-ai/flux/schnell"
+    image_model: str = "openai/gpt-image-2"
+    image_reference_model: str | None = "openai/gpt-image-2/edit"
     image_size: str = "landscape_16_9"
     image_reference_argument: str = "image_urls"
     image_reference_mode: str = "list"
@@ -537,6 +538,7 @@ def _fal_provider_settings(value) -> FalProviderSettings:
     allowed = {
         "api_key_env",
         "image_model",
+        "image_reference_model",
         "image_size",
         "image_reference_argument",
         "image_reference_mode",
@@ -554,8 +556,13 @@ def _fal_provider_settings(value) -> FalProviderSettings:
         api_key_env=_env_var_name(value.get("api_key_env"), default="FAL_KEY"),
         image_model=_non_empty_string(
             value.get("image_model"),
-            default="fal-ai/flux/schnell",
+            default="openai/gpt-image-2",
             label="generation.providers.fal.image_model",
+        ),
+        image_reference_model=_optional_non_empty_string(
+            value.get("image_reference_model"),
+            default="openai/gpt-image-2/edit",
+            label="generation.providers.fal.image_reference_model",
         ),
         image_size=_non_empty_string(
             value.get("image_size"),
@@ -645,6 +652,14 @@ def _non_empty_string(value, *, default: str, label: str) -> str:
         return default
     if not isinstance(value, str) or not value.strip():
         raise SettingsError(f"{label} must be a non-empty string")
+    return value.strip()
+
+
+def _optional_non_empty_string(value, *, default: str | None, label: str) -> str | None:
+    if value is None:
+        return default
+    if not isinstance(value, str) or not value.strip():
+        raise SettingsError(f"{label} must be a non-empty string when set")
     return value.strip()
 
 

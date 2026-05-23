@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 import yaml
 
 from obify.generation import (
@@ -22,7 +23,7 @@ from obify.generation.cache import (
     request_path,
     result_path,
 )
-from obify.generation.errors import RetryableProviderError
+from obify.generation.errors import GenerationExecutionError, RetryableProviderError
 from obify.generation.providers.base import ProviderRegistry, ProviderResult
 from obify.generation.providers import fake_provider_registry
 from obify.generation.runner import RetryPolicy, run_generation_plan
@@ -281,7 +282,7 @@ def test_plan_generation_uses_channel_generation_defaults(tmp_path: Path):
                         "defaults": {
                             "stills": {
                                 "provider": "fal",
-                                "model": "fal-ai/flux/schnell",
+                                "model": "openai/gpt-image-2",
                             }
                         }
                     }
@@ -328,7 +329,7 @@ def test_plan_generation_uses_channel_generation_defaults(tmp_path: Path):
     still = plan_generation(video).jobs_for(AssetType.STILL)[0]
 
     assert still.provider == "fal"
-    assert still.model == "fal-ai/flux/schnell"
+    assert still.model == "openai/gpt-image-2"
 
 
 def test_plan_generation_skips_existing_outputs(tmp_path: Path):
@@ -355,7 +356,7 @@ def test_estimate_plan_cost_uses_provider_model_units(tmp_path: Path):
     _write_generated_manifest(tmp_path)
     manifest_path = tmp_path / "manifest.yaml"
     data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-    data["generation"]["defaults"]["stills"]["model"] = "fal-ai/flux/schnell"
+    data["generation"]["defaults"]["stills"]["model"] = "openai/gpt-image-2"
     data["generation"]["defaults"]["motion"]["model"] = (
         "fal-ai/kling-video/v2.1/master/image-to-video"
     )
@@ -658,7 +659,7 @@ def test_run_generation_plan_executes_fake_provider(tmp_path: Path):
         assert cached.provider_job_id is not None
 
 
-def test_run_generation_plan_records_provider_failure(tmp_path: Path):
+def test_run_generation_plan_raises_provider_failure(tmp_path: Path):
     _write_generated_manifest(tmp_path)
     manifest_path = tmp_path / "manifest.yaml"
     data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
@@ -666,18 +667,18 @@ def test_run_generation_plan_records_provider_failure(tmp_path: Path):
     manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
     plan = plan_generation(tmp_path, include_existing=False)
 
-    result = run_generation_plan(
-        plan,
-        providers=fake_provider_registry(),
-        provider_override="fake",
-    )
+    with pytest.raises(GenerationExecutionError, match="source image not found"):
+        run_generation_plan(
+            plan,
+            providers=fake_provider_registry(),
+            provider_override="fake",
+        )
 
-    assert not result.ok
-    motion = [
-        item for item in result.results if item.job.asset_type == AssetType.MOTION
-    ][0]
-    assert motion.status == JobStatus.FAILED
-    assert motion.error and "source image not found" in motion.error
+    motion = plan.jobs_for(AssetType.MOTION)[0]
+    cached = load_cached_result(result_path(tmp_path, motion))
+    assert cached is not None
+    assert cached.status == JobStatus.FAILED.value
+    assert cached.error and "source image not found" in cached.error
 
 
 def test_run_generation_plan_retries_retryable_provider_failure(tmp_path: Path):
@@ -701,22 +702,24 @@ def test_run_generation_plan_retries_retryable_provider_failure(tmp_path: Path):
     assert cached.attempts == 2
 
 
-def test_run_generation_plan_stops_after_retry_limit(tmp_path: Path):
+def test_run_generation_plan_raises_after_retry_limit(tmp_path: Path):
     plan = _single_still_plan(tmp_path, provider="flaky")
 
     provider = _FlakyImageProvider(failures_before_success=5)
     registry = ProviderRegistry()
     registry.register_image("flaky", provider)
 
-    result = run_generation_plan(
-        plan,
-        providers=registry,
-        retry_policy=RetryPolicy(max_attempts=3, initial_delay_sec=0),
-    )
+    with pytest.raises(GenerationExecutionError, match="temporary provider failure"):
+        run_generation_plan(
+            plan,
+            providers=registry,
+            retry_policy=RetryPolicy(max_attempts=3, initial_delay_sec=0),
+        )
 
-    assert not result.ok
-    assert result.results[0].status == JobStatus.FAILED
-    assert result.results[0].attempts == 3
+    cached = load_cached_result(result_path(tmp_path, plan.jobs[0]))
+    assert cached is not None
+    assert cached.status == JobStatus.FAILED.value
+    assert cached.attempts == 3
     assert provider.calls == 3
 
 
@@ -725,7 +728,8 @@ class _FlakyImageProvider:
         self.failures_before_success = failures_before_success
         self.calls = 0
 
-    def generate_image(self, job) -> ProviderResult:
+    def generate_image(self, job, *, progress_callback=None) -> ProviderResult:
+        del progress_callback
         self.calls += 1
         if self.calls <= self.failures_before_success:
             raise RetryableProviderError("temporary provider failure")

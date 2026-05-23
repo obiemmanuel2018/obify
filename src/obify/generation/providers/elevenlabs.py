@@ -48,6 +48,7 @@ class ElevenLabsVoiceProvider:
             "text": job.prompt,
             "model_id": model_id,
         }
+        
         _emit_provider_progress(
             progress_callback,
             job,
@@ -134,6 +135,7 @@ class ElevenLabsMusicProvider:
                 job.params.get("force_instrumental", self.settings.force_instrumental)
             ),
         }
+        
         duration_sec = job.params.get("duration_sec")
         if duration_sec is not None:
             payload["music_length_ms"] = _music_length_ms(duration_sec)

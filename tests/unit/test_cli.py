@@ -5,7 +5,7 @@ import pytest
 from click.testing import CliRunner
 from unittest.mock import patch
 
-from obify.cli.main import cli
+from obify.cli.main import _ScriptDevelopmentLoader, cli
 from obify.renderers.base import FakeRenderer
 
 
@@ -558,8 +558,40 @@ def test_generate_stills_with_fake_provider_writes_output(tmp_path: Path):
 
     assert result.exit_code == 0, result.output
     assert "Still generation" in result.output
+    assert "preparing still for s1" in result.output
+    assert "s1 / still / fake: writing fixture" in result.output
     assert "succeeded" in result.output
     assert (v / "assets" / "stills" / "s1.png").exists()
+
+
+def test_script_development_loader_prints_agent_progress(capsys):
+    with _ScriptDevelopmentLoader("anthropic") as loader:
+        loader.update({"event": "content_block_start", "block_type": "thinking"})
+        loader.update({
+            "event": "content_block_start",
+            "block_type": "tool_use",
+            "tool": "Read",
+        })
+        loader.update({"event": "structured_output"})
+
+    output = capsys.readouterr().out
+
+    assert "developing script with Claude" in output
+    assert "analyzing story" in output
+    assert "checking context with Read" in output
+    assert "building final script structure" in output
+
+
+def test_generation_stage_formats_provider_context():
+    from obify.cli.main import _generation_stage_from_event
+
+    assert _generation_stage_from_event({
+        "event": "provider_upload",
+        "provider": "fal",
+        "asset_type": "still",
+        "scene_id": "scene-01",
+        "stage": "uploading character references",
+    }) == "scene-01 / still / fal: uploading character references"
 
 
 def test_generate_motion_with_fake_provider_writes_output(tmp_path: Path):

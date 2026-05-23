@@ -88,6 +88,13 @@ def development_payload(
                     "description, visual_traits, and prompt. Scene visuals should reinforce "
                     "that design instead of reinventing the character."
                 ),
+                (
+                    "Write voiceover_direction as parseable provider-neutral instruction lines, "
+                    "not prose paragraphs. Prefer lines like 'tone: serious, intimate', "
+                    "'emphasis: exact phrase', and 'pause after: exact narration phrase 0.8s'. "
+                    "For sentence-level pauses, use 'pause after: first sentence 0.6s' or "
+                    "'pause after: last sentence 0.8s'. Do not put bracket tags in voiceover."
+                ),
                 "End with a clean payoff, question, reveal, or emotional release.",
             ],
         },
@@ -283,9 +290,11 @@ def expected_schema() -> dict[str, Any]:
                 ],
                 "voiceover": "screen-ready narration for this visual beat",
                 "voiceover_direction": (
-                    "optional provider-neutral delivery direction such as "
-                    "'tone: serious, intimate' or 'pause after first sentence: 0.8s'; "
-                    "do not put bracket tags like [serious] inside voiceover"
+                    "optional provider-neutral delivery direction using parseable lines only, "
+                    "for example 'tone: serious, intimate', 'emphasis: exact phrase', "
+                    "'pause after: exact narration phrase 0.8s', or "
+                    "'pause after: first sentence 0.6s'; do not put bracket tags like "
+                    "[serious] inside voiceover"
                 ),
                 "visual": (
                     "specific format-appropriate visual prompt with subject, action, environment, "

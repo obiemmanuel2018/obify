@@ -77,6 +77,7 @@ def test_fal_generation_provider_settings_parsed(tmp_path: Path):
         "    fal:\n"
         "      api_key_env: OBIFY_FAL_KEY\n"
         "      image_model: fal-ai/flux/dev\n"
+        "      image_reference_model: openai/gpt-image-2/edit\n"
         "      image_size: square_hd\n",
         encoding="utf-8",
     )
@@ -86,6 +87,7 @@ def test_fal_generation_provider_settings_parsed(tmp_path: Path):
     assert s.generation.providers.fal == FalProviderSettings(
         api_key_env="OBIFY_FAL_KEY",
         image_model="fal-ai/flux/dev",
+        image_reference_model="openai/gpt-image-2/edit",
         image_size="square_hd",
     )
 
@@ -96,6 +98,7 @@ def test_fal_reference_generation_provider_settings_parsed(tmp_path: Path):
         "generation:\n"
         "  providers:\n"
         "    fal:\n"
+        "      image_reference_model: openai/gpt-image-2/edit\n"
         "      image_reference_argument: reference_image_urls\n"
         "      image_reference_mode: single\n",
         encoding="utf-8",
@@ -103,6 +106,7 @@ def test_fal_reference_generation_provider_settings_parsed(tmp_path: Path):
 
     s = load_settings(p)
 
+    assert s.generation.providers.fal.image_reference_model == "openai/gpt-image-2/edit"
     assert s.generation.providers.fal.image_reference_argument == "reference_image_urls"
     assert s.generation.providers.fal.image_reference_mode == "single"
 

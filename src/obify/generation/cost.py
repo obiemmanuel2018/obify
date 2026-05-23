@@ -264,7 +264,7 @@ def _is_fal_flux_schnell(model: str | None) -> bool:
     if model is None:
         return True
     normalized = model.lower()
-    return normalized in {"fal-ai/flux/schnell", "flux/schnell", "flux-schnell"}
+    return normalized in {"openai/gpt-image-2", "flux/schnell", "flux-schnell"}
 
 
 def _is_fal_kling_21_master(model: str | None) -> bool:

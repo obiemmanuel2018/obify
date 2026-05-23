@@ -142,6 +142,61 @@ def test_fal_image_provider_uploads_character_references(monkeypatch, tmp_path: 
     assert captured["arguments"]["reference_image_urls"] == [
         "https://fal.storage/shiphrah.png"
     ]
+    assert "Use the provided reference image(s)" in captured["arguments"]["prompt"]
+    assert "Preserve the same face" in captured["arguments"]["prompt"]
+
+
+def test_fal_image_provider_uses_configured_reference_model_for_references(
+    monkeypatch,
+    tmp_path: Path,
+):
+    monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
+    captured = {"uploads": []}
+    reference = tmp_path / "shiphrah.png"
+    reference.write_bytes(PNG_BYTES)
+
+    def fake_upload_file(path):
+        captured["uploads"].append(path)
+        return f"https://fal.storage/{path.name}"
+
+    def fake_subscribe(model_id, arguments):
+        captured["model_id"] = model_id
+        captured["arguments"] = arguments
+        return {
+            "request_id": "req-gpt-ref",
+            "images": [{"url": "https://cdn.example.test/image.png"}],
+        }
+
+    fake_module = types.SimpleNamespace(
+        subscribe=fake_subscribe,
+        upload_file=fake_upload_file,
+    )
+    monkeypatch.setitem(sys.modules, "fal_client", fake_module)
+    monkeypatch.setattr("obify.generation.providers.fal.urlopen", lambda request, timeout: _FakeResponse())
+    provider = FalImageProvider(
+        FalProviderSettings(
+            api_key_env="OBIFY_FAL_KEY",
+            image_model="openai/gpt-image-2",
+            image_reference_model="openai/gpt-image-2/edit",
+            image_reference_argument="image_urls",
+            image_reference_mode="list",
+        )
+    )
+
+    result = provider.generate_image(
+        GenerationJob(
+            scene_id="s1",
+            asset_type=AssetType.STILL,
+            output_path=tmp_path / "still.png",
+            prompt="Shiphrah draws a line in the dust outside the temple.",
+            params={"character_reference_images": [reference.resolve().as_posix()]},
+        )
+    )
+
+    assert result.metadata["model_id"] == "openai/gpt-image-2/edit"
+    assert captured["model_id"] == "openai/gpt-image-2/edit"
+    assert captured["arguments"]["image_urls"] == ["https://fal.storage/shiphrah.png"]
+    assert "Use the provided reference image(s)" in captured["arguments"]["prompt"]
 
 
 def test_fal_image_provider_can_send_single_reference_argument(monkeypatch, tmp_path: Path):

@@ -36,7 +36,7 @@ def _write_project(video: Path) -> None:
                                 "provider": "elevenlabs",
                                 "model": "eleven_multilingual_v2",
                             },
-                            "stills": {"provider": "fal", "model": "fal-ai/flux/schnell"},
+                            "stills": {"provider": "fal", "model": "openai/gpt-image-2"},
                             "motion": {
                                 "provider": "fal",
                                 "model": "fal-ai/kling-video/v2.1/master/image-to-video",

@@ -79,10 +79,12 @@ generation:
       prompt_influence: 0.3
     fal:
       api_key_env: FAL_KEY
-      image_model: fal-ai/flux/schnell
+      image_model: openai/gpt-image-2
       image_size: landscape_16_9
-      # For character-locked stills, use a reference-capable image model and
-      # set the provider argument name it expects for uploaded reference images.
+      # Character-locked stills use this reference-capable endpoint whenever
+      # approved character reference images are attached to a still job.
+      image_reference_model: openai/gpt-image-2/edit
+      # Set the provider argument name it expects for uploaded reference images.
       image_reference_argument: image_urls
       image_reference_mode: list      # one of: list, single
       # Default motion model for Obify: Kling 2.1 Master image-to-video.

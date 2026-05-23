@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from obify.voiceover.direction.models import VoiceoverDirection
 from obify.voiceover.direction.parser import parse_voiceover_direction
 from obify.voiceover.direction.presets import ELEVENLABS_AUDIO_TAGS
+
+_SENTENCE_END_RE = re.compile(r"[.!?](?:[\"']|\)|\])?(?=\s|$)")
 
 
 @dataclass(frozen=True)
@@ -74,11 +77,35 @@ def _compile_plain_text_pauses(text: str, direction: VoiceoverDirection) -> str:
 def _insert_after(text: str, target: str | None, insert: str) -> str:
     if not target:
         return f"{insert.strip()} {text}".strip()
+    symbolic_index = _symbolic_target_end(text, target)
+    if symbolic_index is not None:
+        return text[:symbolic_index] + insert + text[symbolic_index:]
     index = text.find(target)
     if index < 0:
         return text
-    end = index + len(target)
+    end = _extend_to_sentence_punctuation(text, index + len(target))
     return text[:end] + insert + text[end:]
+
+
+def _extend_to_sentence_punctuation(text: str, index: int) -> int:
+    if index >= len(text) or text[index] not in ".!?":
+        return index
+    index += 1
+    while index < len(text) and text[index] in "\"')]":
+        index += 1
+    return index
+
+
+def _symbolic_target_end(text: str, target: str) -> int | None:
+    normalized = " ".join(target.lower().split())
+    matches = list(_SENTENCE_END_RE.finditer(text))
+    if not matches:
+        return None
+    if normalized in {"first sentence", "first line"}:
+        return matches[0].end()
+    if normalized in {"last sentence", "final sentence", "last line", "final line"}:
+        return matches[-1].end()
+    return None
 
 
 def _emphasize(text: str, phrase: str) -> str:

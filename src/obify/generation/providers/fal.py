@@ -56,15 +56,20 @@ class FalImageProvider:
                 reference_argument=self.settings.image_reference_argument,
                 reference_mode=self.settings.image_reference_mode,
             )
+            request_model_id = (
+                self.settings.image_reference_model
+                if reference_urls and self.settings.image_reference_model
+                else model_id
+            )
             _emit_provider_progress(
                 progress_callback,
                 job,
                 event="provider_request",
                 stage="submitting image generation",
-                model_id=model_id,
+                model_id=request_model_id,
                 reference_count=len(reference_urls),
             )
-            result = fal_client.subscribe(model_id, arguments=arguments)
+            result = fal_client.subscribe(request_model_id, arguments=arguments)
         except Exception as exc:
             raise RetryableProviderError(f"fal image generation failed: {exc}") from exc
 
@@ -80,13 +85,13 @@ class FalImageProvider:
             job,
             event="provider_completed",
             stage="image saved",
-            model_id=model_id,
+            model_id=request_model_id,
         )
         return ProviderResult(
             output_path=str(job.output_path),
             provider_job_id=_request_id(result),
             metadata={
-                "model_id": model_id,
+                "model_id": request_model_id,
                 "image_url": image_url,
                 "character_reference_count": len(reference_urls),
             },
@@ -229,8 +234,11 @@ def _image_arguments(
     reference_argument: str = "image_urls",
     reference_mode: str = "list",
 ) -> dict[str, Any]:
+    prompt = job.prompt.strip() if job.prompt else ""
+    if reference_urls:
+        prompt = _reference_guided_prompt(prompt)
     arguments: dict[str, Any] = {
-        "prompt": job.prompt.strip() if job.prompt else "",
+        "prompt": prompt,
         "image_size": job.params.get("size") or default_size,
         "num_images": 1,
     }
@@ -244,6 +252,15 @@ def _image_arguments(
     if job.params.get("seed") is not None:
         arguments["seed"] = job.params["seed"]
     return arguments
+
+
+def _reference_guided_prompt(prompt: str) -> str:
+    instruction = (
+        "Use the provided reference image(s) as the character identity source. "
+        "Preserve the same face, age, skin tone, hair, wardrobe, and head covering; "
+        "change only the pose, action, lighting, camera angle, and environment requested by the scene."
+    )
+    return f"{prompt}\n\n{instruction}" if prompt else instruction
 
 
 def _upload_reference_images(

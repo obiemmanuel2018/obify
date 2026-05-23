@@ -40,7 +40,7 @@ defaults:
     defaults:
       stills:
         provider: fal
-        model: fal-ai/flux/schnell
+        model: openai/gpt-image-2
         size: landscape_16_9
       motion:
         provider: fal

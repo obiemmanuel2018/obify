@@ -83,7 +83,7 @@ generation:
       model_id: eleven_text_to_sound_v2
     fal:
       api_key_env: FAL_KEY
-      image_model: fal-ai/flux/schnell
+      image_model: openai/gpt-image-2
       motion_model: fal-ai/kling-video/v2.1/master/image-to-video
       motion_aspect_ratio: "16:9"
 ```

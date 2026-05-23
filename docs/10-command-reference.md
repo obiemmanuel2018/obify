@@ -667,7 +667,7 @@ generation:
       prompt_influence: 0.3
     fal:
       api_key_env: FAL_KEY
-      image_model: fal-ai/flux/schnell
+      image_model: openai/gpt-image-2
       image_size: landscape_16_9
       image_reference_argument: image_urls
       image_reference_mode: list

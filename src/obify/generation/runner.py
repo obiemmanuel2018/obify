@@ -15,7 +15,7 @@ from obify.generation.cache import (
     write_cached_request,
     write_cached_result,
 )
-from obify.generation.errors import RetryableProviderError
+from obify.generation.errors import GenerationExecutionError, RetryableProviderError
 from obify.generation.jobs import GenerationJobResult, GenerationRunResult
 from obify.generation.models import AssetType, GenerationJob, GenerationPlan, JobStatus
 from obify.generation.providers import ProviderRegistry
@@ -148,7 +148,7 @@ def run_generation_plan(
                 ),
             )
             results.append(
-                GenerationJobResult(
+                job_result := GenerationJobResult(
                     job=job,
                     status=status,
                     input_hash=input_hash,
@@ -157,8 +157,19 @@ def run_generation_plan(
                     provider_job_id=provider_job_id,
                 )
             )
+            if status == JobStatus.FAILED:
+                raise GenerationExecutionError(_failed_job_message(job_result))
 
     return GenerationRunResult(results=results)
+
+
+def _failed_job_message(result: GenerationJobResult) -> str:
+    job = result.job
+    detail = f": {result.error}" if result.error else ""
+    return (
+        f"generation failed for {job.scene_id} "
+        f"{job.asset_type.value} at {job.output_path}{detail}"
+    )
 
 
 def _planned_status(plan: GenerationPlan, job, *, force: bool) -> JobStatus:

@@ -19,6 +19,14 @@ class StoryDevelopmentRequest:
 
 
 @dataclass(frozen=True)
+class ProductionPriority:
+    motion: int = 0
+    music: int = 0
+    sfx: int = 0
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
 class DevelopedScene:
     id: str
     title: str
@@ -31,6 +39,7 @@ class DevelopedScene:
     characters: tuple[str, ...] = ()
     duration: str | None = None
     notes: str | None = None
+    production_priority: ProductionPriority = field(default_factory=ProductionPriority)
 
 
 @dataclass(frozen=True)

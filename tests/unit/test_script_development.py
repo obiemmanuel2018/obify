@@ -22,6 +22,21 @@ from obify.core.settings import (
 )
 
 
+class _FakeStoryDevelopmentAgent:
+    def __init__(self, settings):
+        self.settings = settings
+
+    def develop(self, request):
+        return develop_story(request)
+
+
+def _stub_story_development_agent(monkeypatch):
+    monkeypatch.setattr(
+        "obify.planning.development.LangChainStoryDevelopmentAgent",
+        _FakeStoryDevelopmentAgent,
+    )
+
+
 class _FakeAgent:
     def __init__(self, content: str):
         self.content = content
@@ -61,7 +76,13 @@ def _valid_development_json() -> str:
       "visual": "A widow at an ancient city gate, cinematic biblical realism.",
       "motion": "Subtle push-in toward the widow.",
       "music": "Quiet reflective strings.",
-      "sfx": "Soft wind and distant street tone."
+      "sfx": "Soft wind and distant street tone.",
+      "production_priority": {
+        "motion": 7,
+        "music": 8,
+        "sfx": 6,
+        "reason": "Opening hook and primary character introduction."
+      }
     }
   ]
 }
@@ -158,20 +179,28 @@ Night came over the gate. The crowd fell silent.
     assert sum(1 for scene in developed.scenes if scene.sfx) <= 2
 
 
-def test_script_develop_command_writes_script(tmp_path: Path):
+def test_script_develop_command_writes_script(tmp_path: Path, monkeypatch):
+    _stub_story_development_agent(monkeypatch)
     story = tmp_path / "story.md"
     story.write_text(
         """---
 title: The Gate
 ---
 
-At the gate, the whole story narrowed into one choice. A woman held the last pieces of what she had.
+    At the gate, the whole story narrowed into one choice. A woman held the last pieces of what she had.
 """,
+        encoding="utf-8",
+    )
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(
+        "planning:\n"
+        "  provider: openai\n"
+        "  model: gpt-4o-mini\n",
         encoding="utf-8",
     )
 
     runner = CliRunner()
-    result = runner.invoke(cli, ["script", "develop", str(story), "--mode", "deterministic"])
+    result = runner.invoke(cli, ["--settings", str(settings), "script", "develop", str(story)])
 
     assert result.exit_code == 0, result.output
     assert "Developed script: The Gate" in result.output
@@ -179,10 +208,12 @@ At the gate, the whole story narrowed into one choice. A woman held the last pie
     assert script.exists()
     document = parse_script(script.read_text(encoding="utf-8"))
     assert document.title == "The Gate"
+    assert document.frontmatter["generated_by"] == "openai:gpt-4o-mini"
     assert len(document.scenes) == 1
 
 
-def test_script_develop_command_accepts_episode_slug_from_content_root(tmp_path: Path):
+def test_script_develop_command_accepts_episode_slug_from_content_root(tmp_path: Path, monkeypatch):
+    _stub_story_development_agent(monkeypatch)
     content_root = tmp_path / "content"
     video = content_root / "channels" / "the-footnoted" / "videos" / "episode-04"
     video.mkdir(parents=True)
@@ -207,8 +238,6 @@ The woman stood at the gate with two sticks and one final decision.
             "script",
             "develop",
             "episode-04",
-            "--mode",
-            "deterministic",
         ],
     )
 
@@ -220,7 +249,8 @@ The woman stood at the gate with two sticks and one final decision.
     assert document.title == "Episode Four"
 
 
-def test_script_develop_command_accepts_episode_directory(tmp_path: Path):
+def test_script_develop_command_accepts_episode_directory(tmp_path: Path, monkeypatch):
+    _stub_story_development_agent(monkeypatch)
     video = tmp_path / "episode-04"
     video.mkdir()
     (video / "story.md").write_text(
@@ -236,7 +266,7 @@ The story waited inside an episode folder.
     runner = CliRunner()
     result = runner.invoke(
         cli,
-        ["script", "develop", str(video), "--mode", "deterministic"],
+        ["script", "develop", str(video)],
     )
 
     assert result.exit_code == 0, result.output
@@ -244,7 +274,8 @@ The story waited inside an episode folder.
     assert (video / "script.md").exists()
 
 
-def test_script_develop_command_replaces_existing_script(tmp_path: Path):
+def test_script_develop_command_replaces_existing_script(tmp_path: Path, monkeypatch):
+    _stub_story_development_agent(monkeypatch)
     story = tmp_path / "story.md"
     story.write_text(
         """---
@@ -261,7 +292,7 @@ A short story that should replace the old script.
     runner = CliRunner()
     result = runner.invoke(
         cli,
-        ["script", "develop", str(story), "--mode", "deterministic"],
+        ["script", "develop", str(story)],
     )
 
     assert result.exit_code == 0, result.output
@@ -313,7 +344,13 @@ def test_story_development_agent_creates_developed_script(tmp_path: Path):
 
     assert developed.frontmatter["development_method"] == "intelligent"
     assert developed.frontmatter["development_model"] == "test-model"
+    assert developed.frontmatter["generated_by"] == "openai:test-model"
     assert developed.scenes[0].characters == ("widow",)
+    assert developed.scenes[0].production_priority.motion == 7
+    assert developed.scenes[0].production_priority.music == 8
+    assert developed.scenes[0].production_priority.sfx == 6
+    assert developed.scenes[0].production_priority.reason == "Opening hook and primary character introduction."
+    assert document.frontmatter["generated_by"] == "openai:test-model"
     assert document.scenes[0].visual.startswith("A widow")
     assert "messages" in runtime.input
     assert (tmp_path / "cache" / "development" / "development.raw.json").exists()
@@ -368,6 +405,79 @@ def test_story_development_agent_repairs_invalid_rendered_script(tmp_path: Path)
     assert "Do not include markdown headings inside field values" in runtime.inputs[1]["input"]
 
 
+def test_story_development_agent_prunes_optional_fields_over_max_budget(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
+    request = parse_story_file(story)
+    over_budget_json = """
+{
+  "title": "The Gate",
+  "scenes": [
+    {
+      "id": "scene-01",
+      "title": "Plain Setup",
+      "voiceover": "The road was quiet.",
+      "visual": "A quiet road outside the city.",
+      "music": "Music one.",
+      "sfx": "SFX one.",
+      "production_priority": {
+        "music": 2,
+        "sfx": 2,
+        "reason": "Low-impact setup."
+      }
+    },
+    {
+      "id": "scene-02",
+      "title": "The Last Choice",
+      "voiceover": "The widow faced the last choice before the miracle.",
+      "visual": "A starving widow holding a jar of oil and bread.",
+      "music": "Intimate music for the emotional turning point.",
+      "sfx": "Clay jar, oil, and fire ambience.",
+      "production_priority": {
+        "music": 9,
+        "sfx": 8,
+        "reason": "Central emotional choice."
+      }
+    },
+    {
+      "id": "scene-03",
+      "title": "Final Revelation",
+      "voiceover": "The final reveal landed with quiet hope.",
+      "visual": "The miracle payoff at dawn.",
+      "music": "Reflective resolve for the ending payoff.",
+      "sfx": "Soft silence, wind, and dawn room tone.",
+      "production_priority": {
+        "music": 10,
+        "sfx": 9,
+        "reason": "Final reveal and payoff."
+      }
+    }
+  ]
+}
+"""
+    settings = PlanningSettings(
+        max_repair_attempts=0,
+        development=DevelopmentSettings(
+            budgets=DevelopmentBudgetsSettings(
+                music_tracks=DevelopmentBudgetSettings(count=2),
+                sfx_cues=DevelopmentBudgetSettings(count=2),
+            )
+        ),
+    )
+    agent = LangChainStoryDevelopmentAgent(settings, agent=_FakeAgent(over_budget_json))
+
+    developed = agent.develop(request)
+
+    assert sum(1 for scene in developed.scenes if scene.music) == 2
+    assert sum(1 for scene in developed.scenes if scene.sfx) == 2
+    assert developed.scenes[0].music is None
+    assert developed.scenes[0].sfx is None
+    assert developed.scenes[1].music
+    assert developed.scenes[1].sfx
+    assert developed.scenes[2].music
+    assert developed.scenes[2].sfx
+
+
 def test_story_development_agent_rejects_invalid_schema(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
@@ -398,6 +508,9 @@ def test_story_development_messages_include_schema(tmp_path: Path):
     assert '"expected_schema"' in messages[1][1]
     assert '"creative_direction"' in messages[1][1]
     assert '"production_budgets"' in messages[1][1]
+    assert "rank the scenes by story impact" in messages[1][1]
+    assert '"selection_priority"' in messages[1][1]
+    assert '"production_priority"' in messages[1][1]
     assert "Story body." in messages[1][1]
 
 

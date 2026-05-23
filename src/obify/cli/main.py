@@ -267,10 +267,10 @@ def script_smoke_cmd() -> None:
 )
 @click.option(
     "--mode",
-    type=click.Choice(["intelligent", "deterministic"]),
+    type=click.Choice(["intelligent"]),
     default="intelligent",
     show_default=True,
-    help="Development mode. Intelligent uses the LangChain story development agent.",
+    help="Development mode. Uses the LangChain story development agent.",
 )
 @click.option("--dry-run", is_flag=True, help="Print the developed script without writing it.")
 @click.pass_context
@@ -285,29 +285,23 @@ def script_develop_cmd(
     from obify.planning.development import (
         LangChainStoryDevelopmentAgent,
         StoryDevelopmentAgentError,
-        develop_story,
         parse_story_file,
         render_developed_script,
     )
     from obify.planning.development.agent.validator import validate_developed_script
     from obify.planning.development.story import StoryParseError
     from obify.planning.script import parse_script, validate_script
+    from obify.services.scripts import stamp_script_generator
 
     settings: Settings = ctx.obj["settings"]
     story_path = _resolve_story_path(story_path, settings)
 
     try:
         request = parse_story_file(story_path)
-        if mode == "intelligent":
-            try:
-                developed = LangChainStoryDevelopmentAgent(settings.planning).develop(request)
-            except StoryDevelopmentAgentError as exc:
-                if settings.planning.fallback != "deterministic":
-                    raise
-                click.secho(f"developer fallback: {exc}", fg="yellow")
-                developed = develop_story(request, settings=settings.planning)
-        else:
-            developed = develop_story(request, settings=settings.planning)
+        if mode != "intelligent":
+            raise ValueError(f"unsupported script development mode: {mode}")
+        developed = LangChainStoryDevelopmentAgent(settings.planning).develop(request)
+        developed = stamp_script_generator(developed, settings.planning)
         development_errors = validate_developed_script(developed, settings=settings.planning)
         if development_errors:
             raise ValueError("; ".join(development_errors))

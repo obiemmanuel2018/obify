@@ -21,7 +21,7 @@ planning:
   # which turns a raw story into an Obify-ready script.md before planning.
   #
   # Older configs may still include planner/fallback. They are accepted for
-  # compatibility, but script planning does not use an LLM or approval gate.
+  # compatibility, but story development fails if the configured agent fails.
   provider: openai          # one of: openai, anthropic
   model: gpt-4o-mini
   api_key_env: OPENAI_API_KEY

@@ -66,7 +66,8 @@ With `content_root` configured, the same command can take an episode slug:
 obify script develop episode-04-widow-of-zarephath
 ```
 
-Use `--mode deterministic` for a free local draft that avoids an LLM call.
+If story development cannot run the configured agent, the command fails instead of
+writing a lower-quality fallback script.
 
 Use `script validate`, `plan`, and `manifest compile` to turn `script.md` into
 the executable `manifest.yaml`.

@@ -14,6 +14,7 @@ from obify.planning.development.agent.parser import (
     agent_response_text,
     developed_script_from_json,
 )
+from obify.planning.development.agent.normalizer import normalize_developed_script_budgets
 from obify.planning.development.agent.prompts import (
     agent_input,
     build_story_development_messages,
@@ -86,6 +87,7 @@ class LangChainStoryDevelopmentAgent:
                 write_diagnostic(cache_dir, "development.error.json", error_diagnostic(self.settings, attempts, message))
                 raise StoryDevelopmentAgentError(message) from exc
 
+            developed = normalize_developed_script_budgets(developed, settings=self.settings)
             validation_errors = validate_developed_script(developed, settings=self.settings)
             if validation_errors:
                 attempt["status"] = "invalid_schema"

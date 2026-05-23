@@ -3,19 +3,13 @@
 This example starts from a rough `story.md` instead of a finished production
 script.
 
-Free local script generation:
-
-```powershell
-obify script develop examples/story-development-video/story.md --mode deterministic
-```
-
-Free smoke check:
+Smoke check:
 
 ```powershell
 obify script smoke
 ```
 
-Agent script generation:
+Script generation:
 
 ```powershell
 obify script develop examples/story-development-video/story.md

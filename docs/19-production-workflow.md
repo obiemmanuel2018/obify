@@ -28,19 +28,15 @@ obify script develop episode-04-widow-of-zarephath
 ```
 
 This writes `script.md`, replacing the previous script after the new script
-passes validation. The default mode uses the LangChain
-story-development agent to split the story into production scenes with
-voiceover, visual prompts, motion cues, music, and SFX where useful. To avoid an
-LLM call, use:
+passes validation. The command uses the LangChain story-development agent to
+split the story into production scenes with voiceover, visual prompts, motion
+cues, music, and SFX where useful. If the agent cannot produce a valid script,
+the command fails rather than writing a deterministic fallback draft.
+
+The copyable example is:
 
 ```powershell
-obify script develop story.md --mode deterministic
-```
-
-The copyable free example is:
-
-```powershell
-obify script develop examples/story-development-video/story.md --mode deterministic
+obify script develop examples/story-development-video/story.md
 ```
 
 The free smoke check is:

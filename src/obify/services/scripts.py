@@ -6,8 +6,6 @@ from pathlib import Path
 from obify.core.settings import PlanningSettings, Settings
 from obify.planning.development import (
     LangChainStoryDevelopmentAgent,
-    StoryDevelopmentAgentError,
-    develop_story,
     parse_story_file,
     render_developed_script,
 )
@@ -43,7 +41,6 @@ class ScriptDevelopmentResult:
     rendered: str
     document: ScriptDocument
     issues: tuple[ScriptIssue, ...]
-    fallback_message: str | None = None
     wrote: bool = False
 
     @property
@@ -82,7 +79,8 @@ def develop_script(
         target = story_path.parent / target
 
     request = parse_story_file(story_path)
-    developed, fallback_message = _develop_story(request, settings.planning, mode=mode)
+    developed = _develop_story(request, settings.planning, mode=mode)
+    developed = stamp_script_generator(developed, settings.planning)
     development_errors = validate_developed_script(developed, settings=settings.planning)
     if development_errors:
         raise ValueError("; ".join(development_errors))
@@ -112,19 +110,27 @@ def develop_script(
         rendered=rendered,
         document=document,
         issues=issues,
-        fallback_message=fallback_message,
         wrote=wrote,
     )
 
 
-def _develop_story(request, settings: PlanningSettings, *, mode: str) -> tuple[DevelopedScript, str | None]:
+def _develop_story(request, settings: PlanningSettings, *, mode: str) -> DevelopedScript:
     if mode == "intelligent":
-        try:
-            return LangChainStoryDevelopmentAgent(settings).develop(request), None
-        except StoryDevelopmentAgentError as exc:
-            if settings.fallback != "deterministic":
-                raise
-            return develop_story(request, settings=settings), str(exc)
-    if mode == "deterministic":
-        return develop_story(request, settings=settings), None
+        return LangChainStoryDevelopmentAgent(settings).develop(request)
     raise ValueError(f"unsupported script development mode: {mode}")
+
+
+def stamp_script_generator(script: DevelopedScript, settings: PlanningSettings) -> DevelopedScript:
+    generator = f"{settings.provider}:{settings.model}"
+    frontmatter = {
+        **script.frontmatter,
+        "development_provider": settings.provider,
+        "development_model": settings.model,
+        "generated_by": generator,
+    }
+    return DevelopedScript(
+        title=script.title,
+        scenes=script.scenes,
+        frontmatter=frontmatter,
+        notes=script.notes,
+    )

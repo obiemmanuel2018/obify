@@ -5,6 +5,23 @@ import yaml
 from obify.mcp import tools
 
 
+class _FakeStoryDevelopmentAgent:
+    def __init__(self, settings):
+        self.settings = settings
+
+    def develop(self, request):
+        from obify.planning.development import develop_story
+
+        return develop_story(request)
+
+
+def _stub_story_development_agent(monkeypatch):
+    monkeypatch.setattr(
+        "obify.services.scripts.LangChainStoryDevelopmentAgent",
+        _FakeStoryDevelopmentAgent,
+    )
+
+
 def test_mcp_initialize_config_creates_settings_and_env_template(tmp_path: Path):
     config_dir = tmp_path / "config"
     content_root = tmp_path / "content"
@@ -104,7 +121,8 @@ def _write_generated_manifest(video: Path) -> None:
     )
 
 
-def test_mcp_authoring_tools_create_channel_episode_and_story(tmp_path: Path):
+def test_mcp_authoring_tools_create_channel_episode_and_story(tmp_path: Path, monkeypatch):
+    _stub_story_development_agent(monkeypatch)
     content_root = tmp_path / "content"
 
     empty = tools.list_channels(content_root=str(content_root))
@@ -169,7 +187,6 @@ def test_mcp_authoring_tools_create_channel_episode_and_story(tmp_path: Path):
 
     developed = tools.develop_script(
         "episode-11-daniel-in-babylon",
-        mode="deterministic",
         content_root=str(content_root),
     )
     assert developed["ok"], developed
@@ -262,7 +279,8 @@ def test_mcp_authoring_tools_rename_and_update_metadata(tmp_path: Path):
     assert config["title"] == "Final Episode"
 
 
-def test_mcp_tools_prepare_project_from_story(tmp_path: Path):
+def test_mcp_tools_prepare_project_from_story(tmp_path: Path, monkeypatch):
+    _stub_story_development_agent(monkeypatch)
     content_root = tmp_path / "content"
     video = content_root / "channels" / "the-footnoted" / "videos" / "episode-04"
     _write_project(video)
@@ -277,7 +295,6 @@ def test_mcp_tools_prepare_project_from_story(tmp_path: Path):
 
     developed = tools.develop_script(
         "episode-04",
-        mode="deterministic",
         content_root=str(content_root),
     )
     assert developed["ok"], developed

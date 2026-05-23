@@ -108,7 +108,7 @@ class DevelopmentSettings:
 @dataclass(frozen=True)
 class PlanningSettings:
     planner: str = "script"
-    fallback: str = "deterministic"
+    fallback: str = "fail"
     provider: str = "openai"
     model: str = "gpt-4o-mini"
     api_key_env: str = "OPENAI_API_KEY"
@@ -214,7 +214,7 @@ def _planning_settings(value) -> PlanningSettings:
     )
     fallback = _choice(
         value.get("fallback"),
-        default="deterministic",
+        default="fail",
         label="planning.fallback",
         choices={"deterministic", "fail"},
     )

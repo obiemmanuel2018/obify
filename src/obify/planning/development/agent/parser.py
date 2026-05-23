@@ -4,7 +4,12 @@ import json
 from typing import Any
 
 from obify.core.settings import PlanningSettings
-from obify.planning.development.models import DevelopedScene, DevelopedScript, StoryDevelopmentRequest
+from obify.planning.development.models import (
+    DevelopedScene,
+    DevelopedScript,
+    ProductionPriority,
+    StoryDevelopmentRequest,
+)
 
 
 def agent_response_text(response: Any) -> str:
@@ -61,6 +66,7 @@ def developed_script_from_json(
         "development_method": "intelligent",
         "development_provider": settings.provider,
         "development_model": settings.model,
+        "generated_by": f"{settings.provider}:{settings.model}",
     }
     scenes: list[DevelopedScene] = []
     for index, item in enumerate(scenes_raw, start=1):
@@ -79,6 +85,7 @@ def developed_script_from_json(
                 characters=string_tuple(item.get("characters")),
                 duration=string(item.get("duration")),
                 notes=string(item.get("notes")),
+                production_priority=production_priority(item.get("production_priority")),
             )
         )
     notes = string_tuple(data.get("notes"))
@@ -119,3 +126,24 @@ def string_tuple(value: Any) -> tuple[str, ...]:
     if isinstance(value, list):
         return tuple(str(item).strip() for item in value if str(item).strip())
     return (str(value).strip(),) if str(value).strip() else ()
+
+
+def production_priority(value: Any) -> ProductionPriority:
+    if not isinstance(value, dict):
+        return ProductionPriority()
+    return ProductionPriority(
+        motion=int_between(value.get("motion"), minimum=0, maximum=10),
+        music=int_between(value.get("music"), minimum=0, maximum=10),
+        sfx=int_between(value.get("sfx"), minimum=0, maximum=10),
+        reason=string(value.get("reason")),
+    )
+
+
+def int_between(value: Any, *, minimum: int, maximum: int) -> int:
+    if value is None:
+        return 0
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return max(minimum, min(maximum, parsed))

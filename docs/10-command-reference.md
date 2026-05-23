@@ -143,9 +143,13 @@ obify script develop story.md
 Develops a raw `story.md` into an Obify-ready `script.md`, replacing any existing
 `script.md` beside the story after the new script passes validation. The input
 can be a direct `story.md` path, an episode folder containing `story.md`, or an
-episode slug resolved under `content_root`. By default, this uses the LangChain
-story-development agent configured under `planning`. Use `--mode deterministic`
-for a free local draft that does not call an LLM.
+episode slug resolved under `content_root`. This uses the LangChain
+story-development agent configured under `planning`. If the agent cannot run or
+returns invalid output, the command fails instead of writing a deterministic
+fallback script.
+
+Generated scripts include frontmatter identifying the model in `provider:model`
+format, for example `generated_by: openai:gpt-4o-mini`.
 
 Useful options:
 
@@ -153,14 +157,13 @@ Useful options:
 obify script develop episode-04-widow-of-zarephath
 obify script develop path\to\episode-folder
 obify script develop story.md --output custom-script.md
-obify script develop story.md --mode deterministic
 obify script develop story.md --dry-run
 ```
 
-Try the free example:
+Try the example:
 
 ```powershell
-obify script develop examples/story-development-video/story.md --mode deterministic
+obify script develop examples/story-development-video/story.md
 ```
 
 Run the free story-development smoke:

@@ -66,6 +66,11 @@ def development_payload(
                 "Break long narration into smaller visual beats with one main idea each.",
                 "Escalate curiosity, tension, revelation, or emotion across the sequence.",
                 "Keep scene duration hints mostly between 6s and 15s.",
+                (
+                    "Before assigning motion, music, or SFX, rank the scenes by story impact "
+                    "and spend each limited budget only on the strongest scenes for that asset. "
+                    "Reflect that ranking in each scene's production_priority values."
+                ),
                 "Use recurring character ids consistently whenever people return.",
                 (
                     "When a recurring person appears, make the visual prompt carry enough "
@@ -119,6 +124,8 @@ def repair_agent_input(
                 "Do not include markdown headings inside field values.",
                 "Do not paste the story into large blocks; adapt it into cinematic production beats.",
                 "Keep motion, music, and SFX intentional and emotionally useful.",
+                "Set production_priority motion/music/sfx from 0 to 10 for every scene.",
+                "Select the best scene ids for each limited budget before filling optional fields.",
                 "Respect the production budgets exactly: max means do not exceed count; exact means use exactly count.",
             ],
         },
@@ -150,6 +157,13 @@ def budget_payload(settings: PlanningSettings) -> dict[str, Any]:
             "mode": budgets.motion_scenes.mode,
             "count": budgets.motion_scenes.count,
             "strategy": budgets.motion_scenes.strategy,
+            "selection_priority": [
+                "opening hook",
+                "major reveal",
+                "visual transformation",
+                "turning point",
+                "final payoff",
+            ],
             "rule": (
                 "Include Motion only on the selected scenes. Omit the motion field "
                 "or set it null on every other scene."
@@ -160,9 +174,15 @@ def budget_payload(settings: PlanningSettings) -> dict[str, Any]:
             "mode": budgets.music_tracks.mode,
             "count": budgets.music_tracks.count,
             "strategy": budgets.music_tracks.strategy,
+            "selection_priority": [
+                "opening hook bed",
+                "emotional turning point",
+                "miracle or revelation",
+                "ending payoff",
+            ],
             "rule": (
-                "Use reusable music beds where possible. Omit the music field or "
-                "set it null after the budget is used."
+                "Choose the best scene ids first, then use reusable music beds where "
+                "possible. Omit the music field or set it null on every other scene."
             ),
         },
         "sfx_cues": {
@@ -170,9 +190,16 @@ def budget_payload(settings: PlanningSettings) -> dict[str, Any]:
             "mode": budgets.sfx_cues.mode,
             "count": budgets.sfx_cues.count,
             "strategy": budgets.sfx_cues.strategy,
+            "selection_priority": [
+                "concrete physical action",
+                "place-defining ambience",
+                "tension beat",
+                "impact beat",
+                "miracle or environmental shift",
+            ],
             "rule": (
-                "Use SFX only for story beats where sound meaningfully improves "
-                "place, tension, impact, or realism."
+                "Choose the best scene ids first. Use SFX only for story beats where "
+                "sound meaningfully improves place, tension, impact, or realism."
             ),
         },
     }
@@ -214,6 +241,12 @@ def expected_schema() -> dict[str, Any]:
                 "motion": "optional intentional image-to-video motion prompt",
                 "music": "optional music prompt when it improves emotion or pacing",
                 "sfx": "optional sound effect prompt when it improves place, tension, or impact",
+                "production_priority": {
+                    "motion": "0-10 integer; higher means this scene is a stronger candidate for motion budget",
+                    "music": "0-10 integer; higher means this scene is a stronger candidate for music budget",
+                    "sfx": "0-10 integer; higher means this scene is a stronger candidate for SFX budget",
+                    "reason": "short explanation of why this scene should or should not receive limited production budget",
+                },
                 "notes": "optional production note explaining intent, continuity, or restraint",
             }
         ],

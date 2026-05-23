@@ -1,8 +1,10 @@
 from pathlib import Path
 
+import pytest
 import yaml
 
-from obify.core.settings import Settings
+from obify.core.settings import PlanningSettings, Settings
+from obify.planning.development import StoryDevelopmentAgentError
 from obify.services import (
     build_plan,
     compile_manifest,
@@ -74,7 +76,20 @@ def test_services_resolve_episode_slug_from_content_root(tmp_path: Path):
     assert resolve_story_path(Path("episode-04"), settings) == video / "story.md"
 
 
-def test_script_development_service_writes_script(tmp_path: Path):
+def test_script_development_service_writes_script(tmp_path: Path, monkeypatch):
+    from obify.planning.development import develop_story
+
+    class FakeStoryDevelopmentAgent:
+        def __init__(self, settings):
+            self.settings = settings
+
+        def develop(self, request):
+            return develop_story(request)
+
+    monkeypatch.setattr(
+        "obify.services.scripts.LangChainStoryDevelopmentAgent",
+        FakeStoryDevelopmentAgent,
+    )
     story = tmp_path / "story.md"
     story.write_text(
         """---
@@ -86,14 +101,40 @@ A woman stood at the gate with two sticks and one final decision.
         encoding="utf-8",
     )
 
-    result = develop_script(story, settings=Settings(), mode="deterministic")
+    result = develop_script(
+        story,
+        settings=Settings(planning=PlanningSettings(provider="openai", model="test-model")),
+    )
 
     assert result.wrote
     assert result.output_path == tmp_path / "script.md"
     assert result.document.title == "The Gate"
+    assert result.document.frontmatter["generated_by"] == "openai:test-model"
     assert result.document.scenes
     assert not result.errors
     assert result.output_path.exists()
+
+
+def test_script_development_service_does_not_fallback_to_deterministic(tmp_path: Path, monkeypatch):
+    class FailingStoryDevelopmentAgent:
+        def __init__(self, settings):
+            self.settings = settings
+
+        def develop(self, request):
+            raise StoryDevelopmentAgentError("agent failed")
+
+    monkeypatch.setattr(
+        "obify.services.scripts.LangChainStoryDevelopmentAgent",
+        FailingStoryDevelopmentAgent,
+    )
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: No Fallback\n---\n\nA story.", encoding="utf-8")
+    settings = Settings(planning=PlanningSettings(fallback="deterministic"))
+
+    with pytest.raises(StoryDevelopmentAgentError, match="agent failed"):
+        develop_script(story, settings=settings)
+
+    assert not (tmp_path / "script.md").exists()
 
 
 def test_script_validation_plan_and_manifest_services(tmp_path: Path):

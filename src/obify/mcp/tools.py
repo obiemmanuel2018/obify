@@ -462,8 +462,9 @@ def develop_script(
 
     Use after story.md exists and the story is clear enough for cinematic
     scripting. The story argument is a story file path, not raw story text and
-    not a project slug. mode controls script-development behavior. Use
-    dry_run=True to preview rendered output without writing script.md.
+    not a project slug. mode currently supports only "intelligent"; agent
+    failures are returned as errors. Use dry_run=True to preview rendered output
+    without writing script.md.
     """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
@@ -484,7 +485,6 @@ def develop_script(
             music_cues=sum(1 for scene in result.document.scenes if scene.music),
             sfx_cues=sum(1 for scene in result.document.scenes if scene.sfx),
             warnings=[to_jsonable(issue) for issue in result.issues if issue.level == "warning"],
-            fallback_message=result.fallback_message,
             rendered=result.rendered if dry_run else None,
         )
     except Exception as exc:

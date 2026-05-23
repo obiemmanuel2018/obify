@@ -12,9 +12,12 @@ in `story.md` and run:
 obify script develop story.md
 ```
 
-That command writes a validated `script.md`. The default mode uses the
-LangChain story-development agent; `--mode deterministic` creates a free local
-draft without an LLM call.
+That command writes a validated `script.md` using the LangChain
+story-development agent. If the agent cannot produce a valid script, the command
+fails rather than writing a deterministic fallback draft.
+
+The rendered frontmatter includes `generated_by` in `provider:model` format so
+the model that produced the script is traceable.
 
 ## Minimal Script
 

@@ -27,7 +27,7 @@ def test_missing_file_returns_defaults(tmp_path: Path):
     assert s.ffmpeg.exe is None
     assert s.content_root == Path.home() / "obify" / "content"
     assert s.planning.planner == "script"
-    assert s.planning.fallback == "deterministic"
+    assert s.planning.fallback == "fail"
 
 
 def test_full_yaml_parsed(tmp_path: Path):

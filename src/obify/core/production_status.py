@@ -270,7 +270,7 @@ def _character_reference_checks(
             "character_references",
             False,
             "missing character registry entries: " + ", ".join(missing),
-            f"obify characters plan {video_dir}",
+            f"obify characters sync {video_dir}",
         )]
     if blocked:
         first_next = next((item.next_command for item in blocked if item.next_command), None)

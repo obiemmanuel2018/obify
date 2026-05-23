@@ -999,25 +999,25 @@ def _format_timing_mode(mode: str) -> str:
 
 @cli.group(name="characters")
 def characters_cmd() -> None:
-    """Plan, generate, approve, and inspect character references."""
+    """Sync, generate, approve, and inspect character references."""
 
 
-@characters_cmd.command(name="plan")
+@characters_cmd.command(name="sync")
 @click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.pass_context
-def characters_plan_cmd(ctx: click.Context, video_path: Path) -> None:
-    """Create or update the character registry for a video."""
-    from obify.core.characters import plan_character_registry
+def characters_sync_cmd(ctx: click.Context, video_path: Path) -> None:
+    """Sync the character registry from script.md or plan.json."""
+    from obify.core.characters import sync_character_registry
 
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
     try:
-        registry = plan_character_registry(video_path)
+        registry = sync_character_registry(video_path)
     except Exception as exc:
-        click.secho(f"characters plan error: {exc}", fg="red")
+        click.secho(f"characters sync error: {exc}", fg="red")
         raise SystemExit(1)
 
-    click.secho(f"Character plan: {video_path.name}", fg="cyan")
+    click.secho(f"Character sync: {video_path.name}", fg="cyan")
     click.echo(f"registry: {video_path / 'inputs' / 'references' / 'characters.yaml'}")
     if not registry.characters:
         click.echo("No characters declared in script.md or plan.json.")
@@ -1091,7 +1091,7 @@ def characters_generate_cmd(
     retry_delay: float | None,
     retry_backoff: float | None,
 ) -> None:
-    """Generate candidate reference images for planned characters."""
+    """Generate candidate reference images for registered characters."""
     from obify.generation.references import build_character_references
 
     settings: Settings = ctx.obj["settings"]

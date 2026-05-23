@@ -28,7 +28,6 @@ from obify.services import (
     list_character_references as list_character_references_service,
     list_channels as list_channels_service,
     list_episodes as list_episodes_service,
-    plan_characters as plan_characters_service,
     plan_generation_assets as plan_generation_assets_service,
     rename_channel as rename_channel_service,
     rename_episode as rename_episode_service,
@@ -36,6 +35,7 @@ from obify.services import (
     resolve_video_path,
     render_readiness_summary,
     run_quality_check,
+    sync_characters as sync_characters_service,
     update_channel_metadata as update_channel_metadata_service,
     update_episode_metadata as update_episode_metadata_service,
     validate_project_script,
@@ -609,7 +609,7 @@ def character_status(
 ) -> dict[str, Any]:
     """Inspect character registry and reference readiness for a project.
 
-    Use after plan_characters or before asset generation when character
+    Use after sync_characters or before asset generation when character
     continuity matters. This is read-only and identifies characters that still
     need approved references.
     """
@@ -626,21 +626,21 @@ def character_status(
         return error(exc)
 
 
-def plan_characters(
+def sync_characters(
     project: str,
     *,
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
-    """Extract and plan reusable character identities for the project.
+    """Sync reusable character identities for the project.
 
-    Use after the script or manifest is ready enough to identify recurring
-    characters. This writes/updates the character registry so later generation
-    can preserve visual continuity.
+    This fallback/repair tool derives registry entries from script.md or
+    plan.json character usage. The primary creative character design path is
+    develop_script, which can write characters.yaml directly.
     """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
-        registry = plan_characters_service(Path(project), settings=settings)
+        registry = sync_characters_service(Path(project), settings=settings)
         return ok(
             registry_path=character_registry_path(Path(project), settings=settings),
             character_count=len(registry.characters),
@@ -680,9 +680,9 @@ def generate_character_references(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
-    """Generate candidate reference images for planned characters.
+    """Generate candidate reference images for registered characters.
 
-    Use after plan_characters and character_status show missing references.
+    Use after sync_characters and character_status show missing references.
     This may call paid providers unless dry_run=True or provider_override="fake".
     Never pass confirm_paid_generation=True until the user has approved the
     paid character-reference generation in the current conversation.

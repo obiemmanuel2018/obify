@@ -388,7 +388,7 @@ def test_story_development_agent_creates_developed_script(tmp_path: Path):
     assert (tmp_path / "cache" / "development" / "development.raw.json").exists()
 
 
-def test_story_development_agent_writes_stream_log(tmp_path: Path):
+def test_story_development_agent_streams_without_writing_stream_log(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
     request = parse_story_file(story)
@@ -412,8 +412,7 @@ def test_story_development_agent_writes_stream_log(tmp_path: Path):
     stream_log = tmp_path / "cache" / "development" / "development.stream.log"
 
     assert developed.title == "The Gate"
-    assert stream_log.exists()
-    assert '"event": "message_start"' in stream_log.read_text(encoding="utf-8")
+    assert not stream_log.exists()
     assert seen_events[-1]["event"] == "message_start"
 
 

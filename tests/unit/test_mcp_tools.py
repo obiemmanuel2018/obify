@@ -358,10 +358,10 @@ A widow at a city gate.
         encoding="utf-8",
     )
 
-    planned = tools.plan_characters("episode-04", content_root=str(content_root))
-    assert planned["ok"], planned
-    assert planned["character_count"] == 1
-    assert planned["characters"][0]["id"] == "widow-of-zarephath"
+    synced = tools.sync_characters("episode-04", content_root=str(content_root))
+    assert synced["ok"], synced
+    assert synced["character_count"] == 1
+    assert synced["characters"][0]["id"] == "widow-of-zarephath"
 
     status = tools.character_status("episode-04", content_root=str(content_root))
     assert status["ok"], status

@@ -9,7 +9,7 @@ from obify.core.characters import (
     character_lock_context,
     inspect_character_status,
     load_character_registry,
-    plan_character_registry,
+    sync_character_registry,
     write_developed_character_registry,
 )
 from obify.planning.development.models import CharacterDesign, DevelopedScript
@@ -120,7 +120,7 @@ def test_high_character_lock_requires_approved_reference_image(tmp_path: Path):
         raise AssertionError("expected missing reference to fail")
 
 
-def test_plan_character_registry_from_script_characters(tmp_path: Path):
+def test_sync_character_registry_from_script_characters(tmp_path: Path):
     (tmp_path / "script.md").write_text(
         """---
 title: Midwives of Egypt
@@ -141,7 +141,7 @@ Two Hebrew midwives stand inside a modest Nile Delta home, tense but composed.
         encoding="utf-8",
     )
 
-    registry = plan_character_registry(tmp_path)
+    registry = sync_character_registry(tmp_path)
 
     assert [character.id for character in registry.characters] == ["shiphrah", "puah"]
     assert (tmp_path / "inputs" / "references" / "characters.yaml").exists()
@@ -185,7 +185,7 @@ def test_write_developed_character_registry_uses_agent_character_prompt(tmp_path
     assert (tmp_path / "inputs" / "references" / "characters.yaml").exists()
 
 
-def test_plan_character_registry_upgrades_legacy_default_prompt(tmp_path: Path):
+def test_sync_character_registry_upgrades_legacy_default_prompt(tmp_path: Path):
     (tmp_path / "script.md").write_text(
         """# Widow of Zarephath
 
@@ -222,7 +222,7 @@ A severe Israelite ruler in a drought-stricken palace corridor, guarded and dang
         encoding="utf-8",
     )
 
-    registry = plan_character_registry(tmp_path)
+    registry = sync_character_registry(tmp_path)
 
     ahab = registry.by_id()["ahab"]
     assert "drought-stricken palace corridor" in ahab.prompt
@@ -230,7 +230,7 @@ A severe Israelite ruler in a drought-stricken palace corridor, guarded and dang
     assert "Widow of Zarephath" in ahab.description
 
 
-def test_plan_character_registry_preserves_custom_prompt(tmp_path: Path):
+def test_sync_character_registry_preserves_custom_prompt(tmp_path: Path):
     (tmp_path / "script.md").write_text(
         """## Scene 01
 
@@ -262,7 +262,7 @@ An exhausted prophet approaches a poor village gate.
         encoding="utf-8",
     )
 
-    registry = plan_character_registry(tmp_path)
+    registry = sync_character_registry(tmp_path)
 
     elijah = registry.by_id()["elijah"]
     assert elijah.prompt == "Use this exact approved custom casting direction."
@@ -271,7 +271,7 @@ An exhausted prophet approaches a poor village gate.
 
 
 def test_approve_character_reference_promotes_candidate(tmp_path: Path):
-    plan_character_registry(tmp_path)
+    sync_character_registry(tmp_path)
     (tmp_path / "inputs" / "references" / "characters.yaml").write_text(
         yaml.safe_dump(
             {

@@ -36,7 +36,7 @@ def create_server():
     server.tool()(tools.validate_script)
     server.tool()(tools.plan_production)
     server.tool()(tools.compile_project_manifest)
-    server.tool()(tools.plan_characters)
+    server.tool()(tools.sync_characters)
     server.tool()(tools.character_status)
     server.tool()(tools.list_character_references)
     server.tool()(tools.generate_character_references)

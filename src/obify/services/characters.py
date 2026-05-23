@@ -13,7 +13,7 @@ from obify.core.characters import (
     inspect_character_status,
     load_character_registry,
     local_character_registry_path,
-    plan_character_registry,
+    sync_character_registry,
 )
 from obify.core.settings import Settings
 from obify.generation.providers import build_provider_registry
@@ -37,9 +37,9 @@ class CharacterReferenceGenerationResult:
     result: CharacterReferenceBuildResult
 
 
-def plan_characters(project: Path, *, settings: Settings) -> CharacterRegistry:
+def sync_characters(project: Path, *, settings: Settings) -> CharacterRegistry:
     video_dir = resolve_video_path(project, settings)
-    return plan_character_registry(video_dir)
+    return sync_character_registry(video_dir)
 
 
 def inspect_characters(project: Path, *, settings: Settings) -> CharacterStatusReport:

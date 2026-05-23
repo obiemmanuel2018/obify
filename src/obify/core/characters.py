@@ -125,7 +125,7 @@ def write_character_registry(registry: CharacterRegistry, path: Path) -> Path:
     return path
 
 
-def plan_character_registry(video_dir: Path) -> CharacterRegistry:
+def sync_character_registry(video_dir: Path) -> CharacterRegistry:
     existing = load_character_registry(video_dir)
     characters = dict(existing.by_id())
     context = _character_planning_context(video_dir)
@@ -603,7 +603,7 @@ def _character_description(
     context: CharacterPlanningContext,
     evidence: tuple[CharacterSceneEvidence, ...],
 ) -> str:
-    parts = [f"{name} is a recurring character planned for this Obify story."]
+    parts = [f"{name} is a recurring character registered for this Obify story."]
     if context.title:
         parts.append(f"Story: {context.title}.")
     if evidence:

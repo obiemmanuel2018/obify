@@ -156,7 +156,7 @@ characters:
 The managed workflow is:
 
 ```powershell
-obify characters plan episode-01-shiphrah-puah
+obify characters sync episode-01-shiphrah-puah
 obify characters status episode-01-shiphrah-puah
 obify characters generate episode-01-shiphrah-puah
 obify characters approve episode-01-shiphrah-puah shiphrah

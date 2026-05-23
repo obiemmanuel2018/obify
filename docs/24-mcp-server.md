@@ -48,7 +48,7 @@ These tools prepare, inspect, lock, and generate a production through the same s
 - `validate_script`: validate `script.md` before planning.
 - `plan_production`: build `cache/planning/plan.json` from `script.md`.
 - `compile_project_manifest`: compile `manifest.yaml` from the current plan.
-- `plan_characters`: create or update `inputs/references/characters.yaml` from script character usage.
+- `sync_characters`: create or update `inputs/references/characters.yaml` from script character usage.
 - `character_status`: inspect character-lock readiness.
 - `list_character_references`: list candidate and approved reference files per character.
 - `generate_character_references`: generate candidate character portraits.
@@ -83,7 +83,7 @@ read_story
 develop_script
 validate_script
 plan_production
-plan_characters
+sync_characters
 character_status
 generate_character_references
 approve_character_reference

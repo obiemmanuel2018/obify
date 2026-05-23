@@ -57,7 +57,7 @@ read_story
 develop_script
 validate_script
 plan_production
-plan_characters
+sync_characters
 character_status
 generate_character_references
 approve_character_reference

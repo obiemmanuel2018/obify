@@ -26,7 +26,7 @@ from obify.services.characters import (
     generate_character_references,
     inspect_characters,
     list_character_references,
-    plan_characters,
+    sync_characters,
 )
 from obify.services.generation import (
     GenerationExecutionResult,
@@ -110,8 +110,8 @@ __all__ = [
     "list_character_references",
     "list_channels",
     "list_episodes",
-    "plan_characters",
     "plan_generation_assets",
+    "sync_characters",
     "rename_channel",
     "rename_episode",
     "resolve_plan_path",

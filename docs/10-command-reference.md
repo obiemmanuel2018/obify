@@ -333,10 +333,10 @@ per still job.
 
 ## Character References
 
-Plan the character registry from `script.md` or `cache/planning/plan.json`:
+Sync the character registry from `script.md` or `cache/planning/plan.json`:
 
 ```powershell
-obify characters plan episode-folder-name
+obify characters sync episode-folder-name
 ```
 
 Check whether character references are ready for still generation:

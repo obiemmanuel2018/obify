@@ -219,7 +219,7 @@ def test_generate_cost_command_reports_measured_voiceover_timing(tmp_path: Path)
     assert "Timing: locked to measured voiceover" in result.output
 
 
-def test_characters_plan_status_generate_and_approve(tmp_path: Path):
+def test_characters_sync_status_generate_and_approve(tmp_path: Path):
     v = tmp_path / "v"
     v.mkdir()
     (v / "script.md").write_text(
@@ -238,9 +238,9 @@ Ancient courtyard.
     )
 
     runner = CliRunner()
-    planned = runner.invoke(cli, ["characters", "plan", str(v)])
-    assert planned.exit_code == 0, planned.output
-    assert "shiphrah" in planned.output
+    synced = runner.invoke(cli, ["characters", "sync", str(v)])
+    assert synced.exit_code == 0, synced.output
+    assert "shiphrah" in synced.output
     assert (v / "inputs" / "references" / "characters.yaml").exists()
 
     status = runner.invoke(cli, ["characters", "status", str(v)])

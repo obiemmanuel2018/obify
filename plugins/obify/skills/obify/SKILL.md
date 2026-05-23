@@ -103,11 +103,24 @@ Use the agent's reasoning for story development, creative choices, critique, and
 - The agent may draft loglines, beat outlines, story rewrites, and proposed scene direction in conversation.
 - Once the story direction is approved, write or preserve `story.md` with `write_story`.
 - Generate `script.md` through `develop_script`, using the resolved `story.md` path as the `story` argument.
+- Treat `develop_script` as the primary source for script-specific character design when the configured development agent supports it. The developed script may also create `inputs/references/characters.yaml` from top-level character designs.
 - Do not manually create or edit `script.md` in freeform text unless the MCP tool is unavailable or the user explicitly requests manual script authoring.
 - Always call `validate_script` after script generation or manual script edits.
 - Treat the rendered script format as a production contract for planning: scene headings, voiceover, visual direction, motion, SFX, music, characters, duration, and notes should remain parseable.
 
 This keeps the agent creative where judgment matters while preserving Obify's structured script format for planning, characters, assets, rendering, and QA.
+
+## Character Registry Contract
+
+Character design belongs to script development, not a separate character-planning step.
+
+- Treat `develop_script` as the primary creative source for script-specific character identities, visual traits, descriptions, lock strength, and reusable reference prompts.
+- When the configured script development agent supports top-level character designs, expect `develop_script` to create or refresh `inputs/references/characters.yaml`.
+- Use `sync_characters(project)` only as a registry fallback/repair tool. It syncs missing character registry entries from `script.md` or `cache/planning/plan.json`; it does not replace the script developer's richer character design work.
+- If using the CLI directly, the fallback command is `obify characters sync <episode>`. Character planning is handled by `develop_script`.
+- Run `character_status(project)` before deciding whether sync is needed. If the registry already exists and matches the developed script, continue to reference generation/approval instead of syncing.
+- Explain the tradeoff when using sync: it derives prompts from scene evidence and may be less specific than developer-generated character prompts.
+- Never overwrite approved character reference images or locked custom prompts just because sync is available.
 
 ## Creative Quality Bar
 
@@ -159,6 +172,7 @@ Use Obify's workflow to reduce risk before spending money or rendering:
    - If the user approves the developed story and no story exists, call `write_story(project, content)`.
    - If a story exists, call `write_story(project, content, force=true)` only after the user approves replacing it in the current conversation.
    - If `script.md` is missing or the user asks to redevelop it, call `develop_script(story=<resolved story.md path>)`.
+   - After `develop_script`, expect the developer path to create or refresh `inputs/references/characters.yaml` when character designs are available.
    - Call `validate_script(project)` before planning.
 
 4. Plan and manifest:
@@ -166,8 +180,10 @@ Use Obify's workflow to reduce risk before spending money or rendering:
    - Call `compile_project_manifest(project, force=true)` after planning succeeds.
 
 5. Characters:
-   - Call `plan_characters(project)`.
    - Call `character_status(project)`.
+   - Do not call `sync_characters(project)` as the normal path after `develop_script` if a developer-generated `characters.yaml` already exists.
+   - Call `sync_characters(project)` only as a fallback or repair action when `character_status` shows the character registry is missing, stale, incomplete, or the script was hand-authored/legacy.
+   - If using `sync_characters(project)` as fallback, explain that it derives character prompts from `script.md` and may be less specific than the script developer's top-level character designs.
    - If character references are blocked, explain which characters need references.
    - Before live character reference generation, ask for user approval.
    - After approval, call `generate_character_references(project, confirm_paid_generation=true)`.

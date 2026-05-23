@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from typing import Any
 
 from obify.core.settings import PlanningSettings
@@ -58,11 +57,6 @@ class StoryDevelopmentService:
         cache_dir = request.path.parent / "cache" / "development"
         current_input = agent_input(request, self.settings)
         write_diagnostic(cache_dir, "development.input.json", input_diagnostic(self.settings, current_input))
-        stream_callback = _development_stream_callback(
-            cache_dir,
-            external_callback=self._stream_callback,
-        )
-
         errors = check_story_development_readiness(self.settings)
         if errors and self._provider is None:
             message = "; ".join(issue.message for issue in errors if issue.level == "error")
@@ -72,7 +66,7 @@ class StoryDevelopmentService:
         max_attempts = self.settings.max_repair_attempts + 1
         for attempt_number in range(max_attempts):
             invoke_input = dict(current_input)
-            invoke_input["_stream_callback"] = stream_callback
+            invoke_input["_stream_callback"] = self._stream_callback
             invoke_input["_attempt"] = attempt_number
             response = self._invoke(invoke_input, request)
             payload = agent_response_text(response)
@@ -137,24 +131,6 @@ class StoryDevelopmentService:
             return developed
 
         raise StoryDevelopmentAgentError("story development exhausted repair attempts")
-
-
-def _development_stream_callback(cache_dir, *, external_callback: Any | None = None):
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    stream_log = cache_dir / "development.stream.log"
-    stream_log.write_text("", encoding="utf-8")
-
-    def callback(event: dict[str, Any]) -> None:
-        payload = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            **event,
-        }
-        with stream_log.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
-        if external_callback is not None:
-            external_callback(payload)
-
-    return callback
 
 
 __all__ = [

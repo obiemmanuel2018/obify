@@ -120,13 +120,21 @@ def test_high_character_lock_requires_approved_reference_image(tmp_path: Path):
 
 def test_plan_character_registry_from_script_characters(tmp_path: Path):
     (tmp_path / "script.md").write_text(
-        """## Scene 01
+        """---
+title: Midwives of Egypt
+visual_style: grounded biblical historical realism
+---
+
+## Scene 01
 
 Characters:
 shiphrah, puah
 
 Voiceover:
 Story.
+
+Visual:
+Two Hebrew midwives stand inside a modest Nile Delta home, tense but composed.
 """,
         encoding="utf-8",
     )
@@ -137,6 +145,98 @@ Story.
     assert (tmp_path / "inputs" / "references" / "characters.yaml").exists()
     assert registry.by_id()["shiphrah"].lock_strength == "high"
     assert registry.by_id()["shiphrah"].approved is False
+    assert "Midwives of Egypt" in registry.by_id()["shiphrah"].description
+    assert "Two Hebrew midwives" in registry.by_id()["shiphrah"].prompt
+    assert "Reference image requirements" in registry.by_id()["shiphrah"].prompt
+    assert "Avoid:" in registry.by_id()["shiphrah"].prompt
+    assert registry.by_id()["shiphrah"].visual_traits["visual_style"] == (
+        "grounded biblical historical realism"
+    )
+
+
+def test_plan_character_registry_upgrades_legacy_default_prompt(tmp_path: Path):
+    (tmp_path / "script.md").write_text(
+        """# Widow of Zarephath
+
+## Scene 01
+
+Characters:
+ahab
+
+Voiceover:
+The king's choices leave the land under a hard famine.
+
+Visual:
+A severe Israelite ruler in a drought-stricken palace corridor, guarded and dangerous.
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "characters.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "characters": [
+                    {
+                        "id": "ahab",
+                        "name": "Ahab",
+                        "prompt": (
+                            "Character reference portrait of Ahab. Neutral background, "
+                            "clear face, consistent wardrobe, cinematic documentary style, "
+                            "full production reference."
+                        ),
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    registry = plan_character_registry(tmp_path)
+
+    ahab = registry.by_id()["ahab"]
+    assert "drought-stricken palace corridor" in ahab.prompt
+    assert "generic face unrelated to the story" in ahab.prompt
+    assert "Widow of Zarephath" in ahab.description
+
+
+def test_plan_character_registry_preserves_custom_prompt(tmp_path: Path):
+    (tmp_path / "script.md").write_text(
+        """## Scene 01
+
+Characters:
+elijah
+
+Voiceover:
+Elijah arrives in the famine.
+
+Visual:
+An exhausted prophet approaches a poor village gate.
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "characters.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "characters": [
+                    {
+                        "id": "elijah",
+                        "name": "Elijah",
+                        "prompt": "Use this exact approved custom casting direction.",
+                        "visual_traits": {"age_range": "older adult"},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    registry = plan_character_registry(tmp_path)
+
+    elijah = registry.by_id()["elijah"]
+    assert elijah.prompt == "Use this exact approved custom casting direction."
+    assert elijah.visual_traits["age_range"] == "older adult"
+    assert "An exhausted prophet" in " ".join(elijah.visual_traits["role_evidence"])
 
 
 def test_approve_character_reference_promotes_candidate(tmp_path: Path):

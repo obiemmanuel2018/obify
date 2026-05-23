@@ -39,6 +39,27 @@ class CharacterRegistry:
 
 
 @dataclass(frozen=True)
+class CharacterSceneEvidence:
+    scene_id: str
+    title: str
+    voiceover: str | None = None
+    visual: str | None = None
+    motion: str | None = None
+    notes: str | None = None
+
+
+@dataclass(frozen=True)
+class CharacterPlanningContext:
+    title: str | None
+    visual_style: str | None
+    scenes_by_character: dict[str, tuple[CharacterSceneEvidence, ...]]
+
+    @property
+    def character_ids(self) -> tuple[str, ...]:
+        return _dedupe_ids(tuple(self.scenes_by_character))
+
+
+@dataclass(frozen=True)
 class CharacterLockContext:
     character_ids: tuple[str, ...]
     lock_strength: LockStrength | None
@@ -107,16 +128,13 @@ def write_character_registry(registry: CharacterRegistry, path: Path) -> Path:
 def plan_character_registry(video_dir: Path) -> CharacterRegistry:
     existing = load_character_registry(video_dir)
     characters = dict(existing.by_id())
-    for character_id in _planned_character_ids(video_dir):
-        if character_id not in characters:
-            name = _title_from_id(character_id)
-            characters[character_id] = CharacterReference(
-                id=character_id,
-                name=name,
-                prompt=_default_reference_prompt(name),
-                lock_strength="high",
-                approved=False,
-            )
+    context = _character_planning_context(video_dir)
+    for character_id in context.character_ids:
+        planned = _planned_character_reference(character_id, context)
+        current = characters.get(character_id)
+        characters[character_id] = (
+            planned if current is None else _merge_planned_character(current, planned)
+        )
     registry = CharacterRegistry(version=1, characters=tuple(characters.values()))
     write_character_registry(registry, local_character_registry_path(video_dir))
     return registry
@@ -381,21 +399,243 @@ def _character_to_dict(character: CharacterReference) -> dict[str, Any]:
     return {key: value for key, value in data.items() if value not in (None, [], {})}
 
 
-def _planned_character_ids(video_dir: Path) -> tuple[str, ...]:
-    plan_path = Path(video_dir) / "cache" / "planning" / "plan.json"
+def _planned_character_reference(
+    character_id: str,
+    context: CharacterPlanningContext,
+) -> CharacterReference:
+    name = _title_from_id(character_id)
+    evidence = context.scenes_by_character.get(character_id, ())
+    visual_style = context.visual_style or "cinematic documentary realism"
+    traits = {
+        "story_context": context.title,
+        "visual_style": visual_style,
+        "role_evidence": _evidence_lines(evidence, limit=3),
+        "wardrobe": (
+            "consistent clothing, materials, and color palette inferred from the "
+            "story era, location, social status, and scene visuals"
+        ),
+        "reference_requirements": (
+            "clear face, neutral simple background, reusable production reference, "
+            "consistent wardrobe visible from chest upward"
+        ),
+        "avoid": [
+            "generic face unrelated to the story",
+            "modern clothing",
+            "fantasy styling",
+            "anachronistic armor or jewelry",
+            "cartoon or illustration style",
+            "scene-specific action that prevents reuse as a character reference",
+        ],
+    }
+    traits = {key: value for key, value in traits.items() if value not in (None, [], {})}
+    description = _character_description(name, context, evidence)
+    return CharacterReference(
+        id=character_id,
+        name=name,
+        description=description,
+        prompt=_reference_prompt(name, description, traits, evidence, visual_style),
+        visual_traits=traits,
+        lock_strength="high",
+        approved=False,
+    )
+
+
+def _merge_planned_character(
+    current: CharacterReference,
+    planned: CharacterReference,
+) -> CharacterReference:
+    prompt = current.prompt
+    if prompt is None or _is_legacy_default_prompt(current):
+        prompt = planned.prompt
+    return CharacterReference(
+        id=current.id,
+        name=current.name or planned.name,
+        description=current.description or planned.description,
+        prompt=prompt,
+        visual_traits=_merge_visual_traits(planned.visual_traits, current.visual_traits),
+        reference_images=current.reference_images,
+        lock_strength=current.lock_strength,
+        approved=current.approved,
+    )
+
+
+def _merge_visual_traits(
+    planned: dict[str, Any] | None,
+    current: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    if not planned:
+        return current
+    if not current:
+        return planned
+    merged = dict(planned)
+    merged.update(current)
+    return merged
+
+
+def _character_planning_context(video_dir: Path) -> CharacterPlanningContext:
+    video_dir = Path(video_dir)
+    plan_path = video_dir / "cache" / "planning" / "plan.json"
     if plan_path.exists():
         from obify.planning.models import load_plan_json
 
         plan = load_plan_json(plan_path)
-        return _dedupe_ids([character for scene in plan.scenes for character in scene.characters])
+        scenes: dict[str, list[CharacterSceneEvidence]] = {}
+        for scene in plan.scenes:
+            evidence = CharacterSceneEvidence(
+                scene_id=scene.id,
+                title=scene.title,
+                voiceover=scene.voiceover.text or scene.voiceover.prompt,
+                visual=scene.still.prompt if scene.still else None,
+                motion=scene.motion.prompt if scene.motion else None,
+                notes=scene.notes,
+            )
+            _add_scene_evidence(scenes, scene.characters, evidence)
+        return CharacterPlanningContext(
+            title=plan.title,
+            visual_style=_context_visual_style(plan.defaults, plan.metadata),
+            scenes_by_character=_freeze_scene_evidence(scenes),
+        )
 
-    script_path = Path(video_dir) / "script.md"
+    script_path = video_dir / "script.md"
     if script_path.exists():
         from obify.planning.script import parse_script_file
 
         document = parse_script_file(script_path)
-        return _dedupe_ids([character for scene in document.scenes for character in scene.characters])
-    return ()
+        scenes = {}
+        for scene in document.scenes:
+            evidence = CharacterSceneEvidence(
+                scene_id=scene.id,
+                title=scene.title,
+                voiceover=scene.voiceover,
+                visual=scene.visual,
+                motion=scene.motion,
+                notes=scene.notes,
+            )
+            _add_scene_evidence(scenes, scene.characters, evidence)
+        return CharacterPlanningContext(
+            title=document.title,
+            visual_style=_context_visual_style(document.frontmatter),
+            scenes_by_character=_freeze_scene_evidence(scenes),
+        )
+
+    return CharacterPlanningContext(title=None, visual_style=None, scenes_by_character={})
+
+
+def _add_scene_evidence(
+    scenes: dict[str, list[CharacterSceneEvidence]],
+    character_ids: tuple[str, ...],
+    evidence: CharacterSceneEvidence,
+) -> None:
+    for character_id in _dedupe_ids(character_ids):
+        scenes.setdefault(character_id, []).append(evidence)
+
+
+def _freeze_scene_evidence(
+    scenes: dict[str, list[CharacterSceneEvidence]],
+) -> dict[str, tuple[CharacterSceneEvidence, ...]]:
+    return {character_id: tuple(items) for character_id, items in scenes.items()}
+
+
+def _context_visual_style(*sources: dict[str, Any]) -> str | None:
+    for source in sources:
+        for key in ("visual_style", "style", "look"):
+            value = _optional_str(source.get(key))
+            if value:
+                return value
+    return None
+
+
+def _character_description(
+    name: str,
+    context: CharacterPlanningContext,
+    evidence: tuple[CharacterSceneEvidence, ...],
+) -> str:
+    parts = [f"{name} is a recurring character planned for this Obify story."]
+    if context.title:
+        parts.append(f"Story: {context.title}.")
+    if evidence:
+        parts.append("Character identity should be inferred from these scene appearances:")
+        parts.extend(_evidence_lines(evidence, limit=4))
+    else:
+        parts.append("Use the story world and character name to infer a grounded identity.")
+    return " ".join(parts)
+
+
+def _reference_prompt(
+    name: str,
+    description: str,
+    traits: dict[str, Any],
+    evidence: tuple[CharacterSceneEvidence, ...],
+    visual_style: str,
+) -> str:
+    parts = [
+        f"Create a cinematic character reference portrait for {name}.",
+        description,
+        f"Overall visual style: {visual_style}.",
+        (
+            "Design the character to match the role, era, culture, social status, "
+            "emotional presence, wardrobe, materials, and environment implied by "
+            "the story scenes."
+        ),
+    ]
+    if evidence:
+        parts.append("Scene evidence:")
+        parts.extend(_evidence_lines(evidence, limit=4))
+    parts.extend(
+        [
+            (
+                "Reference image requirements: clear face, three-quarter portrait, "
+                "neutral simple background, natural skin texture, consistent wardrobe "
+                "visible from chest upward, reusable production reference for later "
+                "scene generation."
+            ),
+            (
+                "Avoid: generic face unrelated to the story, modern clothing, fantasy "
+                "styling, cartoon style, anachronistic armor or jewelry, scene-specific "
+                "action, heavy props, extreme expression, or composition that hides the face."
+            ),
+            _traits_text(traits),
+        ]
+    )
+    return " ".join(part.strip() for part in parts if isinstance(part, str) and part.strip())
+
+
+def _evidence_lines(
+    evidence: tuple[CharacterSceneEvidence, ...],
+    *,
+    limit: int,
+) -> list[str]:
+    lines: list[str] = []
+    for scene in evidence[:limit]:
+        details = _compact_text(
+            " ".join(
+                part
+                for part in (
+                    scene.voiceover,
+                    scene.visual,
+                    scene.motion,
+                    scene.notes,
+                )
+                if part
+            ),
+            max_chars=420,
+        )
+        if details:
+            lines.append(f"{scene.scene_id} ({scene.title}): {details}")
+        else:
+            lines.append(f"{scene.scene_id} ({scene.title})")
+    return lines
+
+
+def _compact_text(value: str, *, max_chars: int) -> str:
+    compact = " ".join(value.split())
+    if len(compact) <= max_chars:
+        return compact
+    return compact[: max_chars - 1].rstrip() + "."
+
+
+def _planned_character_ids(video_dir: Path) -> tuple[str, ...]:
+    return _character_planning_context(video_dir).character_ids
 
 
 def _status_item(video_dir: Path, character: CharacterReference) -> CharacterStatusItem:
@@ -443,7 +683,20 @@ def _default_reference_prompt(name: str) -> str:
     )
 
 
+def _is_legacy_default_prompt(character: CharacterReference) -> bool:
+    if character.prompt is None:
+        return True
+    name = character.name or _title_from_id(character.id)
+    return character.prompt.strip() == _default_reference_prompt(name)
+
+
 def _traits_text(value: dict[str, Any] | None) -> str | None:
     if not value:
         return None
-    return "; ".join(f"{key}: {item}" for key, item in value.items())
+    return "; ".join(f"{key}: {_trait_value_text(item)}" for key, item in value.items())
+
+
+def _trait_value_text(value: Any) -> str:
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(item) for item in value)
+    return str(value)

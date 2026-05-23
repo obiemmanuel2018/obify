@@ -67,6 +67,11 @@ def development_payload(
                 "Escalate curiosity, tension, revelation, or emotion across the sequence.",
                 "Keep scene duration hints mostly between 6s and 15s.",
                 "Use recurring character ids consistently whenever people return.",
+                (
+                    "When a recurring person appears, make the visual prompt carry enough "
+                    "role, era, culture, wardrobe, status, and emotional evidence for later "
+                    "character reference planning."
+                ),
                 "End with a clean payoff, question, reveal, or emotional release.",
             ],
         },
@@ -189,7 +194,12 @@ def expected_schema() -> dict[str, Any]:
                 "id": "scene-01",
                 "title": "scene title with dramatic or editorial purpose",
                 "duration": "6s to 15s duration hint unless strongly justified",
-                "characters": ["stable lowercase-kebab-case ids for recurring people"],
+                "characters": [
+                    (
+                        "stable lowercase-kebab-case ids for recurring people; reuse the "
+                        "same id whenever the same person returns"
+                    )
+                ],
                 "voiceover": "screen-ready narration for this visual beat",
                 "voiceover_direction": (
                     "optional provider-neutral delivery direction such as "
@@ -198,7 +208,8 @@ def expected_schema() -> dict[str, Any]:
                 ),
                 "visual": (
                     "specific cinematic still prompt with subject, action, environment, "
-                    "mood, composition, continuity, and style"
+                    "mood, composition, continuity, style, and character-defining evidence "
+                    "when recurring people appear"
                 ),
                 "motion": "optional intentional image-to-video motion prompt",
                 "music": "optional music prompt when it improves emotion or pacing",

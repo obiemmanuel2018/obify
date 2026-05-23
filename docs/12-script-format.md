@@ -12,7 +12,7 @@ in `story.md` and run:
 obify script develop story.md
 ```
 
-That command writes a validated `script.md` using the LangChain
+That command writes a validated `script.md` using the configured
 story-development agent. If the agent cannot produce a valid script, the command
 fails rather than writing a deterministic fallback draft.
 

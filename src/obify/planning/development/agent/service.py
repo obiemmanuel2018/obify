@@ -1,14 +1,23 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import Any
 
 from obify.core.settings import PlanningSettings
+from obify.planning.development.agent.base import (
+    StoryDevelopmentAgentError,
+    StoryDevelopmentProvider,
+)
 from obify.planning.development.agent.diagnostics import (
     error_diagnostic,
     input_diagnostic,
     raw_diagnostic,
     write_diagnostic,
+)
+from obify.planning.development.agent.factory import (
+    build_story_development_provider,
+    check_story_development_readiness,
 )
 from obify.planning.development.agent.parser import (
     agent_response_text,
@@ -20,49 +29,52 @@ from obify.planning.development.agent.prompts import (
     build_story_development_messages,
     repair_agent_input,
 )
-from obify.planning.development.agent.runtime import (
-    StoryDevelopmentAgentError,
-    build_story_development_agent,
-)
 from obify.planning.development.agent.validator import (
     validate_developed_script,
     validate_rendered_script,
 )
 from obify.planning.development.models import DevelopedScript, StoryDevelopmentRequest
-from obify.planning.development.agent.providers import (
-    build_story_development_chat_model,
-    check_story_development_readiness,
-)
 
 
-class LangChainStoryDevelopmentAgent:
-    """Develops raw story files into Obify scripts through LangChain."""
+class StoryDevelopmentService:
+    """Develops raw story files into Obify scripts through a provider adapter."""
 
     def __init__(
         self,
         settings: PlanningSettings,
-        chat_model: Any | None = None,
-        agent: Any | None = None,
+        provider: StoryDevelopmentProvider | None = None,
+        stream_callback: Any | None = None,
     ):
         self.settings = settings
-        self._chat_model = chat_model
-        self._agent = agent
+        self._provider = provider
+        self._stream_callback = stream_callback
+
+    def _invoke(self, current_input: dict[str, Any], request: StoryDevelopmentRequest) -> Any:
+        provider = self._provider or build_story_development_provider(self.settings)
+        return provider.invoke(current_input, request)
 
     def develop(self, request: StoryDevelopmentRequest) -> DevelopedScript:
         attempts: list[dict[str, Any]] = []
         cache_dir = request.path.parent / "cache" / "development"
         current_input = agent_input(request, self.settings)
         write_diagnostic(cache_dir, "development.input.json", input_diagnostic(self.settings, current_input))
+        stream_callback = _development_stream_callback(
+            cache_dir,
+            external_callback=self._stream_callback,
+        )
 
         errors = check_story_development_readiness(self.settings)
-        if errors and self._agent is None and self._chat_model is None:
+        if errors and self._provider is None:
             message = "; ".join(issue.message for issue in errors if issue.level == "error")
             write_diagnostic(cache_dir, "development.error.json", error_diagnostic(self.settings, attempts, message))
             raise StoryDevelopmentAgentError(message)
 
         max_attempts = self.settings.max_repair_attempts + 1
         for attempt_number in range(max_attempts):
-            response = self._invoke(current_input)
+            invoke_input = dict(current_input)
+            invoke_input["_stream_callback"] = stream_callback
+            invoke_input["_attempt"] = attempt_number
+            response = self._invoke(invoke_input, request)
             payload = agent_response_text(response)
             attempt = {
                 "attempt": attempt_number,
@@ -126,20 +138,27 @@ class LangChainStoryDevelopmentAgent:
 
         raise StoryDevelopmentAgentError("story development exhausted repair attempts")
 
-    def _invoke(self, current_input: dict[str, Any]) -> Any:
-        if self._agent is not None:
-            return self._agent.invoke(current_input)
-        agent = build_story_development_agent(self._model())
-        return agent.invoke(current_input)
 
-    def _model(self) -> Any:
-        if self._chat_model is not None:
-            return self._chat_model
-        return build_story_development_chat_model(self.settings)
+def _development_stream_callback(cache_dir, *, external_callback: Any | None = None):
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    stream_log = cache_dir / "development.stream.log"
+    stream_log.write_text("", encoding="utf-8")
+
+    def callback(event: dict[str, Any]) -> None:
+        payload = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            **event,
+        }
+        with stream_log.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        if external_callback is not None:
+            external_callback(payload)
+
+    return callback
 
 
 __all__ = [
-    "LangChainStoryDevelopmentAgent",
+    "StoryDevelopmentService",
     "StoryDevelopmentAgentError",
     "build_story_development_messages",
 ]

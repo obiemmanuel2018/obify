@@ -1,6 +1,6 @@
 from obify.planning.development.developer import develop_story
 from obify.planning.development.agent import (
-    LangChainStoryDevelopmentAgent,
+    StoryDevelopmentService,
     StoryDevelopmentAgentError,
     build_story_development_messages,
 )
@@ -18,7 +18,7 @@ __all__ = [
     "DevelopedScript",
     "ProductionPriority",
     "StoryDevelopmentRequest",
-    "LangChainStoryDevelopmentAgent",
+    "StoryDevelopmentService",
     "StoryDevelopmentAgentError",
     "build_story_development_messages",
     "develop_story",

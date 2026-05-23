@@ -22,9 +22,9 @@ planning:
   #
   # Older configs may still include planner/fallback. They are accepted for
   # compatibility, but story development fails if the configured agent fails.
-  provider: openai          # one of: openai, anthropic
-  model: gpt-4o-mini
-  api_key_env: OPENAI_API_KEY
+  provider: anthropic
+  model: sonnet
+  api_key_env: ANTHROPIC_API_KEY
   temperature: 0.2
   # Story development can need enough room for visual/audio direction.
   max_tokens: 8000

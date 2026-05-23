@@ -1301,7 +1301,7 @@ def test_init_creates_workspace_skeleton(tmp_path: Path):
     assert data["content_root"] == "./content"
     assert data["renderer"]["default"] == "ffmpeg"
     env = (workspace / ".env").read_text(encoding="utf-8")
-    assert "OPENAI_API_KEY=" in env
+    assert "ANTHROPIC_API_KEY=" in env
     assert "ELEVENLABS_API_KEY=" in env
     assert "FAL_KEY=" in env
 
@@ -1341,7 +1341,7 @@ def test_init_config_creates_user_settings_and_env_template(tmp_path: Path):
     assert (content_root / "channels").is_dir()
     data = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
     assert data["content_root"] == content_root.as_posix()
-    assert data["planning"]["api_key_env"] == "OPENAI_API_KEY"
+    assert data["planning"]["api_key_env"] == "ANTHROPIC_API_KEY"
     assert data["generation"]["providers"]["fal"]["api_key_env"] == "FAL_KEY"
     assert "Fill in provider keys" in result.output
 

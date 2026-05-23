@@ -3,9 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from obify.core.characters import write_developed_character_registry
 from obify.core.settings import PlanningSettings, Settings
 from obify.planning.development import (
-    LangChainStoryDevelopmentAgent,
+    StoryDevelopmentService,
     parse_story_file,
     render_developed_script,
 )
@@ -100,6 +101,7 @@ def develop_script(
     if not dry_run:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(rendered, encoding="utf-8")
+        write_developed_character_registry(target.parent, developed)
         wrote = True
 
     return ScriptDevelopmentResult(
@@ -116,7 +118,7 @@ def develop_script(
 
 def _develop_story(request, settings: PlanningSettings, *, mode: str) -> DevelopedScript:
     if mode == "intelligent":
-        return LangChainStoryDevelopmentAgent(settings).develop(request)
+        return StoryDevelopmentService(settings).develop(request)
     raise ValueError(f"unsupported script development mode: {mode}")
 
 
@@ -133,4 +135,8 @@ def stamp_script_generator(script: DevelopedScript, settings: PlanningSettings) 
         scenes=script.scenes,
         frontmatter=frontmatter,
         notes=script.notes,
+        development_brief=script.development_brief,
+        creative_treatment=script.creative_treatment,
+        characters=script.characters,
+        quality_check=script.quality_check,
     )

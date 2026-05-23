@@ -25,6 +25,7 @@ def validate_developed_script(
             errors.append(f"{scene.id} missing voiceover")
         if not scene.visual.strip():
             errors.append(f"{scene.id} missing visual")
+    errors.extend(_character_reference_errors(script))
     errors.extend(_budget_errors(script, settings or PlanningSettings()))
     return errors
 
@@ -49,6 +50,25 @@ def validate_rendered_script(
 def script_issue_message(issue: Any) -> str:
     location = f"line {issue.line}: " if issue.line else ""
     return f"rendered script validation error: {location}{issue.message}"
+
+
+def _character_reference_errors(script: DevelopedScript) -> list[str]:
+    referenced = {
+        character_id
+        for scene in script.scenes
+        for character_id in scene.characters
+        if character_id.strip()
+    }
+    if not referenced:
+        return []
+    defined = {character.id for character in script.characters}
+    missing = sorted(referenced - defined)
+    if not missing:
+        return []
+    return [
+        "top-level characters missing for scene character ids: "
+        + ", ".join(repr(character_id) for character_id in missing)
+    ]
 
 
 def _budget_errors(script: DevelopedScript, settings: PlanningSettings) -> list[str]:

@@ -42,7 +42,7 @@ Set the key that matches `planning.provider` when using the default intelligent
 `obify script develop` mode:
 
 ```env
-OPENAI_API_KEY=...
+ANTHROPIC_API_KEY=...
 ANTHROPIC_API_KEY=...
 ```
 
@@ -62,9 +62,9 @@ Important provider section:
 
 ```yaml
 planning:
-  provider: openai
-  model: gpt-4o-mini
-  api_key_env: OPENAI_API_KEY
+  provider: anthropic
+  model: sonnet
+  api_key_env: ANTHROPIC_API_KEY
   temperature: 0.2
   max_tokens: 8000
   max_repair_attempts: 1

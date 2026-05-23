@@ -4,7 +4,7 @@ from click.testing import CliRunner
 
 from obify.cli.main import cli
 from obify.planning.development import (
-    LangChainStoryDevelopmentAgent,
+    StoryDevelopmentService,
     StoryDevelopmentAgentError,
     build_story_development_messages,
     develop_story,
@@ -32,7 +32,7 @@ class _FakeStoryDevelopmentAgent:
 
 def _stub_story_development_agent(monkeypatch):
     monkeypatch.setattr(
-        "obify.planning.development.LangChainStoryDevelopmentAgent",
+        "obify.planning.development.StoryDevelopmentService",
         _FakeStoryDevelopmentAgent,
     )
 
@@ -42,7 +42,7 @@ class _FakeAgent:
         self.content = content
         self.input = None
 
-    def invoke(self, agent_input):
+    def invoke(self, agent_input, request=None):
         self.input = agent_input
         return {"output": self.content}
 
@@ -52,7 +52,7 @@ class _SequenceAgent:
         self.contents = list(contents)
         self.inputs = []
 
-    def invoke(self, agent_input):
+    def invoke(self, agent_input, request=None):
         self.inputs.append(agent_input)
         return {"output": self.contents.pop(0)}
 
@@ -66,6 +66,33 @@ def _valid_development_json() -> str:
     "visual_style": "cinematic biblical realism"
   },
   "notes": ["Review before generation."],
+  "development_brief": {
+    "story_type": "biblical narrative",
+    "recommended_format": "cinematic narrated documentary",
+    "central_question": "What choice happens at the gate?"
+  },
+  "creative_treatment": {
+    "tone": "reflective",
+    "visual_language": "grounded biblical realism",
+    "narration_strategy": "voiceover-led"
+  },
+  "characters": [
+    {
+      "id": "widow",
+      "name": "The Widow",
+      "description": "A famine-worn widow whose composure hides the pressure of her last choice.",
+      "prompt": "Cinematic reference portrait of a famine-worn ancient widow, clear face, worn linen, neutral background.",
+      "visual_traits": {
+        "wardrobe": "worn linen",
+        "emotional_signature": "restrained grief and resolve"
+      },
+      "lock_strength": "high"
+    }
+  ],
+  "quality_check": {
+    "source_preservation": "Preserves the story's central choice.",
+    "unsupported_inventions": []
+  },
   "scenes": [
     {
       "id": "scene-01",
@@ -194,8 +221,8 @@ title: The Gate
     settings = tmp_path / "settings.yaml"
     settings.write_text(
         "planning:\n"
-        "  provider: openai\n"
-        "  model: gpt-4o-mini\n",
+        "  provider: anthropic\n"
+        "  model: sonnet\n",
         encoding="utf-8",
     )
 
@@ -208,7 +235,7 @@ title: The Gate
     assert script.exists()
     document = parse_script(script.read_text(encoding="utf-8"))
     assert document.title == "The Gate"
-    assert document.frontmatter["generated_by"] == "openai:gpt-4o-mini"
+    assert document.frontmatter["generated_by"] == "anthropic:sonnet"
     assert len(document.scenes) == 1
 
 
@@ -333,9 +360,9 @@ def test_story_development_agent_creates_developed_script(tmp_path: Path):
     story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
     request = parse_story_file(story)
     runtime = _FakeAgent(_valid_development_json())
-    agent = LangChainStoryDevelopmentAgent(
-        PlanningSettings(provider="openai", model="test-model"),
-        agent=runtime,
+    agent = StoryDevelopmentService(
+        PlanningSettings(provider="anthropic", model="test-model"),
+        provider=runtime,
     )
 
     developed = agent.develop(request)
@@ -344,16 +371,66 @@ def test_story_development_agent_creates_developed_script(tmp_path: Path):
 
     assert developed.frontmatter["development_method"] == "intelligent"
     assert developed.frontmatter["development_model"] == "test-model"
-    assert developed.frontmatter["generated_by"] == "openai:test-model"
+    assert developed.frontmatter["generated_by"] == "anthropic:test-model"
     assert developed.scenes[0].characters == ("widow",)
     assert developed.scenes[0].production_priority.motion == 7
     assert developed.scenes[0].production_priority.music == 8
     assert developed.scenes[0].production_priority.sfx == 6
     assert developed.scenes[0].production_priority.reason == "Opening hook and primary character introduction."
-    assert document.frontmatter["generated_by"] == "openai:test-model"
+    assert developed.development_brief["recommended_format"] == "cinematic narrated documentary"
+    assert developed.creative_treatment["narration_strategy"] == "voiceover-led"
+    assert developed.characters[0].id == "widow"
+    assert developed.characters[0].prompt.startswith("Cinematic reference portrait")
+    assert developed.quality_check["unsupported_inventions"] == []
+    assert document.frontmatter["generated_by"] == "anthropic:test-model"
     assert document.scenes[0].visual.startswith("A widow")
     assert "messages" in runtime.input
     assert (tmp_path / "cache" / "development" / "development.raw.json").exists()
+
+
+def test_story_development_agent_writes_stream_log(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
+    request = parse_story_file(story)
+    runtime = _FakeAgent(_valid_development_json())
+    seen_events = []
+    agent = StoryDevelopmentService(
+        PlanningSettings(provider="anthropic", model="test-model"),
+        provider=runtime,
+        stream_callback=seen_events.append,
+    )
+
+    developed = agent.develop(request)
+    runtime.input["_stream_callback"](
+        {
+            "provider": "anthropic",
+            "event": "message_start",
+            "attempt": 0,
+        }
+    )
+
+    stream_log = tmp_path / "cache" / "development" / "development.stream.log"
+
+    assert developed.title == "The Gate"
+    assert stream_log.exists()
+    assert '"event": "message_start"' in stream_log.read_text(encoding="utf-8")
+    assert seen_events[-1]["event"] == "message_start"
+
+
+def test_story_development_agent_accepts_wrapped_json(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
+    request = parse_story_file(story)
+    runtime = _FakeAgent(f"Here is the script JSON:\n\n{_valid_development_json()}\n\nDone.")
+    agent = StoryDevelopmentService(
+        PlanningSettings(provider="anthropic", model="claude-test-model"),
+        provider=runtime,
+    )
+
+    developed = agent.develop(request)
+
+    assert developed.title == "The Gate"
+    assert len(developed.scenes) == 1
 
 
 def test_story_development_agent_repairs_invalid_json(tmp_path: Path):
@@ -361,9 +438,9 @@ def test_story_development_agent_repairs_invalid_json(tmp_path: Path):
     story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
     request = parse_story_file(story)
     runtime = _SequenceAgent(["not json", _valid_development_json()])
-    agent = LangChainStoryDevelopmentAgent(
+    agent = StoryDevelopmentService(
         PlanningSettings(max_repair_attempts=1),
-        agent=runtime,
+        provider=runtime,
     )
 
     developed = agent.develop(request)
@@ -392,9 +469,9 @@ def test_story_development_agent_repairs_invalid_rendered_script(tmp_path: Path)
 }
 """
     runtime = _SequenceAgent([invalid_rendered_script_json, _valid_development_json()])
-    agent = LangChainStoryDevelopmentAgent(
+    agent = StoryDevelopmentService(
         PlanningSettings(max_repair_attempts=1),
-        agent=runtime,
+        provider=runtime,
     )
 
     developed = agent.develop(request)
@@ -464,7 +541,7 @@ def test_story_development_agent_prunes_optional_fields_over_max_budget(tmp_path
             )
         ),
     )
-    agent = LangChainStoryDevelopmentAgent(settings, agent=_FakeAgent(over_budget_json))
+    agent = StoryDevelopmentService(settings, provider=_FakeAgent(over_budget_json))
 
     developed = agent.develop(request)
 
@@ -482,9 +559,9 @@ def test_story_development_agent_rejects_invalid_schema(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
     request = parse_story_file(story)
-    agent = LangChainStoryDevelopmentAgent(
+    agent = StoryDevelopmentService(
         PlanningSettings(max_repair_attempts=0),
-        agent=_FakeAgent('{"title": "Bad", "scenes": []}'),
+        provider=_FakeAgent('{"title": "Bad", "scenes": []}'),
     )
 
     try:
@@ -508,6 +585,12 @@ def test_story_development_messages_include_schema(tmp_path: Path):
     assert '"expected_schema"' in messages[1][1]
     assert '"creative_direction"' in messages[1][1]
     assert '"production_budgets"' in messages[1][1]
+    assert '"development_brief"' in messages[1][1]
+    assert '"creative_treatment"' in messages[1][1]
+    assert '"characters"' in messages[1][1]
+    assert '"quality_check"' in messages[1][1]
+    assert "reusable cinematic character reference portrait prompt" in messages[1][1]
+    assert "Choose the production form that best serves the story" in messages[1][1]
     assert "rank the scenes by story impact" in messages[1][1]
     assert '"selection_priority"' in messages[1][1]
     assert '"production_priority"' in messages[1][1]
@@ -544,3 +627,22 @@ def test_validate_developed_script_enforces_exact_budget():
     errors = validate_developed_script(script, settings=settings)
 
     assert "budget mismatch for motion_scenes: expected exactly 2, got 1" in errors
+
+
+def test_validate_developed_script_requires_top_level_character_designs():
+    script = DevelopedScript(
+        title="Characters",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="One",
+                voiceover="One.",
+                visual="Visual one.",
+                characters=("widow",),
+            ),
+        ),
+    )
+
+    errors = validate_developed_script(script)
+
+    assert "top-level characters missing for scene character ids: 'widow'" in errors

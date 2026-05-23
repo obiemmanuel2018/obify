@@ -10,7 +10,9 @@ from obify.core.characters import (
     inspect_character_status,
     load_character_registry,
     plan_character_registry,
+    write_developed_character_registry,
 )
+from obify.planning.development.models import CharacterDesign, DevelopedScript
 
 
 def test_load_character_registry_merges_channel_and_video(tmp_path: Path):
@@ -152,6 +154,35 @@ Two Hebrew midwives stand inside a modest Nile Delta home, tense but composed.
     assert registry.by_id()["shiphrah"].visual_traits["visual_style"] == (
         "grounded biblical historical realism"
     )
+
+
+def test_write_developed_character_registry_uses_agent_character_prompt(tmp_path: Path):
+    developed = DevelopedScript(
+        title="Widow of Zarephath",
+        scenes=(),
+        characters=(
+            CharacterDesign(
+                id="the-widow",
+                name="The Widow of Zarephath",
+                description="A Phoenician widow, lean from famine and emotionally restrained.",
+                prompt="Cinematic reference portrait of a Phoenician widow in worn dark linen, clear face, neutral background.",
+                visual_traits={
+                    "age": "late 30s",
+                    "wardrobe": "worn dark linen wrap",
+                    "avoid": ["royal styling", "modern jewelry"],
+                },
+            ),
+        ),
+    )
+
+    registry = write_developed_character_registry(tmp_path, developed)
+
+    assert registry is not None
+    character = registry.by_id()["the-widow"]
+    assert character.prompt.startswith("Cinematic reference portrait")
+    assert character.description.startswith("A Phoenician widow")
+    assert character.visual_traits["wardrobe"] == "worn dark linen wrap"
+    assert (tmp_path / "inputs" / "references" / "characters.yaml").exists()
 
 
 def test_plan_character_registry_upgrades_legacy_default_prompt(tmp_path: Path):

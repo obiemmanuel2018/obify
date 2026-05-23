@@ -8,7 +8,7 @@ import yaml
 
 ENV_TEMPLATE = """# Obify provider API keys.
 # Fill these in locally. Do not paste provider keys into chat or settings.yaml.
-OPENAI_API_KEY=
+ANTHROPIC_API_KEY=
 ELEVENLABS_API_KEY=
 FAL_KEY=
 """
@@ -48,9 +48,9 @@ def init_user_config(
         "content_root": content_root.as_posix(),
         "renderer": {"default": "ffmpeg"},
         "planning": {
-            "provider": "openai",
-            "model": "gpt-4o-mini",
-            "api_key_env": "OPENAI_API_KEY",
+            "provider": "anthropic",
+            "model": "sonnet",
+            "api_key_env": "ANTHROPIC_API_KEY",
         },
         "generation": {
             "providers": {

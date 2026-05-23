@@ -48,7 +48,7 @@ The command does not overwrite existing `settings.yaml` or `.env` unless you pas
 Open `.env` locally and fill in the keys you need:
 
 ```env
-OPENAI_API_KEY=
+ANTHROPIC_API_KEY=
 ELEVENLABS_API_KEY=
 FAL_KEY=
 ```
@@ -64,9 +64,9 @@ content_root: C:/Users/YourName/obify/content
 renderer:
   default: ffmpeg
 planning:
-  provider: openai
-  model: gpt-4o-mini
-  api_key_env: OPENAI_API_KEY
+  provider: anthropic
+  model: sonnet
+  api_key_env: ANTHROPIC_API_KEY
 generation:
   providers:
     elevenlabs:

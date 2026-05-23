@@ -39,7 +39,7 @@ obify does not currently:
 - Upload the video to YouTube
 - Replace human review
 
-Obify can develop a rough `story.md` into `script.md` with a LangChain agent,
+Obify can develop a rough `story.md` into `script.md` with the Anthropic development agent,
 and it can call providers for source assets. You still need to review the
 script, prompts, and final video. It can check technical quality, but it cannot
 fully judge taste, story clarity, pacing, or emotional impact.

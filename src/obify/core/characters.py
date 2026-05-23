@@ -140,6 +140,32 @@ def plan_character_registry(video_dir: Path) -> CharacterRegistry:
     return registry
 
 
+def write_developed_character_registry(video_dir: Path, developed: Any) -> CharacterRegistry | None:
+    designs = tuple(getattr(developed, "characters", ()) or ())
+    if not designs:
+        return None
+    existing = load_character_registry(video_dir)
+    characters = dict(existing.by_id())
+    for design in designs:
+        character_id = getattr(design, "id", None)
+        if not isinstance(character_id, str) or not character_id.strip():
+            continue
+        planned = CharacterReference(
+            id=character_id.strip(),
+            name=_optional_str(getattr(design, "name", None)),
+            description=_optional_str(getattr(design, "description", None)),
+            prompt=_optional_str(getattr(design, "prompt", None)),
+            visual_traits=_design_traits(getattr(design, "visual_traits", None)),
+            lock_strength=_lock_strength(getattr(design, "lock_strength", None)),
+            approved=False,
+        )
+        current = characters.get(planned.id)
+        characters[planned.id] = planned if current is None else _merge_developed_character(current, planned)
+    registry = CharacterRegistry(version=1, characters=tuple(characters.values()))
+    write_character_registry(registry, local_character_registry_path(video_dir))
+    return registry
+
+
 def inspect_character_status(video_dir: Path) -> CharacterStatusReport:
     registry = load_character_registry(video_dir)
     items = tuple(_status_item(video_dir, character) for character in registry.characters)
@@ -457,6 +483,33 @@ def _merge_planned_character(
         lock_strength=current.lock_strength,
         approved=current.approved,
     )
+
+
+def _merge_developed_character(
+    current: CharacterReference,
+    planned: CharacterReference,
+) -> CharacterReference:
+    preserve_locked_prompt = current.approved or bool(current.reference_images)
+    return CharacterReference(
+        id=current.id,
+        name=planned.name or current.name,
+        description=planned.description or current.description,
+        prompt=current.prompt if preserve_locked_prompt else planned.prompt or current.prompt,
+        visual_traits=_merge_visual_traits(current.visual_traits, planned.visual_traits),
+        reference_images=current.reference_images,
+        lock_strength=current.lock_strength or planned.lock_strength,
+        approved=current.approved,
+    )
+
+
+def _design_traits(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    return {key: item for key, item in value.items() if item not in (None, [], {})}
+
+
+def _lock_strength(value: Any) -> LockStrength:
+    return value if value in {"low", "medium", "high"} else "high"
 
 
 def _merge_visual_traits(

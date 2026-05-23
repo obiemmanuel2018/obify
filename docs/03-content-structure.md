@@ -109,7 +109,7 @@ compile this into a production plan and then into `manifest.yaml`.
 `story.md`
 
 Optional rough-story input. Run `obify script develop story.md` to create or
-replace the episode `script.md` before planning. This is the only LangChain
+replace the episode `script.md` before planning. This is the story-development
 agent step in the production workflow; planning itself stays
 local and script-first.
 

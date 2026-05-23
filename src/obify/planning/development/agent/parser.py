@@ -5,6 +5,7 @@ from typing import Any
 
 from obify.core.settings import PlanningSettings
 from obify.planning.development.models import (
+    CharacterDesign,
     DevelopedScene,
     DevelopedScript,
     ProductionPriority,
@@ -91,18 +92,61 @@ def developed_script_from_json(
     notes = string_tuple(data.get("notes"))
     if not notes:
         notes = ("Review scene pacing, character locks, music, and SFX before generation.",)
-    return DevelopedScript(title=title, scenes=tuple(scenes), frontmatter=merged_frontmatter, notes=notes)
+    return DevelopedScript(
+        title=title,
+        scenes=tuple(scenes),
+        frontmatter=merged_frontmatter,
+        notes=notes,
+        development_brief=mapping(data.get("development_brief")),
+        creative_treatment=mapping(data.get("creative_treatment")),
+        characters=character_designs(data.get("characters")),
+        quality_check=mapping(data.get("quality_check")),
+    )
 
 
 def json_object(payload: str) -> dict[str, Any]:
-    text = payload.strip()
-    if text.startswith("```"):
-        text = text.removeprefix("```json").removeprefix("```").strip()
-        text = text.removesuffix("```").strip()
+    text = extract_json_object_text(payload)
     data = json.loads(text)
     if not isinstance(data, dict):
         raise ValueError("script development JSON must be an object")
     return data
+
+
+def extract_json_object_text(payload: str) -> str:
+    text = payload.strip()
+    if text.startswith("```"):
+        text = text.removeprefix("```json").removeprefix("```").strip()
+        text = text.removesuffix("```").strip()
+    if text.startswith("{"):
+        return text
+
+    start = text.find("{")
+    if start < 0:
+        return text
+
+    depth = 0
+    in_string = False
+    escaped = False
+    for index, char in enumerate(text[start:], start=start):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+
+    return text[start:]
 
 
 def required_string(item: dict[str, Any], key: str, index: int) -> str:
@@ -126,6 +170,41 @@ def string_tuple(value: Any) -> tuple[str, ...]:
     if isinstance(value, list):
         return tuple(str(item).strip() for item in value if str(item).strip())
     return (str(value).strip(),) if str(value).strip() else ()
+
+
+def mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def character_designs(value: Any) -> tuple[CharacterDesign, ...]:
+    if not isinstance(value, list):
+        return ()
+    designs: list[CharacterDesign] = []
+    for index, item in enumerate(value, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"character {index} must be an object")
+        character_id = string(item.get("id"))
+        if not character_id:
+            raise ValueError(f"character {index} missing id")
+        visual_traits = item.get("visual_traits")
+        if visual_traits is None:
+            visual_traits = {}
+        if not isinstance(visual_traits, dict):
+            raise ValueError(f"character {character_id!r} visual_traits must be an object")
+        lock_strength = string(item.get("lock_strength")) or "high"
+        if lock_strength not in {"low", "medium", "high"}:
+            raise ValueError(f"character {character_id!r} lock_strength must be low, medium, or high")
+        designs.append(
+            CharacterDesign(
+                id=character_id,
+                name=string(item.get("name")),
+                description=string(item.get("description")),
+                prompt=string(item.get("prompt")) or string(item.get("reference_prompt")),
+                visual_traits=visual_traits,
+                lock_strength=lock_strength,
+            )
+        )
+    return tuple(designs)
 
 
 def production_priority(value: Any) -> ProductionPriority:

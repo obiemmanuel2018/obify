@@ -17,7 +17,7 @@ class _FakeStoryDevelopmentAgent:
 
 def _stub_story_development_agent(monkeypatch):
     monkeypatch.setattr(
-        "obify.services.scripts.LangChainStoryDevelopmentAgent",
+        "obify.services.scripts.StoryDevelopmentService",
         _FakeStoryDevelopmentAgent,
     )
 

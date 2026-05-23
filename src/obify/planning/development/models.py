@@ -43,8 +43,22 @@ class DevelopedScene:
 
 
 @dataclass(frozen=True)
+class CharacterDesign:
+    id: str
+    name: str | None = None
+    description: str | None = None
+    prompt: str | None = None
+    visual_traits: dict[str, Any] = field(default_factory=dict)
+    lock_strength: str = "high"
+
+
+@dataclass(frozen=True)
 class DevelopedScript:
     title: str
     scenes: tuple[DevelopedScene, ...]
     frontmatter: dict[str, Any] = field(default_factory=dict)
     notes: tuple[str, ...] = ()
+    development_brief: dict[str, Any] = field(default_factory=dict)
+    creative_treatment: dict[str, Any] = field(default_factory=dict)
+    characters: tuple[CharacterDesign, ...] = ()
+    quality_check: dict[str, Any] = field(default_factory=dict)

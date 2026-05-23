@@ -87,7 +87,7 @@ def test_script_development_service_writes_script(tmp_path: Path, monkeypatch):
             return develop_story(request)
 
     monkeypatch.setattr(
-        "obify.services.scripts.LangChainStoryDevelopmentAgent",
+        "obify.services.scripts.StoryDevelopmentService",
         FakeStoryDevelopmentAgent,
     )
     story = tmp_path / "story.md"
@@ -103,13 +103,13 @@ A woman stood at the gate with two sticks and one final decision.
 
     result = develop_script(
         story,
-        settings=Settings(planning=PlanningSettings(provider="openai", model="test-model")),
+        settings=Settings(planning=PlanningSettings(provider="anthropic", model="test-model")),
     )
 
     assert result.wrote
     assert result.output_path == tmp_path / "script.md"
     assert result.document.title == "The Gate"
-    assert result.document.frontmatter["generated_by"] == "openai:test-model"
+    assert result.document.frontmatter["generated_by"] == "anthropic:test-model"
     assert result.document.scenes
     assert not result.errors
     assert result.output_path.exists()
@@ -124,7 +124,7 @@ def test_script_development_service_does_not_fallback_to_deterministic(tmp_path:
             raise StoryDevelopmentAgentError("agent failed")
 
     monkeypatch.setattr(
-        "obify.services.scripts.LangChainStoryDevelopmentAgent",
+        "obify.services.scripts.StoryDevelopmentService",
         FailingStoryDevelopmentAgent,
     )
     story = tmp_path / "story.md"

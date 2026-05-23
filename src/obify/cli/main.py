@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import shutil
+import time
 from dataclasses import replace
 from pathlib import Path
 
 import click
 import yaml
+from rich.console import Console
 
 from obify.cli.progress import BatchProgress, BuildProgress
 from obify.core.assembler import assemble
@@ -270,7 +272,7 @@ def script_smoke_cmd() -> None:
     type=click.Choice(["intelligent"]),
     default="intelligent",
     show_default=True,
-    help="Development mode. Uses the LangChain story development agent.",
+    help="Development mode. Uses the configured story development agent.",
 )
 @click.option("--dry-run", is_flag=True, help="Print the developed script without writing it.")
 @click.pass_context
@@ -283,7 +285,7 @@ def script_develop_cmd(
 ) -> None:
     """Develop story.md into an Obify-ready script.md."""
     from obify.planning.development import (
-        LangChainStoryDevelopmentAgent,
+        StoryDevelopmentService,
         StoryDevelopmentAgentError,
         parse_story_file,
         render_developed_script,
@@ -295,17 +297,38 @@ def script_develop_cmd(
 
     settings: Settings = ctx.obj["settings"]
     story_path = _resolve_story_path(story_path, settings)
+    target = output_path or story_path.with_name("script.md")
+    click.secho(f"script develop: {story_path}", fg="cyan")
+    click.echo(f"target: {target}")
+    click.echo(
+        f"provider: {settings.planning.provider}, model: {settings.planning.model}, "
+        f"repair attempts: {settings.planning.max_repair_attempts}"
+    )
 
     try:
+        click.echo("reading story...")
         request = parse_story_file(story_path)
+        click.echo(f"story title: {request.title or story_path.stem}")
         if mode != "intelligent":
             raise ValueError(f"unsupported script development mode: {mode}")
-        developed = LangChainStoryDevelopmentAgent(settings.planning).develop(request)
+        with _ScriptDevelopmentLoader(settings.planning.provider) as loader:
+            developed = _story_development_service(
+                StoryDevelopmentService,
+                settings.planning,
+                stream_callback=loader.update,
+            ).develop(request)
+        click.echo(
+            f"agent returned: {len(developed.scenes)} scenes, "
+            f"{len(developed.characters)} character designs"
+        )
         developed = stamp_script_generator(developed, settings.planning)
+        click.echo("validating developed script schema...")
         development_errors = validate_developed_script(developed, settings=settings.planning)
         if development_errors:
             raise ValueError("; ".join(development_errors))
+        click.echo("rendering script.md...")
         rendered = render_developed_script(developed)
+        click.echo("validating rendered script...")
         document = parse_script(rendered, path=output_path)
     except StoryParseError as exc:
         click.secho(f"story parse error: {exc}", fg="red")
@@ -326,16 +349,117 @@ def script_develop_cmd(
             click.secho(f"- ERROR: {location}{issue.message}", fg="red")
         raise SystemExit(1)
 
-    target = output_path or story_path.with_name("script.md")
     if dry_run:
+        click.echo("dry run: printing rendered script without writing files")
         click.echo(rendered)
     else:
+        click.echo("writing outputs...")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(rendered, encoding="utf-8")
+        from obify.core.characters import write_developed_character_registry
+
+        character_registry = write_developed_character_registry(target.parent, developed)
         click.secho(f"wrote: {target}", fg="green")
+        if character_registry is not None:
+            click.secho(
+                f"wrote character registry: {target.parent / 'inputs' / 'references' / 'characters.yaml'}",
+                fg="green",
+            )
 
     _print_script_development_summary(document, developed.title, issues)
     click.secho("OK: script is ready for planning", fg="green")
+
+
+def _human_development_delta_status(delta_type: str) -> str:
+    return {
+        "thinking_delta": "analyzing story",
+        "signature_delta": "finalizing reasoning",
+        "text_delta": "drafting script",
+        "input_json_delta": "preparing tool input",
+    }.get(delta_type, "working")
+
+
+class _ScriptDevelopmentLoader:
+    def __init__(self, provider: str):
+        self.provider = provider
+        self._started_at = 0.0
+        self._stage = "starting development"
+        self._status = None
+        self._console = Console()
+
+    def __enter__(self):
+        self._started_at = time.monotonic()
+        if self._console.is_terminal:
+            self._status = self._console.status(self._message(), spinner="dots")
+            self._status.__enter__()
+        else:
+            click.echo(f"developing script with {self._provider_label()}...")
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self._status is not None:
+            if exc_type is None:
+                self._set_stage("development complete")
+            self._status.__exit__(exc_type, exc_val, exc_tb)
+        return False
+
+    def update(self, event: dict) -> None:
+        stage = self._stage_from_event(event)
+        if stage is not None:
+            self._set_stage(stage)
+
+    def _set_stage(self, stage: str) -> None:
+        self._stage = stage
+        if self._status is not None:
+            self._status.update(self._message())
+
+    def _message(self) -> str:
+        return f"developing script with {self._provider_label()}: {self._stage} {self._elapsed()}"
+
+    def _elapsed(self) -> str:
+        seconds = int(time.monotonic() - self._started_at)
+        minutes, remainder = divmod(seconds, 60)
+        return f"{minutes:02d}:{remainder:02d}"
+
+    def _provider_label(self) -> str:
+        if self.provider == "anthropic":
+            return "Claude"
+        return self.provider
+
+    def _stage_from_event(self, event: dict) -> str | None:
+        name = event.get("event")
+        if name == "message_start":
+            return "starting development"
+        if name == "content_block_start":
+            block_type = event.get("block_type")
+            if block_type == "thinking":
+                return "analyzing story"
+            if block_type == "tool_use":
+                return "checking context"
+            if block_type == "text":
+                return "drafting script"
+            return None
+        if name == "content_block_delta":
+            delta_type = event.get("delta_type")
+            if isinstance(delta_type, str):
+                return _human_development_delta_status(delta_type)
+            return None
+        if name == "message_stop":
+            return "assembling response"
+        if name == "structured_output":
+            return "building final script structure"
+        if name == "result":
+            return "finalizing output"
+        return None
+
+
+def _story_development_service(service_cls, planning_settings, *, stream_callback):
+    try:
+        return service_cls(planning_settings, stream_callback=stream_callback)
+    except TypeError as exc:
+        if "stream_callback" not in str(exc):
+            raise
+        return service_cls(planning_settings)
 
 
 def _print_script_development_summary(document, fallback_title: str, issues) -> None:

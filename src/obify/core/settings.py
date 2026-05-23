@@ -109,9 +109,9 @@ class DevelopmentSettings:
 class PlanningSettings:
     planner: str = "script"
     fallback: str = "fail"
-    provider: str = "openai"
-    model: str = "gpt-4o-mini"
-    api_key_env: str = "OPENAI_API_KEY"
+    provider: str = "anthropic"
+    model: str = "sonnet"
+    api_key_env: str = "ANTHROPIC_API_KEY"
     temperature: float = 0.2
     max_tokens: int | None = 8000
     max_repair_attempts: int = 1
@@ -220,11 +220,11 @@ def _planning_settings(value) -> PlanningSettings:
     )
     provider = _choice(
         value.get("provider"),
-        default="openai",
+        default="anthropic",
         label="planning.provider",
-        choices={"openai", "anthropic"},
+        choices={"anthropic"},
     )
-    default_key_env = "ANTHROPIC_API_KEY" if provider == "anthropic" else "OPENAI_API_KEY"
+    default_key_env = "ANTHROPIC_API_KEY"
     max_tokens = _int_at_least(
         value.get("max_tokens"),
         default=8000,
@@ -237,7 +237,7 @@ def _planning_settings(value) -> PlanningSettings:
         provider=provider,
         model=_non_empty_string(
             value.get("model"),
-            default="gpt-4o-mini",
+            default="sonnet",
             label="planning.model",
         ),
         api_key_env=_env_var_name(value.get("api_key_env"), default=default_key_env),

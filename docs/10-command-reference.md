@@ -143,13 +143,13 @@ obify script develop story.md
 Develops a raw `story.md` into an Obify-ready `script.md`, replacing any existing
 `script.md` beside the story after the new script passes validation. The input
 can be a direct `story.md` path, an episode folder containing `story.md`, or an
-episode slug resolved under `content_root`. This uses the LangChain
+episode slug resolved under `content_root`. This uses the configured
 story-development agent configured under `planning`. If the agent cannot run or
 returns invalid output, the command fails instead of writing a deterministic
 fallback script.
 
 Generated scripts include frontmatter identifying the model in `provider:model`
-format, for example `generated_by: openai:gpt-4o-mini`.
+format, for example `generated_by: anthropic:sonnet`.
 
 Useful options:
 

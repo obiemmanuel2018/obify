@@ -25,7 +25,9 @@ def system_prompt() -> str:
         "Return only valid JSON. Do not use markdown. Do not merely summarize, paste, "
         "or mechanically split the source. Adapt the story into emotionally shaped "
         "visual beats that protect meaning, pacing, tension, release, and audience "
-        "attention. Open with a strong hook, build curiosity and emotional stakes, "
+        "attention. If the source is weak, disorganized, dry, or poorly written, "
+        "develop it into the strongest truthful production version without inventing "
+        "unsupported facts. Open with a strong hook, build curiosity and emotional stakes, "
         "vary scene energy, and land a clear payoff. Split into watchable production "
         "beats, usually 6-15 seconds per scene, with one primary visual idea per scene. "
         "Every scene must include voiceover narration and a specific visual prompt. "
@@ -35,9 +37,16 @@ def system_prompt() -> str:
         "and visual style where useful. Add motion only when it improves attention, "
         "emotion, or meaning; prefer restraint over constant movement. Add music and "
         "SFX only where they improve the audience's emotional experience. Maintain "
-        "character, location, era, tone, and visual continuity across scenes. Use "
-        "stable lowercase-kebab-case character ids. Avoid output paths, provider "
-        "names, generated asset filenames, and provider-specific instructions."
+        "character, location, era, tone, and visual continuity across scenes. First infer "
+        "the best production format from the story, metadata, audience, and constraints; "
+        "do not force a movie, documentary, essay, tutorial, or trailer format unless it "
+        "serves the material. Use "
+        "stable lowercase-kebab-case character ids. Create a top-level characters "
+        "array for every recurring person, with production-ready visual traits and "
+        "a reusable reference portrait prompt that matches the scene script. Also create "
+        "development_brief, creative_treatment, and quality_check "
+        "sections so production decisions are explicit. Avoid output paths, provider names, "
+        "generated asset filenames, and provider-specific instructions."
     )
 
 
@@ -54,7 +63,7 @@ def development_payload(
             "excellent audience experience."
         ),
         "creative_direction": {
-            "goal": "Create a cinematic, emotionally clear, production-ready script.md plan.",
+            "goal": "Create an emotionally clear, format-appropriate, production-ready script.md plan.",
             "do_not": [
                 "Do not paste the source story into large blocks.",
                 "Do not create generic visual prompts.",
@@ -62,6 +71,8 @@ def development_payload(
                 "Do not include provider names, file paths, or asset filenames.",
             ],
             "scene_guidance": [
+                "Choose the production form that best serves the story, channel, audience, and constraints.",
+                "Do not force cinematic drama when an explainer, essay, profile, tutorial, or other format would be stronger.",
                 "Start with a hook that gives the audience a reason to keep watching.",
                 "Break long narration into smaller visual beats with one main idea each.",
                 "Escalate curiosity, tension, revelation, or emotion across the sequence.",
@@ -73,9 +84,9 @@ def development_payload(
                 ),
                 "Use recurring character ids consistently whenever people return.",
                 (
-                    "When a recurring person appears, make the visual prompt carry enough "
-                    "role, era, culture, wardrobe, status, and emotional evidence for later "
-                    "character reference planning."
+                    "For every recurring person, create a top-level character design with "
+                    "description, visual_traits, and prompt. Scene visuals should reinforce "
+                    "that design instead of reinventing the character."
                 ),
                 "End with a clean payoff, question, reveal, or emotional release.",
             ],
@@ -127,6 +138,10 @@ def repair_agent_input(
                 "Set production_priority motion/music/sfx from 0 to 10 for every scene.",
                 "Select the best scene ids for each limited budget before filling optional fields.",
                 "Respect the production budgets exactly: max means do not exceed count; exact means use exactly count.",
+                "Include top-level characters for all recurring people referenced by scene character ids.",
+                "Each character prompt must be a reusable reference portrait prompt, not a scene action prompt.",
+                "Include development_brief, creative_treatment, and quality_check.",
+                "Do not invent unsupported facts to improve a weak source.",
             ],
         },
         indent=2,
@@ -216,6 +231,45 @@ def expected_schema() -> dict[str, Any]:
             "audience": "optional string",
         },
         "notes": ["review note"],
+        "development_brief": {
+            "story_type": "inferred source/story type, not hardcoded",
+            "recommended_format": "best production format for this story and audience",
+            "format_reason": "why this format serves the material",
+            "central_question": "core question or tension that holds attention",
+            "audience_promise": "what the viewer should receive by the end",
+            "non_negotiables": ["truths, facts, constraints, or boundaries that must not change"],
+            "creative_risks": ["risks such as weak source structure, possible confusion, pacing issues"],
+        },
+        "creative_treatment": {
+            "tone": "tone chosen from source metadata or inferred from material",
+            "visual_language": "format-appropriate visual approach; avoid hardcoded genres",
+            "narration_strategy": "voiceover, dialogue-led, text-led, mixed, host-led, or other",
+            "pacing_strategy": "how attention, escalation, pauses, and reveals are handled",
+            "sound_strategy": "how music, silence, SFX, or voice treatment should serve the piece",
+            "motifs": ["recurring images, ideas, objects, phrases, or contrasts when useful"],
+        },
+        "characters": [
+            {
+                "id": "stable lowercase-kebab-case id reused in scene characters",
+                "name": "display name or role name",
+                "description": "story role and dramatic identity in one or two precise sentences",
+                "prompt": (
+                    "reusable cinematic character reference portrait prompt with face, age, "
+                    "culture/era, wardrobe, body language, emotional presence, and neutral "
+                    "background; no provider names or filenames"
+                ),
+                "visual_traits": {
+                    "age": "specific age range",
+                    "culture_era": "historical/cultural context",
+                    "wardrobe": "locked costume materials and color palette",
+                    "hair_face_body": "stable physical traits",
+                    "emotional_signature": "recurring emotional presence",
+                    "continuity_rules": ["what must stay consistent across scenes"],
+                    "avoid": ["modern styling", "fantasy costume", "generic face"],
+                },
+                "lock_strength": "high",
+            }
+        ],
         "scenes": [
             {
                 "id": "scene-01",
@@ -234,7 +288,7 @@ def expected_schema() -> dict[str, Any]:
                     "do not put bracket tags like [serious] inside voiceover"
                 ),
                 "visual": (
-                    "specific cinematic still prompt with subject, action, environment, "
+                    "specific format-appropriate visual prompt with subject, action, environment, "
                     "mood, composition, continuity, style, and character-defining evidence "
                     "when recurring people appear"
                 ),
@@ -250,4 +304,10 @@ def expected_schema() -> dict[str, Any]:
                 "notes": "optional production note explaining intent, continuity, or restraint",
             }
         ],
+        "quality_check": {
+            "source_preservation": "how the script preserves truth, meaning, facts, and constraints",
+            "improvements_made": ["structure, pacing, clarity, visual, or emotional improvements"],
+            "unsupported_inventions": ["facts or details invented beyond source; should usually be empty"],
+            "remaining_risks": ["risks a human producer should review before generation"],
+        },
     }

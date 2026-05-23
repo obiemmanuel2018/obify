@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from obify.generation.models import AssetType, GenerationJob
 
@@ -13,28 +13,56 @@ class ProviderResult:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+ProgressCallback = Callable[[dict[str, Any]], None]
+
+
 class ImageProvider(Protocol):
-    def generate_image(self, job: GenerationJob) -> ProviderResult:
+    def generate_image(
+        self,
+        job: GenerationJob,
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> ProviderResult:
         ...
 
 
 class ImageToVideoProvider(Protocol):
-    def generate_video(self, job: GenerationJob) -> ProviderResult:
+    def generate_video(
+        self,
+        job: GenerationJob,
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> ProviderResult:
         ...
 
 
 class VoiceProvider(Protocol):
-    def generate_voiceover(self, job: GenerationJob) -> ProviderResult:
+    def generate_voiceover(
+        self,
+        job: GenerationJob,
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> ProviderResult:
         ...
 
 
 class MusicProvider(Protocol):
-    def generate_music(self, job: GenerationJob) -> ProviderResult:
+    def generate_music(
+        self,
+        job: GenerationJob,
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> ProviderResult:
         ...
 
 
 class SoundEffectProvider(Protocol):
-    def generate_sound_effect(self, job: GenerationJob) -> ProviderResult:
+    def generate_sound_effect(
+        self,
+        job: GenerationJob,
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> ProviderResult:
         ...
 
 
@@ -83,3 +111,15 @@ class ProviderRegistry:
 
 def _normalise_name(name: str | None) -> str:
     return name.strip().lower() if name else ""
+
+
+def emit_progress(
+    progress_callback: ProgressCallback | None,
+    payload: dict[str, Any],
+) -> None:
+    if progress_callback is None:
+        return
+    try:
+        progress_callback(payload)
+    except Exception:
+        pass

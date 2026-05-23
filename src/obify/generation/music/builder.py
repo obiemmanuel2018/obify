@@ -7,6 +7,7 @@ from obify.generation.music.models import MusicBuildResult
 from obify.generation.music.validation import validate_music_job, validate_music_output
 from obify.generation.planner import plan_generation
 from obify.generation.providers import ProviderRegistry
+from obify.generation.providers.base import ProgressCallback
 from obify.generation.qa import inspect_generated_output
 from obify.generation.runner import RetryPolicy, run_generation_plan
 from obify.generation.timing import refresh_voiceover_timing_cache
@@ -21,6 +22,7 @@ def build_music(
     provider_override: str | None = None,
     retry_policy: RetryPolicy | None = None,
     run_id: str | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> MusicBuildResult:
     voiceover_durations = None
     if not dry_run:
@@ -43,6 +45,7 @@ def build_music(
         provider_override=provider_override,
         retry_policy=retry_policy,
         run_id=run_id,
+        progress_callback=progress_callback,
     )
 
     if not dry_run:

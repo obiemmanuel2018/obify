@@ -462,6 +462,84 @@ def _story_development_service(service_cls, planning_settings, *, stream_callbac
         return service_cls(planning_settings)
 
 
+class _GenerationLoader:
+    def __init__(self, label: str):
+        self.label = label
+        self._started_at = 0.0
+        self._stage = "starting"
+        self._status = None
+        self._console = Console()
+
+    def __enter__(self):
+        self._started_at = time.monotonic()
+        if self._console.is_terminal:
+            self._status = self._console.status(self._message(), spinner="dots")
+            self._status.__enter__()
+        else:
+            click.echo(f"{self.label}...")
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self._status is not None:
+            if exc_type is None:
+                self._set_stage("complete")
+            self._status.__exit__(exc_type, exc_val, exc_tb)
+        return False
+
+    def update(self, event: dict) -> None:
+        stage = _generation_stage_from_event(event)
+        if stage:
+            self._set_stage(stage)
+
+    def _set_stage(self, stage: str) -> None:
+        self._stage = stage
+        if self._status is not None:
+            self._status.update(self._message())
+
+    def _message(self) -> str:
+        return f"{self.label}: {self._stage} {self._elapsed()}"
+
+    def _elapsed(self) -> str:
+        seconds = int(time.monotonic() - self._started_at)
+        minutes, remainder = divmod(seconds, 60)
+        return f"{minutes:02d}:{remainder:02d}"
+
+
+def _generation_stage_from_event(event: dict) -> str | None:
+    name = event.get("event")
+    scene_id = str(event.get("scene_id") or "job")
+    asset_type = str(event.get("asset_type") or "asset")
+    provider = str(event.get("provider") or "provider")
+    provider_label = provider.replace("_", " ")
+    stage = event.get("stage")
+    if isinstance(stage, str) and stage.strip():
+        return f"{stage.strip()} [{scene_id}]"
+    if name == "job_start":
+        return f"preparing {asset_type} for {scene_id}"
+    if name == "provider_attempt":
+        attempt = event.get("attempt")
+        max_attempts = event.get("max_attempts")
+        if isinstance(attempt, int) and isinstance(max_attempts, int):
+            return f"calling {provider_label} for {scene_id} ({attempt}/{max_attempts})"
+        return f"calling {provider_label} for {scene_id}"
+    if name == "provider_retry":
+        delay = event.get("delay_sec")
+        if isinstance(delay, (int, float)):
+            return f"retrying {scene_id} in {delay:.1f}s"
+        return f"retrying {scene_id}"
+    if name == "job_cached":
+        return f"reusing cached {asset_type} for {scene_id}"
+    if name == "job_skipped":
+        return f"skipping existing {asset_type} for {scene_id}"
+    if name == "job_pending":
+        return f"waiting on provider setup for {scene_id}"
+    if name == "job_succeeded":
+        return f"finished {asset_type} for {scene_id}"
+    if name == "job_failed":
+        return f"failed {asset_type} for {scene_id}"
+    return None
+
+
 def _print_script_development_summary(document, fallback_title: str, issues) -> None:
     total_duration = sum(
         int(scene.duration[:-1])
@@ -1391,15 +1469,17 @@ def generate_all_cmd(
             initial_delay_sec=retry_delay,
             backoff_factor=retry_backoff,
         )
-        result = generate_all_assets(
-            video_path,
-            force=force,
-            dry_run=dry_run,
-            providers=providers,
-            provider_override=provider_override,
-            max_cost_usd=max_cost_usd,
-            retry_policy=retry_policy,
-        )
+        with _GenerationLoader("generating assets") as loader:
+            result = generate_all_assets(
+                video_path,
+                force=force,
+                dry_run=dry_run,
+                providers=providers,
+                provider_override=provider_override,
+                max_cost_usd=max_cost_usd,
+                retry_policy=retry_policy,
+                progress_callback=loader.update,
+            )
     except Exception as exc:
         click.secho(f"generation run error: {exc}", fg="red")
         raise SystemExit(1)
@@ -1577,13 +1657,15 @@ def smoke_run_cmd(
         if not readiness.ok:
             raise RuntimeError(_readiness_error_summary(readiness))
 
-        generation = generate_all_assets(
-            video_path,
-            force=force,
-            providers=providers,
-            max_cost_usd=max_cost_usd,
-            retry_policy=_generation_retry_policy(settings),
-        )
+        with _GenerationLoader("running smoke generation") as loader:
+            generation = generate_all_assets(
+                video_path,
+                force=force,
+                providers=providers,
+                max_cost_usd=max_cost_usd,
+                retry_policy=_generation_retry_policy(settings),
+                progress_callback=loader.update,
+            )
         if generation.failed:
             raise RuntimeError("one or more smoke generation jobs failed")
 
@@ -1689,14 +1771,16 @@ def generate_voiceover_cmd(
             initial_delay_sec=retry_delay,
             backoff_factor=retry_backoff,
         )
-        result = build_voiceovers(
-            video_path,
-            force=force,
-            dry_run=dry_run,
-            providers=providers,
-            provider_override=provider_override,
-            retry_policy=retry_policy,
-        )
+        with _GenerationLoader("generating voiceovers") as loader:
+            result = build_voiceovers(
+                video_path,
+                force=force,
+                dry_run=dry_run,
+                providers=providers,
+                provider_override=provider_override,
+                retry_policy=retry_policy,
+                progress_callback=loader.update,
+            )
     except Exception as exc:
         click.secho(f"voiceover generation error: {exc}", fg="red")
         raise SystemExit(1)
@@ -1774,14 +1858,16 @@ def generate_stills_cmd(
             initial_delay_sec=retry_delay,
             backoff_factor=retry_backoff,
         )
-        result = build_stills(
-            video_path,
-            force=force,
-            dry_run=dry_run,
-            providers=providers,
-            provider_override=provider_override,
-            retry_policy=retry_policy,
-        )
+        with _GenerationLoader("generating stills") as loader:
+            result = build_stills(
+                video_path,
+                force=force,
+                dry_run=dry_run,
+                providers=providers,
+                provider_override=provider_override,
+                retry_policy=retry_policy,
+                progress_callback=loader.update,
+            )
     except Exception as exc:
         click.secho(f"still generation error: {exc}", fg="red")
         raise SystemExit(1)
@@ -1859,14 +1945,16 @@ def generate_motion_cmd(
             initial_delay_sec=retry_delay,
             backoff_factor=retry_backoff,
         )
-        result = build_motion(
-            video_path,
-            force=force,
-            dry_run=dry_run,
-            providers=providers,
-            provider_override=provider_override,
-            retry_policy=retry_policy,
-        )
+        with _GenerationLoader("generating motion") as loader:
+            result = build_motion(
+                video_path,
+                force=force,
+                dry_run=dry_run,
+                providers=providers,
+                provider_override=provider_override,
+                retry_policy=retry_policy,
+                progress_callback=loader.update,
+            )
     except Exception as exc:
         click.secho(f"motion generation error: {exc}", fg="red")
         raise SystemExit(1)
@@ -1944,14 +2032,16 @@ def generate_music_cmd(
             initial_delay_sec=retry_delay,
             backoff_factor=retry_backoff,
         )
-        result = build_music(
-            video_path,
-            force=force,
-            dry_run=dry_run,
-            providers=providers,
-            provider_override=provider_override,
-            retry_policy=retry_policy,
-        )
+        with _GenerationLoader("generating music") as loader:
+            result = build_music(
+                video_path,
+                force=force,
+                dry_run=dry_run,
+                providers=providers,
+                provider_override=provider_override,
+                retry_policy=retry_policy,
+                progress_callback=loader.update,
+            )
     except Exception as exc:
         click.secho(f"music generation error: {exc}", fg="red")
         raise SystemExit(1)
@@ -2029,14 +2119,16 @@ def generate_sfx_cmd(
             initial_delay_sec=retry_delay,
             backoff_factor=retry_backoff,
         )
-        result = build_sound_effects(
-            video_path,
-            force=force,
-            dry_run=dry_run,
-            providers=providers,
-            provider_override=provider_override,
-            retry_policy=retry_policy,
-        )
+        with _GenerationLoader("generating sound effects") as loader:
+            result = build_sound_effects(
+                video_path,
+                force=force,
+                dry_run=dry_run,
+                providers=providers,
+                provider_override=provider_override,
+                retry_policy=retry_policy,
+                progress_callback=loader.update,
+            )
     except Exception as exc:
         click.secho(f"sound effect generation error: {exc}", fg="red")
         raise SystemExit(1)

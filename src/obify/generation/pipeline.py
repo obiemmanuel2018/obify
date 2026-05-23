@@ -17,6 +17,7 @@ from obify.generation.music import build_music
 from obify.generation.motion import build_motion
 from obify.generation.planner import plan_generation
 from obify.generation.providers import ProviderRegistry
+from obify.generation.providers.base import ProgressCallback
 from obify.generation.runner import RetryPolicy
 from obify.generation.sfx import build_sound_effects
 from obify.generation.stills import build_stills
@@ -33,6 +34,7 @@ def generate_all_assets(
     max_cost_usd: float | None = None,
     retry_policy: RetryPolicy | None = None,
     run_id: str | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> GenerationPipelineResult:
     stages: list[GenerationStageResult] = []
     run_id = run_id or new_run_id("generation")
@@ -52,6 +54,7 @@ def generate_all_assets(
         provider_override=provider_override,
         retry_policy=retry_policy,
         run_id=run_id,
+        progress_callback=progress_callback,
     )
     stages.append(GenerationStageResult(name="voiceover", run=voiceovers.run))
     if voiceovers.run.failed:
@@ -65,6 +68,7 @@ def generate_all_assets(
         provider_override=provider_override,
         retry_policy=retry_policy,
         run_id=run_id,
+        progress_callback=progress_callback,
     )
     stages.append(GenerationStageResult(name="stills", run=stills.run))
     if stills.run.failed:
@@ -78,6 +82,7 @@ def generate_all_assets(
         provider_override=provider_override,
         retry_policy=retry_policy,
         run_id=run_id,
+        progress_callback=progress_callback,
     )
     stages.append(GenerationStageResult(name="music", run=music.run))
     if music.run.failed:
@@ -91,6 +96,7 @@ def generate_all_assets(
         provider_override=provider_override,
         retry_policy=retry_policy,
         run_id=run_id,
+        progress_callback=progress_callback,
     )
     stages.append(GenerationStageResult(name="sfx", run=sound_effects.run))
     if sound_effects.run.failed:
@@ -104,6 +110,7 @@ def generate_all_assets(
         provider_override=provider_override,
         retry_policy=retry_policy,
         run_id=run_id,
+        progress_callback=progress_callback,
     )
     stages.append(GenerationStageResult(name="motion", run=motion.run))
 

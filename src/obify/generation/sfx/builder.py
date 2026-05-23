@@ -5,6 +5,7 @@ from pathlib import Path
 from obify.generation.models import AssetType, GenerationPlan, JobStatus
 from obify.generation.planner import plan_generation
 from obify.generation.providers import ProviderRegistry
+from obify.generation.providers.base import ProgressCallback
 from obify.generation.qa import inspect_generated_output
 from obify.generation.runner import RetryPolicy, run_generation_plan
 from obify.generation.sfx.models import SoundEffectsBuildResult
@@ -21,6 +22,7 @@ def build_sound_effects(
     provider_override: str | None = None,
     retry_policy: RetryPolicy | None = None,
     run_id: str | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> SoundEffectsBuildResult:
     voiceover_durations = None
     if not dry_run:
@@ -43,6 +45,7 @@ def build_sound_effects(
         provider_override=provider_override,
         retry_policy=retry_policy,
         run_id=run_id,
+        progress_callback=progress_callback,
     )
 
     if not dry_run:

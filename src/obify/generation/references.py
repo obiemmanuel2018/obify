@@ -11,6 +11,7 @@ from obify.core.characters import (
 from obify.generation.jobs import GenerationRunResult
 from obify.generation.models import AssetType, GenerationJob, GenerationPlan
 from obify.generation.providers import ProviderRegistry
+from obify.generation.providers.base import ProgressCallback
 from obify.generation.runner import RetryPolicy, run_generation_plan
 
 
@@ -29,6 +30,7 @@ def build_character_references(
     provider_override: str | None = None,
     retry_policy: RetryPolicy | None = None,
     run_id: str | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> CharacterReferenceBuildResult:
     plan = plan_character_reference_generation(video_dir, include_existing=not force)
     run = run_generation_plan(
@@ -39,6 +41,7 @@ def build_character_references(
         provider_override=provider_override,
         retry_policy=retry_policy,
         run_id=run_id,
+        progress_callback=progress_callback,
     )
     return CharacterReferenceBuildResult(plan=plan, run=run)
 

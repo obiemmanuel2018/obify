@@ -5,6 +5,7 @@ from pathlib import Path
 from obify.generation.models import AssetType, GenerationPlan, JobStatus
 from obify.generation.planner import plan_generation
 from obify.generation.providers import ProviderRegistry
+from obify.generation.providers.base import ProgressCallback
 from obify.generation.qa import inspect_generated_output
 from obify.generation.runner import RetryPolicy, run_generation_plan
 from obify.generation.timing import (
@@ -28,6 +29,7 @@ def build_voiceovers(
     provider_override: str | None = None,
     retry_policy: RetryPolicy | None = None,
     run_id: str | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> VoiceoverBuildResult:
     full_plan = plan_generation(video_dir, include_existing=not force)
     voiceover_jobs = full_plan.jobs_for(AssetType.VOICEOVER)
@@ -43,6 +45,7 @@ def build_voiceovers(
         provider_override=provider_override,
         retry_policy=retry_policy,
         run_id=run_id,
+        progress_callback=progress_callback,
     )
 
     if not dry_run:

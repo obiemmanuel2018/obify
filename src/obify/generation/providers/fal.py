@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 from obify.core.settings import FalProviderSettings
 from obify.generation.errors import NonRetryableProviderError, RetryableProviderError
 from obify.generation.models import GenerationJob
-from obify.generation.providers.base import ProviderResult
+from obify.generation.providers.base import ProgressCallback, ProviderResult, emit_progress
 
 
 @dataclass(frozen=True)
@@ -19,7 +19,12 @@ class FalImageProvider:
     settings: FalProviderSettings
     download_timeout_sec: int = 120
 
-    def generate_image(self, job: GenerationJob) -> ProviderResult:
+    def generate_image(
+        self,
+        job: GenerationJob,
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> ProviderResult:
         api_key = os.environ.get(self.settings.api_key_env)
         if not api_key:
             raise NonRetryableProviderError(
@@ -30,9 +35,20 @@ class FalImageProvider:
 
         model_id = str(job.model or self.settings.image_model)
         fal_client = _fal_client(api_key)
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            event="provider_started",
+            stage="initializing image request",
+            model_id=model_id,
+        )
 
         try:
-            reference_urls = _upload_reference_images(fal_client, job)
+            reference_urls = _upload_reference_images(
+                fal_client,
+                job,
+                progress_callback=progress_callback,
+            )
             arguments = _image_arguments(
                 job,
                 default_size=self.settings.image_size,
@@ -40,17 +56,32 @@ class FalImageProvider:
                 reference_argument=self.settings.image_reference_argument,
                 reference_mode=self.settings.image_reference_mode,
             )
+            _emit_provider_progress(
+                progress_callback,
+                job,
+                event="provider_request",
+                stage="submitting image generation",
+                model_id=model_id,
+                reference_count=len(reference_urls),
+            )
             result = fal_client.subscribe(model_id, arguments=arguments)
         except Exception as exc:
             raise RetryableProviderError(f"fal image generation failed: {exc}") from exc
 
         image_url = _first_image_url(result)
-        image_bytes = self._download_image(image_url)
+        image_bytes = self._download_image(job, image_url, progress_callback=progress_callback)
         if not image_bytes:
             raise RetryableProviderError("fal returned an empty image")
 
         job.output_path.parent.mkdir(parents=True, exist_ok=True)
         job.output_path.write_bytes(image_bytes)
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            event="provider_completed",
+            stage="image saved",
+            model_id=model_id,
+        )
         return ProviderResult(
             output_path=str(job.output_path),
             provider_job_id=_request_id(result),
@@ -61,7 +92,12 @@ class FalImageProvider:
             },
         )
 
-    def generate_video(self, job: GenerationJob) -> ProviderResult:
+    def generate_video(
+        self,
+        job: GenerationJob,
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> ProviderResult:
         api_key = os.environ.get(self.settings.api_key_env)
         if not api_key:
             raise NonRetryableProviderError(
@@ -76,8 +112,28 @@ class FalImageProvider:
 
         model_id = str(job.model or self.settings.motion_model)
         fal_client = _fal_client(api_key)
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            event="provider_started",
+            stage="initializing motion request",
+            model_id=model_id,
+        )
         try:
+            _emit_provider_progress(
+                progress_callback,
+                job,
+                event="provider_upload",
+                stage="uploading source image",
+            )
             image_url = fal_client.upload_file(job.source_path)
+            _emit_provider_progress(
+                progress_callback,
+                job,
+                event="provider_request",
+                stage="submitting motion generation",
+                model_id=model_id,
+            )
             result = fal_client.subscribe(
                 model_id,
                 arguments=_motion_arguments(
@@ -91,12 +147,24 @@ class FalImageProvider:
             raise RetryableProviderError(f"fal motion generation failed: {exc}") from exc
 
         video_url = _video_url(result)
-        video_bytes = self._download_file(video_url, accept="video/*")
+        video_bytes = self._download_file(
+            job,
+            video_url,
+            accept="video/*",
+            progress_callback=progress_callback,
+        )
         if not video_bytes:
             raise RetryableProviderError("fal returned an empty video")
 
         job.output_path.parent.mkdir(parents=True, exist_ok=True)
         job.output_path.write_bytes(video_bytes)
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            event="provider_completed",
+            stage="motion saved",
+            model_id=model_id,
+        )
         return ProviderResult(
             output_path=str(job.output_path),
             provider_job_id=_request_id(result),
@@ -107,10 +175,35 @@ class FalImageProvider:
             },
         )
 
-    def _download_image(self, url: str) -> bytes:
-        return self._download_file(url, accept="image/*")
+    def _download_image(
+        self,
+        job: GenerationJob,
+        url: str,
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> bytes:
+        return self._download_file(
+            job,
+            url,
+            accept="image/*",
+            progress_callback=progress_callback,
+        )
 
-    def _download_file(self, url: str, *, accept: str) -> bytes:
+    def _download_file(
+        self,
+        job: GenerationJob,
+        url: str,
+        *,
+        accept: str,
+        progress_callback: ProgressCallback | None = None,
+    ) -> bytes:
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            event="provider_download",
+            stage="downloading generated media",
+            url=url,
+        )
         request = Request(url, headers={"Accept": accept}, method="GET")
         try:
             with urlopen(request, timeout=self.download_timeout_sec) as response:
@@ -153,7 +246,12 @@ def _image_arguments(
     return arguments
 
 
-def _upload_reference_images(fal_client: Any, job: GenerationJob) -> list[str]:
+def _upload_reference_images(
+    fal_client: Any,
+    job: GenerationJob,
+    *,
+    progress_callback: ProgressCallback | None = None,
+) -> list[str]:
     references = job.params.get("character_reference_images") or []
     if not references:
         return []
@@ -164,6 +262,13 @@ def _upload_reference_images(fal_client: Any, job: GenerationJob) -> list[str]:
         path = Path(str(raw))
         if not path.exists():
             raise NonRetryableProviderError(f"character reference image missing: {path}")
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            event="provider_upload",
+            stage="uploading character references",
+            reference_path=str(path),
+        )
         urls.append(str(fal_client.upload_file(path)))
     return urls
 
@@ -231,3 +336,24 @@ def _request_id(result: Any) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
+
+
+def _emit_provider_progress(
+    progress_callback: ProgressCallback | None,
+    job: GenerationJob,
+    *,
+    event: str,
+    stage: str,
+    **payload: Any,
+) -> None:
+    emit_progress(
+        progress_callback,
+        {
+            "event": event,
+            "provider": "fal",
+            "asset_type": job.asset_type.value,
+            "scene_id": job.scene_id,
+            "stage": stage,
+            **payload,
+        },
+    )

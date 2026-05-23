@@ -14,7 +14,7 @@ from obify.core.settings import (
 )
 from obify.generation.errors import NonRetryableProviderError, RetryableProviderError
 from obify.generation.models import GenerationJob
-from obify.generation.providers.base import ProviderResult
+from obify.generation.providers.base import ProgressCallback, ProviderResult, emit_progress
 
 
 @dataclass(frozen=True)
@@ -22,7 +22,12 @@ class ElevenLabsVoiceProvider:
     settings: ElevenLabsProviderSettings
     timeout_sec: int = 120
 
-    def generate_voiceover(self, job: GenerationJob) -> ProviderResult:
+    def generate_voiceover(
+        self,
+        job: GenerationJob,
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> ProviderResult:
         api_key = os.environ.get(self.settings.api_key_env)
         if not api_key:
             raise NonRetryableProviderError(
@@ -43,6 +48,15 @@ class ElevenLabsVoiceProvider:
             "text": job.prompt,
             "model_id": model_id,
         }
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            provider="elevenlabs",
+            event="provider_request",
+            stage="submitting voiceover request",
+            model_id=model_id,
+            voice_id=voice_id,
+        )
         request = Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
@@ -74,6 +88,15 @@ class ElevenLabsVoiceProvider:
             raise RetryableProviderError("ElevenLabs returned empty audio")
         job.output_path.parent.mkdir(parents=True, exist_ok=True)
         job.output_path.write_bytes(audio)
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            provider="elevenlabs",
+            event="provider_completed",
+            stage="voiceover saved",
+            model_id=model_id,
+            voice_id=voice_id,
+        )
         return ProviderResult(
             output_path=str(job.output_path),
             provider_job_id=request_id,
@@ -86,7 +109,12 @@ class ElevenLabsMusicProvider:
     settings: ElevenLabsMusicProviderSettings
     timeout_sec: int = 600
 
-    def generate_music(self, job: GenerationJob) -> ProviderResult:
+    def generate_music(
+        self,
+        job: GenerationJob,
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> ProviderResult:
         api_key = os.environ.get(self.settings.api_key_env)
         if not api_key:
             raise NonRetryableProviderError(
@@ -114,6 +142,15 @@ class ElevenLabsMusicProvider:
                 "ElevenLabs Music does not support seed with prompt-based generation"
             )
 
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            provider="elevenlabs_music",
+            event="provider_request",
+            stage="submitting music request",
+            model_id=model_id,
+            output_format=output_format,
+        )
         request = Request(
             f"{self.settings.base_url}/v1/music?output_format={quote(output_format, safe='')}",
             data=json.dumps(payload).encode("utf-8"),
@@ -146,6 +183,15 @@ class ElevenLabsMusicProvider:
             raise RetryableProviderError("ElevenLabs Music returned empty audio")
         job.output_path.parent.mkdir(parents=True, exist_ok=True)
         job.output_path.write_bytes(audio)
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            provider="elevenlabs_music",
+            event="provider_completed",
+            stage="music saved",
+            model_id=model_id,
+            output_format=output_format,
+        )
         return ProviderResult(
             output_path=str(job.output_path),
             provider_job_id=song_id or request_id,
@@ -162,7 +208,12 @@ class ElevenLabsSoundEffectsProvider:
     settings: ElevenLabsSoundEffectsProviderSettings
     timeout_sec: int = 180
 
-    def generate_sound_effect(self, job: GenerationJob) -> ProviderResult:
+    def generate_sound_effect(
+        self,
+        job: GenerationJob,
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> ProviderResult:
         api_key = os.environ.get(self.settings.api_key_env)
         if not api_key:
             raise NonRetryableProviderError(
@@ -187,6 +238,15 @@ class ElevenLabsSoundEffectsProvider:
         if duration_sec is not None:
             payload["duration_seconds"] = _sound_duration_sec(duration_sec)
 
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            provider="elevenlabs_sfx",
+            event="provider_request",
+            stage="submitting sound effect request",
+            model_id=model_id,
+            output_format=output_format,
+        )
         request = Request(
             f"{self.settings.base_url}/v1/sound-generation?output_format={quote(output_format, safe='')}",
             data=json.dumps(payload).encode("utf-8"),
@@ -219,6 +279,15 @@ class ElevenLabsSoundEffectsProvider:
             raise RetryableProviderError("ElevenLabs SFX returned empty audio")
         job.output_path.parent.mkdir(parents=True, exist_ok=True)
         job.output_path.write_bytes(audio)
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            provider="elevenlabs_sfx",
+            event="provider_completed",
+            stage="sound effect saved",
+            model_id=model_id,
+            output_format=output_format,
+        )
         return ProviderResult(
             output_path=str(job.output_path),
             provider_job_id=request_id,
@@ -272,3 +341,25 @@ def _read_error(exc: HTTPError) -> str:
     except OSError:
         return exc.reason or "unknown error"
     return raw[:500] if raw else (exc.reason or "unknown error")
+
+
+def _emit_provider_progress(
+    progress_callback: ProgressCallback | None,
+    job: GenerationJob,
+    *,
+    provider: str,
+    event: str,
+    stage: str,
+    **payload: object,
+) -> None:
+    emit_progress(
+        progress_callback,
+        {
+            "event": event,
+            "provider": provider,
+            "asset_type": job.asset_type.value,
+            "scene_id": job.scene_id,
+            "stage": stage,
+            **payload,
+        },
+    )

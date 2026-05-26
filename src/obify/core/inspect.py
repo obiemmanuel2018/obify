@@ -79,8 +79,10 @@ def inspect_video(video_dir: Path) -> InspectReport:
             referenced += 1
             if not (video_dir / vo).exists():
                 issues.append(InspectIssue("error", f"{scene_id}: missing voiceover {vo}"))
+        elif vo is None:
+            pass
         else:
-            issues.append(InspectIssue("error", f"{scene_id}: missing voiceover field"))
+            issues.append(InspectIssue("error", f"{scene_id}: unsupported voiceover field"))
 
         still = scene.get("still")
         if isinstance(still, dict):
@@ -117,6 +119,29 @@ def inspect_video(video_dir: Path) -> InspectReport:
             ))
         for visual in visuals:
             vtype = visual.get("type")
+            if vtype == "generated_still":
+                output_path = visual.get("output")
+                if output_path:
+                    referenced += 1
+                    asset_path = video_dir / output_path
+                    if not asset_path.exists():
+                        issues.append(InspectIssue(
+                            "error",
+                            f"{scene_id}: missing generated still visual {output_path}; "
+                            "run obify generate stills",
+                        ))
+                        continue
+                    if asset_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
+                        issues.append(InspectIssue(
+                            "warning",
+                            f"{scene_id}: generated still visual is not an image: {output_path}",
+                        ))
+                else:
+                    issues.append(InspectIssue(
+                        "error",
+                        f"{scene_id}: generated still visual missing output",
+                    ))
+                continue
             if vtype == "generated_motion":
                 source = visual.get("source")
                 output_path = visual.get("output")

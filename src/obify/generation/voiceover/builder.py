@@ -9,8 +9,12 @@ from obify.generation.providers.base import ProgressCallback
 from obify.generation.qa import inspect_generated_output
 from obify.generation.runner import RetryPolicy, run_generation_plan
 from obify.generation.timing import (
+    VoiceoverAlignmentEntry,
     VoiceoverTimingEntry,
+    load_voiceover_sidecar_alignment,
     probe_media_duration_sec,
+    transcription_from_elevenlabs_alignment,
+    write_voiceover_alignment_cache,
     write_voiceover_timing_cache,
 )
 from obify.generation.voiceover.models import VoiceoverBuildResult
@@ -60,6 +64,7 @@ def build_voiceovers(
 
 def _write_voiceover_timing_cache(video_dir: Path, results) -> None:
     entries: list[VoiceoverTimingEntry] = []
+    alignment_entries: list[VoiceoverAlignmentEntry] = []
     for result in results:
         if result.status not in {JobStatus.SUCCEEDED, JobStatus.CACHED, JobStatus.SKIPPED}:
             return
@@ -74,8 +79,27 @@ def _write_voiceover_timing_cache(video_dir: Path, results) -> None:
                 duration_sec=duration_sec,
             )
         )
+        transcription = _result_alignment(result)
+        if transcription is not None:
+            alignment_entries.append(
+                VoiceoverAlignmentEntry(
+                    scene_id=result.job.scene_id,
+                    voiceover=_relative_to(video_dir, result.job.output_path),
+                    duration_sec=duration_sec,
+                    words=tuple(transcription.words),
+                )
+            )
     if entries:
         write_voiceover_timing_cache(video_dir, entries)
+        write_voiceover_alignment_cache(video_dir, alignment_entries)
+
+
+def _result_alignment(result):
+    metadata = result.provider_metadata or {}
+    transcription = transcription_from_elevenlabs_alignment(metadata.get("alignment"))
+    if transcription is not None:
+        return transcription
+    return load_voiceover_sidecar_alignment(result.job.output_path)
 
 
 def _relative_to(base: Path, path: Path) -> str:

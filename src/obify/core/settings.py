@@ -87,6 +87,14 @@ class DevelopmentBudgetSettings:
     count: int = 4
     strategy: str = "highest_impact"
 
+    @property
+    def is_disabled(self) -> bool:
+        return self.count == 0
+
+    @property
+    def is_unlimited(self) -> bool:
+        return self.mode == "max" and self.count == -1
+
 
 @dataclass(frozen=True)
 class DevelopmentBudgetsSettings:
@@ -104,6 +112,7 @@ class DevelopmentBudgetsSettings:
 @dataclass(frozen=True)
 class DevelopmentSettings:
     budgets: DevelopmentBudgetsSettings = field(default_factory=DevelopmentBudgetsSettings)
+    allow_deterministic_fallback: bool = False
 
 
 @dataclass(frozen=True)
@@ -223,9 +232,10 @@ def _planning_settings(value) -> PlanningSettings:
         value.get("provider"),
         default="anthropic",
         label="planning.provider",
-        choices={"anthropic"},
+        choices={"anthropic", "openai"},
     )
-    default_key_env = "ANTHROPIC_API_KEY"
+    default_key_env = "OPENAI_API_KEY" if provider == "openai" else "ANTHROPIC_API_KEY"
+    default_model = "gpt-5.5" if provider == "openai" else "sonnet"
     max_tokens = _int_at_least(
         value.get("max_tokens"),
         default=8000,
@@ -238,7 +248,7 @@ def _planning_settings(value) -> PlanningSettings:
         provider=provider,
         model=_non_empty_string(
             value.get("model"),
-            default="sonnet",
+            default=default_model,
             label="planning.model",
         ),
         api_key_env=_env_var_name(value.get("api_key_env"), default=default_key_env),
@@ -263,7 +273,7 @@ def _planning_settings(value) -> PlanningSettings:
 def _development_settings(value) -> DevelopmentSettings:
     if not isinstance(value, dict):
         raise SettingsError("planning.development must be a mapping")
-    allowed = {"budgets"}
+    allowed = {"budgets", "allow_deterministic_fallback"}
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise SettingsError(
@@ -271,7 +281,12 @@ def _development_settings(value) -> DevelopmentSettings:
             + ", ".join(unknown)
         )
     return DevelopmentSettings(
-        budgets=_development_budgets_settings(value.get("budgets", {}) or {})
+        budgets=_development_budgets_settings(value.get("budgets", {}) or {}),
+        allow_deterministic_fallback=_bool(
+            value.get("allow_deterministic_fallback"),
+            default=False,
+            label="planning.development.allow_deterministic_fallback",
+        ),
     )
 
 
@@ -341,17 +356,20 @@ def _development_budget_settings(
         value.get("count"),
         default=default_count,
         label=f"{label}.count",
-        minimum=0,
+        minimum=-1,
     )
     if strategy == "none":
         count = 0
+    mode = _choice(
+        value.get("mode"),
+        default="max",
+        label=f"{label}.mode",
+        choices={"max", "exact"},
+    )
+    if mode == "exact" and count < 0:
+        raise SettingsError(f"{label}.count must be greater than or equal to 0 for exact mode")
     return DevelopmentBudgetSettings(
-        mode=_choice(
-            value.get("mode"),
-            default="max",
-            label=f"{label}.mode",
-            choices={"max", "exact"},
-        ),
+        mode=mode,
         count=count,
         strategy=strategy,
     )

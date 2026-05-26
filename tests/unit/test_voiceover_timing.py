@@ -6,7 +6,13 @@ import yaml
 
 from obify.generation.motion import build_motion
 from obify.generation.providers import fake_provider_registry
+from obify.generation.timing import (
+    transcription_from_elevenlabs_alignment,
+    write_voiceover_alignment_cache,
+    VoiceoverAlignmentEntry,
+)
 from obify.generation.voiceover import build_voiceovers
+from obify.core.transcription import Word
 
 
 def _write_manifest(base: Path) -> None:
@@ -77,3 +83,33 @@ def test_motion_build_uses_measured_voiceover_duration(tmp_path: Path, monkeypat
     assert motion_result.run.ok
     motion_bytes = (video / "assets" / "motion" / "scene-01.mp4").read_bytes()
     assert b'"duration_sec": 9.5' in motion_bytes
+
+
+def test_elevenlabs_alignment_converts_to_words_without_audio_tags():
+    transcription = transcription_from_elevenlabs_alignment(
+        {
+            "characters": list("[thoughtful]Hello world."),
+            "character_start_times_seconds": [index / 10 for index in range(24)],
+            "character_end_times_seconds": [(index + 1) / 10 for index in range(24)],
+        }
+    )
+
+    assert transcription is not None
+    assert [word.text for word in transcription.words] == ["Hello", "world."]
+
+
+def test_alignment_cache_is_written(tmp_path: Path):
+    video = tmp_path / "video"
+    write_voiceover_alignment_cache(
+        video,
+        [
+            VoiceoverAlignmentEntry(
+                scene_id="scene-01",
+                voiceover="assets/voiceover/scene-01.mp3",
+                duration_sec=2.0,
+                words=(Word(start=0.0, end=1.0, text="Hello."),),
+            )
+        ],
+    )
+
+    assert (video / "cache" / "timing" / "voiceover_alignment.json").exists()

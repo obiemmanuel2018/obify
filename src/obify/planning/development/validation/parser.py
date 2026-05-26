@@ -8,8 +8,10 @@ from obify.planning.development.models import (
     CharacterDesign,
     DevelopedScene,
     DevelopedScript,
+    MusicArc,
     ProductionPriority,
     StoryDevelopmentRequest,
+    VisualClip,
 )
 
 
@@ -77,9 +79,17 @@ def developed_script_from_json(
             DevelopedScene(
                 id=string(item.get("id")) or f"scene-{index:02d}",
                 title=string(item.get("title")) or f"Scene {index:02d}",
-                voiceover=required_string(item, "voiceover", index),
+                voiceover=string(item.get("voiceover")),
+                audio_intent=string(item.get("audio_intent")),
                 voiceover_direction=string(item.get("voiceover_direction")),
-                visual=required_string(item, "visual", index),
+                estimated_voiceover_duration=string(item.get("estimated_voiceover_duration")),
+                voice_profile=string(item.get("voice_profile")),
+                timing_risk=string(item.get("timing_risk")),
+                visual=string(item.get("visual")),
+                visual_clips=visual_clips(item.get("visual_clips")),
+                visual_ken_burns=string(item.get("visual_ken_burns")) or string(item.get("ken_burns")),
+                visual_fit=string(item.get("visual_fit")) or string(item.get("fit")),
+                transition_in=string(item.get("transition_in")),
                 motion=string(item.get("motion")),
                 music=string(item.get("music")),
                 sfx=string(item.get("sfx")),
@@ -100,6 +110,7 @@ def developed_script_from_json(
         development_brief=mapping(data.get("development_brief")),
         creative_treatment=mapping(data.get("creative_treatment")),
         characters=character_designs(data.get("characters")),
+        music_arcs=music_arcs(data.get("music_arcs")),
         quality_check=mapping(data.get("quality_check")),
     )
 
@@ -205,6 +216,68 @@ def character_designs(value: Any) -> tuple[CharacterDesign, ...]:
             )
         )
     return tuple(designs)
+
+
+def music_arcs(value: Any) -> tuple[MusicArc, ...]:
+    if not isinstance(value, list):
+        return ()
+    arcs: list[MusicArc] = []
+    for index, item in enumerate(value, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"music arc {index} must be an object")
+        arc_id = string(item.get("id")) or f"music-arc-{index:02d}"
+        prompt = string(item.get("prompt"))
+        start_scene_id = string(item.get("start_scene_id")) or string(item.get("start_scene"))
+        end_scene_id = string(item.get("end_scene_id")) or string(item.get("end_scene"))
+        if not prompt:
+            raise ValueError(f"music arc {arc_id!r} missing prompt")
+        if not start_scene_id:
+            raise ValueError(f"music arc {arc_id!r} missing start_scene_id")
+        if not end_scene_id:
+            raise ValueError(f"music arc {arc_id!r} missing end_scene_id")
+        duck_under_voiceover = item.get("duck_under_voiceover")
+        arcs.append(
+            MusicArc(
+                id=arc_id,
+                prompt=prompt,
+                start_scene_id=start_scene_id,
+                end_scene_id=end_scene_id,
+                purpose=string(item.get("purpose")),
+                duck_under_voiceover=(
+                    bool(duck_under_voiceover)
+                    if duck_under_voiceover is not None
+                    else True
+                ),
+            )
+        )
+    return tuple(arcs)
+
+
+def visual_clips(value: Any) -> tuple[VisualClip, ...]:
+    if isinstance(value, list):
+        clips: list[VisualClip] = []
+        for index, item in enumerate(value, start=1):
+            if not isinstance(item, dict):
+                raise ValueError(f"visual clip {index} must be an object")
+            prompt = string(item.get("prompt"))
+            if not prompt:
+                raise ValueError(f"visual clip {index} missing prompt")
+            clip_type = string(item.get("type")) or "still"
+            clips.append(
+                VisualClip(
+                    type=clip_type,
+                    prompt=prompt,
+                    motion=string(item.get("motion")),
+                    duration=string(item.get("duration")),
+                    anchor=string(item.get("anchor")),
+                    ken_burns=string(item.get("ken_burns")),
+                    fit=string(item.get("fit")),
+                    movement_reason=string(item.get("movement_reason")),
+                    notes=string(item.get("notes")),
+                )
+            )
+        return tuple(clips)
+    return ()
 
 
 def production_priority(value: Any) -> ProductionPriority:

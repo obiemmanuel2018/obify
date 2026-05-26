@@ -481,7 +481,7 @@ def develop_script(
             wrote=result.wrote,
             title=result.document.title or result.developed.title,
             scene_count=len(result.document.scenes),
-            motion_cues=sum(1 for scene in result.document.scenes if scene.motion),
+            motion_cues=_motion_cue_count(result.document.scenes),
             music_cues=sum(1 for scene in result.document.scenes if scene.music),
             sfx_cues=sum(1 for scene in result.document.scenes if scene.sfx),
             warnings=[to_jsonable(issue) for issue in result.issues if issue.level == "warning"],
@@ -546,6 +546,10 @@ def plan_production(
             for asset_name in ("voiceover", "still", "motion", "music", "sfx"):
                 if getattr(scene, asset_name):
                     asset_counts[asset_name] += 1
+            for clip in scene.visual_clips:
+                asset_counts[clip.asset.kind] += 1
+                if clip.source_asset is not None:
+                    asset_counts[clip.source_asset.kind] += 1
         return ok(
             video_dir=result.video_dir,
             output_path=result.output_path,
@@ -558,6 +562,17 @@ def plan_production(
         )
     except Exception as exc:
         return error(exc)
+
+
+def _motion_cue_count(scenes) -> int:
+    total = 0
+    for scene in scenes:
+        if scene.motion:
+            total += 1
+        total += sum(
+            1 for clip in getattr(scene, "visual_clips", ()) if clip.type.strip().lower() == "motion"
+        )
+    return total
 
 
 def compile_project_manifest(

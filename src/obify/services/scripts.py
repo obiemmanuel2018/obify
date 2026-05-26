@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from inspect import signature
 from pathlib import Path
 
 from obify.core.characters import write_developed_character_registry
@@ -10,7 +11,8 @@ from obify.planning.development import (
     parse_story_file,
     render_developed_script,
 )
-from obify.planning.development.agent.validator import validate_developed_script
+from obify.planning.development.providers.factory import build_story_development_provider
+from obify.planning.development.validation.validator import validate_developed_script
 from obify.planning.development.models import DevelopedScript
 from obify.planning.script import ScriptDocument, ScriptIssue, parse_script, parse_script_file
 from obify.planning.script import validate_script as validate_script_document
@@ -118,8 +120,15 @@ def develop_script(
 
 def _develop_story(request, settings: PlanningSettings, *, mode: str) -> DevelopedScript:
     if mode == "intelligent":
-        return StoryDevelopmentService(settings).develop(request)
+        return _story_development_service(settings).develop(request)
     raise ValueError(f"unsupported script development mode: {mode}")
+
+
+def _story_development_service(settings: PlanningSettings):
+    if "provider" not in signature(StoryDevelopmentService).parameters:
+        return StoryDevelopmentService(settings)
+    provider = build_story_development_provider(settings)
+    return StoryDevelopmentService(settings, provider=provider)
 
 
 def stamp_script_generator(script: DevelopedScript, settings: PlanningSettings) -> DevelopedScript:
@@ -138,5 +147,6 @@ def stamp_script_generator(script: DevelopedScript, settings: PlanningSettings) 
         development_brief=script.development_brief,
         creative_treatment=script.creative_treatment,
         characters=script.characters,
+        music_arcs=script.music_arcs,
         quality_check=script.quality_check,
     )

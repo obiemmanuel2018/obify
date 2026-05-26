@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+from dataclasses import replace
+
+from obify.core.settings import PlanningSettings
+from obify.planning.development.models import DevelopedScene, DevelopedScript, MusicArc, VisualClip
+
+
+def normalize_developed_script_budgets(
+    script: DevelopedScript,
+    *,
+    settings: PlanningSettings,
+) -> DevelopedScript:
+    """Prune optional agent fields that exceed max production budgets.
+
+    The prompt asks the model to rank every scene with production_priority.
+    This defensive pass uses that ranking when the model still overproduces.
+    """
+    budgets = settings.development.budgets
+    scenes = list(script.scenes)
+    scenes = _prune_motion_budget(scenes, budgets.motion_scenes.mode, budgets.motion_scenes.count)
+    scenes = _prune_max_budget(scenes, "music", budgets.music_tracks.mode, budgets.music_tracks.count)
+    scenes = _prune_max_budget(scenes, "sfx", budgets.sfx_cues.mode, budgets.sfx_cues.count)
+    music_arcs = _prune_music_arcs(script.music_arcs, budgets.music_tracks.mode, budgets.music_tracks.count)
+    if tuple(scenes) == script.scenes and music_arcs == script.music_arcs:
+        return script
+    return replace(script, scenes=tuple(scenes), music_arcs=music_arcs)
+
+
+def _prune_max_budget(
+    scenes: list[DevelopedScene],
+    field: str,
+    mode: str,
+    count: int,
+) -> list[DevelopedScene]:
+    if mode != "max":
+        return scenes
+    if count < 0:
+        return scenes
+
+    candidate_indexes = [
+        index for index, scene in enumerate(scenes) if _has_value(getattr(scene, field))
+    ]
+    if len(candidate_indexes) <= count:
+        return scenes
+
+    keep_indexes = set(
+        sorted(
+            candidate_indexes,
+            key=lambda index: _cue_priority(scenes[index], field, index),
+            reverse=True,
+        )[:count]
+    )
+    normalized: list[DevelopedScene] = []
+    for index, scene in enumerate(scenes):
+        if index in keep_indexes or not _has_value(getattr(scene, field)):
+            normalized.append(scene)
+            continue
+        normalized.append(replace(scene, **{field: None}))
+    return normalized
+
+
+def _prune_motion_budget(
+    scenes: list[DevelopedScene],
+    mode: str,
+    count: int,
+) -> list[DevelopedScene]:
+    if mode != "max" or count < 0:
+        return scenes
+    candidates = _motion_candidates(scenes)
+    if len(candidates) <= count:
+        return scenes
+    keep = set(
+        sorted(
+            candidates,
+            key=lambda candidate: _motion_candidate_priority(scenes[candidate[0]], candidate),
+            reverse=True,
+        )[:count]
+    )
+    normalized: list[DevelopedScene] = []
+    for scene_index, scene in enumerate(scenes):
+        scene_motion = scene.motion if (scene_index, "scene", None) in keep else None
+        kept_clips: list[VisualClip] = []
+        pruned_motion_clips: list[VisualClip] = []
+        for clip_index, clip in enumerate(scene.visual_clips):
+            should_prune = (
+                clip.type.strip().lower() == "motion"
+                and (scene_index, "clip", clip_index) not in keep
+            )
+            if should_prune:
+                pruned_motion_clips.append(clip)
+            else:
+                kept_clips.append(clip)
+        visual_clips = tuple(kept_clips)
+        if not visual_clips and not _has_value(scene.visual) and pruned_motion_clips:
+            visual_clips = (_motion_clip_as_still(pruned_motion_clips[0]),)
+        if scene_motion == scene.motion and visual_clips == scene.visual_clips:
+            normalized.append(scene)
+            continue
+        normalized.append(
+            replace(
+                scene,
+                motion=scene_motion,
+                visual_clips=visual_clips,
+            )
+        )
+    return normalized
+
+
+def _motion_clip_as_still(clip: VisualClip) -> VisualClip:
+    return replace(
+        clip,
+        type="still",
+        motion=None,
+        fit="cover",
+        ken_burns=clip.ken_burns or "slow_zoom_in",
+    )
+
+
+def _cue_priority(scene: DevelopedScene, field: str, index: int) -> tuple[int, int]:
+    score = getattr(scene.production_priority, field)
+    return (score, -index)
+
+
+def _motion_candidates(
+    scenes: list[DevelopedScene],
+) -> list[tuple[int, str, int | None]]:
+    candidates: list[tuple[int, str, int | None]] = []
+    for scene_index, scene in enumerate(scenes):
+        if _has_value(scene.motion):
+            candidates.append((scene_index, "scene", None))
+        for clip_index, clip in enumerate(scene.visual_clips):
+            if clip.type.strip().lower() == "motion":
+                candidates.append((scene_index, "clip", clip_index))
+    return candidates
+
+
+def _motion_candidate_priority(
+    scene: DevelopedScene,
+    candidate: tuple[int, str, int | None],
+) -> tuple[int, int, int]:
+    scene_index, candidate_kind, clip_index = candidate
+    kind_rank = 1 if candidate_kind == "scene" else 0
+    clip_rank = -(clip_index or 0)
+    return (scene.production_priority.motion, kind_rank, -scene_index + clip_rank)
+
+
+def _has_value(value: str | None) -> bool:
+    return bool(value and value.strip())
+
+
+def _prune_music_arcs(
+    music_arcs: tuple[MusicArc, ...],
+    mode: str,
+    count: int,
+) -> tuple[MusicArc, ...]:
+    if mode != "max" or count < 0 or len(music_arcs) <= count:
+        return music_arcs
+    return music_arcs[:count]

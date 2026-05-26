@@ -3,6 +3,7 @@ from pathlib import Path
 import yaml
 
 from obify.core.render_readiness import check_render_readiness
+from obify.generation.timing import VoiceoverTimingEntry, write_voiceover_timing_cache
 
 
 def _write_manifest(video: Path, *, include_sfx: bool = False) -> None:
@@ -103,3 +104,59 @@ def test_render_readiness_warns_for_audio_past_timeline(tmp_path: Path, monkeypa
 
     assert report.ok
     assert any("extends past final frame" in issue.message for issue in report.warnings)
+
+
+def test_render_readiness_warns_when_voiceover_timing_cache_missing(tmp_path: Path, monkeypatch):
+    video = tmp_path / "video"
+    video.mkdir()
+    _write_manifest(video)
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda path: 2.0)
+
+    report = check_render_readiness(video)
+
+    assert report.ok
+    assert any("voiceover timing cache is missing" in issue.message for issue in report.warnings)
+
+
+def test_render_readiness_errors_when_voiceover_timing_cache_drifts(tmp_path: Path, monkeypatch):
+    video = tmp_path / "video"
+    video.mkdir()
+    _write_manifest(video)
+    write_voiceover_timing_cache(
+        video,
+        [
+            VoiceoverTimingEntry(
+                scene_id="s1",
+                voiceover="assets/voiceover/s1.mp3",
+                duration_sec=9.0,
+            )
+        ],
+    )
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda path: 2.0)
+
+    report = check_render_readiness(video)
+
+    assert not report.ok
+    assert any("differs from measured scene duration" in issue.message for issue in report.errors)
+
+
+def test_render_readiness_accepts_matching_voiceover_timing_cache(tmp_path: Path, monkeypatch):
+    video = tmp_path / "video"
+    video.mkdir()
+    _write_manifest(video)
+    write_voiceover_timing_cache(
+        video,
+        [
+            VoiceoverTimingEntry(
+                scene_id="s1",
+                voiceover="assets/voiceover/s1.mp3",
+                duration_sec=2.0,
+            )
+        ],
+    )
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda path: 2.0)
+
+    report = check_render_readiness(video)
+
+    assert report.ok
+    assert not any("voiceover timing cache" in issue.message for issue in report.issues)

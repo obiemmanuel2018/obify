@@ -70,7 +70,7 @@ class Scene:
     id: str
     start_sec: float
     duration_sec: float
-    voiceover_path: Path
+    voiceover_path: Path | None
     visuals: list[VisualClip]
     transition_in: TransitionIn | None
     text_overlays: list[TextOverlay] = field(default_factory=list)

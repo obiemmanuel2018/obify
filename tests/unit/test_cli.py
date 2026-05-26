@@ -1539,7 +1539,7 @@ def test_script_validate_succeeds_for_created_video(tmp_path: Path):
     assert "OK: script is ready for planning" in result.output
 
 
-def test_script_validate_reports_missing_voiceover(tmp_path: Path):
+def test_script_validate_allows_silent_visual_scene(tmp_path: Path):
     video = tmp_path / "video"
     video.mkdir()
     (video / "script.md").write_text(
@@ -1550,8 +1550,8 @@ def test_script_validate_reports_missing_voiceover(tmp_path: Path):
     runner = CliRunner()
     result = runner.invoke(cli, ["script", "validate", str(video)])
 
-    assert result.exit_code == 1
-    assert "missing a Voiceover block" in result.output
+    assert result.exit_code == 0
+    assert "OK: script is ready for planning" in result.output
 
 
 def test_plan_command_writes_planning_cache(tmp_path: Path):

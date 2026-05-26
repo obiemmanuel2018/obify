@@ -1,0 +1,219 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from obify.core.models import KEN_BURNS_VARIANTS
+from obify.core.settings import PlanningSettings
+from obify.planning.development.models import DevelopedScript, StoryDevelopmentRequest
+from obify.planning.development.renderer import render_developed_script
+from obify.planning.script import ScriptParseError, parse_script, validate_script
+
+_AUDIO_INTENTS = {"voiceover_led", "music_only", "ambient_only", "silence", "mixed"}
+_STILL_FITS = {"cover", "contain"}
+_MOTION_FITS = {"loop", "trim", "stretch"}
+_TRANSITIONS = {"cut", "fade", "dissolve", "wipe_left", "wipe_right", "slide_left", "slide_right"}
+_DURATION_RE = re.compile(
+    r"^\s*\d+(?:\.\d+)?\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def validate_developed_script(
+    script: DevelopedScript,
+    *,
+    settings: PlanningSettings | None = None,
+) -> list[str]:
+    errors: list[str] = []
+    seen: set[str] = set()
+    for scene in script.scenes:
+        if scene.id in seen:
+            errors.append(f"duplicate scene id {scene.id!r}")
+        seen.add(scene.id)
+        if not scene.title.strip():
+            errors.append(f"{scene.id} missing title")
+        if not _has_value(scene.visual) and not scene.visual_clips:
+            errors.append(f"{scene.id} missing visual")
+        if scene.visual_clips and scene.motion:
+            errors.append(
+                f"{scene.id} cannot combine visual_clips with scene-level motion in this phase"
+            )
+        if _has_value(scene.visual_ken_burns) and scene.visual_ken_burns not in KEN_BURNS_VARIANTS:
+            errors.append(f"{scene.id} has unsupported visual_ken_burns {scene.visual_ken_burns!r}")
+        if _has_value(scene.visual_fit) and scene.visual_fit not in _STILL_FITS | _MOTION_FITS:
+            errors.append(f"{scene.id} has unsupported visual_fit {scene.visual_fit!r}")
+        if _has_value(scene.transition_in) and scene.transition_in not in _TRANSITIONS:
+            errors.append(f"{scene.id} has unsupported transition_in {scene.transition_in!r}")
+        if _has_value(scene.estimated_voiceover_duration) and not _looks_like_duration(scene.estimated_voiceover_duration):
+            errors.append(
+                f"{scene.id} has invalid estimated_voiceover_duration {scene.estimated_voiceover_duration!r}"
+            )
+        errors.extend(_audio_intent_errors(scene))
+        errors.extend(_visual_clip_errors(scene))
+        if scene.voiceover is None and scene.audio_intent is None:
+            errors.append(f"{scene.id} must declare voiceover or audio_intent")
+    errors.extend(_character_reference_errors(script))
+    errors.extend(_music_arc_errors(script))
+    errors.extend(_budget_errors(script, settings or PlanningSettings()))
+    return errors
+
+
+def validate_rendered_script(
+    script: DevelopedScript,
+    *,
+    request: StoryDevelopmentRequest,
+) -> list[str]:
+    rendered = render_developed_script(script)
+    try:
+        document = parse_script(rendered, path=request.path.with_name("script.md"))
+    except ScriptParseError as exc:
+        return [f"rendered script parse error: {exc}"]
+    return [
+        script_issue_message(issue)
+        for issue in validate_script(document)
+        if issue.level == "error"
+    ]
+
+
+def script_issue_message(issue: Any) -> str:
+    location = f"line {issue.line}: " if issue.line else ""
+    return f"rendered script validation error: {location}{issue.message}"
+
+
+def _character_reference_errors(script: DevelopedScript) -> list[str]:
+    referenced = {
+        character_id
+        for scene in script.scenes
+        for character_id in scene.characters
+        if character_id.strip()
+    }
+    if not referenced:
+        return []
+    defined = {character.id for character in script.characters}
+    missing = sorted(referenced - defined)
+    if not missing:
+        return []
+    return [
+        "top-level characters missing for scene character ids: "
+        + ", ".join(repr(character_id) for character_id in missing)
+    ]
+
+
+def _budget_errors(script: DevelopedScript, settings: PlanningSettings) -> list[str]:
+    budgets = settings.development.budgets
+    music_count = len(script.music_arcs) or sum(1 for scene in script.scenes if _has_value(scene.music))
+    errors: list[str] = []
+    motion_count = _motion_cue_count(script)
+    checks = (
+        ("motion_scenes", budgets.motion_scenes.mode, budgets.motion_scenes.count, motion_count),
+        (
+            "sfx_cues",
+            budgets.sfx_cues.mode,
+            budgets.sfx_cues.count,
+            sum(1 for scene in script.scenes if _has_value(scene.sfx)),
+        ),
+    )
+    for label, mode, count, actual in checks:
+        if mode == "max" and count >= 0 and actual > count:
+            errors.append(f"budget exceeded for {label}: expected at most {count}, got {actual}")
+        if mode == "exact" and actual != count:
+            errors.append(f"budget mismatch for {label}: expected exactly {count}, got {actual}")
+    mode = budgets.music_tracks.mode
+    count = budgets.music_tracks.count
+    if mode == "max" and count >= 0 and music_count > count:
+        errors.append(
+            f"budget exceeded for music_tracks: expected at most {count}, got {music_count}"
+        )
+    if mode == "exact" and music_count != count:
+        errors.append(
+            f"budget mismatch for music_tracks: expected exactly {count}, got {music_count}"
+        )
+    return errors
+
+
+def _music_arc_errors(script: DevelopedScript) -> list[str]:
+    scene_ids = {scene.id for scene in script.scenes}
+    errors: list[str] = []
+    seen_arc_ids: set[str] = set()
+    for arc in script.music_arcs:
+        if arc.id in seen_arc_ids:
+            errors.append(f"duplicate music arc id {arc.id!r}")
+        seen_arc_ids.add(arc.id)
+        if arc.start_scene_id not in scene_ids:
+            errors.append(f"music arc {arc.id!r} references unknown start scene {arc.start_scene_id!r}")
+        if arc.end_scene_id not in scene_ids:
+            errors.append(f"music arc {arc.id!r} references unknown end scene {arc.end_scene_id!r}")
+    return errors
+
+
+def _visual_clip_errors(scene) -> list[str]:
+    errors: list[str] = []
+    multi_clip = len(scene.visual_clips) > 1
+    multi_clip_motion_count = 0
+    for index, clip in enumerate(scene.visual_clips, start=1):
+        clip_type = clip.type.strip().lower()
+        if clip_type not in {"still", "motion"}:
+            errors.append(f"{scene.id} visual clip {index} has unsupported type {clip.type!r}")
+            continue
+        if clip_type == "motion":
+            multi_clip_motion_count += 1
+        if clip_type == "motion" and not (clip.motion and clip.motion.strip()):
+            errors.append(f"{scene.id} visual clip {index} type 'motion' requires a motion prompt")
+        if _has_value(clip.ken_burns) and clip.ken_burns not in KEN_BURNS_VARIANTS:
+            errors.append(f"{scene.id} visual clip {index} has unsupported ken_burns {clip.ken_burns!r}")
+        allowed_fits = _MOTION_FITS if clip_type == "motion" else _STILL_FITS
+        if _has_value(clip.fit) and clip.fit not in allowed_fits:
+            errors.append(f"{scene.id} visual clip {index} has unsupported fit {clip.fit!r}")
+        if multi_clip and scene.voiceover is None and not _has_value(clip.duration):
+            errors.append(
+                f"{scene.id} visual clip {index} needs explicit duration when the scene has no voiceover"
+            )
+        if multi_clip and scene.voiceover is not None and not (
+            _has_value(clip.duration) or _has_value(clip.anchor)
+        ):
+            errors.append(
+                f"{scene.id} visual clip {index} needs duration or anchor for timing alignment"
+            )
+    if multi_clip and len(scene.visual_clips) > 3:
+        errors.append(f"{scene.id} uses {len(scene.visual_clips)} visual clips; keep multi-clip scenes to 3 or fewer")
+    if multi_clip and multi_clip_motion_count > 1:
+        errors.append(f"{scene.id} uses {multi_clip_motion_count} motion clips; keep at most one motion clip per scene")
+    return errors
+
+
+def _has_value(value: str | None) -> bool:
+    return bool(value and value.strip())
+
+
+def _looks_like_duration(value: str) -> bool:
+    return bool(_DURATION_RE.match(value))
+
+
+def _audio_intent_errors(scene) -> list[str]:
+    if scene.audio_intent is None:
+        return []
+    errors: list[str] = []
+    intent = scene.audio_intent.strip().lower()
+    if intent not in _AUDIO_INTENTS:
+        return [f"{scene.id} has unsupported audio_intent {scene.audio_intent!r}"]
+    has_voiceover = _has_value(scene.voiceover)
+    if intent == "voiceover_led" and not has_voiceover:
+        errors.append(f"{scene.id} audio_intent voiceover_led requires voiceover")
+    if intent in {"music_only", "ambient_only", "silence"} and has_voiceover:
+        errors.append(f"{scene.id} audio_intent {intent} should not include voiceover")
+    if intent == "silence" and (_has_value(scene.music) or _has_value(scene.sfx)):
+        errors.append(f"{scene.id} audio_intent silence should not include music or sfx")
+    return errors
+
+
+def _motion_cue_count(script: DevelopedScript) -> int:
+    total = 0
+    for scene in script.scenes:
+        if _has_value(scene.motion):
+            total += 1
+        total += sum(
+            1
+            for clip in scene.visual_clips
+            if clip.type.strip().lower() == "motion"
+        )
+    return total

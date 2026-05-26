@@ -22,17 +22,44 @@ class PlannedAsset:
 
 
 @dataclass(frozen=True)
+class MusicArcPlan:
+    id: str
+    output: str
+    prompt: str
+    start_scene_id: str
+    end_scene_id: str
+    purpose: str | None = None
+    duck_under_voiceover: bool = True
+    provider: str | None = None
+    model: str | None = None
+
+
+@dataclass(frozen=True)
+class PlannedVisualClip:
+    type: str
+    asset: PlannedAsset
+    source_asset: PlannedAsset | None = None
+    duration: str | None = None
+    anchor: str | None = None
+    ken_burns: str | None = None
+    fit: str | None = None
+
+
+@dataclass(frozen=True)
 class ScenePlan:
     id: str
     title: str
     duration: str | None
-    voiceover: PlannedAsset
+    voiceover: PlannedAsset | None
+    visual_clips: tuple[PlannedVisualClip, ...] = ()
     characters: tuple[str, ...] = ()
     still: PlannedAsset | None = None
+    visual_ken_burns: str | None = None
+    visual_fit: str | None = None
+    transition_in: str | None = None
     motion: PlannedAsset | None = None
     music: PlannedAsset | None = None
     sfx: PlannedAsset | None = None
-    notes: str | None = None
 
 
 @dataclass(frozen=True)
@@ -43,6 +70,7 @@ class ProductionPlan:
     source_script: str
     defaults: dict[str, Any]
     scenes: tuple[ScenePlan, ...]
+    music_arcs: tuple[MusicArcPlan, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -79,6 +107,7 @@ def plan_from_dict(data: dict[str, Any]) -> ProductionPlan:
         source_script=_required_str(data, "source_script"),
         defaults=_mapping(data.get("defaults")),
         scenes=tuple(_scene_from_dict(scene) for scene in scenes_raw),
+        music_arcs=tuple(_music_arc_from_dict(item) for item in _list_of_dicts(data.get("music_arcs"))),
         metadata=_mapping(data.get("metadata")),
     )
 
@@ -90,13 +119,51 @@ def _scene_from_dict(data: Any) -> ScenePlan:
         id=_required_str(data, "id"),
         title=_required_str(data, "title"),
         duration=_optional_str(data.get("duration")),
-        voiceover=_asset_from_dict(data.get("voiceover"), "voiceover"),
+        voiceover=_optional_asset_from_dict(data.get("voiceover"), "voiceover"),
+        visual_clips=tuple(_visual_clip_from_dict(item) for item in _list_of_dicts(data.get("visual_clips"))),
         characters=_string_tuple(data.get("characters")),
         still=_optional_asset_from_dict(data.get("still"), "still"),
+        visual_ken_burns=_optional_str(data.get("visual_ken_burns")),
+        visual_fit=_optional_str(data.get("visual_fit")),
+        transition_in=_optional_str(data.get("transition_in")),
         motion=_optional_asset_from_dict(data.get("motion"), "motion"),
         music=_optional_asset_from_dict(data.get("music"), "music"),
         sfx=_optional_asset_from_dict(data.get("sfx"), "sfx"),
-        notes=_optional_str(data.get("notes")),
+    )
+
+
+def _music_arc_from_dict(data: Any) -> MusicArcPlan:
+    if not isinstance(data, dict):
+        raise ValueError("each music arc must be an object")
+    duck_under_voiceover = data.get("duck_under_voiceover")
+    return MusicArcPlan(
+        id=_required_str(data, "id"),
+        output=_required_str(data, "output"),
+        prompt=_required_str(data, "prompt"),
+        start_scene_id=_required_str(data, "start_scene_id"),
+        end_scene_id=_required_str(data, "end_scene_id"),
+        purpose=_optional_str(data.get("purpose")),
+        duck_under_voiceover=bool(duck_under_voiceover) if duck_under_voiceover is not None else True,
+        provider=_optional_str(data.get("provider")),
+        model=_optional_str(data.get("model")),
+    )
+
+
+def _visual_clip_from_dict(data: Any) -> PlannedVisualClip:
+    if not isinstance(data, dict):
+        raise ValueError("each visual clip must be an object")
+    clip_type = _required_str(data, "type")
+    asset_kind: AssetKind = "motion" if clip_type == "motion" else "still"
+    asset = _asset_from_dict(data.get("asset"), asset_kind)
+    source_asset = _optional_asset_from_dict(data.get("source_asset"), "still")
+    return PlannedVisualClip(
+        type=clip_type,
+        asset=asset,
+        source_asset=source_asset,
+        duration=_optional_str(data.get("duration")),
+        anchor=_optional_str(data.get("anchor")),
+        ken_burns=_optional_str(data.get("ken_burns")),
+        fit=_optional_str(data.get("fit")),
     )
 
 
@@ -138,6 +205,12 @@ def _optional_str(value: Any) -> str | None:
 
 def _mapping(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _list_of_dicts(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
 
 
 def _string_tuple(value: Any) -> tuple[str, ...]:

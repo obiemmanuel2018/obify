@@ -290,7 +290,8 @@ def script_develop_cmd(
         parse_story_file,
         render_developed_script,
     )
-    from obify.planning.development.agent.validator import validate_developed_script
+    from obify.planning.development.providers.factory import build_story_development_provider
+    from obify.planning.development.validation.validator import validate_developed_script
     from obify.planning.development.story import StoryParseError
     from obify.planning.script import parse_script, validate_script
     from obify.services.scripts import stamp_script_generator
@@ -315,6 +316,7 @@ def script_develop_cmd(
             developed = _story_development_service(
                 StoryDevelopmentService,
                 settings.planning,
+                provider=build_story_development_provider(settings.planning),
                 stream_callback=loader.update,
             ).develop(request)
         click.echo(
@@ -415,6 +417,8 @@ class _ScriptDevelopmentLoader:
         self._stage = stage
         if self._status is not None:
             self._status.update(self._message())
+            if not _should_log_development_stage(stage):
+                return
         if stage != self._last_logged_stage:
             self._last_logged_stage = stage
             message = f"developing script with {self._provider_label()}: {stage} {self._elapsed()}"
@@ -435,6 +439,21 @@ class _ScriptDevelopmentLoader:
 
     def _stage_from_event(self, event: dict) -> str | None:
         name = event.get("event")
+        if name == "development_chain_stage_start":
+            stage = event.get("stage")
+            if isinstance(stage, str) and stage:
+                return f"running {stage.replace('_', ' ').replace('-', ' ')}"
+            return "running development chain"
+        if name == "development_chain_stage_complete":
+            stage = event.get("stage")
+            if isinstance(stage, str) and stage:
+                return f"completed {stage.replace('_', ' ').replace('-', ' ')}"
+            return "completed development stage"
+        if name == "development_chain_stage_cached":
+            stage = event.get("stage")
+            if isinstance(stage, str) and stage:
+                return f"using cached {stage.replace('_', ' ').replace('-', ' ')}"
+            return "using cached development stage"
         if name == "message_start":
             return "starting development"
         if name == "content_block_start":
@@ -460,24 +479,37 @@ class _ScriptDevelopmentLoader:
             return "building final script structure"
         if name == "result":
             return "finalizing output"
+        if name == "rate_limit_retry":
+            wait = event.get("wait_seconds")
+            if isinstance(wait, (int, float)):
+                return f"rate limited; retrying in {int(wait)}s"
+            return "rate limited; retrying"
         return None
 
 
 def _development_stage_style(stage: str) -> str:
     if stage in {"development complete", "building final script structure", "finalizing output"}:
         return "green"
-    if stage.startswith("checking context") or stage in {"preparing tool input", "finalizing reasoning"}:
+    if stage.startswith("checking context") or stage.startswith("rate limited"):
+        return "yellow"
+    if stage in {"preparing tool input", "finalizing reasoning"}:
         return "yellow"
     if stage in {"analyzing story", "drafting script", "assembling response"}:
         return "cyan"
     return "cyan"
 
 
-def _story_development_service(service_cls, planning_settings, *, stream_callback):
+def _should_log_development_stage(stage: str) -> bool:
+    if stage.startswith("running ") or stage.startswith("completed ") or stage.startswith("using cached "):
+        return True
+    return stage in {"development complete", "building final script structure"} or stage.startswith("rate limited")
+
+
+def _story_development_service(service_cls, planning_settings, *, provider=None, stream_callback):
     try:
-        return service_cls(planning_settings, stream_callback=stream_callback)
+        return service_cls(planning_settings, provider=provider, stream_callback=stream_callback)
     except TypeError as exc:
-        if "stream_callback" not in str(exc):
+        if "stream_callback" not in str(exc) and "provider" not in str(exc):
             raise
         return service_cls(planning_settings)
 
@@ -585,8 +617,11 @@ def _print_script_development_summary(document, fallback_title: str, issues) -> 
     click.echo(f"scenes: {len(document.scenes)}")
     if total_duration:
         click.echo(f"estimated duration: {total_duration}s")
-    click.echo(f"motion cues: {sum(1 for scene in document.scenes if scene.motion)}")
-    click.echo(f"music cues: {sum(1 for scene in document.scenes if scene.music)}")
+    click.echo(f"characters: {_character_count(document.scenes)}")
+    click.echo(f"voiceover cues: {sum(1 for scene in document.scenes if scene.voiceover)}")
+    click.echo(f"still cues: {_still_cue_count(document.scenes)}")
+    click.echo(f"motion cues: {_motion_cue_count(document.scenes)}")
+    click.echo(f"music arcs: {len(document.frontmatter.get('music_arcs') or [])}")
     click.echo(f"sfx cues: {sum(1 for scene in document.scenes if scene.sfx)}")
     warnings = [issue for issue in issues if issue.level == "warning"]
     if warnings:
@@ -594,6 +629,38 @@ def _print_script_development_summary(document, fallback_title: str, issues) -> 
         for issue in warnings:
             location = f"line {issue.line}: " if issue.line else ""
             click.secho(f"- WARNING: {location}{issue.message}", fg="yellow")
+
+
+def _character_count(scenes) -> int:
+    characters = {
+        character.strip()
+        for scene in scenes
+        for character in getattr(scene, "characters", ())
+        if character and character.strip()
+    }
+    return len(characters)
+
+
+def _still_cue_count(scenes) -> int:
+    total = 0
+    for scene in scenes:
+        if scene.visual:
+            total += 1
+        total += sum(
+            1 for clip in getattr(scene, "visual_clips", ()) if clip.type.strip().lower() == "still"
+        )
+    return total
+
+
+def _motion_cue_count(scenes) -> int:
+    total = 0
+    for scene in scenes:
+        if scene.motion:
+            total += 1
+        total += sum(
+            1 for clip in getattr(scene, "visual_clips", ()) if clip.type.strip().lower() == "motion"
+        )
+    return total
 
 
 @cli.command(

@@ -151,6 +151,36 @@ class GeneratedMotionVisualClipSpec(_Strict):
     fit: Literal["loop", "trim", "stretch"] = "loop"
     duration_sec: float | None = Field(default=None, gt=0)
     generation: GenerationSpec = Field(default_factory=GenerationSpec)
+    source_generation: GenerationSpec | None = None
+    characters: list[str] = Field(default_factory=list)
+    anchor: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_cue_field(cls, data):
+        if isinstance(data, dict) and "cue" in data:
+            raise ValueError(
+                "the 'cue' field has been removed. Use visual duration_sec "
+                "for exact timing, or omit duration_sec and let Obify infer timing."
+            )
+        return data
+
+
+class GeneratedStillVisualClipSpec(_Strict):
+    type: Literal["generated_still"]
+    output: str
+    fit: Literal["cover", "contain"] = "cover"
+    ken_burns: Literal[
+        "slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right",
+        "subtle_zoom_in", "dramatic_zoom_in", "subtle_zoom_out", "dramatic_zoom_out",
+        "subtle_pan_left", "dramatic_pan_left", "subtle_pan_right", "dramatic_pan_right",
+        "zoom_in_hold", "zoom_out_hold", "pan_left_settle", "pan_right_settle",
+        "pan_up", "pan_down", "hold",
+    ] | None = None
+    characters: list[str] = Field(default_factory=list)
+    duration_sec: float | None = Field(default=None, gt=0)
+    generation: GenerationSpec = Field(default_factory=GenerationSpec)
+    anchor: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -164,7 +194,7 @@ class GeneratedMotionVisualClipSpec(_Strict):
 
 
 VisualClipSpec = Annotated[
-    Union[StillVisualClipSpec, MotionVisualClipSpec, GeneratedMotionVisualClipSpec],
+    Union[StillVisualClipSpec, MotionVisualClipSpec, GeneratedMotionVisualClipSpec, GeneratedStillVisualClipSpec],
     Field(discriminator="type"),
 ]
 
@@ -203,7 +233,7 @@ class TextOverlaySpec(_Strict):
 
 class SceneSpec(_Strict):
     id: str
-    voiceover: VoiceoverSpec
+    voiceover: VoiceoverSpec | None = None
     characters: list[str] = Field(default_factory=list)
     still: GeneratedStillSpec | None = None
     visuals: list[VisualClipSpec]

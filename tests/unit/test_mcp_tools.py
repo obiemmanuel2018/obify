@@ -12,7 +12,7 @@ class _FakeStoryDevelopmentAgent:
     def develop(self, request):
         from obify.planning.development import develop_story
 
-        return develop_story(request)
+        return develop_story(request, settings=self.settings)
 
 
 def _stub_story_development_agent(monkeypatch):

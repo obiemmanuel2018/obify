@@ -8,8 +8,10 @@ from obify.planning.development.models import (
     CharacterDesign,
     DevelopedScene,
     DevelopedScript,
+    MusicArc,
     ProductionPriority,
     StoryDevelopmentRequest,
+    VisualClip,
 )
 
 
@@ -20,6 +22,20 @@ class ProductionPriorityOutput(BaseModel):
     reason: str | None = None
 
 
+class VisualClipOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = "still"
+    prompt: str
+    motion: str | None = None
+    duration: str | None = None
+    anchor: str | None = None
+    ken_burns: str | None = None
+    fit: str | None = None
+    movement_reason: str | None = None
+    notes: str | None = None
+
+
 class DevelopedSceneOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -27,9 +43,17 @@ class DevelopedSceneOutput(BaseModel):
     title: str
     duration: str | None = None
     characters: list[str] = Field(default_factory=list)
-    voiceover: str
+    voiceover: str | None = None
+    audio_intent: str | None = None
     voiceover_direction: str | None = None
-    visual: str
+    estimated_voiceover_duration: str | None = None
+    voice_profile: str | None = None
+    timing_risk: str | None = None
+    visual: str | None = None
+    visual_clips: list[VisualClipOutput] = Field(default_factory=list)
+    visual_ken_burns: str | None = None
+    visual_fit: str | None = None
+    transition_in: str | None = None
     motion: str | None = None
     music: str | None = None
     sfx: str | None = None
@@ -50,6 +74,17 @@ class CharacterDesignOutput(BaseModel):
     lock_strength: str = "high"
 
 
+class MusicArcOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    prompt: str
+    start_scene_id: str
+    end_scene_id: str
+    purpose: str | None = None
+    duck_under_voiceover: bool = True
+
+
 class DevelopedScriptOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -59,6 +94,7 @@ class DevelopedScriptOutput(BaseModel):
     development_brief: dict[str, Any] = Field(default_factory=dict)
     creative_treatment: dict[str, Any] = Field(default_factory=dict)
     characters: list[CharacterDesignOutput] = Field(default_factory=list)
+    music_arcs: list[MusicArcOutput] = Field(default_factory=list)
     quality_check: dict[str, Any] = Field(default_factory=dict)
     scenes: list[DevelopedSceneOutput]
 
@@ -92,8 +128,29 @@ def developed_script_from_output(
             id=scene.id,
             title=scene.title,
             voiceover=scene.voiceover,
-            visual=scene.visual,
+            audio_intent=scene.audio_intent,
             voiceover_direction=scene.voiceover_direction,
+            estimated_voiceover_duration=scene.estimated_voiceover_duration,
+            voice_profile=scene.voice_profile,
+            timing_risk=scene.timing_risk,
+            visual=scene.visual,
+            visual_ken_burns=scene.visual_ken_burns,
+            visual_fit=scene.visual_fit,
+            transition_in=scene.transition_in,
+            visual_clips=tuple(
+                VisualClip(
+                    type=clip.type,
+                    prompt=clip.prompt,
+                    motion=clip.motion,
+                    duration=clip.duration,
+                    anchor=clip.anchor,
+                    ken_burns=clip.ken_burns,
+                    fit=clip.fit,
+                    movement_reason=clip.movement_reason,
+                    notes=clip.notes,
+                )
+                for clip in scene.visual_clips
+            ),
             motion=scene.motion,
             music=scene.music,
             sfx=scene.sfx,
@@ -127,6 +184,17 @@ def developed_script_from_output(
                 lock_strength=character.lock_strength,
             )
             for character in parsed.characters
+        ),
+        music_arcs=tuple(
+            MusicArc(
+                id=arc.id,
+                prompt=arc.prompt,
+                start_scene_id=arc.start_scene_id,
+                end_scene_id=arc.end_scene_id,
+                purpose=arc.purpose,
+                duck_under_voiceover=arc.duck_under_voiceover,
+            )
+            for arc in parsed.music_arcs
         ),
         quality_check=parsed.quality_check,
     )

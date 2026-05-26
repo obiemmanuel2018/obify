@@ -6,6 +6,7 @@ from obify.core.settings import PlanningSettings
 from obify.planning.development.models import (
     DevelopedScene,
     DevelopedScript,
+    MusicArc,
     StoryDevelopmentRequest,
 )
 
@@ -39,15 +40,16 @@ def develop_story(
         budgets.sfx_cues.count,
         budgets.sfx_cues.strategy,
     )
+    music_arcs = _music_arcs(chunks, music_indexes)
     scenes = tuple(
         DevelopedScene(
             id=f"scene-{index:02d}",
             title=_scene_title(chunk, index),
             voiceover=chunk,
+            audio_intent="voiceover_led",
             voiceover_direction=_voiceover_direction(index, len(chunks)),
             visual=_visual_direction(chunk, request),
             motion=_motion_direction(index, len(chunks)) if index in motion_indexes else None,
-            music=_music_direction(index) if index in music_indexes else None,
             sfx=_sfx_direction(chunk) if index in sfx_indexes else None,
             duration=_duration_hint(chunk),
         )
@@ -75,6 +77,7 @@ def develop_story(
         scenes=scenes,
         frontmatter=frontmatter,
         notes=("Review scene pacing, character locks, music, and SFX before generation.",),
+        music_arcs=music_arcs,
     )
 
 
@@ -126,7 +129,7 @@ def _motion_direction(index: int, scene_count: int) -> str | None:
     return "Subtle cinematic push-in with restrained environmental movement."
 
 
-def _music_direction(index: int) -> str | None:
+def _music_direction() -> str:
     return "Quiet cinematic bed, restrained and reflective."
 
 
@@ -152,7 +155,34 @@ def _duration_hint(text: str) -> str:
     return f"{seconds}s"
 
 
+def _music_arcs(chunks: list[str], indexes: set[int]) -> tuple[MusicArc, ...]:
+    if not chunks or not indexes:
+        return ()
+    ordered = sorted(indexes)
+    groups: list[list[int]] = [[ordered[0]]]
+    for index in ordered[1:]:
+        if index == groups[-1][-1] + 1:
+            groups[-1].append(index)
+        else:
+            groups.append([index])
+    arcs: list[MusicArc] = []
+    for arc_index, group in enumerate(groups, start=1):
+        arcs.append(
+            MusicArc(
+                id=f"music-arc-{arc_index:02d}",
+                prompt=_music_direction(),
+                start_scene_id=f"scene-{group[0]:02d}",
+                end_scene_id=f"scene-{group[-1]:02d}",
+                purpose="Carry the emotional bed across adjacent story beats.",
+                duck_under_voiceover=True,
+            )
+        )
+    return tuple(arcs)
+
+
 def _selected_indexes(scene_count: int, count: int, strategy: str) -> set[int]:
+    if count < 0 and strategy != "none":
+        return set(range(1, scene_count + 1))
     count = min(max(count, 0), scene_count)
     if count == 0 or strategy == "none":
         return set()

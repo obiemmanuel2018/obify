@@ -6,7 +6,7 @@ from typing import Any
 from obify.core.project import ProjectConfig, load_project_config
 from obify.core.settings import PlanningSettings
 from obify.planning.context import PlannerMode, PlanningContext
-from obify.planning.models import PlannedAsset, ProductionPlan, ScenePlan
+from obify.planning.models import MusicArcPlan, PlannedAsset, PlannedVisualClip, ProductionPlan, ScenePlan
 from obify.planning.script import ScriptDocument, parse_script_file, validate_script
 
 
@@ -51,6 +51,7 @@ def plan_from_script(
     slug = _first_str(effective.get("slug"), video_dir.name)
     defaults = _defaults_from_config(effective)
     scenes = tuple(_scene_plan(scene, defaults) for scene in document.scenes)
+    music_arcs = tuple(_music_arc_plan(arc, defaults) for arc in document.music_arcs)
     source_script = (
         document.path.resolve().relative_to(video_dir).as_posix()
         if document.path is not None
@@ -63,10 +64,12 @@ def plan_from_script(
         source_script=source_script,
         defaults=defaults,
         scenes=scenes,
+        music_arcs=music_arcs,
         metadata={
             "planner": "obify script planner",
             "planner_mode": "script",
             "scene_count": len(scenes),
+            "music_arc_count": len(music_arcs),
         },
     )
 
@@ -80,16 +83,19 @@ def _validate_script_for_planning(document) -> None:
 
 
 def _scene_plan(scene, defaults: dict[str, Any]) -> ScenePlan:
-    voiceover = PlannedAsset(
-        kind="voiceover",
-        output=f"assets/voiceover/{scene.id}.mp3",
-        text=scene.voiceover,
-        voiceover_direction=scene.voiceover_direction,
-        provider=_default_provider(defaults, "voiceover"),
-        model=_default_model(defaults, "voiceover"),
-    )
+    voiceover = None
+    if scene.voiceover:
+        voiceover = PlannedAsset(
+            kind="voiceover",
+            output=f"assets/voiceover/{scene.id}.mp3",
+            text=scene.voiceover,
+            voiceover_direction=scene.voiceover_direction,
+            provider=_default_provider(defaults, "voiceover"),
+            model=_default_model(defaults, "voiceover"),
+        )
+    visual_clips = _planned_visual_clips(scene, defaults)
     still = None
-    if scene.visual:
+    if scene.visual and not visual_clips:
         still = PlannedAsset(
             kind="still",
             output=f"assets/stills/{scene.id}.png",
@@ -134,13 +140,87 @@ def _scene_plan(scene, defaults: dict[str, Any]) -> ScenePlan:
         title=scene.title,
         duration=scene.duration,
         voiceover=voiceover,
+        visual_clips=visual_clips,
         characters=scene.characters or _characters_from_metadata(scene.metadata),
         still=still,
+        visual_ken_burns=scene.visual_ken_burns,
+        visual_fit=scene.visual_fit,
+        transition_in=scene.transition_in,
         motion=motion,
         music=music,
         sfx=sfx,
-        notes=scene.notes,
     )
+
+
+def _music_arc_plan(arc, defaults: dict[str, Any]) -> MusicArcPlan:
+    return MusicArcPlan(
+        id=arc.id,
+        output=f"assets/music/{arc.id}.mp3",
+        prompt=arc.prompt,
+        start_scene_id=arc.start_scene_id,
+        end_scene_id=arc.end_scene_id,
+        purpose=arc.purpose,
+        duck_under_voiceover=arc.duck_under_voiceover,
+        provider=_default_provider(defaults, "music"),
+        model=_default_model(defaults, "music"),
+    )
+
+
+def _planned_visual_clips(scene, defaults: dict[str, Any]) -> tuple[PlannedVisualClip, ...]:
+    clips = list(scene.visual_clips)
+    if not clips:
+        return ()
+    planned: list[PlannedVisualClip] = []
+    for index, clip in enumerate(clips, start=1):
+        clip_type = clip.type if hasattr(clip, "type") else clip["type"]
+        prompt = clip.prompt if hasattr(clip, "prompt") else clip["prompt"]
+        motion_prompt = clip.motion if hasattr(clip, "motion") else clip.get("motion")
+        duration = clip.duration if hasattr(clip, "duration") else clip.get("duration")
+        anchor = clip.anchor if hasattr(clip, "anchor") else clip.get("anchor")
+        ken_burns = clip.ken_burns if hasattr(clip, "ken_burns") else clip.get("ken_burns")
+        fit = clip.fit if hasattr(clip, "fit") else clip.get("fit")
+        if clip_type not in {"still", "motion"}:
+            raise PlanningError(
+                f"scene {scene.id!r} uses unsupported visual clip type {clip_type!r}; "
+                "supported visual clip types are 'still' and 'motion'"
+            )
+        output_stem = (
+            f"assets/stills/{scene.id}.png"
+            if len(clips) == 1 and clip_type == "still"
+            else f"assets/stills/{scene.id}-clip-{index:02d}.png"
+        )
+        still_asset = PlannedAsset(
+            kind="still",
+            output=output_stem,
+            prompt=prompt,
+            provider=_default_provider(defaults, "stills"),
+            model=_default_model(defaults, "stills"),
+        )
+        asset = still_asset
+        source_asset = None
+        if clip_type == "motion":
+            source_asset = still_asset
+            asset = PlannedAsset(
+                kind="motion",
+                output=f"assets/motion/{scene.id}-clip-{index:02d}.mp4",
+                source=still_asset.output,
+                prompt=motion_prompt,
+                duration=duration or scene.duration,
+                provider=_default_provider(defaults, "motion"),
+                model=_default_model(defaults, "motion"),
+            )
+        planned.append(
+            PlannedVisualClip(
+                type=clip_type,
+                asset=asset,
+                source_asset=source_asset,
+                duration=duration,
+                anchor=anchor,
+                ken_burns=ken_burns,
+                fit=fit,
+            )
+        )
+    return tuple(planned)
 
 
 def _defaults_from_config(config: dict[str, Any]) -> dict[str, Any]:

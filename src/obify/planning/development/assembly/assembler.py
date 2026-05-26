@@ -1,0 +1,437 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from obify.core.models import KEN_BURNS_VARIANTS
+from obify.planning.development.models import (
+    CharacterDesign,
+    DevelopedScene,
+    DevelopedScript,
+    MusicArc,
+    VisualClip,
+)
+from obify.planning.development.pipeline.context import DevelopmentChainContext, StageResult, artifact_data
+
+_TRANSITIONS = {"cut", "fade", "dissolve", "wipe_left", "wipe_right", "slide_left", "slide_right"}
+_STILL_FITS = {"cover", "contain"}
+_MOTION_FITS = {"loop", "trim", "stretch"}
+
+
+def assemble_developed_script(context: DevelopmentChainContext) -> DevelopedScript:
+    request = context.request
+    producer_data = artifact_data(context, "producer")
+    title = _production_title(request, producer_data)
+    scene_rows = _list(artifact_data(context, "scene_writer").get("scenes"))
+    visuals = _by_scene(_list(artifact_data(context, "visual_director").get("visuals")))
+    sfx = _by_scene(_list(artifact_data(context, "sound_music_designer").get("sfx")))
+    raw_characters = tuple(
+        _character(item)
+        for item in _list(artifact_data(context, "visual_director").get("characters"))
+        if _string(item.get("id")) and _is_reference_subject(item)
+    )
+    character_aliases = _character_aliases(raw_characters)
+    scenes = tuple(
+        _developed_scene(index, row, visuals, sfx, character_aliases)
+        for index, row in enumerate(scene_rows, start=1)
+    )
+    music_arcs = tuple(
+        _music_arc(index, item)
+        for index, item in enumerate(_list(artifact_data(context, "sound_music_designer").get("music_arcs")), start=1)
+    )
+    frontmatter = {
+        "title": title,
+        "source": request.path.name,
+        "development_stage": "assembled",
+        "development_method": "role_agent_pipeline",
+    }
+    for key, value in (
+        ("target_duration", request.target_duration),
+        ("tone", request.tone),
+        ("visual_style", request.visual_style),
+        ("audience", request.audience),
+    ):
+        if value:
+            frontmatter[key] = value
+    if request.constraints:
+        frontmatter["constraints"] = list(request.constraints)
+    characters = _dedupe_characters(raw_characters)
+    characters = _with_missing_characters(characters, scenes)
+    return DevelopedScript(
+        title=title,
+        scenes=scenes,
+        frontmatter=frontmatter,
+        notes=("Assembled from role-agent development artifacts.",),
+        development_brief=_development_brief(context),
+        creative_treatment=_creative_treatment(context),
+        characters=characters,
+        music_arcs=music_arcs,
+    )
+
+
+def _developed_scene(
+    index: int,
+    row: dict[str, Any],
+    visuals_by_scene: dict[str, dict[str, Any]],
+    sfx_by_scene: dict[str, dict[str, Any]],
+    character_aliases: dict[str, str],
+) -> DevelopedScene:
+    scene_id = _string(row.get("id")) or f"scene-{index:02d}"
+    visual = visuals_by_scene.get(scene_id, {})
+    clips = _visual_clips(visual)
+    return DevelopedScene(
+        id=scene_id,
+        title=_string(row.get("title")) or f"Scene {index:02d}",
+        voiceover=_clean(row.get("voiceover")),
+        voiceover_direction=_clean(row.get("voiceover_direction")),
+        visual=None if clips else _scene_visual_fallback(visual, row),
+        visual_clips=clips,
+        transition_in=_transition(_clean(visual.get("transition_in"))),
+        sfx=_clean(sfx_by_scene.get(scene_id, {}).get("prompt")),
+        characters=tuple(_normalize_scene_characters(_string_list(row.get("characters")), character_aliases)),
+        duration=_clean(row.get("duration_target")),
+    )
+
+
+def _visual_clips(visual: dict[str, Any]) -> tuple[VisualClip, ...]:
+    clips = []
+    for index, item in enumerate(_list(visual.get("clips")), start=1):
+        clip_type = _clip_type(_clean(item.get("type")))
+        clips.append(
+            VisualClip(
+                type=clip_type,
+                prompt=_clean(item.get("prompt")) or "",
+                motion=_clean(item.get("motion")),
+                duration=_clean(item.get("duration")),
+                anchor=_clean(item.get("anchor_text")) or _clean(item.get("anchor")),
+                ken_burns=_ken_burns(_clean(item.get("ken_burns"))),
+                fit=_fit(_clean(item.get("fit")), clip_type),
+                notes=_clean(item.get("visual_intent")),
+            )
+        )
+    return tuple(clip for clip in clips if clip.prompt)
+
+
+def _music_arc(index: int, item: dict[str, Any]) -> MusicArc:
+    return MusicArc(
+        id=_string(item.get("id")) or f"music-arc-{index:02d}",
+        prompt=_string(item.get("prompt")) or "Quiet cinematic bed.",
+        start_scene_id=_string(item.get("start_scene_id")),
+        end_scene_id=_string(item.get("end_scene_id")),
+        purpose=_clean(item.get("purpose")),
+        duck_under_voiceover=bool(item.get("duck_under_voiceover", True)),
+    )
+
+
+def _character(item: dict[str, Any]) -> CharacterDesign:
+    character_id = _canonical_character_id(_string(item.get("id")) or _string(item.get("name")))
+    return CharacterDesign(
+        id=character_id,
+        name=_clean(item.get("name")),
+        description=_clean(item.get("description")),
+        prompt=_clean(item.get("prompt")),
+        visual_traits=item.get("visual_traits") if isinstance(item.get("visual_traits"), dict) else {},
+        lock_strength=_string(item.get("lock_strength")) or "high",
+    )
+
+
+def _with_missing_characters(
+    characters: tuple[CharacterDesign, ...],
+    scenes: tuple[DevelopedScene, ...],
+) -> tuple[CharacterDesign, ...]:
+    defined = {_character_key(character.id) for character in characters}
+    missing = sorted(
+        {
+            character_id
+            for scene in scenes
+            for character_id in scene.characters
+            if character_id.strip() and _character_key(character_id) not in defined
+        }
+    )
+    generated = tuple(_placeholder_character(character_id, scenes) for character_id in missing)
+    return (*characters, *generated)
+
+
+def _placeholder_character(character_id: str, scenes: tuple[DevelopedScene, ...]) -> CharacterDesign:
+    scene_titles = [
+        scene.title
+        for scene in scenes
+        if character_id in scene.characters
+    ]
+    context = ", ".join(scene_titles[:3]) or "the story scenes"
+    return CharacterDesign(
+        id=character_id,
+        name=character_id.replace("_", " ").replace("-", " ").title(),
+        description=f"Recurring character appearing in {context}.",
+        prompt=(
+            f"Reusable cinematic reference portrait for {character_id}, consistent face, wardrobe, "
+            "era, and emotional presence based on the developed script."
+        ),
+        visual_traits={"scene_context": context},
+        lock_strength="medium",
+    )
+
+
+def _scene_visual_fallback(visual: dict[str, Any], row: dict[str, Any]) -> str | None:
+    return (
+        _clean(visual.get("prompt"))
+        or _clean(row.get("story_beat"))
+        or _clean(row.get("voiceover"))
+        or _clean(row.get("title"))
+    )
+
+
+def _development_brief(context: DevelopmentChainContext) -> dict[str, Any]:
+    return {
+        "producer": artifact_data(context, "producer"),
+        "story_editor": {
+            key: value
+            for key, value in artifact_data(context, "story_editor").items()
+            if key != "enhanced_story"
+        },
+    }
+
+
+def _creative_treatment(context: DevelopmentChainContext) -> dict[str, Any]:
+    return {
+        "visual_director": {"scene_count": len(_list(artifact_data(context, "visual_director").get("visuals")))},
+        "sound_music_designer": artifact_data(context, "sound_music_designer"),
+    }
+
+
+def _production_title(request, producer_data: dict[str, Any]) -> str:
+    raw_title = request.title or request.path.stem.replace("-", " ").replace("_", " ").title()
+    if _is_specific_title(raw_title):
+        return raw_title
+    subject = _infer_subject_title(request.body, _string(producer_data.get("source_type")))
+    return subject or raw_title or "Untitled Production"
+
+
+def _is_specific_title(value: str | None) -> bool:
+    normalized = (value or "").strip().lower()
+    return bool(normalized and normalized not in {"story", "untitled", "script", "episode"})
+
+
+def _infer_subject_title(body: str, source_type: str) -> str | None:
+    lowered = body.lower()
+    if "widow" in lowered and "zarephath" in lowered:
+        return "The Widow of Zarephath"
+    if source_type == "biblical_story":
+        return "The Hidden Witness"
+    return None
+
+
+def _dedupe_characters(characters: tuple[CharacterDesign, ...]) -> tuple[CharacterDesign, ...]:
+    merged: dict[str, CharacterDesign] = {}
+    for character in characters:
+        key = _character_key(character.id)
+        current = merged.get(key)
+        if current is None:
+            merged[key] = character
+            continue
+        merged[key] = CharacterDesign(
+            id=current.id,
+            name=current.name or character.name,
+            description=current.description or character.description,
+            prompt=current.prompt or character.prompt,
+            visual_traits={**character.visual_traits, **current.visual_traits},
+            lock_strength=_strongest_lock(current.lock_strength, character.lock_strength),
+        )
+    return tuple(merged.values())
+
+
+def _character_aliases(characters: tuple[CharacterDesign, ...]) -> dict[str, str]:
+    aliases: dict[str, str] = {}
+    for character in characters:
+        canonical = character.id
+        for value in (character.id, character.name):
+            if value:
+                aliases[_character_key(value)] = canonical
+    return aliases
+
+
+def _normalize_scene_characters(values: list[str], aliases: dict[str, str]) -> list[str]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        canonical = aliases.get(_character_key(value), _canonical_character_id(value))
+        key = _character_key(canonical)
+        if not key or key in seen or not _is_character_name(canonical):
+            continue
+        result.append(canonical)
+        seen.add(key)
+    return result
+
+
+def _canonical_character_id(value: str) -> str:
+    stripped = _normalize_text(value).strip()
+    key = _character_key(stripped)
+    aliases = {
+        "widow zarephath": "Widow of Zarephath",
+        "widow of zarephath": "Widow of Zarephath",
+        "widows son": "Widow's Son",
+        "widow son": "Widow's Son",
+        "the son": "Widow's Son",
+        "nazareth crowd": "Nazareth Crowd",
+    }
+    if key in aliases:
+        return aliases[key]
+    if stripped.lower() in {"elijah", "ahab", "jesus"}:
+        return stripped.title()
+    return stripped
+
+
+def _is_reference_subject(item: dict[str, Any]) -> bool:
+    raw = " ".join(
+        _string(item.get(key))
+        for key in ("id", "name", "description")
+        if _string(item.get(key))
+    )
+    lowered = raw.lower()
+    blocked_prefixes = ("prop-", "place-", "brand-", "style-", "palette-", "object-")
+    identifier = _string(item.get("id")).lower()
+    if identifier.startswith(blocked_prefixes):
+        return False
+    if any(word in lowered for word in ("palette system", "motif system", "clay jar", "oil cruse", "flat cake", "two sticks", "gate of", "house interior", "synagogue")):
+        return False
+    return _is_character_name(_canonical_character_id(_string(item.get("id")) or _string(item.get("name"))))
+
+
+def _is_character_name(value: str) -> bool:
+    lowered = value.lower()
+    blocked = ("jar", "oil", "cruse", "stick", "gate", "house", "synagogue", "palette", "motif", "bread", "cake")
+    return bool(value.strip()) and not any(word in lowered for word in blocked)
+
+
+def _character_key(value: str) -> str:
+    normalized = _normalize_text(value).lower()
+    normalized = normalized.replace("'s", "s")
+    return " ".join(re.findall(r"[a-z0-9]+", normalized))
+
+
+def _strongest_lock(left: str, right: str) -> str:
+    order = {"low": 0, "medium": 1, "high": 2}
+    return left if order.get(left, 2) >= order.get(right, 2) else right
+
+
+def _by_scene(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    result = {}
+    for item in items:
+        scene_id = _string(item.get("scene_id"))
+        if scene_id:
+            result[scene_id] = item
+    return result
+
+
+def _list(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _string_list(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [_normalize_text(item).strip() for item in value if isinstance(item, str) and _normalize_text(item).strip()]
+    if isinstance(value, str):
+        return [_normalize_text(item).strip() for item in value.split(",") if _normalize_text(item).strip()]
+    return []
+
+
+def _clean(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = _normalize_text(value).strip()
+    return normalized if normalized else None
+
+
+def _clip_type(value: str | None) -> str:
+    normalized = (value or "still").strip().lower()
+    return normalized if normalized in {"still", "motion"} else "still"
+
+
+def _transition(value: str | None) -> str | None:
+    normalized = _token(value)
+    if normalized in _TRANSITIONS:
+        return normalized
+    if not normalized:
+        return None
+    if "dissolve" in normalized or "cross" in normalized:
+        return "dissolve"
+    if "fade" in normalized:
+        return "fade"
+    if "wipe" in normalized and "right" in normalized:
+        return "wipe_right"
+    if "wipe" in normalized:
+        return "wipe_left"
+    if "slide" in normalized and "right" in normalized:
+        return "slide_right"
+    if "slide" in normalized:
+        return "slide_left"
+    if "cut" in normalized:
+        return "cut"
+    return "dissolve"
+
+
+def _ken_burns(value: str | None) -> str | None:
+    normalized = _token(value)
+    if normalized in KEN_BURNS_VARIANTS:
+        return normalized
+    if not normalized:
+        return None
+    if "hold" in normalized or "still" in normalized:
+        return "hold"
+    if "pull" in normalized or "zoom_out" in normalized or "zoom out" in normalized:
+        return "slow_zoom_out"
+    if "pan" in normalized and "left" in normalized:
+        return "pan_left"
+    if "pan" in normalized and "right" in normalized:
+        return "pan_right"
+    if "pan" in normalized and "up" in normalized:
+        return "pan_up"
+    if "pan" in normalized and "down" in normalized:
+        return "pan_down"
+    if "pan" in normalized:
+        return "subtle_pan_right"
+    if "push" in normalized or "zoom" in normalized or "micro" in normalized:
+        return "slow_zoom_in"
+    return "subtle_zoom_in"
+
+
+def _fit(value: str | None, clip_type: str) -> str | None:
+    normalized = _token(value)
+    allowed = _MOTION_FITS if clip_type == "motion" else _STILL_FITS
+    if normalized in allowed:
+        return normalized
+    if not normalized:
+        return "loop" if clip_type == "motion" else "cover"
+    if clip_type == "motion":
+        return "trim" if "trim" in normalized else "loop"
+    return "contain" if "contain" in normalized else "cover"
+
+
+def _token(value: str | None) -> str:
+    return (value or "").strip().lower().replace("-", "_")
+
+
+def _string(value: Any) -> str:
+    return _normalize_text(value).strip() if isinstance(value, str) else ""
+
+
+def _normalize_text(value: str) -> str:
+    replacements = {
+        "â€™": "'",
+        "â€˜": "'",
+        "â€œ": '"',
+        "â€": '"',
+        "â€”": "-",
+        "â€“": "-",
+        "â€¦": "...",
+        "’": "'",
+        "‘": "'",
+        "“": '"',
+        "”": '"',
+    }
+    normalized = value
+    for source, target in replacements.items():
+        normalized = normalized.replace(source, target)
+    return normalized

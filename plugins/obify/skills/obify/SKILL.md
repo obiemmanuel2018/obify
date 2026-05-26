@@ -1,5 +1,5 @@
 ---
-name: obify
+name: obify-production
 description: Use Obify to turn raw text, ideas, scripts, or stories into actual cinematic videos. Use when the user wants an agent to take a concept from story development through Obify scripting, scene planning, character continuity, media generation, cost approval, rendering, QA, and final video delivery.
 ---
 

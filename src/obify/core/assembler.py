@@ -7,6 +7,7 @@ from obify.core.manifest import (
     ManifestModel,
     GeneratedMotionVisualClipSpec,
     GeneratedMotionVisualSpec,
+    GeneratedStillVisualClipSpec,
     GeneratedVoiceoverSpec,
     StillVisualSpec,
     MotionVisualSpec,
@@ -29,9 +30,13 @@ from obify.core.models import (
     VisualClip,
     VoiceoverCleanupSettings,
 )
-from obify.core.sentence_timing import infer_visual_durations
+from obify.core.sentence_timing import (
+    infer_visual_durations,
+    infer_visual_durations_from_anchors,
+)
 from obify.core.settings import Settings
 from obify.core.transcription import transcribe  # Whisper itself is lazy-loaded inside transcription.py
+from obify.generation.timing import load_voiceover_alignment_cache
 
 
 class AssemblerError(RuntimeError):
@@ -76,6 +81,10 @@ def _visual(
 ) -> Visual:
     if isinstance(spec, (StillVisualSpec, StillVisualClipSpec)):
         abs_path = _resolve_asset(spec.path, base=base, asset_root=asset_root)
+        kb = spec.ken_burns if spec.ken_burns is not None else default_ken_burns
+        return StillVisual(path=abs_path, ken_burns=kb, fit=spec.fit)
+    if isinstance(spec, GeneratedStillVisualClipSpec):
+        abs_path = _resolve_asset(spec.output, base=base, asset_root=asset_root)
         kb = spec.ken_burns if spec.ken_burns is not None else default_ken_burns
         return StillVisual(path=abs_path, ken_burns=kb, fit=spec.fit)
     if isinstance(spec, (MotionVisualSpec, MotionVisualClipSpec)):
@@ -214,6 +223,7 @@ def _visual_clips(
     asset_root: Path,
     scene_duration: float,
     voiceover_path: Path | None = None,
+    voiceover_alignment=None,
     settings: Settings | None = None,
     default_ken_burns=None,
     status_cb=None,
@@ -232,17 +242,25 @@ def _visual_clips(
             raise AssemblerError(
                 f"scene {scene_spec.id!r}: inferred timing requires a voiceover path"
             )
-        if status_cb:
-            status_cb(f"transcribing {scene_spec.id}")
-        transcription = transcribe(
-            voiceover_path,
-            cache_dir=getattr(settings, "whisper_cache_dir", None),
-        )
+        transcription = voiceover_alignment
+        if transcription is None:
+            if status_cb:
+                status_cb(f"transcribing {scene_spec.id}")
+            transcription = transcribe(
+                voiceover_path,
+                cache_dir=getattr(settings, "whisper_cache_dir", None),
+            )
         if status_cb:
             status_cb(f"inferring visual timing for {scene_spec.id}")
-        durations = infer_visual_durations(
-            len(raw_clips), transcription, scene_duration
+        durations = infer_visual_durations_from_anchors(
+            raw_clips,
+            transcription,
+            scene_duration,
         )
+        if durations is None:
+            durations = infer_visual_durations(
+                len(raw_clips), transcription, scene_duration
+            )
         durations = _apply_duration_overrides(durations, raw_clips)
 
         return [
@@ -391,6 +409,7 @@ def assemble(
         whisper_cache_dir=cache_root / "whisper",
     )
     output = _output_settings(manifest.output)
+    voiceover_alignments = load_voiceover_alignment_cache(base)
 
     scenes: list[Scene] = []
     cursor = 0.0
@@ -398,14 +417,19 @@ def assemble(
         cursor += manifest.intro.duration_sec
 
     for scene_spec in manifest.scenes:
-        vo_path = _voiceover_path(scene_spec.voiceover, base=base, asset_root=asset_root)
-        duration = probe_duration_sec(vo_path)
+        vo_path = (
+            _voiceover_path(scene_spec.voiceover, base=base, asset_root=asset_root)
+            if scene_spec.voiceover is not None
+            else None
+        )
+        duration = probe_duration_sec(vo_path) if vo_path is not None else _scene_duration_without_voiceover(scene_spec)
         clips = _visual_clips(
             scene_spec,
             base=base,
             asset_root=asset_root,
             scene_duration=duration,
             voiceover_path=vo_path,
+            voiceover_alignment=voiceover_alignments.get(scene_spec.id),
             settings=settings,
             default_ken_burns=output.default_ken_burns,
             status_cb=status_cb,
@@ -442,3 +466,17 @@ def assemble(
         intro=intro,
         outro=outro,
     )
+
+
+def _scene_duration_without_voiceover(scene_spec) -> float:
+    durations = [clip.duration_sec for clip in scene_spec.visuals]
+    if any(duration is None for duration in durations):
+        raise AssemblerError(
+            f"scene {scene_spec.id!r}: visuals without voiceover must declare duration_sec"
+        )
+    total = round(sum(float(duration or 0.0) for duration in durations), 2)
+    if total <= 0:
+        raise AssemblerError(
+            f"scene {scene_spec.id!r}: visuals without voiceover must have positive duration"
+        )
+    return total

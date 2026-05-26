@@ -1,3 +1,6 @@
+import json
+import sys
+import types
 from pathlib import Path
 
 from click.testing import CliRunner
@@ -6,13 +9,32 @@ from obify.cli.main import cli
 from obify.planning.development import (
     StoryDevelopmentService,
     StoryDevelopmentAgentError,
-    build_story_development_messages,
     develop_story,
     parse_story_file,
     render_developed_script,
 )
-from obify.planning.development.agent.validator import validate_developed_script
-from obify.planning.development.models import DevelopedScene, DevelopedScript
+from obify.planning.development.agents import STAGE_PROMPTS, build_stage_agent_input
+from obify.planning.development.agents.producer.run import run as run_producer
+from obify.planning.development.agents.scene_writer.run import run as run_scene_writer
+from obify.planning.development.agents.sound_music_designer.run import run as run_sound_music_designer
+from obify.planning.development.agents.story_editor.run import run as run_story_editor
+from obify.planning.development.pipeline.artifacts import read_stage_artifact
+from obify.planning.development.pipeline.context import DevelopmentChainContext
+from obify.planning.development.pipeline.context import StageResult
+from obify.planning.development.pipeline.qa import run_chain_qa
+from obify.planning.development.pipeline.runner import run_development_chain
+from obify.planning.development.providers.anthropic import _claude_agent_options
+from obify.planning.development.providers.factory import (
+    build_story_development_provider,
+    check_story_development_readiness,
+)
+from obify.planning.development.providers.openai import (
+    OpenAIStoryDevelopmentProvider,
+    _openai_agent,
+    _openai_output_type,
+)
+from obify.planning.development.validation.validator import validate_developed_script
+from obify.planning.development.models import DevelopedScene, DevelopedScript, VisualClip
 from obify.planning.script import parse_script, validate_script
 from obify.core.settings import (
     DevelopmentBudgetSettings,
@@ -27,7 +49,7 @@ class _FakeStoryDevelopmentAgent:
         self.settings = settings
 
     def develop(self, request):
-        return develop_story(request)
+        return develop_story(request, settings=self.settings)
 
 
 def _stub_story_development_agent(monkeypatch):
@@ -36,25 +58,437 @@ def _stub_story_development_agent(monkeypatch):
         _FakeStoryDevelopmentAgent,
     )
 
+def _default_stage_payload(stage):
+    payloads = {
+        "producer": {
+            "stage": "producer",
+            "summary": "Producer route complete.",
+            "data": {
+                "source_type": "story",
+                "content_type": "general",
+                "user_intent": "develop a short narrated story",
+                "recommended_format": "narrated short",
+                "readiness": "ready",
+                "target_duration": "45s",
+                "target_word_count": 90,
+                "audience": "general viewers",
+                "tone": "clear",
+                "route": "enhance_then_script",
+                "production_goal": "Create a clear narrated production.",
+                "risk_level": "low",
+                "truth_sensitivity": "low",
+                "source_strengths": ["Clear central idea."],
+                "source_gaps": [],
+                "must_preserve": ["Preserve the source meaning."],
+                "development_strategy": {
+                    "story_editor": "Create locked beats.",
+                    "scene_writer": "Write scene narration.",
+                    "visual_director": "Assign concrete visuals.",
+                    "sound_music_designer": "Assign tasteful sound and music.",
+                },
+                "visual_constraints": ["Keep visuals readable."],
+                "audio_constraints": ["Keep voiceover clear."],
+                "editorial_priorities": ["Keep the story coherent."],
+            },
+        },
+        "story_editor": {
+            "stage": "story_editor",
+            "summary": "Story edit complete.",
+            "data": {
+                "enhanced_story": "The lamp at the door becomes the focus of a clear narrated moment.",
+                "story_summary": "A short story about a lamp at a doorway.",
+                "core_promise": "Make the central moment clear.",
+                "narrative_beats": [
+                    {
+                        "id": "beat_01",
+                        "title": "Lamp At The Door",
+                        "summary": "The lamp was lit at the door.",
+                        "source_anchor": "The lamp was lit at the door.",
+                        "emotional_state": "quiet focus",
+                        "must_preserve": ["The lamp was lit at the door."],
+                        "visual_potential": "A lit doorway.",
+                    }
+                ],
+                "emotional_arc": [
+                    {"beat_id": "beat_01", "emotion": "quiet focus", "intensity": 4, "purpose": "Open clearly."}
+                ],
+                "story_contract": {
+                    "must_preserve": ["The lamp was lit at the door."],
+                    "allowed_inference": ["Simple visual atmosphere."],
+                    "must_not_invent": ["Unsupported events."],
+                },
+                "truth_review": {
+                    "verified_source_claims": ["The lamp was lit at the door."],
+                    "interpretive_framing": [],
+                    "unsupported_or_risky_claims": [],
+                },
+                "scene_writing_guidance": {
+                    "recommended_scene_count": 1,
+                    "target_duration": "45s",
+                    "target_word_count": 90,
+                    "voiceover_style": "clear",
+                    "emphasize": ["clarity"],
+                    "avoid": ["Unsupported events."],
+                },
+            },
+        },
+        "scene_writer": {
+            "stage": "scene_writer",
+            "summary": "One scene written.",
+            "data": {
+                "scenes": [
+                    {
+                        "id": "scene-01",
+                        "title": "Lamp At The Door",
+                        "duration_target": "12s",
+                        "characters": [],
+                        "source_beat_id": "beat_01",
+                        "source_anchor": "The lamp was lit at the door.",
+                        "story_beat": "The lamp was lit at the door.",
+                        "purpose": "Open the production clearly.",
+                        "voiceover": "The lamp was lit at the door, holding the whole moment in a quiet frame.",
+                        "voiceover_direction": "calm and clear",
+                        "word_count_target": 90,
+                    }
+                ]
+            },
+        },
+        "visual_director": {
+            "stage": "visual_director",
+            "summary": "One visual assigned.",
+            "data": {
+                "visuals": [
+                    {
+                        "scene_id": "scene-01",
+                        "transition_in": "fade",
+                        "clips": [
+                            {
+                                "type": "still",
+                                "prompt": "A cinematic lit doorway at dusk, clear focal lamp.",
+                                "anchor_text": "The lamp was lit",
+                                "visual_intent": "Establish the central image.",
+                                "ken_burns": "hold",
+                                "fit": "cover",
+                            }
+                        ],
+                    }
+                ],
+                "characters": [],
+            },
+        },
+        "sound_music_designer": {
+            "stage": "sound_music_designer",
+            "summary": "Sound assigned.",
+            "data": {
+                "sfx": [{"scene_id": "scene-01", "prompt": "Soft room tone under narration.", "anchor": "The lamp was lit"}],
+                "music_arcs": [],
+            },
+        },
+    }
+    return payloads[stage]
 
-class _FakeAgent:
-    def __init__(self, content: str):
-        self.content = content
-        self.input = None
 
-    def invoke(self, agent_input, request=None):
-        self.input = agent_input
-        return {"output": self.content}
-
-
-class _SequenceAgent:
-    def __init__(self, contents: list[str]):
-        self.contents = list(contents)
+class _FakeStageProvider:
+    def __init__(self):
         self.inputs = []
 
-    def invoke(self, agent_input, request=None):
+    def invoke_stage(self, agent_input, context):
         self.inputs.append(agent_input)
-        return {"output": self.contents.pop(0)}
+        stage = agent_input["stage"]
+        if stage == "producer":
+            return {
+                "output": """
+{
+  "stage": "producer",
+  "summary": "Producer route complete.",
+  "data": {
+    "source_type": "education brief",
+    "user_intent": "teach a simple concept",
+    "recommended_format": "bright explainer",
+    "readiness": "ready",
+    "audience": "students",
+    "tone": "clear",
+    "target_duration": "45s",
+    "route": "enhance_then_script"
+  }
+}
+"""
+            }
+        if stage == "story_editor":
+            return {
+                "output": """
+{
+  "stage": "story_editor",
+  "summary": "Story edit complete.",
+  "data": {
+    "enhanced_story": "Light helps students understand what they can and cannot see.",
+    "story_summary": "A simple education story about light and visibility.",
+    "core_promise": "Make the invisible idea visible.",
+    "emotional_arc": ["curiosity", "clarity"],
+    "story_contract": {
+      "must_preserve": ["light explains visibility"],
+      "allowed_inference": ["classroom-friendly metaphor"],
+      "must_not_invent": ["unsupported science claims"]
+    }
+  }
+}
+"""
+            }
+        raise AssertionError(stage)
+
+
+class _GenericStageProvider:
+    def __init__(self):
+        self.inputs = []
+
+    def invoke_stage(self, agent_input, context):
+        del context
+        self.inputs.append(agent_input)
+        stage = agent_input["stage"]
+        return {"output": json.dumps(_default_stage_payload(stage))}
+
+
+class _AgenticAssemblyStageProvider:
+    def invoke_stage(self, agent_input, context):
+        del context
+        stage = agent_input["stage"]
+        payloads = {
+            "scene_writer": {
+                "stage": "scene_writer",
+                "summary": "Two locked agentic scenes.",
+                "data": {
+                    "scenes": [
+                        {
+                            "id": "S01",
+                            "title": "Silent Opening",
+                            "voiceover": "The dust held its breath at the edge of the city.",
+                            "voiceover_direction": "Let the opening narration feel spare.",
+                            "duration_target": "8s",
+                            "characters": [],
+                            "story_beat": "Two sticks lie in the dust at the city edge.",
+                            "purpose": "Open on the visual thesis.",
+                        },
+                        {
+                            "id": "S02",
+                            "title": "Narrated Choice",
+                            "voiceover": "The choice was made before the proof arrived.",
+                            "voiceover_direction": "Measured narration.",
+                            "duration_target": "10s",
+                            "characters": ["widow"],
+                            "story_beat": "The widow stands at the gate with her last bread.",
+                            "purpose": "State the thesis plainly.",
+                        },
+                    ],
+                },
+            },
+            "visual_director": {
+                "stage": "visual_director",
+                "summary": "Two visuals.",
+                "data": {
+                    "characters": [
+                        {
+                            "id": "widow",
+                            "name": "The Widow",
+                            "description": "A reserved woman at the center of the story.",
+                            "prompt": "Reference portrait of the widow.",
+                            "visual_traits": {"wardrobe": "worn linen"},
+                            "lock_strength": "high",
+                        }
+                    ],
+                    "visuals": [
+                        {"scene_id": "S01", "prompt": "Two sticks in dust.", "transition_in": "fade"},
+                        {
+                            "scene_id": "S02",
+                            "prompt": "The widow at the gate.",
+                            "transition_in": "dissolve",
+                            "clips": [
+                                {
+                                    "type": "still",
+                                    "prompt": "Wide frame of the widow at the city gate.",
+                                    "ken_burns": "slow_zoom_in",
+                                    "fit": "cover",
+                                    "anchor": "The choice was made",
+                                },
+                                {
+                                    "type": "still",
+                                    "prompt": "Close frame of her hand holding the last bread.",
+                                    "ken_burns": "hold",
+                                    "fit": "contain",
+                                    "anchor": "before the proof arrived",
+                                },
+                            ],
+                        },
+                    ]
+                },
+            },
+            "sound_music_designer": {
+                "stage": "sound_music_designer",
+                "summary": "Sound and music assigned.",
+                "data": {
+                    "sfx": [
+                        {"scene_id": "S01", "prompt": "Dry wind over quiet dust."},
+                        {"scene_id": "S02", "prompt": "Soft gate ambience under narration."}
+                    ],
+                    "music_arcs": [
+                        {
+                            "id": "music-arc-01",
+                            "prompt": "Restrained strings under the whole decision.",
+                            "start_scene_id": "S01",
+                            "end_scene_id": "S02",
+                            "purpose": "Carry the choice from silence into narration.",
+                            "duck_under_voiceover": True
+                        }
+                    ]
+                },
+            },
+        }
+        return {"output": json.dumps(payloads.get(stage, _default_stage_payload(stage)))}
+
+
+class _UnsupportedVisualVocabularyProvider:
+    def invoke_stage(self, agent_input, context):
+        del context
+        stage = agent_input["stage"]
+        payloads = {
+            "scene_writer": {
+                "stage": "scene_writer",
+                "summary": "Two scenes with referenced characters.",
+                "data": {
+                    "scenes": [
+                        {
+                            "id": "scene_01",
+                            "title": "At The Gate",
+                            "duration_target": "8s",
+                            "characters": ["Widow", "Elijah"],
+                            "voiceover": "The widow met Elijah at the gate.",
+                            "voiceover_direction": "quiet",
+                            "story_beat": "The widow meets Elijah at the city gate.",
+                        },
+                        {
+                            "id": "scene_02",
+                            "title": "The Jar",
+                            "duration_target": "8s",
+                            "characters": ["Widow"],
+                            "voiceover": "The jar did not run dry.",
+                            "voiceover_direction": "wonder",
+                            "story_beat": "The jar remains full on the table.",
+                        },
+                    ]
+                },
+            },
+            "visual_director": {
+                "stage": "visual_director",
+                "summary": "Unsupported human-language visual labels.",
+                "data": {
+                    "visuals": [
+                        {
+                            "scene_id": "scene_01",
+                            "transition_in": "fade up from black",
+                            "clips": [
+                                {
+                                    "type": "still",
+                                    "prompt": "The widow and Elijah at the gate.",
+                                    "ken_burns": "slow micro-zoom in",
+                                    "fit": "full frame",
+                                    "anchor": "widow met Elijah",
+                                }
+                            ],
+                        },
+                        {
+                            "scene_id": "scene_02",
+                            "transition_in": "hard cut",
+                            "clips": [],
+                        },
+                    ],
+                    "characters": [],
+                },
+            },
+        }
+        return {"output": json.dumps(payloads.get(stage, _default_stage_payload(stage)))}
+
+
+class _AnchorTimingProvider:
+    def invoke_stage(self, agent_input, context):
+        del context
+        stage = agent_input["stage"]
+        payloads = {
+            "scene_writer": {
+                "stage": "scene_writer",
+                "summary": "Two scenes.",
+                "data": {
+                    "scenes": [
+                        {
+                            "id": "scene_1",
+                            "title": "Opening",
+                            "duration_target": "8s",
+                            "characters": [],
+                            "voiceover": "The widow gathered two sticks.",
+                            "voiceover_direction": "quiet",
+                            "story_beat": "The widow gathered two sticks.",
+                        },
+                        {
+                            "id": "scene_2",
+                            "title": "Request",
+                            "duration_target": "8s",
+                            "characters": [],
+                            "voiceover": "Elijah asked her for water and bread.",
+                            "voiceover_direction": "tense",
+                            "story_beat": "Elijah asked her for water and bread.",
+                        },
+                    ]
+                },
+            },
+            "visual_director": {
+                "stage": "visual_director",
+                "summary": "Anchored visual clips.",
+                "data": {
+                    "visuals": [
+                        {
+                            "scene_id": "scene_1",
+                            "transition_in": "fade",
+                            "clips": [
+                                {
+                                    "type": "still",
+                                    "prompt": "First still.",
+                                    "anchor": "first",
+                                    "ken_burns": "slow_zoom_in",
+                                    "fit": "cover",
+                                },
+                                {
+                                    "type": "still",
+                                    "prompt": "Second still.",
+                                    "anchor": "second",
+                                    "ken_burns": "hold",
+                                    "fit": "cover",
+                                },
+                            ],
+                        },
+                        {
+                            "scene_id": "scene_2",
+                            "transition_in": "cut",
+                            "clips": [
+                                {
+                                    "type": "still",
+                                    "prompt": "Request wide.",
+                                    "anchor": "water",
+                                    "ken_burns": "pan_right",
+                                    "fit": "cover",
+                                },
+                                {
+                                    "type": "still",
+                                    "prompt": "Request close.",
+                                    "anchor": "bread",
+                                    "ken_burns": "slow_zoom_in",
+                                    "fit": "cover",
+                                },
+                            ],
+                        },
+                    ],
+                    "characters": [],
+                },
+            },
+        }
+        return {"output": json.dumps(payloads.get(stage, _default_stage_payload(stage)))}
 
 
 def _valid_development_json() -> str:
@@ -76,6 +510,16 @@ def _valid_development_json() -> str:
     "visual_language": "grounded biblical realism",
     "narration_strategy": "voiceover-led"
   },
+  "music_arcs": [
+    {
+      "id": "music-arc-01",
+      "prompt": "Quiet reflective strings that carry the opening tension.",
+      "start_scene_id": "scene-01",
+      "end_scene_id": "scene-01",
+      "purpose": "Hold the emotional bed under the opening choice.",
+      "duck_under_voiceover": true
+    }
+  ],
   "characters": [
     {
       "id": "widow",
@@ -99,10 +543,10 @@ def _valid_development_json() -> str:
       "title": "At The Gate",
       "duration": "10s",
       "characters": ["widow"],
+      "audio_intent": "voiceover_led",
       "voiceover": "At the gate, the whole story narrowed into one choice.",
       "visual": "A widow at an ancient city gate, cinematic biblical realism.",
       "motion": "Subtle push-in toward the widow.",
-      "music": "Quiet reflective strings.",
       "sfx": "Soft wind and distant street tone.",
       "production_priority": {
         "motion": 7,
@@ -173,6 +617,155 @@ Then a prophet asked for bread before her last meal. Her quiet choice became the
     assert not [issue for issue in issues if issue.level == "error"]
 
 
+def test_producer_fallback_requires_agent_decision(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text(
+        """---
+title: Widow of Zarephath
+---
+
+Elijah came to Zarephath during famine. A widow gathered two sticks for one final meal.
+The Lord provided meal and oil, and later restored her son to life.
+Jesus remembered her story in Nazareth.
+""",
+        encoding="utf-8",
+    )
+    request = parse_story_file(story)
+
+    artifact = run_producer(DevelopmentChainContext(request=request), PlanningSettings())
+    data = artifact.data
+
+    assert data["source_type"] == "agent_decision_required"
+    assert data["content_type"] == "general"
+    assert data["route"] == "enhance_then_script"
+    assert data["target_duration"] is None
+    assert data["target_word_count"] is None
+    assert data["audience"] is None
+    assert data["tone"] is None
+    assert data["truth_sensitivity"] == "medium"
+    assert "visual_director" in data["development_strategy"]
+    assert any("agent provider was unavailable" in item.lower() for item in data["source_strengths"])
+
+
+def test_story_editor_outputs_locked_narrative_map(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text(
+        """---
+title: Widow of Zarephath
+---
+
+Elijah came to Zarephath during famine. A widow gathered two sticks for one final meal.
+The Lord provided meal and oil. Later her son stopped breathing and the Lord restored him to life.
+Jesus remembered her story in Nazareth.
+""",
+        encoding="utf-8",
+    )
+    request = parse_story_file(story)
+    producer = StageResult(
+        "producer",
+        "Agent decided biblical production brief.",
+        {
+            "source_type": "biblical_story",
+            "truth_sensitivity": "high",
+            "target_duration": "8-12 minutes",
+            "target_word_count": 1300,
+            "tone": "reverent, intimate, cinematic",
+            "production_goal": "Make the widow's faith emotionally vivid while preserving source truth.",
+            "must_preserve": [
+                "Preserve Elijah, Zarephath, the widow, the provision, the restoration, and Jesus' Nazareth reference."
+            ],
+        },
+    )
+
+    artifact = run_story_editor(
+        DevelopmentChainContext(request=request, artifacts=(producer,)),
+        PlanningSettings(),
+    )
+    data = artifact.data
+
+    assert data["narrative_beats"]
+    assert data["narrative_beats"][0]["id"] == "beat_01"
+    assert data["narrative_beats"][0]["source_anchor"]
+    assert data["emotional_arc"][0]["beat_id"] == "beat_01"
+    assert data["truth_review"]["verified_source_claims"]
+    assert data["truth_review"]["unsupported_or_risky_claims"]
+    assert data["scene_writing_guidance"]["recommended_scene_count"] == len(data["narrative_beats"])
+    assert data["scene_writing_guidance"]["avoid"] == [
+        "Preserve Elijah, Zarephath, the widow, the provision, the restoration, and Jesus' Nazareth reference."
+    ]
+
+
+def test_non_visual_agents_use_story_editor_narrative_map(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text(
+        """---
+title: Locked Beats
+---
+
+Elijah asked the widow for water. The widow held the last meal and oil.
+The child later drew breath again.
+""",
+        encoding="utf-8",
+    )
+    request = parse_story_file(story)
+    producer = StageResult(
+        "producer",
+        "Producer brief.",
+        {
+            "source_type": "biblical_story",
+            "truth_sensitivity": "high",
+            "tone": "reverent, intimate",
+            "production_goal": "Preserve the widow story.",
+            "must_preserve": ["Do not invent the widow's name."],
+        },
+    )
+    story_editor = StageResult(
+        "story_editor",
+        "Story map.",
+        {
+            "enhanced_story": request.body,
+            "narrative_beats": [
+                {
+                    "id": "beat_01",
+                    "title": "Water Request",
+                    "summary": "Elijah asked the widow for water.",
+                    "source_anchor": "Elijah asked the widow for water.",
+                    "emotional_state": "tension",
+                },
+                {
+                    "id": "beat_02",
+                    "title": "Meal And Oil",
+                    "summary": "The widow held the last meal and oil.",
+                    "source_anchor": "The widow held the last meal and oil.",
+                    "emotional_state": "desperation",
+                },
+            ],
+            "emotional_arc": [
+                {"beat_id": "beat_01", "emotion": "tension", "intensity": 6, "purpose": "Build pressure."},
+                {"beat_id": "beat_02", "emotion": "desperation", "intensity": 8, "purpose": "Show cost."},
+            ],
+            "scene_writing_guidance": {
+                "recommended_scene_count": 2,
+                "voiceover_style": "reverent, intimate",
+                "emphasize": ["source truth"],
+                "avoid": ["invented dialogue"],
+            },
+        },
+    )
+    context = DevelopmentChainContext(request=request, artifacts=(producer, story_editor))
+
+    scene_writer = run_scene_writer(context, PlanningSettings())
+    context = context.add(scene_writer)
+    sound_music = run_sound_music_designer(context, PlanningSettings())
+
+    scenes = scene_writer.data["scenes"]
+    assert [scene["source_beat_id"] for scene in scenes] == ["beat_01", "beat_02"]
+    assert scenes[0]["source_anchor"] == "Elijah asked the widow for water."
+    assert "emotional state: tension" in scenes[0]["voiceover_direction"]
+    assert sound_music.data["sfx"][0]["anchor"] == "Elijah asked the widow for water."
+    assert "tension, desperation" in sound_music.data["music_arcs"][0]["prompt"]
+
+
 def test_develop_story_respects_motion_music_sfx_budgets(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text(
@@ -231,12 +824,56 @@ title: The Gate
 
     assert result.exit_code == 0, result.output
     assert "Developed script: The Gate" in result.output
+    assert "characters:" in result.output
+    assert "voiceover cues:" in result.output
+    assert "still cues:" in result.output
+    assert "music arcs:" in result.output
+    assert "music cues:" not in result.output
     script = tmp_path / "script.md"
     assert script.exists()
     document = parse_script(script.read_text(encoding="utf-8"))
     assert document.title == "The Gate"
     assert document.frontmatter["generated_by"] == "anthropic:sonnet"
     assert len(document.scenes) == 1
+
+
+def test_script_develop_command_uses_role_agent_pipeline_by_default(tmp_path: Path, monkeypatch):
+    provider = _GenericStageProvider()
+    monkeypatch.setattr(
+        "obify.planning.development.providers.factory.build_story_development_provider",
+        lambda settings: provider,
+    )
+    story = tmp_path / "story.md"
+    story.write_text(
+        """---
+title: Chain CLI Story
+---
+
+The lamp was lit at the door. A tired courier stopped beside it.
+""",
+        encoding="utf-8",
+    )
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(
+        "planning:\n"
+        "  provider: anthropic\n"
+        "  model: sonnet\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["--settings", str(settings), "script", "develop", str(story)])
+
+    assert result.exit_code == 0, result.output
+    assert "Developed script: Chain CLI Story" in result.output
+    script = tmp_path / "script.md"
+    assert script.exists()
+    document = parse_script(script.read_text(encoding="utf-8"))
+    assert document.title == "Chain CLI Story"
+    assert document.frontmatter["development_method"] == "role_agent_pipeline"
+    assert document.frontmatter["generated_by"] == "anthropic:sonnet"
+    assert (tmp_path / "cache" / "development" / "06-script-assembly.json").exists()
+    assert provider.inputs
 
 
 def test_script_develop_command_accepts_episode_slug_from_content_root(tmp_path: Path, monkeypatch):
@@ -354,246 +991,624 @@ The lamp was lit at the door. A tired courier stopped beside it.
         assert document.title == "Smoke Story"
         assert document.scenes
 
-
-def test_story_development_agent_creates_developed_script(tmp_path: Path):
+def test_story_development_service_runs_chain_and_writes_stage_artifacts(tmp_path: Path):
     story = tmp_path / "story.md"
-    story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
-    request = parse_story_file(story)
-    runtime = _FakeAgent(_valid_development_json())
-    agent = StoryDevelopmentService(
-        PlanningSettings(provider="anthropic", model="test-model"),
-        provider=runtime,
-    )
+    story.write_text(
+        """---
+title: Chain Story
+---
 
-    developed = agent.develop(request)
+The lamp was lit at the door. A tired courier stopped beside it.
+""",
+        encoding="utf-8",
+    )
+    request = parse_story_file(story)
+    service = StoryDevelopmentService(PlanningSettings(), provider=_GenericStageProvider())
+
+    developed = service.develop(request)
     rendered = render_developed_script(developed)
     document = parse_script(rendered)
+    issues = validate_script(document)
 
-    assert developed.frontmatter["development_method"] == "intelligent"
-    assert developed.frontmatter["development_model"] == "test-model"
-    assert developed.frontmatter["generated_by"] == "anthropic:test-model"
-    assert developed.scenes[0].characters == ("widow",)
-    assert developed.scenes[0].production_priority.motion == 7
-    assert developed.scenes[0].production_priority.music == 8
-    assert developed.scenes[0].production_priority.sfx == 6
-    assert developed.scenes[0].production_priority.reason == "Opening hook and primary character introduction."
-    assert developed.development_brief["recommended_format"] == "cinematic narrated documentary"
-    assert developed.creative_treatment["narration_strategy"] == "voiceover-led"
-    assert developed.characters[0].id == "widow"
-    assert developed.characters[0].prompt.startswith("Cinematic reference portrait")
-    assert developed.quality_check["unsupported_inventions"] == []
-    assert document.frontmatter["generated_by"] == "anthropic:test-model"
-    assert document.scenes[0].visual.startswith("A widow")
-    assert "messages" in runtime.input
-    assert (tmp_path / "cache" / "development" / "development.raw.json").exists()
+    artifact_dir = tmp_path / "cache" / "development"
+    expected_artifacts = [
+        "01-producer.json",
+        "02-story-editor.json",
+        "03-scene-writer.json",
+        "04-visual-director.json",
+        "05-sound-music-designer.json",
+        "06-script-assembly.json",
+    ]
+
+    assert developed.frontmatter["development_method"] == "role_agent_pipeline"
+    assert developed.scenes
+    assert developed.quality_check["chain_qa"]["ok"] is True
+    assert not [issue for issue in issues if issue.level == "error"]
+    assert all((artifact_dir / name).exists() for name in expected_artifacts)
+    assert (artifact_dir / "development.input.json").exists()
+    assert (artifact_dir / "development.qa.json").exists()
+    assert (artifact_dir / "development.raw.json").exists()
 
 
-def test_story_development_agent_streams_without_writing_stream_log(tmp_path: Path):
+def test_development_chain_has_real_prompt_for_every_stage(tmp_path: Path):
     story = tmp_path / "story.md"
-    story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
+    story.write_text("---\ntitle: Prompt Story\n---\n\nA small source idea.", encoding="utf-8")
     request = parse_story_file(story)
-    runtime = _FakeAgent(_valid_development_json())
-    seen_events = []
-    agent = StoryDevelopmentService(
-        PlanningSettings(provider="anthropic", model="test-model"),
-        provider=runtime,
-        stream_callback=seen_events.append,
-    )
 
-    developed = agent.develop(request)
-    runtime.input["_stream_callback"](
-        {
-            "provider": "anthropic",
-            "event": "message_start",
-            "attempt": 0,
-        }
-    )
-
-    stream_log = tmp_path / "cache" / "development" / "development.stream.log"
-
-    assert developed.title == "The Gate"
-    assert not stream_log.exists()
-    assert seen_events[-1]["event"] == "message_start"
-
-
-def test_story_development_agent_accepts_wrapped_json(tmp_path: Path):
-    story = tmp_path / "story.md"
-    story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
-    request = parse_story_file(story)
-    runtime = _FakeAgent(f"Here is the script JSON:\n\n{_valid_development_json()}\n\nDone.")
-    agent = StoryDevelopmentService(
-        PlanningSettings(provider="anthropic", model="claude-test-model"),
-        provider=runtime,
-    )
-
-    developed = agent.develop(request)
-
-    assert developed.title == "The Gate"
-    assert len(developed.scenes) == 1
-
-
-def test_story_development_agent_repairs_invalid_json(tmp_path: Path):
-    story = tmp_path / "story.md"
-    story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
-    request = parse_story_file(story)
-    runtime = _SequenceAgent(["not json", _valid_development_json()])
-    agent = StoryDevelopmentService(
-        PlanningSettings(max_repair_attempts=1),
-        provider=runtime,
-    )
-
-    developed = agent.develop(request)
-
-    assert developed.title == "The Gate"
-    assert len(runtime.inputs) == 2
-    assert "Repair the previous Obify script development response" in runtime.inputs[1]["input"]
-
-
-def test_story_development_agent_repairs_invalid_rendered_script(tmp_path: Path):
-    story = tmp_path / "story.md"
-    story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
-    request = parse_story_file(story)
-    invalid_rendered_script_json = """
-{
-  "title": "The Gate",
-  "scenes": [
-    {
-      "id": "scene-01",
-      "title": "At The Gate",
-      "duration": "10s",
-      "voiceover": "At the gate, the choice arrived.\\n\\n## Scene 99: Broken",
-      "visual": "A widow at an ancient city gate."
+    expected = {
+        "producer",
+        "story_editor",
+        "scene_writer",
+        "visual_director",
+        "sound_music_designer",
     }
-  ]
-}
-"""
-    runtime = _SequenceAgent([invalid_rendered_script_json, _valid_development_json()])
-    agent = StoryDevelopmentService(
-        PlanningSettings(max_repair_attempts=1),
-        provider=runtime,
+
+    assert set(STAGE_PROMPTS) == expected
+    agent_input = build_stage_agent_input(
+        "sound_music_designer",
+        context=DevelopmentChainContext(request=request),
+        settings=PlanningSettings(),
     )
-
-    developed = agent.develop(request)
-
-    assert developed.title == "The Gate"
-    assert len(runtime.inputs) == 2
-    assert "rendered script validation error" in runtime.inputs[1]["input"]
-    assert "Do not include markdown headings inside field values" in runtime.inputs[1]["input"]
+    assert "Sound" in agent_input["system"]
+    assert "Return only valid JSON" in agent_input["input"]
 
 
-def test_story_development_agent_prunes_optional_fields_over_max_budget(tmp_path: Path):
+def test_late_role_agent_input_includes_locked_artifacts_as_source_of_truth(tmp_path: Path):
     story = tmp_path / "story.md"
-    story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
+    story.write_text("---\ntitle: Compact Story\n---\n\n" + "A long source. " * 1000, encoding="utf-8")
     request = parse_story_file(story)
-    over_budget_json = """
-{
-  "title": "The Gate",
-  "scenes": [
-    {
-      "id": "scene-01",
-      "title": "Plain Setup",
-      "voiceover": "The road was quiet.",
-      "visual": "A quiet road outside the city.",
-      "music": "Music one.",
-      "sfx": "SFX one.",
-      "production_priority": {
-        "music": 2,
-        "sfx": 2,
-        "reason": "Low-impact setup."
-      }
-    },
-    {
-      "id": "scene-02",
-      "title": "The Last Choice",
-      "voiceover": "The widow faced the last choice before the miracle.",
-      "visual": "A starving widow holding a jar of oil and bread.",
-      "music": "Intimate music for the emotional turning point.",
-      "sfx": "Clay jar, oil, and fire ambience.",
-      "production_priority": {
-        "music": 9,
-        "sfx": 8,
-        "reason": "Central emotional choice."
-      }
-    },
-    {
-      "id": "scene-03",
-      "title": "Final Revelation",
-      "voiceover": "The final reveal landed with quiet hope.",
-      "visual": "The miracle payoff at dawn.",
-      "music": "Reflective resolve for the ending payoff.",
-      "sfx": "Soft silence, wind, and dawn room tone.",
-      "production_priority": {
-        "music": 10,
-        "sfx": 9,
-        "reason": "Final reveal and payoff."
-      }
-    }
-  ]
-}
-"""
-    settings = PlanningSettings(
-        max_repair_attempts=0,
-        development=DevelopmentSettings(
-            budgets=DevelopmentBudgetsSettings(
-                music_tracks=DevelopmentBudgetSettings(count=2),
-                sfx_cues=DevelopmentBudgetSettings(count=2),
-            )
+    context = DevelopmentChainContext(
+        request=request,
+        artifacts=(
+            StageResult(
+                stage="producer",
+                summary="Producer complete.",
+                data={"large": "x" * 10_000},
+            ),
+            StageResult(
+                stage="scene_writer",
+                summary="Scenes drafted.",
+                data={"scenes": [{"id": "scene-01", "voiceover": "y" * 3000}]},
+            ),
         ),
     )
-    agent = StoryDevelopmentService(settings, provider=_FakeAgent(over_budget_json))
 
-    developed = agent.develop(request)
+    agent_input = build_stage_agent_input(
+        "visual_director",
+        context=context,
+        settings=PlanningSettings(),
+    )
+    payload = json.loads(agent_input["input"])
 
-    assert sum(1 for scene in developed.scenes if scene.music) == 2
-    assert sum(1 for scene in developed.scenes if scene.sfx) == 2
-    assert developed.scenes[0].music is None
-    assert developed.scenes[0].sfx is None
-    assert developed.scenes[1].music
-    assert developed.scenes[1].sfx
-    assert developed.scenes[2].music
-    assert developed.scenes[2].sfx
+    assert payload["task"]["role"] == "visual_director"
+    assert payload["story"]["body"].startswith("A long source.")
+    assert [item["stage"] for item in payload["locked_artifacts"]] == ["producer", "scene_writer"]
+    assert payload["locked_artifacts"][1]["data"]["scenes"][0]["id"] == "scene-01"
 
 
-def test_story_development_agent_rejects_invalid_schema(tmp_path: Path):
+def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_types(tmp_path: Path):
     story = tmp_path / "story.md"
-    story.write_text("At the gate, the whole story narrowed into one choice.", encoding="utf-8")
+    story.write_text("---\ntitle: Visual Budget\n---\n\nA small source idea.", encoding="utf-8")
     request = parse_story_file(story)
-    agent = StoryDevelopmentService(
-        PlanningSettings(max_repair_attempts=0),
-        provider=_FakeAgent('{"title": "Bad", "scenes": []}'),
+    settings = PlanningSettings(
+        development=DevelopmentSettings(
+            budgets=DevelopmentBudgetsSettings(
+                motion_scenes=DevelopmentBudgetSettings(mode="max", count=0),
+            )
+        )
     )
 
-    try:
-        agent.develop(request)
-    except StoryDevelopmentAgentError as exc:
-        assert "invalid JSON" in str(exc)
-    else:
-        raise AssertionError("expected StoryDevelopmentAgentError")
+    agent_input = build_stage_agent_input(
+        "visual_director",
+        context=DevelopmentChainContext(request=request),
+        settings=settings,
+    )
+    payload = json.loads(agent_input["input"])
+    visual_constraints = payload["production_constraints"]["visuals"]
+
+    assert payload["production_constraints"]["budgets"]["motion_scenes"] == {
+        "mode": "max",
+        "count": 0,
+        "strategy": "highest_impact",
+    }
+    assert visual_constraints["allowed_clip_types"] == ["still"]
+    assert visual_constraints["max_motion_clips"] == 0
+    assert "slow_zoom_in" in visual_constraints["supported_ken_burns"]
+    assert "dissolve" in visual_constraints["supported_transitions"]
 
 
-def test_story_development_messages_include_schema(tmp_path: Path):
+def test_visual_director_agent_input_allows_motion_when_budget_allows(tmp_path: Path):
     story = tmp_path / "story.md"
-    story.write_text("---\ntitle: Test\n---\n\nStory body.", encoding="utf-8")
+    story.write_text("---\ntitle: Visual Budget\n---\n\nA small source idea.", encoding="utf-8")
+    request = parse_story_file(story)
+    settings = PlanningSettings(
+        development=DevelopmentSettings(
+            budgets=DevelopmentBudgetsSettings(
+                motion_scenes=DevelopmentBudgetSettings(mode="max", count=2),
+            )
+        )
+    )
+
+    agent_input = build_stage_agent_input(
+        "visual_director",
+        context=DevelopmentChainContext(request=request),
+        settings=settings,
+    )
+    payload = json.loads(agent_input["input"])
+
+    assert payload["production_constraints"]["visuals"]["allowed_clip_types"] == ["still", "motion"]
+    assert payload["production_constraints"]["visuals"]["max_motion_clips"] == 2
+
+
+def test_anthropic_stage_provider_requests_structured_output():
+    captured = {}
+
+    class Options:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    options = _claude_agent_options(
+        Options,
+        PlanningSettings(model="claude-opus-4-6"),
+        {"stage": "producer", "system": "System prompt."},
+    )
+
+    assert isinstance(options, Options)
+    assert captured["model"] == "claude-opus-4-6"
+    assert captured["output_format"]["type"] == "json_schema"
+    schema = captured["output_format"]["schema"]
+    assert schema["properties"]["stage"]["const"] == "producer"
+    assert schema["required"] == ["stage", "summary", "data"]
+
+
+def test_openai_stage_provider_builds_structured_agent():
+    captured = {}
+
+    class Agent:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    agent = _openai_agent(
+        Agent,
+        PlanningSettings(provider="openai", model="gpt-5.5", api_key_env="OPENAI_API_KEY"),
+        {"stage": "producer", "system": "System prompt."},
+    )
+
+    assert isinstance(agent, Agent)
+    assert captured["name"] == "obify-producer"
+    assert captured["model"] == "gpt-5.5"
+    assert captured["instructions"] == "System prompt."
+    assert captured["output_type"].__name__ == "OpenAIStageResponse"
+
+
+def test_openai_stage_provider_uses_non_strict_output_schema_when_available():
+    captured = {}
+
+    class AgentOutputSchema:
+        def __init__(self, output_type, *, strict_json_schema=True):
+            captured["output_type"] = output_type
+            captured["strict_json_schema"] = strict_json_schema
+
+    output_type = _openai_output_type(AgentOutputSchema)
+
+    assert isinstance(output_type, AgentOutputSchema)
+    assert captured["output_type"].__name__ == "OpenAIStageResponse"
+    assert captured["strict_json_schema"] is False
+
+
+def test_factory_supports_openai_provider():
+    settings = PlanningSettings(provider="openai", model="gpt-5.5", api_key_env="OPENAI_API_KEY")
+
+    provider = build_story_development_provider(settings)
+
+    assert isinstance(provider, OpenAIStoryDevelopmentProvider)
+
+
+def test_openai_readiness_reports_missing_sdk_and_key(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    settings = PlanningSettings(provider="openai", model="gpt-5.5", api_key_env="OPENAI_API_KEY")
+
+    issues = check_story_development_readiness(settings)
+
+    messages = [issue.message for issue in issues]
+    assert any("openai-agents is required" in message for message in messages)
+    assert "OPENAI_API_KEY is required for planning.provider=openai" in messages
+
+
+def test_openai_stage_provider_invokes_agents_sdk(monkeypatch, tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: OpenAI\n---\n\nSource.", encoding="utf-8")
+    request = parse_story_file(story)
+    captured = {}
+
+    class Agent:
+        def __init__(self, **kwargs):
+            captured["agent_kwargs"] = kwargs
+
+    class Result:
+        final_output = {
+            "stage": "producer",
+            "summary": "OpenAI stage complete.",
+            "data": {"source_type": "story"},
+        }
+
+    class Runner:
+        @staticmethod
+        def run_sync(agent, input):
+            captured["agent"] = agent
+            captured["input"] = input
+            return Result()
+
+    monkeypatch.setitem(sys.modules, "agents", types.SimpleNamespace(Agent=Agent, Runner=Runner))
+    provider = OpenAIStoryDevelopmentProvider(
+        PlanningSettings(provider="openai", model="gpt-5.5", api_key_env="OPENAI_API_KEY")
+    )
+    context = DevelopmentChainContext(request=request)
+
+    response = provider.invoke_stage(
+        {
+            "stage": "producer",
+            "system": "System prompt.",
+            "input": '{"stage": "producer"}',
+        },
+        context,
+    )
+
+    assert response["structured_response"]["summary"] == "OpenAI stage complete."
+    assert captured["agent_kwargs"]["model"] == "gpt-5.5"
+    assert captured["input"] == '{"stage": "producer"}'
+
+
+def test_development_chain_can_use_agentic_stages(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text(
+        """---
+title: Agentic Chain
+target_duration: 45s
+audience: students
+constraints:
+  - keep it simple
+---
+
+Light helps people understand what they can and cannot see.
+""",
+        encoding="utf-8",
+    )
+    request = parse_story_file(story)
+    provider = _FakeStageProvider()
+
+    developed = run_development_chain(
+        request,
+        settings=PlanningSettings(development=DevelopmentSettings(allow_deterministic_fallback=True)),
+        stage_provider=provider,
+        agentic_stages={"producer", "story_editor"},
+    )
+
+    assert [item["stage"] for item in provider.inputs] == [
+        "producer",
+        "story_editor",
+    ]
+    assert developed.development_brief["producer"]["source_type"] == "education brief"
+    assert developed.frontmatter["development_method"] == "role_agent_pipeline"
+    assert (tmp_path / "cache" / "development" / "01-producer.json").exists()
+
+
+def test_development_chain_resumes_from_completed_stage_cache(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text(
+        """---
+title: Resumed Chain
+target_duration: 45s
+audience: students
+constraints:
+  - keep it simple
+---
+
+Light helps people understand what they can and cannot see.
+""",
+        encoding="utf-8",
+    )
+    request = parse_story_file(story)
+    first_provider = _FakeStageProvider()
+
+    run_development_chain(
+        request,
+        settings=PlanningSettings(development=DevelopmentSettings(allow_deterministic_fallback=True)),
+        stage_provider=first_provider,
+        agentic_stages={"producer", "story_editor"},
+    )
+    (tmp_path / "cache" / "development" / "02-story-editor.json").unlink()
+    second_provider = _FakeStageProvider()
+
+    developed = run_development_chain(
+        request,
+        settings=PlanningSettings(development=DevelopmentSettings(allow_deterministic_fallback=True)),
+        stage_provider=second_provider,
+        agentic_stages={"producer", "story_editor"},
+    )
+
+    assert [item["stage"] for item in second_provider.inputs] == ["story_editor"]
+    assert developed.development_brief["producer"]["source_type"] == "education brief"
+
+
+def test_agentic_script_assembly_preserves_staged_scene_count_and_characters(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text(
+        """---
+title: Agentic Assembly
+---
+
+This source is intentionally longer than two sentences. It should not be re-chunked by the legacy developer.
+The staged script controls the final structure.
+""",
+        encoding="utf-8",
+    )
     request = parse_story_file(story)
 
-    messages = build_story_development_messages(request)
+    developed = run_development_chain(
+        request,
+        settings=PlanningSettings(),
+        stage_provider=_AgenticAssemblyStageProvider(),
+        agentic_stages={
+            "producer",
+            "story_editor",
+            "scene_writer",
+            "visual_director",
+            "sound_music_designer",
+        },
+    )
 
-    assert "story development agent" in messages[0][1]
-    assert "executive producer" in messages[0][1]
-    assert "Do not merely summarize" in messages[0][1]
-    assert '"expected_schema"' in messages[1][1]
-    assert '"creative_direction"' in messages[1][1]
-    assert '"production_budgets"' in messages[1][1]
-    assert '"development_brief"' in messages[1][1]
-    assert '"creative_treatment"' in messages[1][1]
-    assert '"characters"' in messages[1][1]
-    assert '"quality_check"' in messages[1][1]
-    assert "reusable cinematic character reference portrait prompt" in messages[1][1]
-    assert "Choose the production form that best serves the story" in messages[1][1]
-    assert "rank the scenes by story impact" in messages[1][1]
-    assert '"selection_priority"' in messages[1][1]
-    assert '"production_priority"' in messages[1][1]
-    assert "Story body." in messages[1][1]
+    assert [scene.id for scene in developed.scenes] == ["S01", "S02"]
+    assert len(developed.scenes) == 2
+    assert [character.id for character in developed.characters] == ["widow"]
+    assert developed.scenes[1].characters == ("widow",)
+
+
+def test_agentic_script_assembly_preserves_multi_visual_clips(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Multi Visual\n---\n\nA short source.", encoding="utf-8")
+    request = parse_story_file(story)
+
+    developed = run_development_chain(
+        request,
+        settings=PlanningSettings(),
+        stage_provider=_AgenticAssemblyStageProvider(),
+        agentic_stages={
+            "producer",
+            "story_editor",
+            "scene_writer",
+            "visual_director",
+            "sound_music_designer",
+        },
+    )
+
+    scene = developed.scenes[1]
+    assert scene.visual is None
+    assert len(scene.visual_clips) == 2
+    assert scene.visual_clips[0].prompt.startswith("Wide frame")
+    assert scene.visual_clips[0].ken_burns == "slow_zoom_in"
+    assert scene.visual_clips[0].anchor == "The choice was made"
+    assert scene.visual_clips[1].ken_burns == "hold"
+    assert scene.visual_clips[1].fit == "contain"
+    assert scene.transition_in == "dissolve"
+
+    rendered = render_developed_script(developed)
+    assert "Visual Clips:" in rendered
+    document = parse_script(rendered, path=tmp_path / "script.md")
+    assert len(document.scenes[1].visual_clips) == 2
+    assert not [issue for issue in validate_script(document) if issue.level == "error"]
+
+
+def test_role_agent_assembly_normalizes_visual_vocabulary_and_missing_characters(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Visual Vocabulary\n---\n\nA short source.", encoding="utf-8")
+    request = parse_story_file(story)
+
+    developed = run_development_chain(
+        request,
+        settings=PlanningSettings(),
+        stage_provider=_UnsupportedVisualVocabularyProvider(),
+        agentic_stages={"producer", "story_editor", "scene_writer", "visual_director", "sound_music_designer"},
+    )
+
+    assert developed.scenes[0].transition_in == "fade"
+    assert developed.scenes[0].visual_clips[0].ken_burns == "slow_zoom_in"
+    assert developed.scenes[0].visual_clips[0].fit == "cover"
+    assert developed.scenes[1].transition_in == "cut"
+    assert developed.scenes[1].visual == "The jar remains full on the table."
+    assert {character.id for character in developed.characters} == {"Elijah", "Widow"}
+
+    rendered = render_developed_script(developed)
+    document = parse_script(rendered, path=tmp_path / "script.md")
+    assert not [issue for issue in validate_script(document) if issue.level == "error"]
+
+
+def test_role_agent_assembly_matches_visual_timing_by_anchor(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Duplicate Beats\n---\n\nA short source.", encoding="utf-8")
+    request = parse_story_file(story)
+
+    developed = run_development_chain(
+        request,
+        settings=PlanningSettings(),
+        stage_provider=_AnchorTimingProvider(),
+        agentic_stages={"producer", "story_editor", "scene_writer", "visual_director", "sound_music_designer"},
+    )
+
+    assert [clip.anchor for clip in developed.scenes[0].visual_clips] == ["first", "second"]
+    assert [clip.duration for clip in developed.scenes[0].visual_clips] == [None, None]
+    assert [clip.anchor for clip in developed.scenes[1].visual_clips] == ["water", "bread"]
+    assert [clip.duration for clip in developed.scenes[1].visual_clips] == [None, None]
+
+    rendered = render_developed_script(developed)
+    document = parse_script(rendered, path=tmp_path / "script.md")
+    assert not [issue for issue in validate_script(document) if issue.level == "error"]
+
+
+def test_development_chain_qa_reports_missing_role_artifacts(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text(
+        """---
+title: Doctor Failure
+---
+
+The lamp was lit at the door. A tired courier stopped beside it.
+""",
+        encoding="utf-8",
+    )
+    request = parse_story_file(story)
+
+    context = DevelopmentChainContext(
+        request=request,
+        artifacts=(StageResult("producer", "ok", {}),),
+        developed_script=DevelopedScript(
+            title="Missing Roles",
+            scenes=(DevelopedScene(id="S01", title="One", voiceover="One.", visual="Visual one."),),
+        ),
+    )
+
+    report = run_chain_qa(context, PlanningSettings())
+
+    assert report.ok is False
+    assert any("missing development artifact" in error for error in report.errors)
+
+
+def test_development_chain_qa_warns_on_generic_title_and_runtime_mismatch(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Story\n---\n\nA short source.", encoding="utf-8")
+    request = parse_story_file(story)
+    script = DevelopedScript(
+        title="Story",
+        frontmatter={"target_duration": "8-12 minutes"},
+        development_brief={"producer": {"target_word_count": 1300}},
+        scenes=(
+            DevelopedScene(
+                id="S01",
+                title="One",
+                voiceover="A short narrated beat.",
+                visual="A restrained visual.",
+                audio_intent="voiceover_led",
+            ),
+        ),
+    )
+    context = DevelopmentChainContext(
+        request=request,
+        artifacts=(
+            StageResult("producer", "ok", {}),
+            StageResult("story_editor", "ok", {}),
+            StageResult("scene_writer", "ok", {}),
+            StageResult("visual_director", "ok", {}),
+            StageResult("sound_music_designer", "ok", {}),
+            StageResult("script_assembly", "ok", {}),
+        ),
+        developed_script=script,
+    )
+
+    report = run_chain_qa(context, PlanningSettings())
+
+    assert report.ok is True
+    assert any("script title is generic" in warning for warning in report.warnings)
+    assert any("voiceover word count" in warning for warning in report.warnings)
+    assert any("Expand scene voiceover" in recommendation for recommendation in report.recommendations)
+
+
+def test_role_artifacts_do_not_block_chain_qa(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Standards\n---\n\nA short source.", encoding="utf-8")
+    request = parse_story_file(story)
+    script = DevelopedScript(
+        title="Standards",
+        scenes=(
+                DevelopedScene(
+                    id="S01",
+                    title="One",
+                    voiceover="A framed interpretive sentence.",
+                    visual="A restrained visual.",
+                    audio_intent="voiceover_led",
+                    duration="6s",
+                ),
+        ),
+    )
+    context = DevelopmentChainContext(
+        request=request,
+        artifacts=(
+            StageResult("producer", "ok", {}),
+            StageResult("story_editor", "ok", {}),
+            StageResult("scene_writer", "ok", {}),
+            StageResult("visual_director", "ok", {}),
+            StageResult("sound_music_designer", "ok", {}),
+            StageResult("script_assembly", "ok", {}),
+        ),
+        developed_script=script,
+    )
+
+    report = run_chain_qa(context, PlanningSettings())
+
+    assert report.ok is True
+    assert not report.errors
+    assert not report.warnings
+
+
+def test_validate_developed_script_counts_motion_visual_clip_in_exact_budget():
+    script = DevelopedScript(
+        title="Motion Budget",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Clip Motion",
+                voiceover="The light moved.",
+                visual="Fallback visual.",
+                visual_clips=(
+                    VisualClip(
+                        type="motion",
+                        prompt="Source still.",
+                        motion="Slow push toward the window.",
+                        anchor="The light moved",
+                    ),
+                ),
+            ),
+            DevelopedScene(
+                id="scene-02",
+                title="Still Scene",
+                voiceover="Everything else held.",
+                visual="Still image.",
+            ),
+        ),
+    )
+    settings = PlanningSettings(
+        development=DevelopmentSettings(
+            budgets=DevelopmentBudgetsSettings(
+                motion_scenes=DevelopmentBudgetSettings(mode="exact", count=1),
+            )
+        )
+    )
+
+    errors = validate_developed_script(script, settings=settings)
+
+    assert "budget mismatch for motion_scenes" not in errors
+
+
+def test_motion_budget_repair_preserves_visual_when_scene_only_has_motion_clips(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Motion Repair\n---\n\nA short source.", encoding="utf-8")
+    request = parse_story_file(story)
+
+    developed = run_development_chain(
+        request,
+        settings=PlanningSettings(
+            development=DevelopmentSettings(
+                budgets=DevelopmentBudgetsSettings(
+                    motion_scenes=DevelopmentBudgetSettings(mode="max", count=0),
+                )
+            )
+        ),
+        stage_provider=_UnsupportedVisualVocabularyProvider(),
+        agentic_stages={"producer", "story_editor", "scene_writer", "visual_director", "sound_music_designer"},
+    )
+
+    assert developed.scenes[0].visual_clips[0].type == "still"
+    assert developed.scenes[0].visual_clips[0].prompt == "The widow and Elijah at the gate."
+    assert developed.quality_check["chain_qa"]["ok"] is True
 
 
 def test_validate_developed_script_enforces_exact_budget():
@@ -645,3 +1660,285 @@ def test_validate_developed_script_requires_top_level_character_designs():
     errors = validate_developed_script(script)
 
     assert "top-level characters missing for scene character ids: 'widow'" in errors
+
+
+def test_rendered_script_allows_audio_intent_without_voiceover():
+    script = DevelopedScript(
+        title="Silent Beat",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Hold",
+                voiceover=None,
+                audio_intent="music_only",
+                visual="Still frame of a waiting doorway.",
+                notes="Let the score carry the beat.",
+            ),
+        ),
+    )
+
+    rendered = render_developed_script(script)
+    document = parse_script(rendered)
+    issues = validate_script(document)
+
+    assert "Audio Intent:" not in rendered
+    assert document.scenes[0].voiceover is None
+    assert not [issue for issue in issues if issue.level == "error"]
+
+
+def test_rendered_script_preserves_visual_clips():
+    script = DevelopedScript(
+        title="Clip Scene",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Sequence",
+                voiceover="A short narrated beat.",
+                visual_clips=(
+                    VisualClip(
+                        type="still",
+                        prompt="Wide establishing still of the courtyard.",
+                        duration="4s",
+                    ),
+                    VisualClip(
+                        type="still",
+                        prompt="Close still of the waiting hands.",
+                        duration="3s",
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    rendered = render_developed_script(script)
+    document = parse_script(rendered)
+
+    assert "Visual Clips:" in rendered
+    assert "Visual:\n" not in rendered
+    assert len(document.scenes[0].visual_clips) == 2
+    assert document.scenes[0].visual is None
+    assert document.scenes[0].visual_clips[0].prompt.startswith("Wide establishing")
+
+
+def test_rendered_script_preserves_motion_visual_clip():
+    script = DevelopedScript(
+        title="Motion Clip Scene",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Lift",
+                voiceover="The light opened over the room.",
+                visual_clips=(
+                    VisualClip(
+                        type="motion",
+                        prompt="Sunlit room seen from the doorway, cinematic still source.",
+                        motion="Slow push toward the opening window light.",
+                        duration="5s",
+                        anchor="The light opened",
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    rendered = render_developed_script(script)
+    document = parse_script(rendered)
+
+    clip = document.scenes[0].visual_clips[0]
+    assert clip.type == "motion"
+    assert clip.motion == "Slow push toward the opening window light."
+    assert clip.anchor == "The light opened"
+
+
+def test_rendered_script_preserves_visual_grammar():
+    script = DevelopedScript(
+        title="Visual Grammar",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Hold",
+                voiceover="The room waited.",
+                visual="A still room with a single shaft of light.",
+                visual_ken_burns="subtle_zoom_in",
+                visual_fit="contain",
+                transition_in="fade",
+            ),
+            DevelopedScene(
+                id="scene-02",
+                title="Sequence",
+                voiceover="First he waited. Then the door opened.",
+                visual_clips=(
+                    VisualClip(
+                        type="still",
+                        prompt="A quiet doorway.",
+                        anchor="First he waited",
+                        ken_burns="pan_right",
+                        fit="cover",
+                    ),
+                    VisualClip(
+                        type="still",
+                        prompt="The open doorway.",
+                        anchor="door opened",
+                        ken_burns="hold",
+                        fit="contain",
+                    ),
+                ),
+                transition_in="dissolve",
+            ),
+        ),
+    )
+
+    rendered = render_developed_script(script)
+    document = parse_script(rendered)
+    issues = validate_script(document)
+
+    assert document.scenes[0].visual_ken_burns == "subtle_zoom_in"
+    assert document.scenes[0].visual_fit == "contain"
+    assert document.scenes[0].transition_in == "fade"
+    assert document.scenes[1].transition_in == "dissolve"
+    assert document.scenes[1].visual_clips[0].ken_burns == "pan_right"
+    assert document.scenes[1].visual_clips[0].fit == "cover"
+    assert not [issue for issue in issues if issue.level == "error"]
+
+
+def test_rendered_script_preserves_voice_timing_metadata():
+    script = DevelopedScript(
+        title="Voice Timing",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Timed",
+                voiceover="The room waited. Then the door opened.",
+                estimated_voiceover_duration="4s",
+                voice_profile="configured_voice",
+                timing_risk="long_scene_may_need_additional_visual_beats",
+                visual_clips=(
+                    VisualClip(
+                        type="still",
+                        prompt="A quiet room.",
+                        anchor="A quiet room",
+                    ),
+                    VisualClip(
+                        type="still",
+                        prompt="An open door.",
+                        anchor="An open door",
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    rendered = render_developed_script(script)
+    document = parse_script(rendered)
+    issues = validate_script(document)
+
+    assert "Estimated Voiceover Duration:" not in rendered
+    assert "Voice Profile:" not in rendered
+    assert "Timing Risk:" not in rendered
+    assert document.scenes[0].visual_clips[1].anchor == "An open door"
+    assert not [issue for issue in issues if issue.level == "error"]
+
+def test_validate_developed_script_rejects_voiceover_mismatch_for_audio_intent():
+    script = DevelopedScript(
+        title="Audio Intent",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Silent Hold",
+                voiceover="This should not be here.",
+                audio_intent="silence",
+                visual="A held empty room.",
+            ),
+        ),
+    )
+
+    errors = validate_developed_script(script)
+
+    assert "scene-01 audio_intent silence should not include voiceover" in errors
+
+
+def test_validate_developed_script_requires_timing_metadata_for_multi_clip_voiceover_scene():
+    script = DevelopedScript(
+        title="Timing",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Narrated Beat",
+                voiceover="He waited for years. Then everything changed.",
+                visual="Fallback visual.",
+                visual_clips=(
+                    VisualClip(type="still", prompt="First image."),
+                    VisualClip(type="still", prompt="Second image.", anchor="everything changed"),
+                ),
+            ),
+        ),
+    )
+
+    errors = validate_developed_script(script)
+
+    assert "scene-01 visual clip 1 needs duration or anchor for timing alignment" in errors
+
+
+def test_rendered_script_rejects_multi_clip_silent_scene_without_durations():
+    script = DevelopedScript(
+        title="Silent Clips",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Silent Passage",
+                voiceover=None,
+                audio_intent="music_only",
+                visual="Fallback visual.",
+                visual_clips=(
+                    VisualClip(type="still", prompt="First image."),
+                    VisualClip(type="still", prompt="Second image.", duration="3s"),
+                ),
+            ),
+        ),
+    )
+
+    rendered = render_developed_script(script)
+    document = parse_script(rendered)
+    issues = validate_script(document)
+
+    assert any(
+        "visual clip 1 needs explicit duration when the scene has no Voiceover" in issue.message
+        for issue in issues
+    )
+
+
+def test_rendered_script_rejects_more_than_one_motion_clip_per_scene():
+    script = DevelopedScript(
+        title="Too Much Motion",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Overdirected",
+                voiceover="The room changed twice.",
+                visual="Fallback visual.",
+                visual_clips=(
+                    VisualClip(
+                        type="motion",
+                        prompt="First source still.",
+                        motion="Slow drift left.",
+                        anchor="The room",
+                    ),
+                    VisualClip(
+                        type="motion",
+                        prompt="Second source still.",
+                        motion="Slow drift right.",
+                        anchor="changed twice",
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    rendered = render_developed_script(script)
+    document = parse_script(rendered)
+    issues = validate_script(document)
+
+    assert any(
+        "uses 2 motion clips; keep at most one motion clip per scene" in issue.message
+        for issue in issues
+    )

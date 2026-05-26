@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,139 @@ from obify.services import (
     resolve_video_path,
     validate_project_script,
 )
+
+
+class _GenericStageProvider:
+    def invoke_stage(self, agent_input, context):
+        del context
+        stage = agent_input["stage"]
+        payloads = {
+            "producer": {
+                "stage": "producer",
+                "summary": "Producer complete.",
+                "data": {
+                    "source_type": "story",
+                    "content_type": "general",
+                    "user_intent": "develop a narrated story",
+                    "recommended_format": "narrated short",
+                    "readiness": "ready",
+                    "target_duration": "45s",
+                    "target_word_count": 90,
+                    "audience": "general viewers",
+                    "tone": "clear",
+                    "route": "enhance_then_script",
+                    "production_goal": "Create a clear narrated production.",
+                    "risk_level": "low",
+                    "truth_sensitivity": "low",
+                    "source_strengths": ["Clear central idea."],
+                    "source_gaps": [],
+                    "must_preserve": ["Preserve the source meaning."],
+                    "development_strategy": {
+                        "story_editor": "Create locked beats.",
+                        "scene_writer": "Write scene narration.",
+                        "visual_director": "Assign concrete visuals.",
+                        "sound_music_designer": "Assign tasteful sound and music.",
+                    },
+                    "visual_constraints": ["Keep visuals readable."],
+                    "audio_constraints": ["Keep voiceover clear."],
+                    "editorial_priorities": ["Keep the story coherent."],
+                },
+            },
+            "story_editor": {
+                "stage": "story_editor",
+                "summary": "Story edit complete.",
+                "data": {
+                    "enhanced_story": "A woman stood at the gate with two sticks and one final decision.",
+                    "story_summary": "A woman faces a final decision at the gate.",
+                    "core_promise": "Make the decision clear.",
+                    "narrative_beats": [
+                        {
+                            "id": "beat_01",
+                            "title": "At The Gate",
+                            "summary": "A woman stood at the gate with two sticks and one final decision.",
+                            "source_anchor": "A woman stood at the gate",
+                            "emotional_state": "quiet tension",
+                            "must_preserve": ["A woman stood at the gate."],
+                            "visual_potential": "A woman at a gate.",
+                        }
+                    ],
+                    "emotional_arc": [
+                        {"beat_id": "beat_01", "emotion": "quiet tension", "intensity": 5, "purpose": "Open the choice."}
+                    ],
+                    "story_contract": {
+                        "must_preserve": ["A woman stood at the gate."],
+                        "allowed_inference": ["Simple atmosphere."],
+                        "must_not_invent": ["Unsupported events."],
+                    },
+                    "truth_review": {
+                        "verified_source_claims": ["A woman stood at the gate."],
+                        "interpretive_framing": [],
+                        "unsupported_or_risky_claims": [],
+                    },
+                    "scene_writing_guidance": {
+                        "recommended_scene_count": 1,
+                        "target_duration": "45s",
+                        "target_word_count": 90,
+                        "voiceover_style": "clear",
+                        "emphasize": ["choice"],
+                        "avoid": ["Unsupported events."],
+                    },
+                },
+            },
+            "scene_writer": {
+                "stage": "scene_writer",
+                "summary": "Scene written.",
+                "data": {
+                    "scenes": [
+                        {
+                            "id": "scene-01",
+                            "title": "At The Gate",
+                            "duration_target": "12s",
+                            "characters": [],
+                            "source_beat_id": "beat_01",
+                            "source_anchor": "A woman stood at the gate",
+                            "story_beat": "A woman stood at the gate with two sticks and one final decision.",
+                            "purpose": "Open the decision.",
+                            "voiceover": "At the gate, one final decision gathered around a woman and two sticks.",
+                            "voiceover_direction": "calm and clear",
+                            "word_count_target": 90,
+                        }
+                    ]
+                },
+            },
+            "visual_director": {
+                "stage": "visual_director",
+                "summary": "Visual assigned.",
+                "data": {
+                    "visuals": [
+                        {
+                            "scene_id": "scene-01",
+                            "transition_in": "fade",
+                            "clips": [
+                                {
+                                    "type": "still",
+                                    "prompt": "A woman standing at a gate with two sticks, cinematic realism.",
+                                    "anchor_text": "At the gate",
+                                    "visual_intent": "Establish the choice.",
+                                    "ken_burns": "hold",
+                                    "fit": "cover",
+                                }
+                            ],
+                        }
+                    ],
+                    "characters": [],
+                },
+            },
+            "sound_music_designer": {
+                "stage": "sound_music_designer",
+                "summary": "Sound assigned.",
+                "data": {
+                    "sfx": [{"scene_id": "scene-01", "prompt": "Soft exterior room tone.", "anchor": "At the gate"}],
+                    "music_arcs": [],
+                },
+            },
+        }
+        return {"output": json.dumps(payloads[stage])}
 
 
 def _write_script_project(video: Path) -> None:
@@ -113,6 +247,40 @@ A woman stood at the gate with two sticks and one final decision.
     assert result.document.scenes
     assert not result.errors
     assert result.output_path.exists()
+
+
+def test_script_development_service_uses_role_agent_pipeline_by_default(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        "obify.services.scripts.build_story_development_provider",
+        lambda settings: _GenericStageProvider(),
+    )
+    story = tmp_path / "story.md"
+    story.write_text(
+        """---
+title: Chain Service Story
+---
+
+A woman stood at the gate with two sticks and one final decision.
+""",
+        encoding="utf-8",
+    )
+
+    result = develop_script(
+        story,
+        settings=Settings(planning=PlanningSettings(provider="anthropic", model="test-model")),
+    )
+
+    artifact_dir = tmp_path / "cache" / "development"
+
+    assert result.wrote
+    assert result.output_path == tmp_path / "script.md"
+    assert result.document.title == "Chain Service Story"
+    assert result.document.frontmatter["development_method"] == "role_agent_pipeline"
+    assert result.document.frontmatter["generated_by"] == "anthropic:test-model"
+    assert result.document.scenes
+    assert not result.errors
+    assert result.output_path.exists()
+    assert (artifact_dir / "06-script-assembly.json").exists()
 
 
 def test_script_development_service_does_not_fallback_to_deterministic(tmp_path: Path, monkeypatch):

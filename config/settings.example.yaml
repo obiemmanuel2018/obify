@@ -22,6 +22,11 @@ planning:
   #
   # Older configs may still include planner/fallback. They are accepted for
   # compatibility, but story development fails if the configured agent fails.
+  # Supported: anthropic, openai.
+  # For OpenAI Agents SDK, use:
+  #   provider: openai
+  #   model: gpt-5.5
+  #   api_key_env: OPENAI_API_KEY
   provider: anthropic
   model: sonnet
   api_key_env: ANTHROPIC_API_KEY
@@ -32,9 +37,15 @@ planning:
   # invalid JSON or invalid script output. Keep low to control LLM spend.
   max_repair_attempts: 1
   development:
+    # True agentic development is the default. Leave this false so missing or
+    # empty role-agent output fails instead of silently using deterministic
+    # creative fallbacks. Set true only for offline/dev smoke tests.
+    allow_deterministic_fallback: false
     # These budgets control how many generated-cost cues the story-development
-    # agent is allowed to place in script.md. `max` means "up to count"; `exact`
-    # means the agent output must contain exactly count cues.
+    # agent is allowed to place in script.md. count: 0 disables a cue type.
+    # With mode: max, count: -1 means unlimited useful cues with no clamping.
+    # Otherwise, `max` means "up to count"; `exact` means the agent output
+    # must contain exactly count cues.
     budgets:
       motion_scenes:
         mode: max

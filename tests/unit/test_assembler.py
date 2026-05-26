@@ -4,6 +4,8 @@ import pytest
 
 from obify.core.assembler import assemble, AssemblerError
 from obify.core.models import StillVisual, MotionVisual, VisualClip
+from obify.core.transcription import Word
+from obify.generation.timing import VoiceoverAlignmentEntry, write_voiceover_alignment_cache
 
 
 def _write_manifest(base: Path, body: dict) -> Path:
@@ -790,6 +792,11 @@ def _sentence_transcription(*end_times: float):
     return Transcription(words=words)
 
 
+def _timed_transcription(words: list[tuple[float, float, str]]):
+    from obify.core.transcription import Transcription, Word
+    return Transcription(words=[Word(start=s, end=e, text=t) for s, e, t in words])
+
+
 class TestInferredTiming:
     """Tests for the inferred-timing branch in _visual_clips()."""
 
@@ -901,3 +908,137 @@ class TestInferredTiming:
         clips = sl.scenes[0].visuals
         # Inferred would produce [50, 50]; explicit duration_sec forces clip 1 to 99.0.
         assert clips[1].duration_sec == pytest.approx(99.0)
+
+    def test_scene_with_anchor_timing_prefers_clip_anchors(self, tmp_path, monkeypatch):
+        """Multi-visual scenes use clip anchors before generic sentence splitting."""
+        base = self._make_scene_base(tmp_path)
+        _write_manifest(base, {
+            "version": 1, "title": "T", "slug": "t",
+            "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+            "scenes": [{
+                "id": "s1",
+                "voiceover": "assets/voiceover/s.mp3",
+                "visuals": [
+                    {
+                        "type": "generated_still",
+                        "output": "assets/stills/a.png",
+                        "generation": {"prompt": "first"},
+                        "anchor": "He waited for years",
+                    },
+                    {
+                        "type": "generated_still",
+                        "output": "assets/stills/b.png",
+                        "generation": {"prompt": "second"},
+                        "anchor": "everything changed",
+                    },
+                ],
+            }],
+        })
+        monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 5.0)
+        monkeypatch.setattr(
+            "obify.core.assembler.transcribe",
+            lambda *a, **kw: _timed_transcription([
+                (0.0, 0.5, "He"),
+                (0.5, 1.0, "waited"),
+                (1.0, 1.5, "for"),
+                (1.5, 2.0, "years."),
+                (2.0, 2.5, "Then,"),
+                (2.5, 3.0, "everything"),
+                (3.0, 4.0, "changed."),
+            ]),
+        )
+
+        sl = assemble(base / "manifest.yaml")
+        clips = sl.scenes[0].visuals
+        assert clips[0].duration_sec == pytest.approx(2.5)
+        assert clips[1].duration_sec == pytest.approx(2.5)
+
+    def test_scene_with_alignment_cache_avoids_whisper_transcription(self, tmp_path, monkeypatch):
+        """Provider timestamp cache is preferred over Whisper for visual timing."""
+        base = self._make_scene_base(tmp_path)
+        _write_manifest(base, {
+            "version": 1, "title": "T", "slug": "t",
+            "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+            "scenes": [{
+                "id": "s1",
+                "voiceover": "assets/voiceover/s.mp3",
+                "visuals": [
+                    {
+                        "type": "generated_still",
+                        "output": "assets/stills/a.png",
+                        "generation": {"prompt": "first"},
+                        "anchor": "He waited",
+                    },
+                    {
+                        "type": "generated_still",
+                        "output": "assets/stills/b.png",
+                        "generation": {"prompt": "second"},
+                        "anchor": "everything changed",
+                    },
+                ],
+            }],
+        })
+        write_voiceover_alignment_cache(
+            base,
+            [
+                VoiceoverAlignmentEntry(
+                    scene_id="s1",
+                    voiceover="assets/voiceover/s.mp3",
+                    duration_sec=5.0,
+                    words=(
+                        Word(start=0.0, end=0.5, text="He"),
+                        Word(start=0.5, end=2.0, text="waited."),
+                        Word(start=2.0, end=2.5, text="Then"),
+                        Word(start=2.5, end=3.0, text="everything"),
+                        Word(start=3.0, end=5.0, text="changed."),
+                    ),
+                )
+            ],
+        )
+        monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 5.0)
+        monkeypatch.setattr(
+            "obify.core.assembler.transcribe",
+            lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Whisper should not run")),
+        )
+
+        sl = assemble(base / "manifest.yaml")
+
+        clips = sl.scenes[0].visuals
+        assert clips[0].duration_sec == pytest.approx(2.5)
+        assert clips[1].duration_sec == pytest.approx(2.5)
+
+    def test_scene_with_partial_anchor_data_falls_back_to_sentence_timing(self, tmp_path, monkeypatch):
+        """If one clip cannot resolve an anchor, assembler falls back cleanly."""
+        base = self._make_scene_base(tmp_path)
+        _write_manifest(base, {
+            "version": 1, "title": "T", "slug": "t",
+            "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+            "scenes": [{
+                "id": "s1",
+                "voiceover": "assets/voiceover/s.mp3",
+                "visuals": [
+                    {
+                        "type": "generated_still",
+                        "output": "assets/stills/a.png",
+                        "generation": {"prompt": "first"},
+                        "anchor": "missing phrase",
+                    },
+                    {
+                        "type": "generated_still",
+                        "output": "assets/stills/b.png",
+                        "generation": {"prompt": "second"},
+                        "anchor": "second sentence",
+                    },
+                ],
+            }],
+        })
+        monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 5.0)
+        monkeypatch.setattr(
+            "obify.core.assembler.transcribe",
+            lambda *a, **kw: _sentence_transcription(2.0, 5.0),
+        )
+
+        sl = assemble(base / "manifest.yaml")
+        clips = sl.scenes[0].visuals
+        assert clips[0].duration_sec == pytest.approx(2.0)
+        assert clips[1].duration_sec == pytest.approx(3.0)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from base64 import b64decode
 from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -42,7 +43,7 @@ class ElevenLabsVoiceProvider:
         model_id = str(job.model or self.settings.model_id)
         url = (
             f"{self.settings.base_url}/v1/text-to-speech/"
-            f"{quote(voice_id, safe='')}"
+            f"{quote(voice_id, safe='')}/with-timestamps"
         )
         payload = {
             "text": job.prompt,
@@ -62,7 +63,7 @@ class ElevenLabsVoiceProvider:
             url,
             data=json.dumps(payload).encode("utf-8"),
             headers={
-                "Accept": "audio/mpeg",
+                "Accept": "application/json",
                 "Content-Type": "application/json",
                 "xi-api-key": api_key,
             },
@@ -71,7 +72,7 @@ class ElevenLabsVoiceProvider:
 
         try:
             with urlopen(request, timeout=self.timeout_sec) as response:
-                audio = response.read()
+                body = response.read()
                 request_id = response.headers.get("request-id")
         except HTTPError as exc:
             detail = _read_error(exc)
@@ -85,10 +86,19 @@ class ElevenLabsVoiceProvider:
         except URLError as exc:
             raise RetryableProviderError(f"ElevenLabs request failed: {exc}") from exc
 
+        try:
+            data = json.loads(body.decode("utf-8"))
+            audio = b64decode(str(data["audio_base64"]))
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise RetryableProviderError("ElevenLabs timestamp response was invalid") from exc
+
         if not audio:
             raise RetryableProviderError("ElevenLabs returned empty audio")
         job.output_path.parent.mkdir(parents=True, exist_ok=True)
         job.output_path.write_bytes(audio)
+        alignment = _compact_alignment(data.get("normalized_alignment") or data.get("alignment"))
+        if alignment is not None:
+            _write_alignment_sidecar(job.output_path, alignment)
         _emit_provider_progress(
             progress_callback,
             job,
@@ -101,7 +111,7 @@ class ElevenLabsVoiceProvider:
         return ProviderResult(
             output_path=str(job.output_path),
             provider_job_id=request_id,
-            metadata={"voice_id": voice_id, "model_id": model_id},
+            metadata={"voice_id": voice_id, "model_id": model_id, "alignment": alignment},
         )
 
 
@@ -343,6 +353,29 @@ def _read_error(exc: HTTPError) -> str:
     except OSError:
         return exc.reason or "unknown error"
     return raw[:500] if raw else (exc.reason or "unknown error")
+
+
+def _compact_alignment(value: object) -> dict[str, object] | None:
+    if not isinstance(value, dict):
+        return None
+    characters = value.get("characters")
+    starts = value.get("character_start_times_seconds")
+    ends = value.get("character_end_times_seconds")
+    if not (isinstance(characters, list) and isinstance(starts, list) and isinstance(ends, list)):
+        return None
+    count = min(len(characters), len(starts), len(ends))
+    if count <= 0:
+        return None
+    return {
+        "characters": [str(characters[index]) for index in range(count)],
+        "character_start_times_seconds": [float(starts[index]) for index in range(count)],
+        "character_end_times_seconds": [float(ends[index]) for index in range(count)],
+    }
+
+
+def _write_alignment_sidecar(output_path, alignment: dict[str, object]) -> None:
+    sidecar = output_path.with_suffix(output_path.suffix + ".alignment.json")
+    sidecar.write_text(json.dumps({"alignment": alignment}, indent=2), encoding="utf-8")
 
 
 def _emit_provider_progress(

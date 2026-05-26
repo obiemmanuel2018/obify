@@ -78,14 +78,14 @@ def test_parse_script_file_errors_on_invalid_frontmatter(tmp_path: Path):
         parse_script_file(path)
 
 
-def test_validate_script_requires_scene_and_voiceover():
+def test_validate_script_requires_scene():
     no_scene = parse_script("---\ntitle: Empty\n---\n\nNo scenes yet.\n")
     no_scene_issues = validate_script(no_scene)
     assert any(issue.level == "error" and "at least one" in issue.message for issue in no_scene_issues)
 
     missing_voiceover = parse_script("## Scene 01\n\nVisual:\nA quiet room.\n")
     issues = validate_script(missing_voiceover)
-    assert any(issue.level == "error" and "Voiceover" in issue.message for issue in issues)
+    assert not [issue for issue in issues if issue.level == "error"]
 
 
 def test_validate_script_warns_without_visual_or_motion():
@@ -94,4 +94,4 @@ def test_validate_script_warns_without_visual_or_motion():
     issues = validate_script(document)
 
     assert not [issue for issue in issues if issue.level == "error"]
-    assert any(issue.level == "warning" and "Visual or Motion" in issue.message for issue in issues)
+    assert any(issue.level == "warning" and "Visual, Visual Clips, or Motion" in issue.message for issue in issues)

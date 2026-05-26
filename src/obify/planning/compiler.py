@@ -56,9 +56,11 @@ def manifest_dict_from_plan(
     sound_effects: list[dict[str, Any]] = []
     reusable_audio: dict[tuple[Any, ...], str] = {}
     cursor_sec = 0.0
+    scene_windows: dict[str, tuple[float, float | None]] = {}
 
     for scene in plan.scenes:
         duration_sec = parse_duration_hint(scene.duration)
+        scene_windows[scene.id] = (cursor_sec, duration_sec)
         scenes.append(_scene_manifest(scene, duration_sec))
         if scene.music:
             music.append(
@@ -78,6 +80,14 @@ def manifest_dict_from_plan(
             )
         if duration_sec is not None:
             cursor_sec = round(cursor_sec + duration_sec, 2)
+    for arc in plan.music_arcs:
+        music.append(
+            _reuse_audio_path(
+                _music_arc_manifest(arc, scene_windows),
+                reusable_audio,
+                asset_type="music",
+            )
+        )
 
     data: dict[str, Any] = {
         "version": 1,
@@ -128,7 +138,9 @@ def parse_duration_hint(value: str | None) -> float | None:
 def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
     data: dict[str, Any] = {
         "id": scene.id,
-        "voiceover": {
+    }
+    if scene.voiceover:
+        data["voiceover"] = {
             "type": "generated",
             "output": scene.voiceover.output,
             "generation": _generation_spec(
@@ -136,10 +148,17 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
                 text=scene.voiceover.text,
                 voiceover_direction=scene.voiceover.voiceover_direction,
             ),
-        },
-    }
+        }
     if scene.characters:
         data["characters"] = list(scene.characters)
+    if scene.visual_clips:
+        if scene.transition_in:
+            data["transition_in"] = scene.transition_in
+        data["visuals"] = [
+            _visual_clip_manifest(scene, clip)
+            for clip in scene.visual_clips
+        ]
+        return data
     if scene.still:
         data["still"] = {
             "type": "generated",
@@ -164,13 +183,19 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
                 duration_sec=duration_sec,
             ),
         }
+        if scene.transition_in:
+            data["transition_in"] = scene.transition_in
         return data
     if scene.still:
         data["visual"] = {
             "type": "still",
             "path": scene.still.output,
             "duration_sec": duration_sec,
+            **({"ken_burns": scene.visual_ken_burns} if scene.visual_ken_burns else {}),
+            **({"fit": scene.visual_fit} if scene.visual_fit else {}),
         }
+        if scene.transition_in:
+            data["transition_in"] = scene.transition_in
         return data
     raise ManifestCompileError(f"scene {scene.id!r} needs a visual or motion asset")
 
@@ -191,6 +216,55 @@ def _music_manifest(
     }
 
 
+def _visual_clip_manifest(scene, clip) -> dict[str, Any]:
+    duration_sec = parse_duration_hint(clip.duration)
+    if clip.type == "still":
+        return _drop_none(
+            {
+                "type": "generated_still",
+                "output": clip.asset.output,
+                "characters": list(scene.characters),
+                "duration_sec": duration_sec,
+                "generation": _generation_spec(
+                    clip.asset,
+                    prompt=clip.asset.prompt,
+                    duration_sec=duration_sec,
+                ),
+                "ken_burns": clip.ken_burns,
+                "fit": clip.fit,
+                "anchor": clip.anchor,
+            }
+        )
+    if clip.type == "motion":
+        if clip.source_asset is None or not clip.source_asset.prompt:
+            raise ManifestCompileError(
+                f"scene {scene.id!r} motion clip is missing a source still asset"
+            )
+        return _drop_none(
+            {
+                "type": "generated_motion",
+                "source": clip.source_asset.output,
+                "output": clip.asset.output,
+                "duration_sec": duration_sec,
+                "generation": _generation_spec(
+                    clip.asset,
+                    prompt=clip.asset.prompt,
+                    duration_sec=duration_sec,
+                ),
+                "source_generation": _generation_spec(
+                    clip.source_asset,
+                    prompt=clip.source_asset.prompt,
+                ),
+                "fit": clip.fit,
+                "characters": list(scene.characters),
+                "anchor": clip.anchor,
+            }
+        )
+    raise ManifestCompileError(
+        f"scene {scene.id!r} uses unsupported visual clip type {clip.type!r}"
+    )
+
+
 def _sfx_manifest(
     scene_id: str,
     asset: PlannedAsset,
@@ -203,6 +277,46 @@ def _sfx_manifest(
         "start_sec": start_sec,
         "duration_sec": duration_sec,
         "generation": _generation_spec(asset, prompt=asset.prompt, duration_sec=duration_sec),
+    }
+
+
+def _music_arc_manifest(
+    arc,
+    scene_windows: dict[str, tuple[float, float | None]],
+) -> dict[str, Any]:
+    if arc.start_scene_id not in scene_windows:
+        raise ManifestCompileError(
+            f"music arc {arc.id!r} references unknown start scene {arc.start_scene_id!r}"
+        )
+    if arc.end_scene_id not in scene_windows:
+        raise ManifestCompileError(
+            f"music arc {arc.id!r} references unknown end scene {arc.end_scene_id!r}"
+        )
+    scene_ids = list(scene_windows.keys())
+    start_index = scene_ids.index(arc.start_scene_id)
+    end_index = scene_ids.index(arc.end_scene_id)
+    if end_index < start_index:
+        raise ManifestCompileError(
+            f"music arc {arc.id!r} ends before it starts: {arc.start_scene_id!r} -> {arc.end_scene_id!r}"
+        )
+    start_sec = scene_windows[arc.start_scene_id][0]
+    duration_parts = [scene_windows[scene_id][1] for scene_id in scene_ids[start_index : end_index + 1]]
+    if any(duration is None for duration in duration_parts):
+        duration_sec = None
+    else:
+        duration_sec = round(sum(duration_parts), 2)
+    return {
+        "path": arc.output,
+        "role": "bed",
+        "start_sec": start_sec,
+        "duration_sec": duration_sec,
+        "generation": _drop_none(
+            {
+                "provider": arc.provider,
+                "model": arc.model,
+                "prompt": arc.prompt,
+            }
+        ),
     }
 
 

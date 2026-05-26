@@ -27,7 +27,12 @@ from obify.generation.errors import GenerationExecutionError, RetryableProviderE
 from obify.generation.providers.base import ProviderRegistry, ProviderResult
 from obify.generation.providers import fake_provider_registry
 from obify.generation.runner import RetryPolicy, run_generation_plan
-from obify.generation.timing import VoiceoverTimingEntry, write_voiceover_timing_cache
+from obify.generation.timing import (
+    VoiceoverTimingEntry,
+    reconcile_voiceover_timing,
+    write_voiceover_timing_cache,
+)
+from obify.core.models import AudioSettings, OutputSettings, Scene, SceneList, StillVisual, VisualClip
 from obify.generation.pipeline import _summary_payload
 
 
@@ -167,6 +172,49 @@ def test_plan_generation_uses_measured_voiceover_runtime_for_bed_music(tmp_path:
 
     assert music.params["duration_sec"] == 12.5
     assert music.params["timing_source"] == "measured_voiceover"
+
+
+def test_reconcile_voiceover_timing_reports_stale_cache(tmp_path: Path):
+    voiceover = tmp_path / "assets" / "voiceover" / "scene-01.mp3"
+    still = tmp_path / "assets" / "stills" / "scene-01.png"
+    voiceover.parent.mkdir(parents=True)
+    still.parent.mkdir(parents=True)
+    voiceover.write_bytes(b"voice")
+    still.write_bytes(b"image")
+    write_voiceover_timing_cache(
+        tmp_path,
+        [
+            VoiceoverTimingEntry(
+                scene_id="scene-01",
+                voiceover="assets/voiceover/scene-01.mp3",
+                duration_sec=12.0,
+            )
+        ],
+    )
+    scene_list = SceneList(
+        title="Timing",
+        slug="timing",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=[
+            Scene(
+                id="scene-01",
+                start_sec=0,
+                duration_sec=6.0,
+                voiceover_path=voiceover,
+                visuals=[VisualClip(visual=StillVisual(path=still), duration_sec=6.0)],
+                transition_in=None,
+            )
+        ],
+        audio=AudioSettings(),
+        intro=None,
+        outro=None,
+    )
+
+    report = reconcile_voiceover_timing(tmp_path, scene_list)
+
+    assert not report.ok
+    assert report.issues[0].scene_id == "scene-01"
+    assert "differs from measured scene duration" in report.issues[0].message
 
 
 def test_plan_generation_detects_generated_sound_effects(tmp_path: Path):

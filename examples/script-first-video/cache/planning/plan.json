@@ -53,6 +53,7 @@
         "provider": "elevenlabs",
         "model": "eleven_multilingual_v2"
       },
+      "visual_clips": [],
       "characters": [],
       "still": {
         "kind": "still",
@@ -88,9 +89,11 @@
       }
     }
   ],
+  "music_arcs": [],
   "metadata": {
     "planner": "obify script planner",
     "planner_mode": "script",
-    "scene_count": 1
+    "scene_count": 1,
+    "music_arc_count": 0
   }
 }

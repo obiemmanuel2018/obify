@@ -78,6 +78,7 @@ def run_generation_plan(
             )
 
             provider_job_id = None
+            provider_metadata = None
             error = None
             attempts = 0
             reuse_source = _reuse_source_path(job)
@@ -114,6 +115,7 @@ def run_generation_plan(
                         progress_callback=progress_callback,
                     )
                     provider_job_id = provider_result.provider_job_id
+                    provider_metadata = provider_result.metadata
                     status = JobStatus.SUCCEEDED
                     _emit_job_event(
                         progress_callback,
@@ -155,6 +157,7 @@ def run_generation_plan(
                     error=error,
                     attempts=attempts,
                     provider_job_id=provider_job_id,
+                    provider_metadata=provider_metadata,
                 )
             )
             if status == JobStatus.FAILED:

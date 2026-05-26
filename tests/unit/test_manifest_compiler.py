@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from obify.core.manifest import load_manifest
+from obify.core.manifest import ManifestModel, load_manifest
 from obify.planning import (
     ManifestCompileError,
     build_production_plan,
@@ -62,6 +62,12 @@ def _write_project(video: Path) -> None:
     (video / "script.md").write_text(
         """---
 title: Shiphrah and Puah
+music_arcs:
+  - id: opening-bed
+    prompt: Sparse, tense strings.
+    start_scene_id: scene-01
+    end_scene_id: scene-01
+    purpose: Carry the opening tension.
 ---
 
 ## Scene 01: Cold Open
@@ -121,6 +127,8 @@ def test_manifest_dict_from_plan_compiles_generated_assets(tmp_path: Path):
     assert data["audio"]["music"][0]["generation"]["provider"] == "elevenlabs_music"
     assert data["audio"]["music"][0]["scene_id"] == "scene-01"
     assert data["audio"]["music"][0]["start_sec"] == 0
+    assert data["audio"]["music"][1]["path"] == "assets/music/scene-01.mp3"
+    assert data["audio"]["music"][1]["role"] == "bed"
     assert data["audio"]["sound_effects"][0]["generation"]["provider"] == "elevenlabs_sfx"
     assert data["audio"]["sound_effects"][0]["scene_id"] == "scene-01"
 
@@ -223,3 +231,153 @@ Only narration.
 
     with pytest.raises(ManifestCompileError, match="needs a visual"):
         manifest_dict_from_plan(plan)
+
+
+def test_manifest_dict_from_plan_allows_scene_without_voiceover(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """## Scene 01: Silent Hold
+duration: 8s
+
+Audio Intent:
+music_only
+
+Visual:
+A quiet doorway at dawn.
+
+Music:
+Sparse, tense strings.
+""",
+        encoding="utf-8",
+    )
+    plan = build_production_plan(video, planner="deterministic")
+
+    data = manifest_dict_from_plan(plan)
+
+    assert "voiceover" not in data["scenes"][0]
+    assert data["scenes"][0]["visual"]["duration_sec"] == 8
+    assert data["audio"]["music"][0]["scene_id"] == "scene-01"
+
+
+def test_manifest_dict_from_plan_supports_generated_visual_clips(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """## Scene 01: Sequence
+duration: 7s
+
+Voiceover:
+The courtyard held its breath.
+
+Visual Clips:
+  - type: still
+    prompt: Wide establishing still of the empty courtyard.
+    duration: 4s
+  - type: still
+    prompt: Close still of waiting hands in torchlight.
+    duration: 3s
+""",
+        encoding="utf-8",
+    )
+    plan = build_production_plan(video, planner="deterministic")
+
+    data = manifest_dict_from_plan(plan)
+
+    assert "visual" not in data["scenes"][0]
+    assert len(data["scenes"][0]["visuals"]) == 2
+    assert data["scenes"][0]["visuals"][0]["type"] == "generated_still"
+    assert data["scenes"][0]["visuals"][0]["output"] == "assets/stills/scene-01-clip-01.png"
+    assert data["scenes"][0]["visuals"][1]["duration_sec"] == 3
+
+
+def test_manifest_dict_from_plan_preserves_visual_grammar(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """## Scene 01: Still Grammar
+duration: 7s
+
+Voiceover:
+The courtyard held its breath.
+
+Visual:
+A wide still of the empty courtyard.
+
+Ken Burns:
+subtle_zoom_in
+
+Fit:
+contain
+
+Transition In:
+fade
+
+## Scene 02: Clip Grammar
+duration: 7s
+
+Voiceover:
+The doorway waited. Then it opened.
+
+Visual Clips:
+  - type: still
+    prompt: Wide establishing still of the closed doorway.
+    duration: 4s
+    ken_burns: pan_right
+    fit: cover
+  - type: still
+    prompt: Close still of the open doorway.
+    duration: 3s
+    ken_burns: hold
+    fit: contain
+
+Transition In:
+dissolve
+""",
+        encoding="utf-8",
+    )
+    plan = build_production_plan(video, planner="deterministic")
+
+    data = manifest_dict_from_plan(plan)
+
+    assert data["scenes"][0]["visual"]["ken_burns"] == "subtle_zoom_in"
+    assert data["scenes"][0]["visual"]["fit"] == "contain"
+    assert data["scenes"][0]["transition_in"] == "fade"
+    assert data["scenes"][1]["transition_in"] == "dissolve"
+    assert data["scenes"][1]["visuals"][0]["ken_burns"] == "pan_right"
+    assert data["scenes"][1]["visuals"][0]["fit"] == "cover"
+    assert data["scenes"][1]["visuals"][1]["ken_burns"] == "hold"
+    assert data["scenes"][1]["visuals"][1]["fit"] == "contain"
+    assert ManifestModel.model_validate(data).scenes[1].visuals[1].fit == "contain"
+
+
+def test_manifest_dict_from_plan_supports_motion_visual_clip(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """## Scene 01: Lift
+duration: 5s
+
+Voiceover:
+The light opened over the room.
+
+Visual Clips:
+  - type: motion
+    prompt: Sunlit room seen from the doorway, cinematic still source.
+    motion: Slow push toward the opening window light.
+    duration: 5s
+    anchor: The light opened
+""",
+        encoding="utf-8",
+    )
+    plan = build_production_plan(video, planner="deterministic")
+
+    data = manifest_dict_from_plan(plan)
+
+    clip = data["scenes"][0]["visuals"][0]
+    assert clip["type"] == "generated_motion"
+    assert clip["source"] == "assets/stills/scene-01-clip-01.png"
+    assert clip["output"] == "assets/motion/scene-01-clip-01.mp4"
+    assert clip["generation"]["prompt"] == "Slow push toward the opening window light."
+    assert clip["source_generation"]["prompt"] == "Sunlit room seen from the doorway, cinematic still source."
+    assert clip["anchor"] == "The light opened"

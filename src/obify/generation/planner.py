@@ -7,6 +7,7 @@ from typing import Any
 from obify.core.manifest import (
     GeneratedMotionVisualClipSpec,
     GeneratedStillSpec,
+    GeneratedStillVisualClipSpec,
     GeneratedVoiceoverSpec,
     GenerationSpec,
     ManifestModel,
@@ -57,7 +58,35 @@ def plan_generation(
             )
 
         for visual in scene.visuals:
+            if isinstance(visual, GeneratedStillVisualClipSpec):
+                jobs.append(
+                    _still_job(
+                        video_dir,
+                        manifest,
+                        scene.id,
+                        GeneratedStillSpec(
+                            type="generated",
+                            output=visual.output,
+                            characters=visual.characters,
+                            generation=visual.generation,
+                        ),
+                        include_existing,
+                        character_ids=tuple(scene.characters) + tuple(visual.characters),
+                        character_registry=character_registry,
+                    )
+                )
             if isinstance(visual, GeneratedMotionVisualClipSpec):
+                source_still_job = _motion_source_still_job(
+                    video_dir,
+                    manifest,
+                    scene.id,
+                    visual,
+                    include_existing,
+                    character_ids=tuple(scene.characters) + tuple(visual.characters),
+                    character_registry=character_registry,
+                )
+                if source_still_job is not None:
+                    jobs.append(source_still_job)
                 jobs.append(
                     _motion_job(
                         video_dir,
@@ -195,6 +224,35 @@ def _motion_job(
         status=_status(output, include_existing),
         reason=_reason(output, include_existing),
         params=params,
+    )
+
+
+def _motion_source_still_job(
+    video_dir: Path,
+    manifest: ManifestModel,
+    scene_id: str,
+    spec: GeneratedMotionVisualClipSpec,
+    include_existing: bool,
+    *,
+    character_ids: tuple[str, ...] = (),
+    character_registry=None,
+) -> GenerationJob | None:
+    generation = spec.source_generation
+    if generation is None:
+        return None
+    return _still_job(
+        video_dir,
+        manifest,
+        scene_id,
+        GeneratedStillSpec(
+            type="generated",
+            output=spec.source,
+            characters=spec.characters,
+            generation=generation,
+        ),
+        include_existing,
+        character_ids=character_ids,
+        character_registry=character_registry,
     )
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import shutil
 from typing import Any, Literal
 
@@ -145,13 +146,29 @@ def write_developed_character_registry(video_dir: Path, developed: Any) -> Chara
     if not designs:
         return None
     existing = load_character_registry(video_dir)
-    characters = dict(existing.by_id())
+    characters = {
+        _canonical_character_id(character.id): CharacterReference(
+            id=_canonical_character_id(character.id),
+            name=character.name,
+            description=character.description,
+            prompt=character.prompt,
+            visual_traits=character.visual_traits,
+            reference_images=character.reference_images,
+            lock_strength=character.lock_strength,
+            approved=character.approved,
+        )
+        for character in existing.characters
+        if character.approved or character.reference_images
+    }
     for design in designs:
         character_id = getattr(design, "id", None)
         if not isinstance(character_id, str) or not character_id.strip():
             continue
+        canonical_id = _canonical_character_id(character_id)
+        if not _is_character_reference_subject(canonical_id):
+            continue
         planned = CharacterReference(
-            id=character_id.strip(),
+            id=canonical_id,
             name=_optional_str(getattr(design, "name", None)),
             description=_optional_str(getattr(design, "description", None)),
             prompt=_optional_str(getattr(design, "prompt", None)),
@@ -534,13 +551,13 @@ def _character_planning_context(video_dir: Path) -> CharacterPlanningContext:
         plan = load_plan_json(plan_path)
         scenes: dict[str, list[CharacterSceneEvidence]] = {}
         for scene in plan.scenes:
+            voiceover = scene.voiceover.text or scene.voiceover.prompt if scene.voiceover else None
             evidence = CharacterSceneEvidence(
                 scene_id=scene.id,
                 title=scene.title,
-                voiceover=scene.voiceover.text or scene.voiceover.prompt,
+                voiceover=voiceover,
                 visual=scene.still.prompt if scene.still else None,
                 motion=scene.motion.prompt if scene.motion else None,
-                notes=scene.notes,
             )
             _add_scene_evidence(scenes, scene.characters, evidence)
         return CharacterPlanningContext(
@@ -562,7 +579,6 @@ def _character_planning_context(video_dir: Path) -> CharacterPlanningContext:
                 voiceover=scene.voiceover,
                 visual=scene.visual,
                 motion=scene.motion,
-                notes=scene.notes,
             )
             _add_scene_evidence(scenes, scene.characters, evidence)
         return CharacterPlanningContext(
@@ -580,6 +596,8 @@ def _add_scene_evidence(
     evidence: CharacterSceneEvidence,
 ) -> None:
     for character_id in _dedupe_ids(character_ids):
+        if not _is_character_reference_subject(character_id):
+            continue
         scenes.setdefault(character_id, []).append(evidence)
 
 
@@ -727,6 +745,48 @@ def _approved_path(video_dir: Path, character_id: str) -> Path:
 
 def _title_from_id(value: str) -> str:
     return " ".join(part.capitalize() for part in value.replace("_", "-").split("-") if part)
+
+
+def _canonical_character_id(value: str) -> str:
+    stripped = value.strip()
+    key = _character_key(stripped)
+    aliases = {
+        "widow zarephath": "Widow of Zarephath",
+        "widow of zarephath": "Widow of Zarephath",
+        "widows son": "Widow's Son",
+        "widow son": "Widow's Son",
+        "the son": "Widow's Son",
+        "nazareth crowd": "Nazareth Crowd",
+    }
+    if key in aliases:
+        return aliases[key]
+    if stripped.lower() in {"elijah", "ahab", "jesus"}:
+        return stripped.title()
+    return stripped
+
+
+def _character_key(value: str) -> str:
+    normalized = value.replace("’", "'").lower()
+    normalized = normalized.replace("'s", "s")
+    return " ".join(re.findall(r"[a-z0-9]+", normalized))
+
+
+def _is_character_reference_subject(value: str) -> bool:
+    lowered = value.lower()
+    blocked = (
+        "jar",
+        "oil",
+        "cruse",
+        "stick",
+        "gate",
+        "house",
+        "synagogue",
+        "palette",
+        "motif",
+        "bread",
+        "cake",
+    )
+    return bool(value.strip()) and not any(word in lowered for word in blocked)
 
 
 def _default_reference_prompt(name: str) -> str:

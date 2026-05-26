@@ -27,12 +27,43 @@ class ProductionPriority:
 
 
 @dataclass(frozen=True)
+class MusicArc:
+    id: str
+    prompt: str
+    start_scene_id: str
+    end_scene_id: str
+    purpose: str | None = None
+    duck_under_voiceover: bool = True
+
+
+@dataclass(frozen=True)
+class VisualClip:
+    type: str
+    prompt: str
+    motion: str | None = None
+    duration: str | None = None
+    anchor: str | None = None
+    ken_burns: str | None = None
+    fit: str | None = None
+    movement_reason: str | None = None
+    notes: str | None = None
+
+
+@dataclass(frozen=True)
 class DevelopedScene:
     id: str
     title: str
-    voiceover: str
-    visual: str
+    voiceover: str | None
+    visual: str | None = None
+    visual_clips: tuple[VisualClip, ...] = ()
+    visual_ken_burns: str | None = None
+    visual_fit: str | None = None
+    transition_in: str | None = None
+    audio_intent: str | None = None
     voiceover_direction: str | None = None
+    estimated_voiceover_duration: str | None = None
+    voice_profile: str | None = None
+    timing_risk: str | None = None
     motion: str | None = None
     music: str | None = None
     sfx: str | None = None
@@ -61,4 +92,5 @@ class DevelopedScript:
     development_brief: dict[str, Any] = field(default_factory=dict)
     creative_treatment: dict[str, Any] = field(default_factory=dict)
     characters: tuple[CharacterDesign, ...] = ()
+    music_arcs: tuple[MusicArc, ...] = ()
     quality_check: dict[str, Any] = field(default_factory=dict)

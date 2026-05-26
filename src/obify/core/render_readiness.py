@@ -6,6 +6,7 @@ from pathlib import Path
 from obify.core.assembler import assemble
 from obify.core.models import MotionVisual, SceneList, StillVisual
 from obify.core.settings import Settings
+from obify.generation.timing import reconcile_voiceover_timing
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,7 @@ def check_render_readiness(
     _check_output(scene_list, output_path, issues)
     _check_scenes(scene_list, issues)
     _check_audio(scene_list, issues)
+    _check_voiceover_timing(video_dir, scene_list, issues)
     return RenderReadinessReport(
         video_dir=video_dir,
         output_path=output_path,
@@ -114,7 +116,8 @@ def _check_scenes(scene_list: SceneList, issues: list[RenderReadinessIssue]) -> 
     for scene in scene_list.scenes:
         if scene.duration_sec <= 0:
             _issue(issues, "error", "scene duration must be positive", scene.id)
-        _check_file(scene.voiceover_path, "voiceover", scene.id, issues)
+        if scene.voiceover_path is not None:
+            _check_file(scene.voiceover_path, "voiceover", scene.id, issues)
         if not scene.visuals:
             _issue(issues, "error", "scene has no visuals", scene.id)
         visual_total = 0.0
@@ -156,6 +159,16 @@ def _check_audio(scene_list: SceneList, issues: list[RenderReadinessIssue]) -> N
         _check_file(segment.visual_path, "intro/outro visual", None, issues)
         if segment.voiceover_path is not None:
             _check_file(segment.voiceover_path, "intro/outro voiceover", None, issues)
+
+
+def _check_voiceover_timing(
+    video_dir: Path,
+    scene_list: SceneList,
+    issues: list[RenderReadinessIssue],
+) -> None:
+    report = reconcile_voiceover_timing(video_dir, scene_list)
+    for issue in report.issues:
+        _issue(issues, issue.level, issue.message, issue.scene_id)
 
 
 def _check_timed_audio(

@@ -1,7 +1,12 @@
 import pytest
 
 from obify.core.transcription import Transcription, Word
-from obify.core.sentence_timing import infer_visual_durations, _sentence_end_timestamps
+from obify.core.sentence_timing import (
+    _sentence_end_timestamps,
+    find_anchor_start_timestamp,
+    infer_visual_durations,
+    infer_visual_durations_from_anchors,
+)
 
 
 def _t(words: list[tuple[float, float, str]]) -> Transcription:
@@ -89,3 +94,48 @@ def test_durations_sum_to_scene_duration():
 def test_zero_clips_returns_empty():
     t = _t([(0.0, 1.0, "anything.")])
     assert infer_visual_durations(0, t, scene_duration=5.0) == []
+
+
+class _Clip:
+    def __init__(self, *, anchor=None):
+        self.anchor = anchor
+
+
+def test_find_anchor_start_timestamp_matches_phrase_tokens():
+    t = _t([
+        (0.0, 0.3, "He"),
+        (0.3, 0.7, "waited"),
+        (0.7, 1.0, "for"),
+        (1.0, 1.4, "years."),
+    ])
+    assert find_anchor_start_timestamp(t, "waited for years") == pytest.approx(0.3)
+
+
+def test_infer_visual_durations_from_anchors_uses_phrases():
+    t = _t([
+        (0.0, 0.5, "He"),
+        (0.5, 1.0, "waited"),
+        (1.0, 1.5, "for"),
+        (1.5, 2.0, "years."),
+        (2.0, 2.5, "Then,"),
+        (2.5, 3.0, "everything"),
+        (3.0, 4.0, "changed."),
+    ])
+    clips = [
+        _Clip(anchor="He waited for years"),
+        _Clip(anchor="everything changed"),
+    ]
+    durations = infer_visual_durations_from_anchors(clips, t, scene_duration=5.0)
+    assert durations == pytest.approx([2.5, 2.5])
+
+
+def test_infer_visual_durations_from_anchors_returns_none_when_unresolvable():
+    t = _t([
+        (0.0, 0.5, "He"),
+        (0.5, 1.0, "waited."),
+    ])
+    clips = [
+        _Clip(anchor="missing phrase"),
+        _Clip(anchor="He waited"),
+    ]
+    assert infer_visual_durations_from_anchors(clips, t, scene_duration=2.0) is None

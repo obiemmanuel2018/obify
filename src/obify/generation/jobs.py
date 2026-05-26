@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from obify.generation.models import GenerationJob, JobStatus
 
@@ -13,6 +14,7 @@ class GenerationJobResult:
     error: str | None = None
     attempts: int = 1
     provider_job_id: str | None = None
+    provider_metadata: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)

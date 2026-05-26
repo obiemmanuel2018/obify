@@ -49,6 +49,12 @@ def _write_project(video: Path) -> None:
     (video / "script.md").write_text(
         """---
 title: Shiphrah and Puah
+music_arcs:
+  - id: opening-bed
+    prompt: Sparse, tense strings.
+    start_scene_id: scene-01
+    end_scene_id: scene-01
+    purpose: Carry tension across the opening beat.
 ---
 
 ## Scene 01: Cold Open
@@ -101,6 +107,8 @@ def test_build_production_plan_from_script_and_project_config(tmp_path: Path):
     assert scene.motion.model == "fal-ai/kling-video/v2.1/master/image-to-video"
     assert scene.music.output == "assets/music/scene-01.mp3"
     assert scene.sfx.output == "assets/sfx/scene-01.mp3"
+    assert plan.music_arcs[0].output == "assets/music/opening-bed.mp3"
+    assert plan.music_arcs[0].provider == "elevenlabs_music"
     assert plan.metadata["planner_mode"] == "script"
 
 
@@ -137,3 +145,163 @@ def test_build_production_plan_accepts_relative_video_path(monkeypatch, tmp_path
     )
 
     assert plan.source_script == "script.md"
+
+
+def test_build_production_plan_supports_visual_clips(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Visual Clip Episode
+---
+
+## Scene 01: Sequence
+duration: 7s
+
+Voiceover:
+The courtyard held its breath.
+
+Visual Clips:
+  - type: still
+    prompt: Wide establishing still of the empty courtyard.
+    duration: 4s
+  - type: still
+    prompt: Close still of waiting hands in torchlight.
+    duration: 3s
+""",
+        encoding="utf-8",
+    )
+
+    plan = build_production_plan(video)
+
+    scene = plan.scenes[0]
+    assert len(scene.visual_clips) == 2
+    assert scene.still is None
+    assert scene.visual_clips[0].asset.output == "assets/stills/scene-01-clip-01.png"
+    assert scene.visual_clips[1].duration == "3s"
+
+
+def test_build_production_plan_preserves_visual_grammar(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Visual Grammar Episode
+---
+
+## Scene 01: Still Grammar
+duration: 7s
+
+Voiceover:
+The courtyard held its breath.
+
+Visual:
+A wide still of the empty courtyard.
+
+Ken Burns:
+subtle_zoom_in
+
+Fit:
+contain
+
+Transition In:
+fade
+
+## Scene 02: Clip Grammar
+duration: 7s
+
+Voiceover:
+The doorway waited. Then it opened.
+
+Visual Clips:
+  - type: still
+    prompt: Wide establishing still of the closed doorway.
+    duration: 4s
+    ken_burns: pan_right
+    fit: cover
+  - type: still
+    prompt: Close still of the open doorway.
+    duration: 3s
+    ken_burns: hold
+    fit: contain
+
+Transition In:
+dissolve
+""",
+        encoding="utf-8",
+    )
+
+    plan = build_production_plan(video)
+
+    assert plan.scenes[0].visual_ken_burns == "subtle_zoom_in"
+    assert plan.scenes[0].visual_fit == "contain"
+    assert plan.scenes[0].transition_in == "fade"
+    assert plan.scenes[1].transition_in == "dissolve"
+    assert plan.scenes[1].visual_clips[0].ken_burns == "pan_right"
+    assert plan.scenes[1].visual_clips[0].fit == "cover"
+
+
+def test_build_production_plan_preserves_voice_timing_metadata(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Voice Timing Episode
+---
+
+## Scene 01: Timed
+duration: 7s
+
+Voiceover:
+The doorway waited. Then it opened.
+
+Visual Clips:
+  - type: still
+    prompt: Wide establishing still of the closed doorway.
+    anchor: The doorway waited
+  - type: still
+    prompt: Close still of the open doorway.
+    anchor: Then it opened
+""",
+        encoding="utf-8",
+    )
+
+    plan = build_production_plan(video)
+
+    scene = plan.scenes[0]
+    assert scene.visual_clips[1].anchor == "Then it opened"
+
+
+def test_build_production_plan_supports_motion_visual_clip(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Motion Clip Episode
+---
+
+## Scene 01: Lift
+duration: 5s
+
+Voiceover:
+The light opened over the room.
+
+Visual Clips:
+  - type: motion
+    prompt: Sunlit room seen from the doorway, cinematic still source.
+    motion: Slow push toward the opening window light.
+    duration: 5s
+    anchor: The light opened
+""",
+        encoding="utf-8",
+    )
+
+    plan = build_production_plan(video)
+
+    clip = plan.scenes[0].visual_clips[0]
+    assert plan.scenes[0].still is None
+    assert clip.type == "motion"
+    assert clip.source_asset is not None
+    assert clip.source_asset.output == "assets/stills/scene-01-clip-01.png"
+    assert clip.asset.output == "assets/motion/scene-01-clip-01.mp4"
+    assert clip.anchor == "The light opened"

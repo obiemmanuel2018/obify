@@ -7,10 +7,13 @@ segments and durations are sized to cover the full voiceover.
 """
 from __future__ import annotations
 
+import re
+
 from obify.core.transcription import Transcription
 
 
 _TERMINATORS = (".", "?", "!")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9']+")
 
 
 def _sentence_end_timestamps(transcription: Transcription) -> list[float]:
@@ -18,6 +21,77 @@ def _sentence_end_timestamps(transcription: Transcription) -> list[float]:
         w.end for w in transcription.words
         if w.text and w.text[-1] in _TERMINATORS
     ]
+
+
+def _sentence_start_timestamps(transcription: Transcription) -> list[float]:
+    boundaries = _sentence_end_timestamps(transcription)
+    if not boundaries:
+        return [0.0]
+    starts = [0.0]
+    starts.extend(boundaries[:-1])
+    return starts
+
+
+def _normalized_tokens(text: str) -> list[str]:
+    return [match.group(0).lower() for match in _TOKEN_RE.finditer(text)]
+
+
+def find_anchor_start_timestamp(
+    transcription: Transcription,
+    phrase: str,
+) -> float | None:
+    anchor_tokens = _normalized_tokens(phrase)
+    if not anchor_tokens:
+        return None
+    words = [
+        (index, _normalized_tokens(word.text))
+        for index, word in enumerate(transcription.words)
+    ]
+    flat_tokens: list[tuple[str, int]] = []
+    for word_index, tokens in words:
+        for token in tokens:
+            flat_tokens.append((token, word_index))
+    if len(anchor_tokens) > len(flat_tokens):
+        return None
+    for start in range(len(flat_tokens) - len(anchor_tokens) + 1):
+        window = [token for token, _ in flat_tokens[start : start + len(anchor_tokens)]]
+        if window != anchor_tokens:
+            continue
+        word_index = flat_tokens[start][1]
+        return transcription.words[word_index].start
+    return None
+
+
+def infer_visual_durations_from_anchors(
+    raw_clips,
+    transcription: Transcription,
+    scene_duration: float,
+) -> list[float] | None:
+    if not raw_clips:
+        return []
+    starts = _clip_start_timestamps(raw_clips, transcription)
+    if starts is None:
+        return None
+    durations: list[float] = []
+    for index, start in enumerate(starts):
+        end = starts[index + 1] if index + 1 < len(starts) else scene_duration
+        if end <= start:
+            return None
+        durations.append(end - start)
+    return durations
+
+
+def _clip_start_timestamps(raw_clips, transcription: Transcription) -> list[float] | None:
+    starts: list[float] = []
+    for clip in raw_clips:
+        anchor = getattr(clip, "anchor", None)
+        start = find_anchor_start_timestamp(transcription, anchor) if anchor else None
+        if start is None:
+            return None
+        starts.append(start)
+    if any(next_start < start for start, next_start in zip(starts, starts[1:])):
+        return None
+    return starts
 
 
 def infer_visual_durations(

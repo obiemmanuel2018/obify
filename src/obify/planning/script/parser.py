@@ -6,7 +6,7 @@ from typing import Any
 
 import yaml
 
-from obify.planning.script.models import ScriptDocument, ScriptScene
+from obify.planning.script.models import ScriptDocument, ScriptMusicArc, ScriptScene, ScriptVisualClip
 
 
 class ScriptParseError(ValueError):
@@ -15,7 +15,7 @@ class ScriptParseError(ValueError):
 
 _SCENE_HEADING_RE = re.compile(r"^##\s+(?P<heading>.+?)\s*$")
 _FIELD_RE = re.compile(
-    r"^(?P<label>voiceover direction|voiceover|visual|motion|music|sfx|sound effects?|characters?|duration|notes?)\s*:\s*(?P<value>.*)$",
+    r"^(?P<label>voiceover direction|voiceover|visual clips|visual|ken burns|fit|transition in|motion|music|sfx|sound effects?|characters?|duration)\s*:\s*(?P<value>.*)$",
     re.IGNORECASE,
 )
 _SCENE_NUMBER_RE = re.compile(
@@ -40,6 +40,7 @@ def parse_script(text: str, *, path: Path | None = None) -> ScriptDocument:
         frontmatter=frontmatter,
         title=title,
         scenes=tuple(scenes),
+        music_arcs=_parse_music_arcs(frontmatter),
     )
 
 
@@ -97,15 +98,18 @@ def _parse_scenes(body: str, *, body_start_line: int) -> list[ScriptScene]:
                 id=scene_id,
                 title=title,
                 heading=heading,
-                voiceover=fields["voiceover"] or "",
+                voiceover=fields["voiceover"],
                 voiceover_direction=fields["voiceover_direction"],
                 visual=fields["visual"],
+                visual_clips=_parse_visual_clips(fields["visual_clips"]),
+                visual_ken_burns=fields["visual_ken_burns"],
+                visual_fit=fields["visual_fit"],
+                transition_in=fields["transition_in"],
                 motion=fields["motion"],
                 music=fields["music"],
                 sfx=fields["sfx"],
                 characters=_parse_character_ids(fields["characters"]),
                 duration=fields["duration"],
-                notes=fields["notes"],
                 metadata=metadata,
                 line=line,
             )
@@ -118,12 +122,15 @@ def _parse_scene_fields(lines: list[str]) -> dict[str, Any]:
         "voiceover": None,
         "voiceover_direction": None,
         "visual": None,
+        "visual_clips": None,
+        "visual_ken_burns": None,
+        "visual_fit": None,
+        "transition_in": None,
         "motion": None,
         "music": None,
         "sfx": None,
         "characters": None,
         "duration": None,
-        "notes": None,
         "metadata": {},
     }
     current: str | None = None
@@ -144,6 +151,22 @@ def _parse_scene_fields(lines: list[str]) -> dict[str, Any]:
         buffer = []
 
     for line in lines:
+        if current == "visual_clips":
+            match = _FIELD_RE.match(line.strip()) if line == line.lstrip() else None
+            if not match:
+                buffer.append(line)
+                continue
+            flush()
+            label = _canonical_field(match.group("label"))
+            value = match.group("value").strip()
+            if label == "duration" and value:
+                fields["duration"] = value
+                current = None
+                buffer = []
+            else:
+                current = label
+                buffer = [value] if value else []
+            continue
         match = _FIELD_RE.match(line.strip())
         if match:
             flush()
@@ -162,9 +185,6 @@ def _parse_scene_fields(lines: list[str]) -> dict[str, Any]:
             if key_value is not None:
                 key, value = key_value
                 fields["metadata"][key] = value
-            elif line.strip():
-                current = "notes"
-                buffer = [line]
             continue
         buffer.append(line)
     flush()
@@ -177,10 +197,16 @@ def _canonical_field(label: str) -> str:
         return "sfx"
     if normalized == "voiceover direction":
         return "voiceover_direction"
+    if normalized == "visual clips":
+        return "visual_clips"
+    if normalized == "ken burns":
+        return "visual_ken_burns"
+    if normalized == "fit":
+        return "visual_fit"
+    if normalized == "transition in":
+        return "transition_in"
     if normalized == "character":
         return "characters"
-    if normalized == "note":
-        return "notes"
     return normalized
 
 
@@ -225,3 +251,74 @@ def _scene_identity(heading: str, index: int) -> tuple[str, str]:
         title = match.group("title").strip(" :-–—") or f"Scene {number:02d}"
         return f"scene-{number:02d}", title
     return f"scene-{index:02d}", heading.strip()
+
+
+def _parse_music_arcs(frontmatter: dict[str, Any]) -> tuple[ScriptMusicArc, ...]:
+    raw = frontmatter.get("music_arcs")
+    if not isinstance(raw, list):
+        return ()
+    arcs: list[ScriptMusicArc] = []
+    for index, item in enumerate(raw, start=1):
+        if not isinstance(item, dict):
+            continue
+        prompt = item.get("prompt")
+        start_scene_id = item.get("start_scene_id")
+        end_scene_id = item.get("end_scene_id")
+        if not all(
+            isinstance(value, str) and value.strip()
+            for value in (prompt, start_scene_id, end_scene_id)
+        ):
+            continue
+        arc_id = item.get("id")
+        purpose = item.get("purpose")
+        arcs.append(
+            ScriptMusicArc(
+                id=arc_id.strip() if isinstance(arc_id, str) and arc_id.strip() else f"music-arc-{index:02d}",
+                prompt=prompt.strip(),
+                start_scene_id=start_scene_id.strip(),
+                end_scene_id=end_scene_id.strip(),
+                purpose=purpose.strip() if isinstance(purpose, str) and purpose.strip() else None,
+                duck_under_voiceover=bool(item.get("duck_under_voiceover", True)),
+            )
+        )
+    return tuple(arcs)
+
+
+def _parse_visual_clips(
+    value: str | None,
+) -> tuple[ScriptVisualClip, ...]:
+    if value:
+        try:
+            normalized = "\n".join(
+                line[2:] if line.startswith("  ") else line
+                for line in value.splitlines()
+            )
+            loaded = yaml.safe_load(normalized)
+        except yaml.YAMLError as exc:
+            raise ScriptParseError(f"visual clips block is invalid YAML: {exc}") from exc
+        if not isinstance(loaded, list):
+            raise ScriptParseError("visual clips block must be a YAML list")
+        clips: list[ScriptVisualClip] = []
+        for index, item in enumerate(loaded, start=1):
+            if not isinstance(item, dict):
+                raise ScriptParseError(f"visual clip {index} must be a YAML object")
+            prompt = item.get("prompt")
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise ScriptParseError(f"visual clip {index} is missing prompt")
+            clip_type = item.get("type")
+            duration = item.get("duration")
+            ken_burns = item.get("ken_burns")
+            fit = item.get("fit")
+            clips.append(
+                ScriptVisualClip(
+                    type=clip_type.strip() if isinstance(clip_type, str) and clip_type.strip() else "still",
+                    prompt=prompt.strip(),
+                    motion=item.get("motion").strip() if isinstance(item.get("motion"), str) and item.get("motion").strip() else None,
+                    duration=duration.strip() if isinstance(duration, str) and duration.strip() else None,
+                    anchor=item.get("anchor").strip() if isinstance(item.get("anchor"), str) and item.get("anchor").strip() else None,
+                    ken_burns=ken_burns.strip() if isinstance(ken_burns, str) and ken_burns.strip() else None,
+                    fit=fit.strip() if isinstance(fit, str) and fit.strip() else None,
+                )
+            )
+        return tuple(clips)
+    return ()

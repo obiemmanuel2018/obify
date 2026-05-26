@@ -347,13 +347,13 @@ def test_unknown_field_raises(tmp_path: Path):
         load_manifest(p)
 
 
-def test_scene_without_voiceover_raises(tmp_path: Path):
+def test_scene_without_voiceover_is_allowed(tmp_path: Path):
     data = yaml.safe_load(VALID_YAML)
     del data["scenes"][0]["voiceover"]
     p = tmp_path / "manifest.yaml"
     p.write_text(yaml.safe_dump(data))
-    with pytest.raises(ValidationError):
-        load_manifest(p)
+    manifest = load_manifest(p)
+    assert manifest.scenes[0].voiceover is None
 
 
 def test_unsupported_version_raises(tmp_path: Path):

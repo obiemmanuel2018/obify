@@ -6,19 +6,43 @@ from typing import Any, Literal
 
 
 @dataclass(frozen=True)
+class ScriptMusicArc:
+    id: str
+    prompt: str
+    start_scene_id: str
+    end_scene_id: str
+    purpose: str | None = None
+    duck_under_voiceover: bool = True
+
+
+@dataclass(frozen=True)
+class ScriptVisualClip:
+    type: str
+    prompt: str
+    motion: str | None = None
+    duration: str | None = None
+    anchor: str | None = None
+    ken_burns: str | None = None
+    fit: str | None = None
+
+
+@dataclass(frozen=True)
 class ScriptScene:
     id: str
     title: str
     heading: str
-    voiceover: str
+    voiceover: str | None = None
     voiceover_direction: str | None = None
     visual: str | None = None
+    visual_clips: tuple[ScriptVisualClip, ...] = ()
+    visual_ken_burns: str | None = None
+    visual_fit: str | None = None
+    transition_in: str | None = None
     motion: str | None = None
     music: str | None = None
     sfx: str | None = None
     characters: tuple[str, ...] = ()
     duration: str | None = None
-    notes: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     line: int = 0
 
@@ -29,6 +53,7 @@ class ScriptDocument:
     frontmatter: dict[str, Any]
     title: str | None
     scenes: tuple[ScriptScene, ...]
+    music_arcs: tuple[ScriptMusicArc, ...] = ()
 
 
 @dataclass(frozen=True)

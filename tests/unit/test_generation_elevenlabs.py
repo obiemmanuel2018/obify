@@ -101,6 +101,46 @@ def test_elevenlabs_provider_writes_audio_and_uses_settings(monkeypatch, tmp_pat
     assert result.metadata["alignment_source"] == "elevenlabs_forced_alignment"
 
 
+def test_elevenlabs_provider_sends_voiceover_context(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        calls = captured.setdefault("calls", [])
+        call = {"url": request.full_url, "data": request.data}
+        calls.append(call)
+        if request.full_url.endswith("/forced-alignment"):
+            return _FakeResponse(
+                {"words": [{"text": "Middle.", "start": 0.0, "end": 0.5}]}
+            )
+        call["payload"] = json.loads(request.data.decode("utf-8"))
+        return _FakeResponse(b"audio-bytes", binary=True)
+
+    monkeypatch.setattr("obify.generation.providers.elevenlabs.urlopen", fake_urlopen)
+    provider = ElevenLabsVoiceProvider(
+        ElevenLabsProviderSettings(base_url="https://api.example.test")
+    )
+    job = GenerationJob(
+        scene_id="s2",
+        asset_type=AssetType.VOICEOVER,
+        output_path=tmp_path / "voice.mp3",
+        prompt="Middle.",
+        params={
+            "previous_text": "Before.",
+            "next_text": "After.",
+        },
+    )
+
+    provider.generate_voiceover(job)
+
+    assert captured["calls"][0]["payload"] == {
+        "text": "Middle.",
+        "model_id": "eleven_multilingual_v2",
+        "previous_text": "Before.",
+        "next_text": "After.",
+    }
+
+
 def test_elevenlabs_provider_requires_api_key(monkeypatch, tmp_path: Path):
     monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
     provider = ElevenLabsVoiceProvider(ElevenLabsProviderSettings())

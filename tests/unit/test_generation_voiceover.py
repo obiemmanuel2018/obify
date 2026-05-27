@@ -158,3 +158,80 @@ def test_voiceover_direction_places_pause_after_sentence_punctuation(tmp_path: P
     job = plan.jobs_for(AssetType.VOICEOVER)[0]
 
     assert job.prompt == "She stops. [pause]"
+
+
+def test_voiceover_jobs_include_adjacent_scene_context(tmp_path: Path):
+    (tmp_path / "assets" / "voiceover").mkdir(parents=True)
+    (tmp_path / "manifest.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "title": "Voiceover",
+                "slug": "voiceover",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
+                },
+                "scenes": [
+                    {
+                        "id": "scene-01",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/scene-01.mp3",
+                            "generation": {
+                                "provider": "elevenlabs",
+                                "text": "First scene narration.",
+                            },
+                        },
+                        "visual": {
+                            "type": "still",
+                            "path": "assets/stills/scene-01.png",
+                        },
+                    },
+                    {
+                        "id": "scene-02",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/scene-02.mp3",
+                            "generation": {
+                                "provider": "elevenlabs",
+                                "text": "Second scene narration.",
+                            },
+                        },
+                        "visual": {
+                            "type": "still",
+                            "path": "assets/stills/scene-02.png",
+                        },
+                    },
+                    {
+                        "id": "scene-03",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/scene-03.mp3",
+                            "generation": {
+                                "provider": "elevenlabs",
+                                "text": "Third scene narration.",
+                            },
+                        },
+                        "visual": {
+                            "type": "still",
+                            "path": "assets/stills/scene-03.png",
+                        },
+                    },
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    jobs = plan_generation(tmp_path).jobs_for(AssetType.VOICEOVER)
+
+    assert jobs[0].params["next_text"] == "Second scene narration."
+    assert "previous_text" not in jobs[0].params
+    assert jobs[1].params["previous_text"] == "First scene narration."
+    assert jobs[1].params["next_text"] == "Third scene narration."
+    assert jobs[2].params["previous_text"] == "Second scene narration."
+    assert "next_text" not in jobs[2].params

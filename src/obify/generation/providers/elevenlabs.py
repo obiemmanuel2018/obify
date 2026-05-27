@@ -51,6 +51,10 @@ class ElevenLabsVoiceProvider:
             "text": job.prompt,
             "model_id": model_id,
         }
+        if previous_text := _optional_text_param(job.params.get("previous_text")):
+            payload["previous_text"] = previous_text
+        if next_text := _optional_text_param(job.params.get("next_text")):
+            payload["next_text"] = next_text
         
         _emit_provider_progress(
             progress_callback,
@@ -392,6 +396,13 @@ def _read_error(exc: HTTPError) -> str:
     except OSError:
         return exc.reason or "unknown error"
     return raw[:500] if raw else (exc.reason or "unknown error")
+
+
+def _optional_text_param(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
 
 
 def _force_align_voiceover(

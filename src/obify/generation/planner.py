@@ -22,6 +22,7 @@ from obify.voiceover.direction import compile_voiceover
 
 TIMING_SOURCE_HINT = "hint"
 TIMING_SOURCE_MEASURED_VOICEOVER = "measured_voiceover"
+VOICEOVER_CONTEXT_MAX_CHARS = 800
 
 
 def plan_generation(
@@ -33,6 +34,7 @@ def plan_generation(
     manifest = load_manifest(video_dir / "manifest.yaml")
     character_registry = load_character_registry(video_dir)
     voiceover_durations = voiceover_durations or load_voiceover_timing_cache(video_dir)
+    voiceover_context = _voiceover_continuity_context(manifest)
     jobs: list[GenerationJob] = []
     reusable_audio: dict[tuple[Any, ...], GenerationJob] = {}
     for scene in manifest.scenes:
@@ -51,7 +53,14 @@ def plan_generation(
 
         if isinstance(scene.voiceover, GeneratedVoiceoverSpec):
             jobs.append(
-                _voiceover_job(video_dir, manifest, scene.id, scene.voiceover, include_existing)
+                _voiceover_job(
+                    video_dir,
+                    manifest,
+                    scene.id,
+                    scene.voiceover,
+                    include_existing,
+                    continuity_context=voiceover_context.get(scene.id, {}),
+                )
             )
 
         for visual in scene.visuals:
@@ -161,6 +170,8 @@ def _voiceover_job(
     scene_id: str,
     spec: GeneratedVoiceoverSpec,
     include_existing: bool,
+    *,
+    continuity_context: dict[str, str] | None = None,
 ) -> GenerationJob:
     defaults = manifest.generation.defaults.voiceover
     output = _resolve(video_dir, spec.output)
@@ -173,6 +184,7 @@ def _voiceover_job(
         model=model,
     )
     params = _params(spec.generation, defaults)
+    params.update(continuity_context or {})
     if spec.generation.voiceover_direction:
         params["voiceover_text"] = spec.generation.text
         params["voiceover_direction"] = spec.generation.voiceover_direction
@@ -346,6 +358,61 @@ def _sfx_job(
 
 def _resolve(video_dir: Path, raw: str) -> Path:
     return (video_dir / raw).resolve()
+
+
+def _voiceover_continuity_context(manifest: ManifestModel) -> dict[str, dict[str, str]]:
+    generated = [
+        (scene.id, _voiceover_context_text(scene.voiceover))
+        for scene in manifest.scenes
+        if isinstance(scene.voiceover, GeneratedVoiceoverSpec)
+    ]
+    context: dict[str, dict[str, str]] = {}
+    for index, (scene_id, text) in enumerate(generated):
+        if not text:
+            continue
+        values: dict[str, str] = {}
+        if index > 0:
+            previous = _text_tail(generated[index - 1][1], VOICEOVER_CONTEXT_MAX_CHARS)
+            if previous:
+                values["previous_text"] = previous
+        if index + 1 < len(generated):
+            next_text = _text_head(generated[index + 1][1], VOICEOVER_CONTEXT_MAX_CHARS)
+            if next_text:
+                values["next_text"] = next_text
+        if values:
+            context[scene_id] = values
+    return context
+
+
+def _voiceover_context_text(spec) -> str:
+    if not isinstance(spec, GeneratedVoiceoverSpec):
+        return ""
+    return _compact_context_text(spec.generation.text or "")
+
+
+def _text_head(text: str, max_chars: int) -> str:
+    text = _compact_context_text(text)
+    if len(text) <= max_chars:
+        return text
+    boundary = text.rfind(" ", 0, max_chars + 1)
+    if boundary < max_chars // 2:
+        boundary = max_chars
+    return text[:boundary].rstrip(" ,.;:")
+
+
+def _text_tail(text: str, max_chars: int) -> str:
+    text = _compact_context_text(text)
+    if len(text) <= max_chars:
+        return text
+    start = len(text) - max_chars
+    boundary = text.find(" ", start)
+    if boundary < 0 or boundary > start + (max_chars // 2):
+        boundary = start
+    return text[boundary:].lstrip(" ,.;:")
+
+
+def _compact_context_text(text: str) -> str:
+    return " ".join(text.strip().split())
 
 
 def _audio_reuse_job(

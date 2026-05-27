@@ -20,6 +20,16 @@ def render_developed_script(script: DevelopedScript) -> str:
             }
             for arc in script.music_arcs
         ]
+    if script.sfx_cues:
+        frontmatter["sfx_cues"] = [
+            {
+                "id": cue.id,
+                "prompt": cue.prompt,
+                "start_clip_id": cue.start_clip_id,
+                **({"end_clip_id": cue.end_clip_id} if cue.end_clip_id else {}),
+            }
+            for cue in script.sfx_cues
+        ]
     if frontmatter:
         lines.append("---")
         lines.extend(yaml.safe_dump(frontmatter, sort_keys=False).strip().splitlines())
@@ -48,10 +58,10 @@ def render_developed_script(script: DevelopedScript) -> str:
             lines.append("Visual Clips:")
             clip_payload = [
                 {
+                    **({"id": clip.id} if clip.id else {}),
                     "type": clip.type,
                     "prompt": clip.prompt,
                     **({"motion": clip.motion} if clip.motion else {}),
-                    **({"duration": clip.duration} if clip.duration else {}),
                     **({"anchor": clip.anchor} if clip.anchor else {}),
                     **({"ken_burns": clip.ken_burns} if clip.ken_burns else {}),
                     **({"fit": clip.fit} if clip.fit else {}),
@@ -79,10 +89,18 @@ def render_developed_script(script: DevelopedScript) -> str:
             lines.append("")
             lines.append("Motion:")
             lines.append(scene.motion.strip())
-        if scene.sfx:
+        if scene.sfx and not script.sfx_cues:
             lines.append("")
             lines.append("SFX:")
             lines.append(scene.sfx.strip())
+            if scene.sfx_start_clip_id:
+                lines.append("")
+                lines.append("SFX Start Clip ID:")
+                lines.append(scene.sfx_start_clip_id.strip())
+            if scene.sfx_end_clip_id:
+                lines.append("")
+                lines.append("SFX End Clip ID:")
+                lines.append(scene.sfx_end_clip_id.strip())
         if scene.music:
             lines.append("")
             lines.append("Music:")

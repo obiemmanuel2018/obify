@@ -94,6 +94,7 @@ def _render_one(
         manifest_text = manifest_path.read_text(encoding="utf-8")
         asset_hashes = _collect_asset_hashes(video_dir)
         input_hash = compute_input_hash(manifest_text, asset_hashes)
+        
 
         if not force and state.should_skip(input_hash=input_hash):
             if on_video_done:

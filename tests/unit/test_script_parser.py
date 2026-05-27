@@ -54,7 +54,7 @@ def test_parse_script_reads_frontmatter_and_scene_blocks():
     assert document.frontmatter["style"] == "cinematic documentary"
     assert len(document.scenes) == 2
     first = document.scenes[0]
-    assert first.id == "scene-01"
+    assert first.id == "scene_01"
     assert first.title == "Cold Open"
     assert first.duration == "25s"
     assert first.characters == ("shiphrah", "puah")
@@ -65,7 +65,7 @@ def test_parse_script_reads_frontmatter_and_scene_blocks():
     assert "distant footsteps" in first.sfx
     assert "Sparse" in first.music
     second = document.scenes[1]
-    assert second.id == "scene-02"
+    assert second.id == "scene_02"
     assert second.title == "The Refusal"
     assert second.voiceover.startswith("Two women heard")
 
@@ -95,3 +95,57 @@ def test_validate_script_warns_without_visual_or_motion():
 
     assert not [issue for issue in issues if issue.level == "error"]
     assert any(issue.level == "warning" and "Visual, Visual Clips, or Motion" in issue.message for issue in issues)
+
+
+def test_parse_script_reads_top_level_sfx_cues():
+    document = parse_script(
+        """---
+title: Clip Anchored SFX
+sfx_cues:
+  - id: sfx-sticks
+    prompt: Brittle sticks lifted from dust.
+    start_clip_id: scene_01_clip_01
+---
+
+## Scene 01: Sticks
+
+Voiceover:
+She gathered sticks.
+
+Visual Clips:
+  - id: scene_01_clip_01
+    type: still
+    prompt: Widow gathering sticks near the gate.
+"""
+    )
+
+    assert len(document.sfx_cues) == 1
+    assert document.sfx_cues[0].id == "sfx-sticks"
+    assert document.sfx_cues[0].start_clip_id == "scene_01_clip_01"
+    assert not [issue for issue in validate_script(document) if issue.level == "error"]
+
+
+def test_validate_script_accepts_underscore_clip_refs():
+    document = parse_script(
+        """---
+title: Clip Anchored SFX
+sfx_cues:
+  - id: sfx-sticks
+    prompt: Brittle sticks lifted from dust.
+    start_clip_id: scene_01_clip_01
+    end_clip_id: scene_01_clip_01
+---
+
+## Scene 01: Sticks
+
+Voiceover:
+She gathered sticks.
+
+Visual Clips:
+  - id: scene_01_clip_01
+    type: still
+    prompt: Widow gathering sticks near the gate.
+"""
+    )
+
+    assert not [issue for issue in validate_script(document) if issue.level == "error"]

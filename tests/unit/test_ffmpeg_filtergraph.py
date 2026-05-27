@@ -248,6 +248,21 @@ def test_scene_video_chunk_keeps_15x_ken_burns_canvas():
     assert "-an" in cmd
 
 
+def test_scene_video_chunk_uses_low_memory_encoder_settings():
+    scene = _scene(0, 2.0)
+
+    cmd = build_scene_video_command(
+        scene,
+        OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        Path("/out/chunk.mp4"),
+    )
+
+    assert cmd[cmd.index("-c:v") + 1] == "mpeg4"
+    assert cmd[cmd.index("-q:v") + 1] == "2"
+    assert "-preset" not in cmd
+    assert "-x264-params" not in cmd
+
+
 def test_scene_video_chunk_uses_2x_canvas_for_premium_ken_burns():
     scene = Scene(
         id="s0", start_sec=0.0, duration_sec=2.0,

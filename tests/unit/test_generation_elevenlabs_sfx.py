@@ -5,7 +5,10 @@ import pytest
 
 from obify.core.settings import ElevenLabsSoundEffectsProviderSettings, load_settings
 from obify.generation.models import AssetType, GenerationJob, JobStatus
-from obify.generation.providers.elevenlabs import ElevenLabsSoundEffectsProvider
+from obify.generation.providers.elevenlabs import (
+    ELEVENLABS_SFX_MAX_TEXT_CHARS,
+    ElevenLabsSoundEffectsProvider,
+)
 
 
 class _Response:
@@ -68,6 +71,47 @@ def test_elevenlabs_sfx_provider_posts_prompt_and_writes_audio(
         "prompt_influence": 0.45,
         "duration_seconds": 2.5,
     }
+
+
+def test_elevenlabs_sfx_provider_compacts_prompt_to_api_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        return _Response(b"mp3-bytes", {"request-id": "req_123"})
+
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+    monkeypatch.setattr("obify.generation.providers.elevenlabs.urlopen", fake_urlopen)
+
+    long_prompt = " ".join(
+        [
+            "Two thin dry hardwood sticks, each approximately three feet long,",
+            "scraping and knocking in a restrained cinematic foreground texture.",
+        ]
+        * 10
+    )
+    job = GenerationJob(
+        scene_id="sfx-01",
+        asset_type=AssetType.SFX,
+        output_path=tmp_path / "assets" / "sfx" / "sticks.mp3",
+        provider="elevenlabs_sfx",
+        model="eleven_text_to_sound_v2",
+        prompt=long_prompt,
+        status=JobStatus.PENDING,
+        params={"duration_sec": 2.5},
+    )
+
+    ElevenLabsSoundEffectsProvider(
+        ElevenLabsSoundEffectsProviderSettings()
+    ).generate_sound_effect(job)
+
+    text = captured["payload"]["text"]
+    assert len(text) <= ELEVENLABS_SFX_MAX_TEXT_CHARS
+    assert text.startswith("Two thin dry hardwood sticks")
+    assert text.endswith("...")
 
 
 def test_elevenlabs_sfx_provider_rejects_invalid_duration(tmp_path: Path, monkeypatch):

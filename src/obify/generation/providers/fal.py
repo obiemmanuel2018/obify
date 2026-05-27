@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import inspect
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,35 +44,60 @@ class FalImageProvider:
             model_id=model_id,
         )
 
+        reference_urls = _upload_reference_images(
+            fal_client,
+            job,
+            progress_callback=progress_callback,
+        )
         try:
-            reference_urls = _upload_reference_images(
+            result, request_model_id, used_reference_urls = _request_image_generation(
                 fal_client,
                 job,
-                progress_callback=progress_callback,
-            )
-            arguments = _image_arguments(
-                job,
+                model_id=model_id,
                 default_size=self.settings.image_size,
                 reference_urls=reference_urls,
+                reference_model=self.settings.image_reference_model,
                 reference_argument=self.settings.image_reference_argument,
                 reference_mode=self.settings.image_reference_mode,
+                progress_callback=progress_callback,
             )
-            request_model_id = (
-                self.settings.image_reference_model
-                if reference_urls and self.settings.image_reference_model
-                else model_id
-            )
-            _emit_provider_progress(
-                progress_callback,
-                job,
-                event="provider_request",
-                stage="submitting image generation",
-                model_id=request_model_id,
-                reference_count=len(reference_urls),
-            )
-            result = fal_client.subscribe(request_model_id, arguments=arguments)
         except Exception as exc:
-            raise RetryableProviderError(f"fal image generation failed: {exc}") from exc
+            if reference_urls and _is_content_policy_violation(exc):
+                _emit_provider_progress(
+                    progress_callback,
+                    job,
+                    event="provider_retry",
+                    stage=(
+                        "retrying image generation without character references "
+                        "(reference-guided request was content-blocked)"
+                    ),
+                    model_id=model_id,
+                    reference_count=0,
+                    fallback_reason="content_policy_violation",
+                )
+                try:
+                    result, request_model_id, used_reference_urls = _request_image_generation(
+                        fal_client,
+                        job,
+                        model_id=model_id,
+                        default_size=self.settings.image_size,
+                        reference_urls=[],
+                        use_text_character_references=True,
+                        reference_model=self.settings.image_reference_model,
+                        reference_argument=self.settings.image_reference_argument,
+                        reference_mode=self.settings.image_reference_mode,
+                        progress_callback=progress_callback,
+                    )
+                except Exception as retry_exc:
+                    if _is_content_policy_violation(retry_exc):
+                        raise _content_policy_error(job) from retry_exc
+                    raise RetryableProviderError(
+                        f"fal image generation failed after retry without references: {retry_exc}"
+                    ) from retry_exc
+            elif _is_content_policy_violation(exc):
+                raise _content_policy_error(job) from exc
+            else:
+                raise RetryableProviderError(f"fal image generation failed: {exc}") from exc
 
         image_url = _first_image_url(result)
         image_bytes = self._download_image(job, image_url, progress_callback=progress_callback)
@@ -93,7 +119,7 @@ class FalImageProvider:
             metadata={
                 "model_id": request_model_id,
                 "image_url": image_url,
-                "character_reference_count": len(reference_urls),
+                "character_reference_count": len(used_reference_urls),
             },
         )
 
@@ -139,7 +165,8 @@ class FalImageProvider:
                 stage="submitting motion generation",
                 model_id=model_id,
             )
-            result = fal_client.subscribe(
+            result = _subscribe_with_progress(
+                fal_client,
                 model_id,
                 arguments=_motion_arguments(
                     job,
@@ -147,6 +174,8 @@ class FalImageProvider:
                     default_aspect_ratio=self.settings.motion_aspect_ratio,
                     default_cfg_scale=self.settings.motion_cfg_scale,
                 ),
+                job=job,
+                progress_callback=progress_callback,
             )
         except Exception as exc:
             raise RetryableProviderError(f"fal motion generation failed: {exc}") from exc
@@ -226,17 +255,186 @@ def _fal_client(api_key: str):
     return importlib.import_module("fal_client")
 
 
+def _subscribe_with_progress(
+    fal_client: Any,
+    model_id: str,
+    *,
+    arguments: dict[str, Any],
+    job: GenerationJob,
+    progress_callback: ProgressCallback | None = None,
+) -> Any:
+    kwargs = _subscribe_progress_kwargs(
+        fal_client.subscribe,
+        job,
+        progress_callback=progress_callback,
+    )
+    return fal_client.subscribe(model_id, arguments=arguments, **kwargs)
+
+
+def _request_image_generation(
+    fal_client: Any,
+    job: GenerationJob,
+    *,
+    model_id: str,
+    default_size: str,
+    reference_urls: list[str],
+    reference_model: str | None,
+    reference_argument: str,
+    reference_mode: str,
+    use_text_character_references: bool = False,
+    progress_callback: ProgressCallback | None = None,
+) -> tuple[Any, str, list[str]]:
+    arguments = _image_arguments(
+        job,
+        default_size=default_size,
+        reference_urls=reference_urls,
+        use_text_character_references=use_text_character_references,
+        reference_argument=reference_argument,
+        reference_mode=reference_mode,
+    )
+    request_model_id = reference_model if reference_urls and reference_model else model_id
+    _emit_provider_progress(
+        progress_callback,
+        job,
+        event="provider_request",
+        stage="submitting image generation",
+        model_id=request_model_id,
+        reference_count=len(reference_urls),
+    )
+    result = _subscribe_with_progress(
+        fal_client,
+        request_model_id,
+        arguments=arguments,
+        job=job,
+        progress_callback=progress_callback,
+    )
+    return result, request_model_id, reference_urls
+
+
+def _is_content_policy_violation(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return any(
+        marker in text
+        for marker in (
+            "content_policy_violation",
+            "content policy violation",
+            "content checker",
+            "flagged by a content",
+        )
+    )
+
+
+def _content_policy_error(job: GenerationJob) -> NonRetryableProviderError:
+    return NonRetryableProviderError(
+        f"fal image generation for {job.scene_id} {job.asset_type.value} was blocked "
+        "by the provider content checker. Revise the generation prompt and rerun this asset."
+    )
+
+
+def _subscribe_progress_kwargs(
+    subscribe: Any,
+    job: GenerationJob,
+    *,
+    progress_callback: ProgressCallback | None = None,
+) -> dict[str, Any]:
+    if progress_callback is None:
+        return {}
+
+    def on_enqueue(request_id: str) -> None:
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            event="provider_enqueued",
+            stage="request queued",
+            provider_job_id=request_id,
+        )
+
+    def on_queue_update(status: Any) -> None:
+        _emit_queue_status(progress_callback, job, status)
+
+    return _supported_subscribe_kwargs(
+        subscribe,
+        {
+            "with_logs": True,
+            "on_enqueue": on_enqueue,
+            "on_queue_update": on_queue_update,
+        }
+    )
+
+
+def _supported_subscribe_kwargs(subscribe: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    try:
+        parameters = inspect.signature(subscribe).parameters
+    except Exception:
+        return kwargs
+    if any(param.kind == inspect.Parameter.VAR_KEYWORD for param in parameters.values()):
+        return kwargs
+    return {key: value for key, value in kwargs.items() if key in parameters}
+
+
+def _emit_queue_status(
+    progress_callback: ProgressCallback | None,
+    job: GenerationJob,
+    status: Any,
+) -> None:
+    status_name = type(status).__name__
+    payload: dict[str, Any] = {"status": status_name}
+    position = getattr(status, "position", None)
+    if isinstance(position, int):
+        payload["queue_position"] = position
+        stage = f"request queued (position {position})"
+    elif status_name == "Completed":
+        stage = "generation completed"
+    elif status_name == "InProgress":
+        stage = _fal_log_stage(status) or "processing request"
+    else:
+        stage = status_name.replace("_", " ").lower()
+    _emit_provider_progress(
+        progress_callback,
+        job,
+        event="provider_queue_update",
+        stage=stage,
+        **payload,
+    )
+
+
+def _fal_log_stage(status: Any) -> str | None:
+    logs = getattr(status, "logs", None)
+    if not isinstance(logs, list) or not logs:
+        return None
+    message = _log_message(logs[-1])
+    if not message:
+        return None
+    return f"processing request: {message}"
+
+
+def _log_message(log: Any) -> str | None:
+    if isinstance(log, dict):
+        for key in ("message", "msg", "text"):
+            value = log.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return None
+    value = getattr(log, "message", None)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
 def _image_arguments(
     job: GenerationJob,
     *,
     default_size: str,
     reference_urls: list[str] | None = None,
+    use_text_character_references: bool = False,
     reference_argument: str = "image_urls",
     reference_mode: str = "list",
 ) -> dict[str, Any]:
     prompt = job.prompt.strip() if job.prompt else ""
     if reference_urls:
-        prompt = _reference_guided_prompt(prompt)
+        prompt = _reference_guided_prompt(prompt, job)
+    elif use_text_character_references:
+        prompt = _text_character_guided_prompt(prompt, job)
     arguments: dict[str, Any] = {
         "prompt": prompt,
         "image_size": job.params.get("size") or default_size,
@@ -254,13 +452,106 @@ def _image_arguments(
     return arguments
 
 
-def _reference_guided_prompt(prompt: str) -> str:
+def _reference_guided_prompt(prompt: str, job: GenerationJob) -> str:
     instruction = (
         "Use the provided reference image(s) as the character identity source. "
         "Preserve the same face, age, skin tone, hair, wardrobe, and head covering; "
         "change only the pose, action, lighting, camera angle, and environment requested by the scene."
     )
+    labels = _reference_image_labels(job)
+    if labels:
+        instruction = f"{instruction}\n\nReference image labels:\n" + "\n".join(labels)
     return f"{prompt}\n\n{instruction}" if prompt else instruction
+
+
+def _reference_image_labels(job: GenerationJob) -> list[str]:
+    raw_prompts = job.params.get("character_reference_prompts") or []
+    raw_images = job.params.get("character_reference_images") or []
+    if not isinstance(raw_prompts, list) or not isinstance(raw_images, list):
+        return []
+    labels: list[str] = []
+    image_index = 1
+    for item in raw_prompts:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name") or item.get("id")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        labels.append(f"{image_index}. {name.strip()}")
+        image_index += 1
+        if image_index > len(raw_images):
+            break
+    return labels
+
+
+def _text_character_guided_prompt(prompt: str, job: GenerationJob) -> str:
+    notes = _character_reference_notes(job)
+    if not notes:
+        return prompt
+    instruction = (
+        "Character identity notes for this retry because image references were omitted. "
+        "These are reference notes, not required subjects: only apply a character's "
+        "identity details when that character belongs in the main prompt, and do not "
+        "add characters that the main prompt does not ask to show. Preserve applicable "
+        "character identities using text only.\n\n"
+        + "\n\n".join(notes)
+    )
+    return f"{prompt}\n\n{instruction}" if prompt else instruction
+
+
+def _character_reference_notes(job: GenerationJob) -> list[str]:
+    raw_prompts = job.params.get("character_reference_prompts") or []
+    if not isinstance(raw_prompts, list):
+        return []
+    notes: list[str] = []
+    for item in raw_prompts:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name") or item.get("id")
+        prompt = item.get("prompt")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        description = item.get("description")
+        visual_traits = item.get("visual_traits")
+        detail_parts: list[str] = [f"Character: {name.strip()}"]
+        if isinstance(description, str) and description.strip():
+            detail_parts.append(f"Description: {_compact_prompt_text(description)}")
+        if isinstance(prompt, str) and prompt.strip():
+            detail_parts.append(f"Reference prompt: {_compact_prompt_text(prompt)}")
+        if isinstance(visual_traits, dict) and visual_traits:
+            detail_parts.append(f"Visual traits: {_traits_prompt_text(visual_traits)}")
+        if len(detail_parts) == 1:
+            continue
+        notes.append("\n".join(detail_parts))
+    return notes
+
+
+def _compact_prompt_text(value: str, *, max_chars: int = 700) -> str:
+    compact = " ".join(value.split())
+    if len(compact) <= max_chars:
+        return compact
+    return compact[: max_chars - 1].rstrip() + "."
+
+
+def _traits_prompt_text(value: dict[str, Any], *, max_chars: int = 900) -> str:
+    parts = [
+        f"{key}: {_trait_prompt_value(item)}"
+        for key, item in value.items()
+        if item not in (None, "", [], {})
+    ]
+    return _compact_prompt_text("; ".join(parts), max_chars=max_chars)
+
+
+def _trait_prompt_value(value: Any) -> str:
+    if isinstance(value, dict):
+        return ", ".join(
+            f"{key}: {_trait_prompt_value(item)}"
+            for key, item in value.items()
+            if item not in (None, "", [], {})
+        )
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(item) for item in value if item not in (None, "", [], {}))
+    return str(value)
 
 
 def _upload_reference_images(

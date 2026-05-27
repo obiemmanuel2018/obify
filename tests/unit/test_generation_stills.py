@@ -133,6 +133,7 @@ def test_build_stills_passes_character_reference_params_to_provider(tmp_path: Pa
                     {
                         "id": "shiphrah",
                         "lock_strength": "high",
+                        "visual_traits": {"wardrobe": "worn dark linen wrap"},
                         "reference_images": ["assets/references/characters/shiphrah/approved.png"],
                         "approved": True,
                     }
@@ -154,3 +155,8 @@ def test_build_stills_passes_character_reference_params_to_provider(tmp_path: Pa
     assert job.params["character_lock_strength"] == "high"
     assert job.params["character_references_approved"] is True
     assert job.params["character_reference_images"] == [reference.resolve().as_posix()]
+    assert job.params["character_reference_prompts"][0]["id"] == "shiphrah"
+    assert "Shiphrah" in job.params["character_reference_prompts"][0]["prompt"]
+    assert job.params["character_reference_prompts"][0]["visual_traits"] == {
+        "wardrobe": "worn dark linen wrap"
+    }

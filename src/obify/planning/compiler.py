@@ -28,7 +28,12 @@ def write_manifest_from_plan(
     manifest = manifest_from_plan(plan, provenance=provenance)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
-        yaml.safe_dump(manifest.model_dump(mode="json", exclude_none=True), sort_keys=False),
+        yaml.safe_dump(
+            manifest.model_dump(mode="json", exclude_none=True),
+            sort_keys=False,
+            allow_unicode=True,
+            width=120,
+        ),
         encoding="utf-8",
     )
     return manifest
@@ -73,7 +78,7 @@ def manifest_dict_from_plan(
         if scene.sfx:
             sound_effects.append(
                 _reuse_audio_path(
-                    _sfx_manifest(scene.id, scene.sfx, cursor_sec, duration_sec),
+                    _sfx_manifest(scene, scene.sfx),
                     reusable_audio,
                     asset_type="sfx",
                 )
@@ -86,6 +91,14 @@ def manifest_dict_from_plan(
                 _music_arc_manifest(arc, scene_windows),
                 reusable_audio,
                 asset_type="music",
+            )
+        )
+    for cue in plan.sfx_cues:
+        sound_effects.append(
+            _reuse_audio_path(
+                _sfx_cue_manifest(cue),
+                reusable_audio,
+                asset_type="sfx",
             )
         )
 
@@ -117,6 +130,13 @@ def parse_duration_hint(value: str | None) -> float | None:
         return None
     if re.fullmatch(r"\d+(?:\.\d+)?", text):
         return _positive_duration(float(text), value)
+    timestamp_match = re.fullmatch(r"(?:(\d+):)?([0-5]?\d):([0-5]\d)", text)
+    if timestamp_match:
+        hours_text, minutes_text, seconds_text = timestamp_match.groups()
+        total = int(seconds_text) + int(minutes_text) * 60
+        if hours_text is not None:
+            total += int(hours_text) * 3600
+        return _positive_duration(float(total), value)
 
     total = 0.0
     matched = False
@@ -173,14 +193,13 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
                 f"scene {scene.id!r} has generated motion but no still/source asset"
             )
         data["visual"] = {
+            "id": _default_clip_id(scene.id),
             "type": "generated_motion",
             "source": source,
             "output": scene.motion.output,
-            "duration_sec": duration_sec,
             "generation": _generation_spec(
                 scene.motion,
                 prompt=scene.motion.prompt,
-                duration_sec=duration_sec,
             ),
         }
         if scene.transition_in:
@@ -188,9 +207,9 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
         return data
     if scene.still:
         data["visual"] = {
+            "id": _default_clip_id(scene.id),
             "type": "still",
             "path": scene.still.output,
-            "duration_sec": duration_sec,
             **({"ken_burns": scene.visual_ken_burns} if scene.visual_ken_burns else {}),
             **({"fit": scene.visual_fit} if scene.visual_fit else {}),
         }
@@ -208,27 +227,24 @@ def _music_manifest(
 ) -> dict[str, Any]:
     return {
         "path": asset.output,
-        "role": "timed",
-        "scene_id": scene_id,
-        "start_sec": start_sec,
-        "duration_sec": duration_sec,
-        "generation": _generation_spec(asset, prompt=asset.prompt, duration_sec=duration_sec),
+        "role": "bed",
+        "start_scene_id": scene_id,
+        "loop": True,
+        "generation": _generation_spec(asset, prompt=asset.prompt),
     }
 
 
 def _visual_clip_manifest(scene, clip) -> dict[str, Any]:
-    duration_sec = parse_duration_hint(clip.duration)
     if clip.type == "still":
         return _drop_none(
             {
+                "id": clip.id,
                 "type": "generated_still",
                 "output": clip.asset.output,
                 "characters": list(scene.characters),
-                "duration_sec": duration_sec,
                 "generation": _generation_spec(
                     clip.asset,
                     prompt=clip.asset.prompt,
-                    duration_sec=duration_sec,
                 ),
                 "ken_burns": clip.ken_burns,
                 "fit": clip.fit,
@@ -242,14 +258,13 @@ def _visual_clip_manifest(scene, clip) -> dict[str, Any]:
             )
         return _drop_none(
             {
+                "id": clip.id,
                 "type": "generated_motion",
                 "source": clip.source_asset.output,
                 "output": clip.asset.output,
-                "duration_sec": duration_sec,
                 "generation": _generation_spec(
                     clip.asset,
                     prompt=clip.asset.prompt,
-                    duration_sec=duration_sec,
                 ),
                 "source_generation": _generation_spec(
                     clip.source_asset,
@@ -266,50 +281,73 @@ def _visual_clip_manifest(scene, clip) -> dict[str, Any]:
 
 
 def _sfx_manifest(
-    scene_id: str,
+    scene,
     asset: PlannedAsset,
-    start_sec: float,
-    duration_sec: float | None,
 ) -> dict[str, Any]:
+    start_clip_id = scene.sfx_start_clip_id or _scene_first_clip_id(scene)
+    end_clip_id = scene.sfx_end_clip_id or start_clip_id
     return {
         "path": asset.output,
-        "scene_id": scene_id,
-        "start_sec": start_sec,
-        "duration_sec": duration_sec,
-        "generation": _generation_spec(asset, prompt=asset.prompt, duration_sec=duration_sec),
+        "start_clip_id": start_clip_id,
+        **({"end_clip_id": end_clip_id} if end_clip_id != start_clip_id else {}),
+        "generation": _generation_spec(asset, prompt=asset.prompt),
     }
+
+
+def _sfx_cue_manifest(cue) -> dict[str, Any]:
+    end_clip_id = cue.end_clip_id or cue.start_clip_id
+    return _drop_none(
+        {
+            "path": cue.output,
+            "start_clip_id": cue.start_clip_id,
+            "end_clip_id": end_clip_id if end_clip_id != cue.start_clip_id else None,
+            "prompt_influence": cue.prompt_influence,
+            "generation": {
+                "provider": cue.provider,
+                "model": cue.model,
+                "prompt": cue.prompt,
+            },
+        }
+    )
+
+
+def _scene_first_clip_id(scene) -> str:
+    if scene.visual_clips:
+        return scene.visual_clips[0].id
+    return _default_clip_id(scene.id)
+
+
+def _default_clip_id(scene_id: str) -> str:
+    return f"{scene_id}_clip_01"
 
 
 def _music_arc_manifest(
     arc,
     scene_windows: dict[str, tuple[float, float | None]],
 ) -> dict[str, Any]:
-    if arc.start_scene_id not in scene_windows:
+    start_scene_id = _resolve_scene_reference(arc.start_scene_id, scene_windows)
+    end_scene_id = _resolve_scene_reference(arc.end_scene_id, scene_windows)
+    if start_scene_id is None:
         raise ManifestCompileError(
             f"music arc {arc.id!r} references unknown start scene {arc.start_scene_id!r}"
         )
-    if arc.end_scene_id not in scene_windows:
+    if end_scene_id is None:
         raise ManifestCompileError(
             f"music arc {arc.id!r} references unknown end scene {arc.end_scene_id!r}"
         )
     scene_ids = list(scene_windows.keys())
-    start_index = scene_ids.index(arc.start_scene_id)
-    end_index = scene_ids.index(arc.end_scene_id)
+    start_index = scene_ids.index(start_scene_id)
+    end_index = scene_ids.index(end_scene_id)
     if end_index < start_index:
         raise ManifestCompileError(
             f"music arc {arc.id!r} ends before it starts: {arc.start_scene_id!r} -> {arc.end_scene_id!r}"
         )
-    start_sec = scene_windows[arc.start_scene_id][0]
-    duration_parts = [scene_windows[scene_id][1] for scene_id in scene_ids[start_index : end_index + 1]]
-    if any(duration is None for duration in duration_parts):
-        duration_sec = None
-    else:
-        duration_sec = round(sum(duration_parts), 2)
     return {
         "path": arc.output,
         "role": "bed",
-        "start_sec": start_sec,
-        "duration_sec": duration_sec,
+        "start_scene_id": start_scene_id,
+        **({"end_scene_id": end_scene_id} if end_scene_id != start_scene_id else {}),
+        "loop": True,
         "generation": _drop_none(
             {
                 "provider": arc.provider,
@@ -318,6 +356,27 @@ def _music_arc_manifest(
             }
         ),
     }
+
+
+def _resolve_scene_reference(
+    scene_id: str,
+    scene_windows: dict[str, tuple[float, float | None]],
+) -> str | None:
+    if scene_id in scene_windows:
+        return scene_id
+    normalized = _scene_reference_key(scene_id)
+    matches = [
+        candidate
+        for candidate in scene_windows
+        if _scene_reference_key(candidate) == normalized
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def _scene_reference_key(scene_id: str) -> str:
+    return scene_id.strip().lower().replace("-", "_")
 
 
 def _reuse_audio_path(

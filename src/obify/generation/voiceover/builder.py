@@ -12,6 +12,7 @@ from obify.generation.timing import (
     VoiceoverAlignmentEntry,
     VoiceoverTimingEntry,
     load_voiceover_sidecar_alignment,
+    transcription_from_elevenlabs_forced_alignment,
     probe_media_duration_sec,
     transcription_from_elevenlabs_alignment,
     write_voiceover_alignment_cache,
@@ -57,12 +58,25 @@ def build_voiceovers(
             if result.status in {JobStatus.SUCCEEDED, JobStatus.CACHED, JobStatus.SKIPPED}:
                 inspect_generated_output(result.job)
                 validate_voiceover_output(result.job)
-        _write_voiceover_timing_cache(video_dir, run.results)
+        _write_voiceover_timing_cache(
+            video_dir,
+            run.results,
+            providers=providers,
+            provider_override=provider_override,
+            progress_callback=progress_callback,
+        )
 
     return VoiceoverBuildResult(plan=plan, run=run)
 
 
-def _write_voiceover_timing_cache(video_dir: Path, results) -> None:
+def _write_voiceover_timing_cache(
+    video_dir: Path,
+    results,
+    *,
+    providers: ProviderRegistry | None = None,
+    provider_override: str | None = None,
+    progress_callback: ProgressCallback | None = None,
+) -> None:
     entries: list[VoiceoverTimingEntry] = []
     alignment_entries: list[VoiceoverAlignmentEntry] = []
     for result in results:
@@ -79,7 +93,12 @@ def _write_voiceover_timing_cache(video_dir: Path, results) -> None:
                 duration_sec=duration_sec,
             )
         )
-        transcription = _result_alignment(result)
+        transcription = _result_alignment(
+            result,
+            providers=providers,
+            provider_override=provider_override,
+            progress_callback=progress_callback,
+        )
         if transcription is not None:
             alignment_entries.append(
                 VoiceoverAlignmentEntry(
@@ -94,12 +113,33 @@ def _write_voiceover_timing_cache(video_dir: Path, results) -> None:
         write_voiceover_alignment_cache(video_dir, alignment_entries)
 
 
-def _result_alignment(result):
+def _result_alignment(
+    result,
+    *,
+    providers: ProviderRegistry | None = None,
+    provider_override: str | None = None,
+    progress_callback: ProgressCallback | None = None,
+):
     metadata = result.provider_metadata or {}
+    transcription = transcription_from_elevenlabs_forced_alignment(
+        metadata.get("forced_alignment")
+    )
+    if transcription is not None:
+        return transcription
     transcription = transcription_from_elevenlabs_alignment(metadata.get("alignment"))
     if transcription is not None:
         return transcription
-    return load_voiceover_sidecar_alignment(result.job.output_path)
+    transcription = load_voiceover_sidecar_alignment(result.job.output_path)
+    if transcription is not None:
+        return transcription
+    if providers is None:
+        return None
+    provider = providers.provider_for(result.job, override=provider_override)
+    align_voiceover = getattr(provider, "align_voiceover", None)
+    if not callable(align_voiceover):
+        return None
+    forced_alignment = align_voiceover(result.job)
+    return transcription_from_elevenlabs_forced_alignment(forced_alignment)
 
 
 def _relative_to(base: Path, path: Path) -> str:

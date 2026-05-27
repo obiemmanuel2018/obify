@@ -1,19 +1,37 @@
-"""Distribute visual clip durations across Whisper sentence boundaries.
-
-Used by the assembler when a scene has multiple visuals and any of them
-omit ``duration_sec``. The transcription's sentence-terminating words
-('.', '?', '!') become segment boundaries; clips are mapped onto those
-segments and durations are sized to cover the full voiceover.
-"""
+"""Infer visual clip timing from voiceover alignment."""
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from obify.core.transcription import Transcription
 
 
 _TERMINATORS = (".", "?", "!")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9']+")
+
+
+@dataclass(frozen=True)
+class AnchorClipTiming:
+    clip_id: str
+    anchor: str | None
+    start_sec: float | None
+    duration_sec: float | None
+
+
+@dataclass(frozen=True)
+class AnchorTimingIssue:
+    level: str
+    message: str
+    clip_id: str | None = None
+    anchor: str | None = None
+
+
+@dataclass(frozen=True)
+class AnchorTimingReport:
+    ok: bool
+    clips: tuple[AnchorClipTiming, ...]
+    issues: tuple[AnchorTimingIssue, ...]
 
 
 def _sentence_end_timestamps(transcription: Transcription) -> list[float]:
@@ -72,13 +90,108 @@ def infer_visual_durations_from_anchors(
     starts = _clip_start_timestamps(raw_clips, transcription)
     if starts is None:
         return None
-    durations: list[float] = []
-    for index, start in enumerate(starts):
-        end = starts[index + 1] if index + 1 < len(starts) else scene_duration
-        if end <= start:
-            return None
-        durations.append(end - start)
-    return durations
+    return _durations_from_anchor_starts(starts, scene_duration)
+
+
+def validate_visual_anchors(
+    raw_clips,
+    transcription: Transcription,
+    scene_duration: float,
+    *,
+    scene_id: str = "",
+) -> AnchorTimingReport:
+    """Return a strict, inspectable report for clip anchor timing.
+
+    This is intentionally stricter and more verbose than
+    ``infer_visual_durations_from_anchors``. The inference helper returns
+    ``None`` so callers can fall back; validation records exactly which anchor
+    failed and refuses to mark an anchored scene as OK unless every clip anchor
+    resolves into a positive-duration timeline.
+    """
+    issues: list[AnchorTimingIssue] = []
+    starts: list[float | None] = []
+    clip_ids: list[str] = []
+
+    for index, clip in enumerate(raw_clips, start=1):
+        clip_id = getattr(clip, "id", None) or (
+            f"{scene_id}_clip_{index:02d}" if scene_id else f"clip_{index:02d}"
+        )
+        anchor = getattr(clip, "anchor", None)
+        clip_ids.append(clip_id)
+        if not anchor:
+            starts.append(None)
+            issues.append(
+                AnchorTimingIssue(
+                    level="error",
+                    message="missing anchor for inferred visual clip",
+                    clip_id=clip_id,
+                    anchor=None,
+                )
+            )
+            continue
+        start = find_anchor_start_timestamp(transcription, anchor)
+        starts.append(start)
+        if start is None:
+            issues.append(
+                AnchorTimingIssue(
+                    level="error",
+                    message="anchor phrase was not found in voiceover alignment",
+                    clip_id=clip_id,
+                    anchor=anchor,
+                )
+            )
+
+    resolved_starts = [start for start in starts if start is not None]
+    if len(resolved_starts) == len(starts):
+        for index, (start, next_start) in enumerate(zip(resolved_starts, resolved_starts[1:])):
+            if next_start <= start:
+                issues.append(
+                    AnchorTimingIssue(
+                        level="error",
+                        message=(
+                            "anchor timestamps must be strictly increasing; "
+                            f"{next_start:.2f}s follows {start:.2f}s"
+                        ),
+                        clip_id=clip_ids[index + 1],
+                        anchor=getattr(raw_clips[index + 1], "anchor", None),
+                    )
+                )
+        if resolved_starts and scene_duration <= resolved_starts[-1]:
+            issues.append(
+                AnchorTimingIssue(
+                    level="error",
+                    message=(
+                        "final anchor starts at or after the measured scene duration "
+                        f"({resolved_starts[-1]:.2f}s >= {scene_duration:.2f}s)"
+                    ),
+                    clip_id=clip_ids[-1],
+                    anchor=getattr(raw_clips[-1], "anchor", None),
+                )
+            )
+
+    clips: list[AnchorClipTiming] = []
+    durations = None
+    if not issues and len(resolved_starts) == len(starts) and bool(raw_clips):
+        durations = _durations_from_anchor_starts(resolved_starts, scene_duration)
+    for index, clip in enumerate(raw_clips):
+        start = starts[index]
+        duration = None
+        if durations is not None:
+            duration = durations[index]
+        clips.append(
+            AnchorClipTiming(
+                clip_id=clip_ids[index],
+                anchor=getattr(clip, "anchor", None),
+                start_sec=start,
+                duration_sec=duration,
+            )
+        )
+
+    return AnchorTimingReport(
+        ok=not any(issue.level == "error" for issue in issues),
+        clips=tuple(clips),
+        issues=tuple(issues),
+    )
 
 
 def _clip_start_timestamps(raw_clips, transcription: Transcription) -> list[float] | None:
@@ -89,9 +202,33 @@ def _clip_start_timestamps(raw_clips, transcription: Transcription) -> list[floa
         if start is None:
             return None
         starts.append(start)
-    if any(next_start < start for start, next_start in zip(starts, starts[1:])):
+    if any(next_start <= start for start, next_start in zip(starts, starts[1:])):
         return None
     return starts
+
+
+def _durations_from_anchor_starts(starts: list[float], scene_duration: float) -> list[float] | None:
+    """Return sequential visual durations whose switches happen at anchors.
+
+    The first visual covers the lead-in from scene start. Each later visual
+    starts exactly at its own anchor timestamp.
+    """
+    if not starts:
+        return []
+    if starts[-1] >= scene_duration:
+        return None
+    durations: list[float] = []
+    for index, start in enumerate(starts):
+        if index == 0:
+            end = starts[index + 1] if index + 1 < len(starts) else scene_duration
+            duration = end
+        else:
+            end = starts[index + 1] if index + 1 < len(starts) else scene_duration
+            duration = end - start
+        if duration <= 0:
+            return None
+        durations.append(duration)
+    return durations
 
 
 def infer_visual_durations(

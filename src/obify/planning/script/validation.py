@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from obify.core.models import KEN_BURNS_VARIANTS
 from obify.planning.script.models import ScriptDocument, ScriptIssue
 
@@ -17,6 +19,7 @@ def validate_script(document: ScriptDocument) -> tuple[ScriptIssue, ...]:
         return tuple(issues)
 
     seen_ids: set[str] = set()
+    clip_ids: set[str] = set()
     for scene in document.scenes:
         if scene.id in seen_ids:
             issues.append(
@@ -27,6 +30,21 @@ def validate_script(document: ScriptDocument) -> tuple[ScriptIssue, ...]:
                 )
             )
         seen_ids.add(scene.id)
+        scene_clip_ids = [
+            clip.id or f"{scene.id}_clip_{index:02d}"
+            for index, clip in enumerate(scene.visual_clips, start=1)
+        ] or [f"{scene.id}_clip_01"]
+        for clip_id in scene_clip_ids:
+            canonical_clip_id = _canonical_clip_id(clip_id)
+            if canonical_clip_id in clip_ids:
+                issues.append(
+                    ScriptIssue(
+                        "error",
+                        f"duplicate visual clip id {clip_id!r}; use unique clip ids",
+                        scene.line,
+                    )
+                )
+            clip_ids.add(canonical_clip_id)
         if not any((scene.visual, scene.motion, scene.visual_clips)):
             issues.append(
                 ScriptIssue(
@@ -121,20 +139,62 @@ def validate_script(document: ScriptDocument) -> tuple[ScriptIssue, ...]:
             for index, clip in enumerate(scene.visual_clips, start=1):
                 has_duration = bool(clip.duration and clip.duration.strip())
                 has_anchor = bool(clip.anchor and clip.anchor.strip())
-                if scene.voiceover is None and not has_duration:
+                if has_duration:
                     issues.append(
                         ScriptIssue(
                             "error",
-                            f"{scene.id} visual clip {index} needs explicit duration when the scene has no Voiceover",
+                            f"{scene.id} visual clip {index} uses unsupported duration timing; use anchor",
                             scene.line,
                         )
                     )
-                elif scene.voiceover is not None and not (has_duration or has_anchor):
+                if scene.voiceover is None:
                     issues.append(
                         ScriptIssue(
                             "error",
-                            f"{scene.id} visual clip {index} needs duration or anchor for timing alignment",
+                            f"{scene.id} visual clip {index} needs Voiceover for anchor timing",
                             scene.line,
                         )
                     )
+                elif not has_anchor:
+                    issues.append(
+                        ScriptIssue(
+                            "error",
+                            f"{scene.id} visual clip {index} needs anchor for timing alignment",
+                            scene.line,
+                        )
+                    )
+    for cue in document.sfx_cues:
+        start_clip_id = _canonical_clip_id(cue.start_clip_id)
+        if start_clip_id not in clip_ids:
+            issues.append(
+                ScriptIssue(
+                    "error",
+                    f"sfx cue {cue.id!r} references unknown start_clip_id {cue.start_clip_id!r}",
+                )
+            )
+        end_clip_id = cue.end_clip_id or cue.start_clip_id
+        if _canonical_clip_id(end_clip_id) not in clip_ids:
+            issues.append(
+                ScriptIssue(
+                    "error",
+                    f"sfx cue {cue.id!r} references unknown end_clip_id {end_clip_id!r}",
+                )
+            )
     return tuple(issues)
+
+
+def _canonical_clip_id(clip_id: str) -> str:
+    scene_match = re.fullmatch(r"((?:scene[-_]?)?s?\d+)", clip_id.strip(), re.IGNORECASE)
+    if scene_match:
+        return f"{_canonical_scene_ref(scene_match.group(1))}_clip_01"
+    match = re.fullmatch(r"((?:scene[-_]?)?s?\d+)[-_]clip[-_](\d+)", clip_id.strip(), re.IGNORECASE)
+    if not match:
+        return clip_id
+    return f"{_canonical_scene_ref(match.group(1))}_clip_{int(match.group(2)):02d}"
+
+
+def _canonical_scene_ref(scene_id: str) -> str:
+    match = re.fullmatch(r"(?:scene[-_]?)?s?(\d+)", scene_id.strip(), re.IGNORECASE)
+    if match:
+        return f"scene_{int(match.group(1)):02d}"
+    return scene_id.replace("-", "_")

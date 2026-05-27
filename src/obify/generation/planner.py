@@ -33,9 +33,6 @@ def plan_generation(
     manifest = load_manifest(video_dir / "manifest.yaml")
     character_registry = load_character_registry(video_dir)
     voiceover_durations = voiceover_durations or load_voiceover_timing_cache(video_dir)
-    voiceover_total_duration_sec = (
-        round(sum(voiceover_durations.values()), 2) if voiceover_durations else None
-    )
     jobs: list[GenerationJob] = []
     reusable_audio: dict[tuple[Any, ...], GenerationJob] = {}
     for scene in manifest.scenes:
@@ -106,7 +103,7 @@ def plan_generation(
                 index,
                 music,
                 include_existing,
-                voiceover_total_duration_sec=voiceover_total_duration_sec,
+                voiceover_durations=voiceover_durations,
             )
             reusable = _audio_reuse_job(job, reusable_audio)
             if reusable is not None:
@@ -119,7 +116,6 @@ def plan_generation(
                 index,
                 effect,
                 include_existing,
-                voiceover_total_duration_sec=voiceover_total_duration_sec,
             )
             reusable = _audio_reuse_job(job, reusable_audio)
             if reusable is not None:
@@ -263,7 +259,7 @@ def _music_job(
     spec: MusicSpec,
     include_existing: bool,
     *,
-    voiceover_total_duration_sec: float | None = None,
+    voiceover_durations: dict[str, float],
 ) -> GenerationJob:
     defaults = manifest.generation.defaults.music
     output = _resolve(video_dir, spec.path)
@@ -272,8 +268,10 @@ def _music_job(
         spec,
         generation,
         defaults,
-        voiceover_total_duration_sec=voiceover_total_duration_sec,
+        manifest=manifest,
+        voiceover_durations=voiceover_durations,
     )
+    start_sec, _ = _music_range_timing(spec, manifest, voiceover_durations)
     return GenerationJob(
         scene_id=f"music-{index + 1:02d}",
         asset_type=AssetType.MUSIC,
@@ -291,10 +289,12 @@ def _music_job(
                 for key, value in {
                     "role": spec.role,
                     "volume_db": spec.volume_db,
-                    "loop": spec.loop,
-                    "start_sec": spec.start_sec,
+                    "loop": True if spec.start_scene_id and spec.role == "bed" else spec.loop,
+                    "start_sec": start_sec if start_sec is not None else spec.start_sec,
                     "duration_sec": duration_sec,
                     "timing_source": timing_source,
+                    "start_scene_id": spec.start_scene_id,
+                    "end_scene_id": spec.end_scene_id or spec.start_scene_id,
                 }.items()
                 if value is not None
             },
@@ -308,39 +308,35 @@ def _sfx_job(
     index: int,
     spec: SoundEffectSpec,
     include_existing: bool,
-    *,
-    voiceover_total_duration_sec: float | None = None,
 ) -> GenerationJob:
     defaults = manifest.generation.defaults.sfx
     output = _resolve(video_dir, spec.path)
     generation = spec.generation
-    duration_sec, timing_source = _sfx_duration(
-        spec,
-        generation,
-        defaults,
-        voiceover_total_duration_sec=voiceover_total_duration_sec,
-    )
+    provider = generation.provider or defaults.provider
+    params = _params(generation, defaults)
+    params.pop("duration_sec", None)
     return GenerationJob(
         scene_id=f"sfx-{index + 1:02d}",
         asset_type=AssetType.SFX,
         output_path=output,
-        provider=generation.provider or defaults.provider,
+        provider=provider,
         model=generation.model or defaults.model,
         preset=generation.preset or defaults.preset,
         prompt=generation.prompt or generation.text,
         status=_status(output, include_existing),
         reason=_reason(output, include_existing),
         params={
-            **_params(generation, defaults),
+            **params,
             **{
                 key: value
                 for key, value in {
                     "volume_db": spec.volume_db,
                     "loop": spec.loop,
                     "start_sec": spec.start_sec,
-                    "duration_sec": duration_sec,
-                    "timing_source": timing_source,
+                    "duration_sec_hint": generation.duration_sec or spec.duration_sec or defaults.duration_sec,
                     "prompt_influence": spec.prompt_influence,
+                    "start_clip_id": spec.start_clip_id,
+                    "end_clip_id": spec.end_clip_id or spec.start_clip_id,
                 }.items()
                 if value is not None
             },
@@ -440,32 +436,43 @@ def _music_duration(
     generation: GenerationSpec,
     defaults,
     *,
-    voiceover_total_duration_sec: float | None,
+    manifest: ManifestModel,
+    voiceover_durations: dict[str, float],
 ) -> tuple[float | None, str | None]:
-    if spec.role == "bed":
-        if voiceover_total_duration_sec is not None:
-            return voiceover_total_duration_sec, TIMING_SOURCE_MEASURED_VOICEOVER
+    _, range_duration = _music_range_timing(spec, manifest, voiceover_durations)
+    if range_duration is not None:
+        return range_duration, TIMING_SOURCE_MEASURED_VOICEOVER
     duration = generation.duration_sec or spec.duration_sec or defaults.duration_sec
     if duration is not None:
         return duration, TIMING_SOURCE_HINT
-    if voiceover_total_duration_sec is not None:
-        return voiceover_total_duration_sec, TIMING_SOURCE_MEASURED_VOICEOVER
     return None, None
 
 
-def _sfx_duration(
-    spec: SoundEffectSpec,
-    generation: GenerationSpec,
-    defaults,
-    *,
-    voiceover_total_duration_sec: float | None,
-) -> tuple[float | None, str | None]:
-    duration = generation.duration_sec or spec.duration_sec or defaults.duration_sec
-    if duration is not None:
-        return duration, TIMING_SOURCE_HINT
-    if voiceover_total_duration_sec is not None:
-        return voiceover_total_duration_sec, TIMING_SOURCE_MEASURED_VOICEOVER
-    return None, None
+def _music_range_timing(
+    spec: MusicSpec,
+    manifest: ManifestModel,
+    voiceover_durations: dict[str, float],
+) -> tuple[float | None, float | None]:
+    if not spec.start_scene_id or not voiceover_durations:
+        return None, None
+    end_scene_id = spec.end_scene_id or spec.start_scene_id
+    scene_ids = [scene.id for scene in manifest.scenes]
+    try:
+        start_index = scene_ids.index(spec.start_scene_id)
+        end_index = scene_ids.index(end_scene_id)
+    except ValueError:
+        return None, None
+    if end_index < start_index:
+        return None, None
+    needed = scene_ids[: end_index + 1]
+    if any(scene_id not in voiceover_durations for scene_id in needed):
+        return None, None
+    start_sec = round(sum(voiceover_durations[scene_id] for scene_id in scene_ids[:start_index]), 2)
+    duration_sec = round(
+        sum(voiceover_durations[scene_id] for scene_id in scene_ids[start_index : end_index + 1]),
+        2,
+    )
+    return start_sec, duration_sec
 
 
 def _is_generated_music(spec: MusicSpec) -> bool:

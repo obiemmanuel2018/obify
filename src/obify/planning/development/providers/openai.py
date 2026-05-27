@@ -49,7 +49,12 @@ class OpenAIStoryDevelopmentProvider:
         stream_callback = agent_input.get("_stream_callback")
         _emit_stream_event(
             stream_callback,
-            {"provider": "openai", "event": "stage_start", "stage": stage},
+            {
+                "provider": "openai",
+                "model": self.settings.model,
+                "event": "stage_start",
+                "stage": stage,
+            },
         )
         agent = _openai_agent(Agent, self.settings, agent_input)
         try:
@@ -62,7 +67,12 @@ class OpenAIStoryDevelopmentProvider:
         final_output = _final_output(result)
         _emit_stream_event(
             stream_callback,
-            {"provider": "openai", "event": "stage_result", "stage": stage},
+            {
+                "provider": "openai",
+                "model": self.settings.model,
+                "event": "stage_result",
+                "stage": stage,
+            },
         )
         if isinstance(final_output, OpenAIStageResponse):
             return {"structured_response": final_output}
@@ -101,6 +111,7 @@ def _openai_agent(
     settings: PlanningSettings,
     agent_input: dict[str, Any],
     output_schema_cls: Any | None = None,
+    model_settings_cls: Any | None = None,
 ) -> Any:
     stage = str(agent_input.get("stage") or "stage")
     system = agent_input.get("system")
@@ -114,6 +125,10 @@ def _openai_agent(
         "model": settings.model,
         "output_type": _openai_output_type(output_schema_cls),
     }
+    max_tokens = _effective_max_tokens(settings, agent_input)
+    model_settings = _openai_model_settings(model_settings_cls, max_tokens)
+    if model_settings is not None:
+        kwargs["model_settings"] = model_settings
     while True:
         try:
             return agent_cls(**kwargs)
@@ -134,6 +149,33 @@ def _openai_output_type(output_schema_cls: Any | None = None) -> Any:
         return output_schema_cls(OpenAIStageResponse, strict_json_schema=False)
     except TypeError:
         return OpenAIStageResponse
+
+
+def _openai_model_settings(model_settings_cls: Any | None, max_tokens: int | None) -> Any | None:
+    if max_tokens is None:
+        return None
+    if model_settings_cls is None:
+        try:
+            from agents import ModelSettings  # type: ignore
+        except ImportError:
+            return None
+        model_settings_cls = ModelSettings
+    for kwargs in ({"max_tokens": max_tokens}, {"max_output_tokens": max_tokens}):
+        try:
+            return model_settings_cls(**kwargs)
+        except TypeError:
+            continue
+    return None
+
+
+def _effective_max_tokens(settings: PlanningSettings, agent_input: dict[str, Any]) -> int | None:
+    value = agent_input.get("settings", {}).get("max_tokens")
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    stage = agent_input.get("stage")
+    if isinstance(stage, str):
+        return settings.max_tokens_for_stage(stage)
+    return settings.max_tokens
 
 
 def _run_openai_agent(runner_cls: Any, agent: Any, prompt: str) -> Any:

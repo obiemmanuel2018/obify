@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import yaml
 
 from obify.generation.motion import build_motion
-from obify.generation.providers import fake_provider_registry
+from obify.generation.providers import ProviderRegistry, fake_provider_registry
 from obify.generation.timing import (
+    load_voiceover_sidecar_alignment,
+    transcription_from_elevenlabs_forced_alignment,
     transcription_from_elevenlabs_alignment,
     write_voiceover_alignment_cache,
     VoiceoverAlignmentEntry,
@@ -70,6 +73,44 @@ def test_voiceover_generation_writes_timing_cache(tmp_path: Path, monkeypatch):
     assert cache["voiceovers"][0]["duration_sec"] == 4.25
 
 
+def test_voiceover_generation_aligns_existing_audio_without_sidecar(tmp_path: Path, monkeypatch):
+    video = tmp_path / "video"
+    _write_manifest(video)
+    output = video / "assets" / "voiceover" / "scene-01.mp3"
+    output.write_bytes(b"existing-audio")
+    monkeypatch.setattr(
+        "obify.generation.voiceover.builder.probe_media_duration_sec",
+        lambda path: 4.25,
+    )
+    monkeypatch.setattr(
+        "obify.generation.voiceover.builder.inspect_generated_output",
+        lambda job: None,
+    )
+
+    class AligningProvider:
+        def align_voiceover(self, job):
+            return {
+                "words": [
+                    {"text": "Hello.", "start": 0.0, "end": 1.0, "loss": 0.01},
+                ],
+                "loss": 0.01,
+            }
+
+    providers = ProviderRegistry()
+    providers.register_voice("fake", AligningProvider())
+
+    result = build_voiceovers(video, providers=providers)
+
+    assert result.run.ok
+    cache = yaml.safe_load(
+        (video / "cache" / "timing" / "voiceover_alignment.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert cache["voiceovers"][0]["scene_id"] == "scene-01"
+    assert cache["voiceovers"][0]["words"][0]["text"] == "Hello."
+
+
 def test_motion_build_uses_measured_voiceover_duration(tmp_path: Path, monkeypatch):
     video = tmp_path / "video"
     _write_manifest(video)
@@ -96,6 +137,49 @@ def test_elevenlabs_alignment_converts_to_words_without_audio_tags():
 
     assert transcription is not None
     assert [word.text for word in transcription.words] == ["Hello", "world."]
+
+
+def test_elevenlabs_forced_alignment_converts_to_words():
+    transcription = transcription_from_elevenlabs_forced_alignment(
+        {
+            "words": [
+                {"text": "Hello", "start": 0, "end": 0.4, "loss": 0.01},
+                {"text": "world.", "start": 0.5, "end": 1.0, "loss": 0.02},
+            ],
+            "loss": 0.015,
+        }
+    )
+
+    assert transcription is not None
+    assert [(word.text, word.start, word.end) for word in transcription.words] == [
+        ("Hello", 0.0, 0.4),
+        ("world.", 0.5, 1.0),
+    ]
+
+
+def test_sidecar_prefers_forced_alignment_words(tmp_path: Path):
+    voiceover = tmp_path / "scene.mp3"
+    voiceover.write_bytes(b"audio")
+    (tmp_path / "scene.mp3.alignment.json").write_text(
+        json.dumps(
+            {
+                "forced_alignment": {
+                    "words": [{"text": "Forced", "start": 0.0, "end": 1.0}],
+                },
+                "alignment": {
+                    "characters": list("Old"),
+                    "character_start_times_seconds": [0.0, 0.1, 0.2],
+                    "character_end_times_seconds": [0.1, 0.2, 0.3],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    transcription = load_voiceover_sidecar_alignment(voiceover)
+
+    assert transcription is not None
+    assert [word.text for word in transcription.words] == ["Forced"]
 
 
 def test_alignment_cache_is_written(tmp_path: Path):

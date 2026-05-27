@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ from obify.generation.errors import GenerationExecutionError, RetryableProviderE
 from obify.generation.providers.base import ProviderRegistry, ProviderResult
 from obify.generation.providers import fake_provider_registry
 from obify.generation.runner import RetryPolicy, run_generation_plan
+from obify.generation.sfx.builder import build_sound_effects, _resolve_sfx_job_timing
 from obify.generation.timing import (
     VoiceoverTimingEntry,
     reconcile_voiceover_timing,
@@ -139,18 +141,29 @@ def test_plan_generation_detects_generated_music(tmp_path: Path):
     assert music.params["duration_sec"] == 8
 
 
-def test_plan_generation_uses_measured_voiceover_runtime_for_bed_music(tmp_path: Path):
+def test_plan_generation_uses_measured_scene_range_for_bed_music(tmp_path: Path):
     _write_generated_manifest(tmp_path)
     (tmp_path / "assets" / "voiceover" / "scene-01.mp3").write_bytes(b"voice")
     manifest_path = tmp_path / "manifest.yaml"
     data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     data["generation"]["defaults"]["music"] = {"provider": "fake", "model": "music-test"}
+    data["scenes"].append(
+        {
+            "id": "scene-02",
+            "voiceover": {
+                "type": "generated",
+                "output": "assets/voiceover/scene-02.mp3",
+                "generation": {"text": "Second scene."},
+            },
+            "visual": {"type": "still", "path": "assets/stills/scene-01.png"},
+        }
+    )
     data["audio"] = {
         "music": [
             {
                 "path": "assets/music/main-bed.mp3",
                 "role": "bed",
-                "duration_sec": 8,
+                "start_scene_id": "scene-02",
                 "generation": {"prompt": "Warm instrumental bed"},
             }
         ]
@@ -164,14 +177,23 @@ def test_plan_generation_uses_measured_voiceover_runtime_for_bed_music(tmp_path:
                 scene_id="scene-01",
                 voiceover="assets/voiceover/scene-01.mp3",
                 duration_sec=12.5,
-            )
+            ),
+            VoiceoverTimingEntry(
+                scene_id="scene-02",
+                voiceover="assets/voiceover/scene-02.mp3",
+                duration_sec=7.25,
+            ),
         ],
     )
 
     music = plan_generation(tmp_path).jobs_for(AssetType.MUSIC)[0]
 
-    assert music.params["duration_sec"] == 12.5
+    assert music.params["start_sec"] == 12.5
+    assert music.params["duration_sec"] == 7.25
     assert music.params["timing_source"] == "measured_voiceover"
+    assert music.params["start_scene_id"] == "scene-02"
+    assert music.params["end_scene_id"] == "scene-02"
+    assert music.params["loop"] is True
 
 
 def test_reconcile_voiceover_timing_reports_stale_cache(tmp_path: Path):
@@ -246,9 +268,175 @@ def test_plan_generation_detects_generated_sound_effects(tmp_path: Path):
     assert sfx.provider == "elevenlabs_sfx"
     assert sfx.model == "eleven_text_to_sound_v2"
     assert sfx.prompt == "cinematic impact braam"
-    assert sfx.params["duration_sec"] == 2
+    assert "duration_sec" not in sfx.params
     assert sfx.params["start_sec"] == 4
+    assert sfx.params["duration_sec_hint"] == 2
     assert sfx.params["prompt_influence"] == 0.4
+
+
+def test_resolve_sfx_job_timing_caps_elevenlabs_sound_effect_duration():
+    job = GenerationJob(
+        scene_id="sfx-01",
+        asset_type=AssetType.SFX,
+        output_path=Path("impact.mp3"),
+        provider="elevenlabs_sfx",
+        params={
+            "start_clip_id": "scene-01-clip-01",
+            "end_clip_id": "scene-01-clip-01",
+        },
+    )
+
+    resolved = _resolve_sfx_job_timing(job, {"scene-01-clip-01": (0.0, 65.0)})
+
+    assert resolved.params["duration_sec"] == 30.0
+    assert resolved.params["timing_source"] == "measured_visual_clip"
+
+
+def test_resolve_sfx_job_timing_floors_elevenlabs_sound_effect_duration():
+    job = GenerationJob(
+        scene_id="sfx-01",
+        asset_type=AssetType.SFX,
+        output_path=Path("impact.mp3"),
+        provider="elevenlabs_sfx",
+        params={
+            "start_clip_id": "scene-01-clip-01",
+            "end_clip_id": "scene-01-clip-01",
+        },
+    )
+
+    resolved = _resolve_sfx_job_timing(job, {"scene-01-clip-01": (0.0, 0.25)})
+
+    assert resolved.params["duration_sec"] == 0.5
+
+
+def test_resolve_sfx_job_timing_spans_start_to_end_clip():
+    job = GenerationJob(
+        scene_id="sfx-01",
+        asset_type=AssetType.SFX,
+        output_path=Path("impact.mp3"),
+        provider="elevenlabs_sfx",
+        params={
+            "start_clip_id": "scene-01-clip-02",
+            "end_clip_id": "scene-01-clip-03",
+        },
+    )
+
+    resolved = _resolve_sfx_job_timing(
+        job,
+        {
+            "scene-01-clip-01": (0.0, 2.0),
+            "scene-01-clip-02": (2.0, 3.0),
+            "scene-01-clip-03": (5.0, 4.0),
+        },
+    )
+
+    assert resolved.params["start_sec"] == 2.0
+    assert resolved.params["duration_sec"] == 7.0
+
+
+def test_build_sound_effects_aligns_to_generated_visual_without_existing_still(tmp_path: Path):
+    (tmp_path / "assets" / "voiceover").mkdir(parents=True)
+    (tmp_path / "assets" / "sfx").mkdir(parents=True)
+    (tmp_path / "assets" / "voiceover" / "scene-01.mp3").write_bytes(
+        (
+            "obify fake generation\n"
+            + json.dumps(
+                {
+                    "asset_type": "voiceover",
+                    "prompt": "Widow gathers sticks at the gate.",
+                }
+            )
+        ).encode("utf-8")
+    )
+    (tmp_path / "manifest.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "title": "Generated SFX",
+                "slug": "generated-sfx",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
+                },
+                "generation": {
+                    "defaults": {
+                        "stills": {"provider": "fake"},
+                        "voiceover": {"provider": "fake"},
+                        "sfx": {"provider": "fake"},
+                    }
+                },
+                "scenes": [
+                    {
+                        "id": "scene_01",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/scene-01.mp3",
+                            "generation": {"text": "Widow gathers sticks at the gate."},
+                        },
+                        "visual": {
+                            "id": "scene_01_clip_01",
+                            "type": "generated_still",
+                            "output": "assets/stills/scene_01_clip_01.png",
+                            "generation": {"prompt": "A widow near a dry city gate"},
+                        },
+                    }
+                ],
+                "audio": {
+                    "sound_effects": [
+                        {
+                            "path": "assets/sfx/sticks.mp3",
+                            "start_clip_id": "scene_01_clip_01",
+                            "generation": {"prompt": "Dry sticks gathered softly"},
+                        }
+                    ]
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    result = build_sound_effects(
+        tmp_path,
+        providers=fake_provider_registry(),
+        provider_override="fake",
+    )
+
+    sfx = result.plan.jobs[0]
+    assert sfx.params["start_sec"] == 0.0
+    assert sfx.params["duration_sec"] > 0
+    assert sfx.params["timing_source"] == "measured_visual_clip"
+    assert (tmp_path / "assets" / "sfx" / "sticks.mp3").exists()
+    assert not (tmp_path / "assets" / "stills" / "scene_01_clip_01.png").exists()
+
+
+def test_plan_generation_keeps_sfx_duration_as_hint(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["sfx"] = {
+        "provider": "elevenlabs_sfx",
+        "model": "eleven_text_to_sound_v2",
+    }
+    data["audio"] = {
+        "sound_effects": [
+            {
+                "path": "assets/sfx/impact.mp3",
+                "duration_sec": 65,
+                "generation": {"prompt": "cinematic impact braam"},
+            }
+        ]
+    }
+    (tmp_path / "assets" / "sfx").mkdir(parents=True)
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    sfx = plan_generation(tmp_path).jobs_for(AssetType.SFX)[0]
+
+    assert "duration_sec" not in sfx.params
+    assert "timing_source" not in sfx.params
+    assert sfx.params["duration_sec_hint"] == 65
 
 
 def test_plan_generation_reuses_duplicate_audio_prompts(tmp_path: Path):
@@ -587,7 +775,7 @@ def test_estimate_plan_cost_uses_elevenlabs_music_minutes(tmp_path: Path):
     assert music.total_usd == 0.15
 
 
-def test_estimate_plan_cost_uses_elevenlabs_sfx_seconds(tmp_path: Path):
+def test_estimate_plan_cost_uses_elevenlabs_sfx_generation_when_duration_unresolved(tmp_path: Path):
     _write_generated_manifest(tmp_path)
     manifest_path = tmp_path / "manifest.yaml"
     data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
@@ -613,8 +801,8 @@ def test_estimate_plan_cost_uses_elevenlabs_sfx_seconds(tmp_path: Path):
         for line in estimate.lines
         if line.asset_type == AssetType.SFX and line.provider == "elevenlabs_sfx"
     ][0]
-    assert sfx.unit_label == "second"
-    assert sfx.quantity == 5
+    assert sfx.unit_label == "generation"
+    assert sfx.quantity is None
     assert sfx.total_usd == 0.018
 
 

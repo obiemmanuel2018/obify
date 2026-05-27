@@ -356,13 +356,15 @@ def cue_alignment_state(scene_list: SceneList) -> dict[str, Any]:
 
 def _timing_alignment_checks(scene_list: SceneList) -> list[QualityCheck]:
     scene_map = {scene.id: scene for scene in scene_list.scenes}
+    clip_windows = _visual_clip_windows(scene_list)
     checks: list[QualityCheck] = []
     for index, cue in enumerate(scene_list.audio.music, start=1):
-        check = _cue_alignment_check(
+        check = _scene_range_alignment_check(
             kind="music",
             index=index,
             scene_map=scene_map,
-            scene_id=cue.scene_id,
+            start_scene_id=cue.start_scene_id,
+            end_scene_id=cue.end_scene_id or cue.start_scene_id,
             start_sec=cue.start_sec,
             duration_sec=cue.duration_sec,
             timing_source=cue.timing_source,
@@ -370,11 +372,12 @@ def _timing_alignment_checks(scene_list: SceneList) -> list[QualityCheck]:
         if check is not None:
             checks.append(check)
     for index, cue in enumerate(scene_list.audio.sound_effects, start=1):
-        check = _cue_alignment_check(
+        check = _clip_range_alignment_check(
             kind="sfx",
             index=index,
-            scene_map=scene_map,
-            scene_id=cue.scene_id,
+            clip_windows=clip_windows,
+            start_clip_id=cue.start_clip_id,
+            end_clip_id=cue.end_clip_id or cue.start_clip_id,
             start_sec=cue.start_sec,
             duration_sec=cue.duration_sec,
             timing_source=cue.timing_source,
@@ -385,39 +388,98 @@ def _timing_alignment_checks(scene_list: SceneList) -> list[QualityCheck]:
 
 
 def _cue_alignment_counts(cues: list[Any]) -> int:
-    return sum(
-        1
-        for cue in cues
-        if getattr(cue, "scene_id", None) and getattr(cue, "timing_source", None) == "measured_voiceover"
-    )
+    count = 0
+    for cue in cues:
+        if getattr(cue, "start_scene_id", None) and getattr(cue, "timing_source", None) == "measured_voiceover":
+            count += 1
+        elif getattr(cue, "start_clip_id", None) and getattr(cue, "timing_source", None) == "measured_visual_clip":
+            count += 1
+    return count
 
 
-def _cue_alignment_check(
+def _scene_range_alignment_check(
     *,
     kind: str,
     index: int,
     scene_map: dict[str, Any],
-    scene_id: str | None,
+    start_scene_id: str | None,
+    end_scene_id: str | None,
     start_sec: float,
     duration_sec: float,
     timing_source: str | None,
 ) -> QualityCheck | None:
-    if not scene_id or timing_source != "measured_voiceover":
+    if not start_scene_id or timing_source != "measured_voiceover":
         return None
-    scene = scene_map.get(scene_id)
-    if scene is None:
+    start_scene = scene_map.get(start_scene_id)
+    end_scene = scene_map.get(end_scene_id)
+    if start_scene is None or end_scene is None:
         return QualityCheck(
             f"{kind}_cue_alignment_{index:02d}",
             False,
-            f"scene_id {scene_id!r} does not exist in assembled scene timeline",
+            f"scene range {start_scene_id!r} -> {end_scene_id!r} does not exist in assembled scene timeline",
         )
-    start_ok = abs(start_sec - scene.start_sec) <= 0.05
-    duration_ok = abs(duration_sec - scene.duration_sec) <= 0.05
+    expected_duration = round(end_scene.start_sec + end_scene.duration_sec - start_scene.start_sec, 2)
+    start_ok = abs(start_sec - start_scene.start_sec) <= 0.05
+    duration_ok = abs(duration_sec - expected_duration) <= 0.05
     return QualityCheck(
         f"{kind}_cue_alignment_{index:02d}",
         start_ok and duration_ok,
         (
-            f"scene {scene_id}: start {start_sec:.2f}s vs {scene.start_sec:.2f}s, "
-            f"duration {duration_sec:.2f}s vs {scene.duration_sec:.2f}s"
+            f"scene range {start_scene_id} -> {end_scene_id}: "
+            f"start {start_sec:.2f}s vs {start_scene.start_sec:.2f}s, "
+            f"duration {duration_sec:.2f}s vs {expected_duration:.2f}s"
         ),
     )
+
+
+def _clip_range_alignment_check(
+    *,
+    kind: str,
+    index: int,
+    clip_windows: dict[str, tuple[float, float]],
+    start_clip_id: str | None,
+    end_clip_id: str | None,
+    start_sec: float,
+    duration_sec: float,
+    timing_source: str | None,
+) -> QualityCheck | None:
+    if not start_clip_id or timing_source != "measured_visual_clip":
+        return None
+    start = clip_windows.get(start_clip_id)
+    end = clip_windows.get(end_clip_id)
+    if start is None or end is None:
+        return QualityCheck(
+            f"{kind}_cue_alignment_{index:02d}",
+            False,
+            f"clip range {start_clip_id!r} -> {end_clip_id!r} does not exist in assembled visual timeline",
+        )
+    expected_duration = round(end[0] + end[1] - start[0], 2)
+    start_ok = abs(start_sec - start[0]) <= 0.05
+    duration_ok = abs(duration_sec - expected_duration) <= 0.05
+    return QualityCheck(
+        f"{kind}_cue_alignment_{index:02d}",
+        start_ok and duration_ok,
+        (
+            f"clip range {start_clip_id} -> {end_clip_id}: "
+            f"start {start_sec:.2f}s vs {start[0]:.2f}s, "
+            f"duration {duration_sec:.2f}s vs {expected_duration:.2f}s"
+        ),
+    )
+
+
+def _visual_clip_windows(scene_list: SceneList) -> dict[str, tuple[float, float]]:
+    windows: dict[str, tuple[float, float]] = {}
+    for scene in scene_list.scenes:
+        cursor = scene.start_sec
+        for index, clip in enumerate(scene.visuals, start=1):
+            duration = float(clip.duration_sec or 0.0)
+            clip_id = clip.id or f"{scene.id}_clip_{index:02d}"
+            window = (round(cursor, 2), round(duration, 2))
+            for key in _clip_id_lookup_keys(clip_id):
+                windows[key] = window
+            cursor += duration
+    return windows
+
+
+def _clip_id_lookup_keys(clip_id: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys((clip_id, clip_id.replace("-", "_"), clip_id.replace("_", "-"))))

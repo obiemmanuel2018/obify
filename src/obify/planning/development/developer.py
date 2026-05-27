@@ -43,7 +43,7 @@ def develop_story(
     music_arcs = _music_arcs(chunks, music_indexes)
     scenes = tuple(
         DevelopedScene(
-            id=f"scene-{index:02d}",
+            id=f"scene_{index:02d}",
             title=_scene_title(chunk, index),
             voiceover=chunk,
             audio_intent="voiceover_led",
@@ -171,8 +171,8 @@ def _music_arcs(chunks: list[str], indexes: set[int]) -> tuple[MusicArc, ...]:
             MusicArc(
                 id=f"music-arc-{arc_index:02d}",
                 prompt=_music_direction(),
-                start_scene_id=f"scene-{group[0]:02d}",
-                end_scene_id=f"scene-{group[-1]:02d}",
+                start_scene_id=f"scene_{group[0]:02d}",
+                end_scene_id=f"scene_{group[-1]:02d}",
                 purpose="Carry the emotional bed across adjacent story beats.",
                 duck_under_voiceover=True,
             )

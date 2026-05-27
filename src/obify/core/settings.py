@@ -113,6 +113,7 @@ class DevelopmentBudgetsSettings:
 class DevelopmentSettings:
     budgets: DevelopmentBudgetsSettings = field(default_factory=DevelopmentBudgetsSettings)
     allow_deterministic_fallback: bool = False
+    token_budgets: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -126,6 +127,9 @@ class PlanningSettings:
     max_tokens: int | None = 8000
     max_repair_attempts: int = 1
     development: DevelopmentSettings = field(default_factory=DevelopmentSettings)
+
+    def max_tokens_for_stage(self, stage: str) -> int | None:
+        return self.development.token_budgets.get(stage, self.max_tokens)
 
 
 def _default_content_root() -> Path:
@@ -273,7 +277,7 @@ def _planning_settings(value) -> PlanningSettings:
 def _development_settings(value) -> DevelopmentSettings:
     if not isinstance(value, dict):
         raise SettingsError("planning.development must be a mapping")
-    allowed = {"budgets", "allow_deterministic_fallback"}
+    allowed = {"budgets", "allow_deterministic_fallback", "token_budgets"}
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise SettingsError(
@@ -287,7 +291,35 @@ def _development_settings(value) -> DevelopmentSettings:
             default=False,
             label="planning.development.allow_deterministic_fallback",
         ),
+        token_budgets=_token_budget_settings(value.get("token_budgets", {}) or {}),
     )
+
+
+def _token_budget_settings(value) -> dict[str, int]:
+    if not isinstance(value, dict):
+        raise SettingsError("planning.development.token_budgets must be a mapping")
+    allowed_stages = {
+        "producer",
+        "story_editor",
+        "scene_writer",
+        "visual_director",
+        "sound_music_designer",
+    }
+    unknown = sorted(set(value) - allowed_stages)
+    if unknown:
+        raise SettingsError(
+            "planning.development.token_budgets contains unsupported stage(s): "
+            + ", ".join(unknown)
+        )
+    return {
+        stage: _int_at_least(
+            budget,
+            default=8000,
+            label=f"planning.development.token_budgets.{stage}",
+            minimum=1,
+        )
+        for stage, budget in value.items()
+    }
 
 
 def _development_budgets_settings(value) -> DevelopmentBudgetsSettings:

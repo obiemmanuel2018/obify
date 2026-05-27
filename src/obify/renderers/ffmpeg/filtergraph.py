@@ -454,6 +454,7 @@ def _x264_output_args(
     duration_sec: float,
     crf: str = "18",
     audio: bool = True,
+    low_memory: bool = False,
 ) -> list[str]:
     try:
         codec = CODEC_MAP[output.codec]
@@ -462,10 +463,20 @@ def _x264_output_args(
             f"FFmpegRenderer does not support codec {output.codec!r}; "
             f"supported: {sorted(CODEC_MAP)}"
         ) from e
-    args = [
-        "-c:v", codec, "-preset", "slow", "-crf", crf, "-pix_fmt", PIX_FMT,
-        "-r", str(output.framerate),
-    ]
+    if low_memory:
+        # Intermediate scene chunks are re-encoded in the final stitch. Keep
+        # their encoder footprint small so chunked rendering can recover from
+        # Windows/x264 allocation failures caused by large filter graphs.
+        # FFmpeg's native MPEG-4 encoder is less compact but needs much less
+        # working memory than x264, and these files are temporary.
+        args = [
+            "-c:v", "mpeg4",
+            "-q:v", "2",
+        ]
+    else:
+        args = ["-c:v", codec]
+        args.extend(["-preset", "slow"])
+    args.extend(["-crf", crf, "-pix_fmt", PIX_FMT, "-r", str(output.framerate)])
     if audio:
         args.extend(["-c:a", "aac", "-b:a", "192k"])
     else:
@@ -614,6 +625,7 @@ def build_scene_video_command(scene: Scene, output: OutputSettings, output_path:
     cmd.extend(["-map", final_label])
     cmd.extend(_x264_output_args(
         output, output_path, duration_sec=scene.duration_sec, crf="16", audio=False,
+        low_memory=True,
     ))
     return cmd
 
@@ -917,7 +929,7 @@ def _resolve_clip_durations(scene: Scene) -> list[VisualClip]:
         result: list[VisualClip] = []
         for c in clips:
             if c.duration_sec is None:
-                result.append(VisualClip(visual=c.visual, duration_sec=per_implicit))
+                result.append(VisualClip(visual=c.visual, duration_sec=per_implicit, id=c.id))
             else:
                 result.append(c)
         return result
@@ -927,7 +939,7 @@ def _resolve_clip_durations(scene: Scene) -> list[VisualClip]:
     result = []
     for c in clips:
         if c.duration_sec is None:
-            result.append(VisualClip(visual=c.visual, duration_sec=remainder))
+            result.append(VisualClip(visual=c.visual, duration_sec=remainder, id=c.id))
         else:
             result.append(c)
     return result

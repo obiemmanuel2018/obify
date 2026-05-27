@@ -6,6 +6,7 @@ from obify.core.sentence_timing import (
     find_anchor_start_timestamp,
     infer_visual_durations,
     infer_visual_durations_from_anchors,
+    validate_visual_anchors,
 )
 
 
@@ -139,3 +140,40 @@ def test_infer_visual_durations_from_anchors_returns_none_when_unresolvable():
         _Clip(anchor="He waited"),
     ]
     assert infer_visual_durations_from_anchors(clips, t, scene_duration=2.0) is None
+
+
+def test_validate_visual_anchors_reports_clip_timestamps_and_durations():
+    t = _t([
+        (0.0, 0.5, "He"),
+        (0.5, 1.0, "waited."),
+        (2.0, 2.5, "everything"),
+        (2.5, 5.0, "changed."),
+    ])
+    clips = [
+        _Clip(anchor="He waited"),
+        _Clip(anchor="everything changed"),
+    ]
+
+    report = validate_visual_anchors(clips, t, scene_duration=5.0, scene_id="s1")
+
+    assert report.ok is True
+    assert [clip.clip_id for clip in report.clips] == ["s1_clip_01", "s1_clip_02"]
+    assert [clip.start_sec for clip in report.clips] == pytest.approx([0.0, 2.0])
+    assert [clip.duration_sec for clip in report.clips] == pytest.approx([2.0, 3.0])
+    assert report.issues == ()
+
+
+def test_validate_visual_anchors_reports_missing_and_unmatched_anchors():
+    t = _t([(0.0, 0.5, "He"), (0.5, 1.0, "waited.")])
+    clips = [
+        _Clip(anchor=None),
+        _Clip(anchor="missing phrase"),
+    ]
+
+    report = validate_visual_anchors(clips, t, scene_duration=2.0, scene_id="s1")
+
+    assert report.ok is False
+    assert [issue.message for issue in report.issues] == [
+        "missing anchor for inferred visual clip",
+        "anchor phrase was not found in voiceover alignment",
+    ]

@@ -51,6 +51,7 @@ def run_role_agent(
         agent_input["_stream_callback"] = stream_callback
     response = provider.invoke_stage(agent_input, context)
     artifact = parse_role_response(spec.role, response)
+    validate_role_response_size(spec.role, artifact, settings)
     if not artifact.data:
         if allow_fallback:
             return fallback(context, settings)
@@ -63,6 +64,7 @@ def build_role_agent_input(
     context: DevelopmentChainContext,
     settings: PlanningSettings,
 ) -> dict[str, Any]:
+    max_tokens = settings.max_tokens_for_stage(spec.role)
     payload = {
         "task": {
             "role": spec.role,
@@ -88,6 +90,7 @@ def build_role_agent_input(
         "settings": {
             "provider": settings.provider,
             "model": settings.model,
+            "max_tokens": max_tokens,
         },
         "production_constraints": _production_constraints(settings, spec.role),
         "locked_artifacts": [
@@ -102,6 +105,9 @@ def build_role_agent_input(
             "Return only valid JSON.",
             "Return an object with stage, summary, and data keys.",
             f"The stage field must be {spec.role!r}.",
+            "Keep the summary to at most two short sentences.",
+            "Do not repeat the full source story or locked artifacts.",
+            "Do not include explanatory prose outside the requested JSON fields.",
         ],
     }
     system = (
@@ -146,6 +152,53 @@ def parse_role_response(role: str, response: Any) -> StageResult:
     return StageResult(stage=role, summary=summary.strip(), data=data)
 
 
+def validate_role_response_size(
+    role: str,
+    artifact: StageResult,
+    settings: PlanningSettings,
+) -> None:
+    max_tokens = settings.max_tokens_for_stage(role)
+    if max_tokens is None:
+        return
+    serialized = json.dumps(
+        {"stage": artifact.stage, "summary": artifact.summary, "data": artifact.data},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    max_chars = max(1200, max_tokens * 6)
+    if len(serialized) > max_chars:
+        raise RoleAgentError(
+            f"{role} agent response is too large for its output budget "
+            f"({len(serialized)} chars > {max_chars} chars; max_tokens={max_tokens})"
+        )
+    if len(artifact.summary) > 600:
+        raise RoleAgentError(f"{role} agent response summary is too long")
+    max_string_chars = max(1200, max_tokens * 3)
+    large_field = _first_oversized_string(artifact.data, max_string_chars)
+    if large_field is not None:
+        path, length = large_field
+        raise RoleAgentError(
+            f"{role} agent response field {path} is too large "
+            f"({length} chars > {max_string_chars} chars)"
+        )
+
+
+def _first_oversized_string(value: Any, max_chars: int, path: str = "data") -> tuple[str, int] | None:
+    if isinstance(value, str):
+        return (path, len(value)) if len(value) > max_chars else None
+    if isinstance(value, dict):
+        for key, item in value.items():
+            result = _first_oversized_string(item, max_chars, f"{path}.{key}")
+            if result is not None:
+                return result
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            result = _first_oversized_string(item, max_chars, f"{path}[{index}]")
+            if result is not None:
+                return result
+    return None
+
+
 def _public_data(data: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in data.items() if not key.startswith("_")}
 
@@ -170,7 +223,21 @@ def _production_constraints(settings: PlanningSettings, role: str) -> dict[str, 
                 "count": budgets.sfx_cues.count,
                 "strategy": budgets.sfx_cues.strategy,
             },
-        }
+        },
+        "output_budget": {
+            "max_tokens": settings.max_tokens_for_stage(role),
+            "summary_max_sentences": 2,
+            "max_serialized_json_chars": (
+                max(1200, settings.max_tokens_for_stage(role) * 6)
+                if settings.max_tokens_for_stage(role) is not None
+                else None
+            ),
+            "rules": [
+                "Prefer compact production-ready fields over long prose.",
+                "Keep prompts and notes concise enough to be used directly by downstream tools.",
+                "Reference locked artifacts by ids or short phrases instead of repeating them.",
+            ],
+        },
     }
     if role == "visual_director":
         max_motion_clips = motion_budget.count if motion_budget.mode in {"max", "exact"} else None

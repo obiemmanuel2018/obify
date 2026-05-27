@@ -41,6 +41,14 @@ planning:
     # empty role-agent output fails instead of silently using deterministic
     # creative fallbacks. Set true only for offline/dev smoke tests.
     allow_deterministic_fallback: false
+    # Optional per-agent output caps. Stages not listed fall back to
+    # planning.max_tokens.
+    token_budgets:
+      producer: 1800
+      story_editor: 3500
+      scene_writer: 7000
+      visual_director: 5500
+      sound_music_designer: 4000
     # These budgets control how many generated-cost cues the story-development
     # agent is allowed to place in script.md. count: 0 disables a cue type.
     # With mode: max, count: -1 means unlimited useful cues with no clamping.

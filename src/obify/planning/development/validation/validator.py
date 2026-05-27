@@ -54,6 +54,7 @@ def validate_developed_script(
             errors.append(f"{scene.id} must declare voiceover or audio_intent")
     errors.extend(_character_reference_errors(script))
     errors.extend(_music_arc_errors(script))
+    errors.extend(_sfx_cue_errors(script))
     errors.extend(_budget_errors(script, settings or PlanningSettings()))
     return errors
 
@@ -102,6 +103,7 @@ def _character_reference_errors(script: DevelopedScript) -> list[str]:
 def _budget_errors(script: DevelopedScript, settings: PlanningSettings) -> list[str]:
     budgets = settings.development.budgets
     music_count = len(script.music_arcs) or sum(1 for scene in script.scenes if _has_value(scene.music))
+    sfx_count = len(script.sfx_cues) or sum(1 for scene in script.scenes if _has_value(scene.sfx))
     errors: list[str] = []
     motion_count = _motion_cue_count(script)
     checks = (
@@ -110,7 +112,7 @@ def _budget_errors(script: DevelopedScript, settings: PlanningSettings) -> list[
             "sfx_cues",
             budgets.sfx_cues.mode,
             budgets.sfx_cues.count,
-            sum(1 for scene in script.scenes if _has_value(scene.sfx)),
+            sfx_count,
         ),
     )
     for label, mode, count, actual in checks:
@@ -146,6 +148,50 @@ def _music_arc_errors(script: DevelopedScript) -> list[str]:
     return errors
 
 
+def _sfx_cue_errors(script: DevelopedScript) -> list[str]:
+    clip_ids: set[str] = set()
+    for scene in script.scenes:
+        for index, clip in enumerate(scene.visual_clips, start=1):
+            clip_id = clip.id or f"{scene.id}_clip_{index:02d}"
+            clip_ids.add(clip_id)
+            clip_ids.add(_canonical_clip_id(clip_id))
+    for scene in script.scenes:
+        if not scene.visual_clips:
+            clip_ids.add(f"{scene.id}_clip_01")
+            clip_ids.add(f"{_canonical_scene_ref(scene.id)}_clip_01")
+    errors: list[str] = []
+    seen_cue_ids: set[str] = set()
+    for cue in script.sfx_cues:
+        if cue.id in seen_cue_ids:
+            errors.append(f"duplicate sfx cue id {cue.id!r}")
+        seen_cue_ids.add(cue.id)
+        start_clip_id = _canonical_clip_id(cue.start_clip_id)
+        if start_clip_id not in clip_ids:
+            errors.append(f"sfx cue {cue.id!r} references unknown start clip {cue.start_clip_id!r}")
+        raw_end_clip_id = cue.end_clip_id or cue.start_clip_id
+        end_clip_id = _canonical_clip_id(raw_end_clip_id)
+        if end_clip_id not in clip_ids:
+            errors.append(f"sfx cue {cue.id!r} references unknown end clip {raw_end_clip_id!r}")
+    return errors
+
+
+def _canonical_clip_id(clip_id: str) -> str:
+    scene_match = re.fullmatch(r"((?:scene[-_]?)?s?\d+)", clip_id.strip(), re.IGNORECASE)
+    if scene_match:
+        return f"{_canonical_scene_ref(scene_match.group(1))}_clip_01"
+    match = re.fullmatch(r"((?:scene[-_]?)?s?\d+)[-_]clip[-_](\d+)", clip_id.strip(), re.IGNORECASE)
+    if not match:
+        return clip_id
+    return f"{_canonical_scene_ref(match.group(1))}_clip_{int(match.group(2)):02d}"
+
+
+def _canonical_scene_ref(scene_id: str) -> str:
+    match = re.fullmatch(r"(?:scene[-_]?)?s?(\d+)", scene_id.strip(), re.IGNORECASE)
+    if match:
+        return f"scene_{int(match.group(1)):02d}"
+    return scene_id.replace("-", "_")
+
+
 def _visual_clip_errors(scene) -> list[str]:
     errors: list[str] = []
     multi_clip = len(scene.visual_clips) > 1
@@ -164,15 +210,17 @@ def _visual_clip_errors(scene) -> list[str]:
         allowed_fits = _MOTION_FITS if clip_type == "motion" else _STILL_FITS
         if _has_value(clip.fit) and clip.fit not in allowed_fits:
             errors.append(f"{scene.id} visual clip {index} has unsupported fit {clip.fit!r}")
-        if multi_clip and scene.voiceover is None and not _has_value(clip.duration):
+        if _has_value(clip.duration):
             errors.append(
-                f"{scene.id} visual clip {index} needs explicit duration when the scene has no voiceover"
+                f"{scene.id} visual clip {index} uses unsupported duration timing; use anchor"
             )
-        if multi_clip and scene.voiceover is not None and not (
-            _has_value(clip.duration) or _has_value(clip.anchor)
-        ):
+        if multi_clip and scene.voiceover is None:
             errors.append(
-                f"{scene.id} visual clip {index} needs duration or anchor for timing alignment"
+                f"{scene.id} visual clip {index} needs voiceover for anchor timing"
+            )
+        if multi_clip and scene.voiceover is not None and not _has_value(clip.anchor):
+            errors.append(
+                f"{scene.id} visual clip {index} needs anchor for timing alignment"
             )
     if multi_clip and len(scene.visual_clips) > 3:
         errors.append(f"{scene.id} uses {len(scene.visual_clips)} visual clips; keep multi-clip scenes to 3 or fewer")

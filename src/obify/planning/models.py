@@ -35,7 +35,20 @@ class MusicArcPlan:
 
 
 @dataclass(frozen=True)
+class SfxCuePlan:
+    id: str
+    output: str
+    prompt: str
+    start_clip_id: str
+    end_clip_id: str | None = None
+    prompt_influence: float | None = None
+    provider: str | None = None
+    model: str | None = None
+
+
+@dataclass(frozen=True)
 class PlannedVisualClip:
+    id: str
     type: str
     asset: PlannedAsset
     source_asset: PlannedAsset | None = None
@@ -60,6 +73,8 @@ class ScenePlan:
     motion: PlannedAsset | None = None
     music: PlannedAsset | None = None
     sfx: PlannedAsset | None = None
+    sfx_start_clip_id: str | None = None
+    sfx_end_clip_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -71,6 +86,7 @@ class ProductionPlan:
     defaults: dict[str, Any]
     scenes: tuple[ScenePlan, ...]
     music_arcs: tuple[MusicArcPlan, ...] = ()
+    sfx_cues: tuple[SfxCuePlan, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -108,6 +124,7 @@ def plan_from_dict(data: dict[str, Any]) -> ProductionPlan:
         defaults=_mapping(data.get("defaults")),
         scenes=tuple(_scene_from_dict(scene) for scene in scenes_raw),
         music_arcs=tuple(_music_arc_from_dict(item) for item in _list_of_dicts(data.get("music_arcs"))),
+        sfx_cues=tuple(_sfx_cue_from_dict(item) for item in _list_of_dicts(data.get("sfx_cues"))),
         metadata=_mapping(data.get("metadata")),
     )
 
@@ -129,6 +146,8 @@ def _scene_from_dict(data: Any) -> ScenePlan:
         motion=_optional_asset_from_dict(data.get("motion"), "motion"),
         music=_optional_asset_from_dict(data.get("music"), "music"),
         sfx=_optional_asset_from_dict(data.get("sfx"), "sfx"),
+        sfx_start_clip_id=_optional_str(data.get("sfx_start_clip_id")),
+        sfx_end_clip_id=_optional_str(data.get("sfx_end_clip_id")),
     )
 
 
@@ -149,6 +168,21 @@ def _music_arc_from_dict(data: Any) -> MusicArcPlan:
     )
 
 
+def _sfx_cue_from_dict(data: Any) -> SfxCuePlan:
+    if not isinstance(data, dict):
+        raise ValueError("each sfx cue must be an object")
+    return SfxCuePlan(
+        id=_required_str(data, "id"),
+        output=_required_str(data, "output"),
+        prompt=_required_str(data, "prompt"),
+        start_clip_id=_required_str(data, "start_clip_id"),
+        end_clip_id=_optional_str(data.get("end_clip_id")),
+        prompt_influence=_optional_float(data.get("prompt_influence")),
+        provider=_optional_str(data.get("provider")),
+        model=_optional_str(data.get("model")),
+    )
+
+
 def _visual_clip_from_dict(data: Any) -> PlannedVisualClip:
     if not isinstance(data, dict):
         raise ValueError("each visual clip must be an object")
@@ -157,6 +191,7 @@ def _visual_clip_from_dict(data: Any) -> PlannedVisualClip:
     asset = _asset_from_dict(data.get("asset"), asset_kind)
     source_asset = _optional_asset_from_dict(data.get("source_asset"), "still")
     return PlannedVisualClip(
+        id=_optional_str(data.get("id")) or _optional_str(data.get("clip_id")) or _clip_id_from_output(asset.output),
         type=clip_type,
         asset=asset,
         source_asset=source_asset,
@@ -192,6 +227,11 @@ def _asset_from_dict(data: Any, expected_kind: AssetKind) -> PlannedAsset:
     )
 
 
+def _clip_id_from_output(output: str) -> str:
+    stem = Path(output).stem.strip()
+    return stem or "clip"
+
+
 def _required_str(data: dict[str, Any], key: str) -> str:
     value = data.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -201,6 +241,15 @@ def _required_str(data: dict[str, Any], key: str) -> str:
 
 def _optional_str(value: Any) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _optional_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _mapping(value: Any) -> dict[str, Any]:

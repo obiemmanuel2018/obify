@@ -1,5 +1,5 @@
 ﻿from pathlib import Path
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from obify.core.asset_resolver import resolve_asset
 from obify.core.duration import probe_duration_sec
@@ -31,7 +31,6 @@ from obify.core.models import (
     VoiceoverCleanupSettings,
 )
 from obify.core.sentence_timing import (
-    infer_visual_durations,
     infer_visual_durations_from_anchors,
 )
 from obify.core.settings import Settings
@@ -41,6 +40,16 @@ from obify.generation.timing import load_voiceover_alignment_cache
 
 class AssemblerError(RuntimeError):
     """Raised when the assembler cannot build a scene."""
+
+
+@dataclass(frozen=True)
+class _ResolvedMusicCue:
+    spec: object
+    start_sec: float
+    duration_sec: float | None
+    volume_db: float | None
+    loop: bool
+    timing_source: str | None = None
 
 
 def _output_settings(spec) -> OutputSettings:
@@ -137,84 +146,10 @@ def _text_overlays(scene_spec) -> list[TextOverlay]:
 
 
 def _distribute_durations(raw_clips, scene_duration: float) -> list[float]:
-    """Return per-visual durations whose sum equals ``scene_duration``.
-
-    When every clip has an explicit ``duration_sec``, the durations are
-    scaled proportionally so they sum to ``scene_duration`` exactly —
-    preserving the relative rhythm the producer intended (short-short-
-    long stays short-short-long) while absorbing any sum mismatch with
-    the voiceover.
-
-    When some clips have ``duration_sec=None``, the explicit ones keep
-    their declared duration and the implicit ones split the remaining
-    time equally. If the explicit sum already exceeds the scene, the
-    explicit ones are scaled down proportionally and the implicit ones
-    get zero (the producer over-specified; we fit what we can).
-    """
-    explicit_total = sum(
-        vc.duration_sec for vc in raw_clips if vc.duration_sec is not None
-    )
-    implicit_count = sum(1 for vc in raw_clips if vc.duration_sec is None)
-
-    if implicit_count == 0:
-        if explicit_total <= 0:
-            return [scene_duration / len(raw_clips)] * len(raw_clips)
-        scale = scene_duration / explicit_total
-        return [vc.duration_sec * scale for vc in raw_clips]
-
-    if explicit_total > scene_duration and explicit_total > 0:
-        scale = scene_duration / explicit_total
-        return [
-            (vc.duration_sec * scale) if vc.duration_sec is not None else 0.0
-            for vc in raw_clips
-        ]
-
-    remaining = scene_duration - explicit_total
-    implicit_dur = remaining / implicit_count
-    return [
-        vc.duration_sec if vc.duration_sec is not None else implicit_dur
-        for vc in raw_clips
-    ]
-
-
-def _apply_duration_overrides(durations: list[float], raw_clips) -> list[float]:
-    """Apply explicit duration_sec overrides while preserving the original total.
-
-    Inferred durations sum to scene_duration. When the producer pins specific
-    clips with explicit durations, the implicit slots are rescaled so the
-    overall total still matches the voiceover. Without this rescale, explicit
-    overrides silently shift the visual track relative to the audio.
-    """
-    durations = list(durations)
-    target_total = sum(durations)
-    implicit_indices = [i for i, vc in enumerate(raw_clips) if vc.duration_sec is None]
-
-    explicit_total = 0.0
-    for i, vc_spec in enumerate(raw_clips):
-        if vc_spec.duration_sec is not None:
-            durations[i] = vc_spec.duration_sec
-            explicit_total += vc_spec.duration_sec
-
-    if not implicit_indices:
-        return durations
-
-    remaining = target_total - explicit_total
-    if remaining <= 0:
-        for i in implicit_indices:
-            durations[i] = 0.0
-        return durations
-
-    implicit_total = sum(durations[i] for i in implicit_indices)
-    if implicit_total <= 0:
-        per = remaining / len(implicit_indices)
-        for i in implicit_indices:
-            durations[i] = per
-        return durations
-
-    scale = remaining / implicit_total
-    for i in implicit_indices:
-        durations[i] *= scale
-    return durations
+    """Return per-visual durations for scenes without clip anchors."""
+    if not raw_clips:
+        return []
+    return [scene_duration / len(raw_clips)] * len(raw_clips)
 
 
 def _visual_clips(
@@ -228,19 +163,17 @@ def _visual_clips(
     default_ken_burns=None,
     status_cb=None,
 ) -> list[VisualClip]:
-    """Convert a list of VisualClipSpec (already normalised by the manifest layer)
-    into VisualClip domain objects, distributing duration across implicit clips.
+    """Convert normalised manifest visuals into timeline clips.
 
-    Explicit durations are used as written. In multi-visual scenes with any
-    missing duration, Obify infers timing from Whisper sentence boundaries
-    and then reapplies any explicit per-clip duration overrides.
+    Single-visual scenes fill the full measured scene duration. Multi-visual
+    voiceover scenes are timed by clip anchors only; sentence fallback is no
+    longer a timing source for anchored production manifests.
     """
     raw_clips = scene_spec.visuals  # always a list after manifest normalisation
-    needs_inferred_timing = any(vc.duration_sec is None for vc in raw_clips)
-    if needs_inferred_timing and len(raw_clips) > 1:
+    if len(raw_clips) > 1:
         if voiceover_path is None:
             raise AssemblerError(
-                f"scene {scene_spec.id!r}: inferred timing requires a voiceover path"
+                f"scene {scene_spec.id!r}: multi-visual timing requires a voiceover path"
             )
         transcription = voiceover_alignment
         if transcription is None:
@@ -258,13 +191,13 @@ def _visual_clips(
             scene_duration,
         )
         if durations is None:
-            durations = infer_visual_durations(
-                len(raw_clips), transcription, scene_duration
+            raise AssemblerError(
+                f"scene {scene_spec.id!r}: multi-visual timing requires valid clip anchors"
             )
-        durations = _apply_duration_overrides(durations, raw_clips)
 
         return [
             VisualClip(
+                id=_visual_clip_id(scene_spec.id, index, vc),
                 visual=_visual(
                     vc,
                     base=base,
@@ -273,12 +206,13 @@ def _visual_clips(
                 ),
                 duration_sec=d,
             )
-            for vc, d in zip(raw_clips, durations)
+            for index, (vc, d) in enumerate(zip(raw_clips, durations), start=1)
         ]
 
     durations = _distribute_durations(raw_clips, scene_duration)
     return [
         VisualClip(
+            id=_visual_clip_id(scene_spec.id, index, vc),
             visual=_visual(
                 vc,
                 base=base,
@@ -287,8 +221,12 @@ def _visual_clips(
             ),
             duration_sec=d,
         )
-        for vc, d in zip(raw_clips, durations)
+        for index, (vc, d) in enumerate(zip(raw_clips, durations), start=1)
     ]
+
+
+def _visual_clip_id(scene_id: str, index: int, spec) -> str:
+    return spec.id or f"{scene_id}_clip_{index:02d}"
 
 
 def _audio(
@@ -299,55 +237,90 @@ def _audio(
     scenes: list[Scene],
 ) -> AudioSettings:
     scene_map = {scene.id: scene for scene in scenes}
+    clip_windows = _visual_clip_windows(scenes)
     music: list[MusicSettings] = []
-    for ms in spec.music:
-        if ms.duration_sec is None:
+    for cue in _resolved_music_cues(spec.music, total_duration_sec, scenes):
+        ms = cue.spec
+        path = _resolve_asset(ms.path, base=base, asset_root=asset_root)
+        start_sec = cue.start_sec
+        duration_sec = cue.duration_sec
+        timing_source = cue.timing_source
+        start_scene_id = ms.start_scene_id
+        end_scene_id = ms.end_scene_id or start_scene_id
+        if start_scene_id:
+            start_scene = scene_map.get(start_scene_id)
+            end_scene = scene_map.get(end_scene_id)
+            if start_scene is None:
+                raise ValueError(
+                    f"music cue {ms.path!r} references unknown start_scene_id {start_scene_id!r}"
+                )
+            if end_scene is None:
+                raise ValueError(
+                    f"music cue {ms.path!r} references unknown end_scene_id {end_scene_id!r}"
+                )
+            start_index = scenes.index(start_scene)
+            end_index = scenes.index(end_scene)
+            if end_index < start_index:
+                raise ValueError(
+                    f"music cue {ms.path!r} ends before it starts: "
+                    f"{start_scene_id!r} -> {end_scene_id!r}"
+                )
+            start_sec = start_scene.start_sec
+            duration_sec = round(
+                (end_scene.start_sec + end_scene.duration_sec) - start_scene.start_sec,
+                2,
+            )
+            timing_source = "measured_voiceover"
+        if duration_sec is None:
             raise ValueError(
                 f"music cue {ms.path!r} with role {ms.role!r} did not resolve duration_sec"
             )
-        path = _resolve_asset(ms.path, base=base, asset_root=asset_root)
-        start_sec = ms.start_sec
-        duration_sec = ms.duration_sec
-        timing_source = None
-        if ms.scene_id and ms.role == "timed":
-            anchored_scene = scene_map.get(ms.scene_id)
-            if anchored_scene is None:
-                raise ValueError(f"music cue {ms.path!r} references unknown scene_id {ms.scene_id!r}")
-            start_sec = anchored_scene.start_sec
-            duration_sec = anchored_scene.duration_sec
-            timing_source = "measured_voiceover"
         music.append(MusicSettings(
             path=path,
-            volume_db=ms.volume_db,
-            scene_id=ms.scene_id,
+            volume_db=cue.volume_db if cue.volume_db is not None else -18.0,
+            start_scene_id=start_scene_id,
+            end_scene_id=end_scene_id,
             timing_source=timing_source,
-            loop=ms.loop,
+            loop=True if start_scene_id and ms.role == "bed" else cue.loop,
             start_sec=start_sec,
             duration_sec=duration_sec,
         ))
     sound_effects: list[SoundEffectSettings] = []
     for effect in spec.sound_effects:
-        if effect.duration_sec is None:
-            raise ValueError(
-                f"sound effect {effect.path!r} did not resolve duration_sec"
-            )
         path = _resolve_asset(effect.path, base=base, asset_root=asset_root)
         start_sec = effect.start_sec
         duration_sec = effect.duration_sec
         timing_source = None
-        if effect.scene_id:
-            anchored_scene = scene_map.get(effect.scene_id)
-            if anchored_scene is None:
+        start_clip_id = effect.start_clip_id
+        end_clip_id = effect.end_clip_id or start_clip_id
+        if start_clip_id:
+            start_window = clip_windows.get(start_clip_id)
+            end_window = clip_windows.get(end_clip_id)
+            if start_window is None:
                 raise ValueError(
-                    f"sound effect {effect.path!r} references unknown scene_id {effect.scene_id!r}"
+                    f"sound effect {effect.path!r} references unknown start_clip_id {start_clip_id!r}"
                 )
-            start_sec = anchored_scene.start_sec
-            duration_sec = anchored_scene.duration_sec
-            timing_source = "measured_voiceover"
+            if end_window is None:
+                raise ValueError(
+                    f"sound effect {effect.path!r} references unknown end_clip_id {end_clip_id!r}"
+                )
+            if end_window[0] < start_window[0]:
+                raise ValueError(
+                    f"sound effect {effect.path!r} ends before it starts: "
+                    f"{start_clip_id!r} -> {end_clip_id!r}"
+                )
+            start_sec = start_window[0]
+            duration_sec = round(end_window[0] + end_window[1] - start_window[0], 2)
+            timing_source = "measured_visual_clip"
+        if duration_sec is None:
+            raise ValueError(
+                f"sound effect {effect.path!r} did not resolve duration_sec"
+            )
         sound_effects.append(SoundEffectSettings(
             path=path,
             volume_db=effect.volume_db,
-            scene_id=effect.scene_id,
+            start_clip_id=start_clip_id,
+            end_clip_id=end_clip_id,
             timing_source=timing_source,
             loop=effect.loop,
             start_sec=start_sec,
@@ -366,6 +339,188 @@ def _audio(
     )
 
 
+def _resolved_music_cues(
+    music_specs,
+    total_duration_sec: float,
+    scenes: list[Scene],
+) -> list[_ResolvedMusicCue]:
+    anchored = [
+        _ResolvedMusicCue(
+            spec=ms,
+            start_sec=ms.start_sec or 0.0,
+            duration_sec=ms.duration_sec,
+            volume_db=ms.volume_db,
+            loop=ms.loop,
+        )
+        for ms in music_specs
+        if ms.start_scene_id or ms.end_scene_id
+    ]
+    floating_specs = [
+        ms for ms in music_specs
+        if not ms.start_scene_id and not ms.end_scene_id
+    ]
+    floating = _resolve_floating_music_cues(
+        floating_specs,
+        _music_end_sec(total_duration_sec, scenes),
+    )
+    return anchored + floating
+
+
+def _resolve_floating_music_cues(
+    music_specs,
+    music_end_sec: float,
+) -> list[_ResolvedMusicCue]:
+    if not music_specs:
+        return []
+
+    chronological = sorted(
+        enumerate(music_specs),
+        key=lambda item: (_music_sort_start_sec(item[1]), item[0]),
+    )
+    chronological_specs = [spec for _, spec in chronological]
+    bed_specs = [ms for ms in chronological_specs if ms.role == "bed"]
+    timed_specs = [ms for ms in chronological_specs if ms.role == "timed"]
+
+    timed_cues = [
+        cue for cue in (
+            _resolve_timed_music_cue(ms, chronological_specs, music_end_sec)
+            for ms in timed_specs
+        )
+        if cue.duration_sec is not None and cue.duration_sec > 0
+    ]
+
+    cues: list[_ResolvedMusicCue] = []
+    for index, ms in enumerate(bed_specs):
+        start_sec = _bed_music_start_sec(ms, timed_cues)
+        next_bed_start = (
+            _bed_music_start_sec(bed_specs[index + 1], timed_cues)
+            if index + 1 < len(bed_specs)
+            else music_end_sec
+        )
+        end_sec = min(next_bed_start, music_end_sec)
+        blockers = [
+            (cue.start_sec, cue.start_sec + float(cue.duration_sec or 0.0))
+            for cue in timed_cues
+        ]
+        for segment_start, segment_end in _subtract_windows(start_sec, end_sec, blockers):
+            cues.append(
+                _ResolvedMusicCue(
+                    spec=ms,
+                    start_sec=segment_start,
+                    duration_sec=round(segment_end - segment_start, 2),
+                    volume_db=ms.volume_db if ms.volume_db is not None else -16.0,
+                    loop=True,
+                )
+            )
+
+    cues.extend(timed_cues)
+    return sorted(cues, key=lambda cue: (cue.start_sec, _music_role_sort(cue.spec.role)))
+
+
+def _resolve_timed_music_cue(ms, chronological_specs, music_end_sec: float) -> _ResolvedMusicCue:
+    start_sec = ms.start_sec or 0.0
+    duration_sec = ms.duration_sec
+    if duration_sec is None:
+        capped_start_sec = min(start_sec, music_end_sec)
+        later_starts = [
+            _music_cue_start_sec(other)
+            for other in chronological_specs
+            if _music_cue_start_sec(other) > capped_start_sec
+        ]
+        duration_sec = round(min(later_starts, default=music_end_sec) - capped_start_sec, 2)
+        start_sec = capped_start_sec
+        duration_sec = min(duration_sec, max(0.0, music_end_sec - start_sec))
+    duration_sec = round(float(duration_sec), 2)
+    return _ResolvedMusicCue(
+        spec=ms,
+        start_sec=start_sec,
+        duration_sec=duration_sec,
+        volume_db=ms.volume_db if ms.volume_db is not None else -14.0,
+        loop=True,
+    )
+
+
+def _music_end_sec(total_duration_sec: float, scenes: list[Scene]) -> float:
+    if not scenes:
+        return total_duration_sec
+    final_scene = scenes[-1]
+    if len(final_scene.visuals) < 2:
+        return total_duration_sec
+    final_shot_start = final_scene.start_sec + sum(
+        float(clip.duration_sec or 0.0)
+        for clip in final_scene.visuals[:-1]
+    )
+    return round(final_shot_start, 2) if final_shot_start > 0 else total_duration_sec
+
+
+def _bed_music_start_sec(ms, timed_cues: list[_ResolvedMusicCue]) -> float:
+    if ms.start_sec is not None:
+        return ms.start_sec
+    previous_timed = [
+        cue for cue in timed_cues
+        if cue.start_sec < _music_cue_start_sec(ms)
+    ]
+    if not previous_timed:
+        return 0.0
+    return max(cue.start_sec + float(cue.duration_sec or 0.0) for cue in previous_timed)
+
+
+def _subtract_windows(
+    start_sec: float,
+    end_sec: float,
+    blockers: list[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    segments = [(round(start_sec, 2), round(end_sec, 2))]
+    for block_start, block_end in sorted(blockers):
+        next_segments: list[tuple[float, float]] = []
+        for segment_start, segment_end in segments:
+            if block_end <= segment_start or block_start >= segment_end:
+                next_segments.append((segment_start, segment_end))
+                continue
+            if segment_start < block_start:
+                next_segments.append((segment_start, min(block_start, segment_end)))
+            if block_end < segment_end:
+                next_segments.append((max(block_end, segment_start), segment_end))
+        segments = next_segments
+    return [
+        (round(segment_start, 2), round(segment_end, 2))
+        for segment_start, segment_end in segments
+        if round(segment_end - segment_start, 2) > 0
+    ]
+
+
+def _music_sort_start_sec(ms) -> float:
+    if ms.role == "bed" and ms.start_sec is None:
+        return 0.0
+    return _music_cue_start_sec(ms)
+
+
+def _music_cue_start_sec(ms) -> float:
+    return float(ms.start_sec or 0.0)
+
+
+def _music_role_sort(role: str) -> int:
+    return {"bed": 0, "timed": 1}.get(role, 2)
+
+
+def _visual_clip_windows(scenes: list[Scene]) -> dict[str, tuple[float, float]]:
+    windows: dict[str, tuple[float, float]] = {}
+    for scene in scenes:
+        cursor = scene.start_sec
+        for index, clip in enumerate(scene.visuals, start=1):
+            duration = float(clip.duration_sec or 0.0)
+            clip_id = clip.id or f"{scene.id}_clip_{index:02d}"
+            window = (round(cursor, 2), round(duration, 2))
+            for key in _clip_id_lookup_keys(clip_id):
+                windows[key] = window
+            cursor += duration
+    return windows
+
+
+def _clip_id_lookup_keys(clip_id: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys((clip_id, clip_id.replace("-", "_"), clip_id.replace("_", "-"))))
+
+
 def _intro_outro(spec, base: Path, asset_root: Path) -> IntroOutro | None:
     if spec is None:
         return None
@@ -379,23 +534,12 @@ def _intro_outro(spec, base: Path, asset_root: Path) -> IntroOutro | None:
     )
 
 
-def assemble(
+def assemble_visual_timeline(
     manifest_path: Path,
     settings: Settings | None = None,
     status_cb=None,
-) -> SceneList:
-    """Load + validate manifest, resolve assets, probe VO durations,
-    return a renderer-agnostic SceneList.
-
-    ``settings`` is threaded down to inferred-timing readers (e.g. for the
-    Whisper cache directory). When ``None``, defaults are loaded via
-    ``load_settings()``.
-
-    ``status_cb`` is an optional ``Callable[[str], None]`` invoked with stage
-    labels at major boundaries (transcription, timing inference). The CLI uses
-    it to surface what's happening inside a long-running build. When ``None``,
-    no status emissions happen â€” keeps tests and library callers silent.
-    """
+) -> tuple[ManifestModel, Path, Path, OutputSettings, list[Scene], float]:
+    """Assemble scenes and visual clip timing without resolving audio cues."""
     if settings is None:
         from obify.core.settings import load_settings  # local import avoids cycles
         settings = load_settings()
@@ -408,6 +552,7 @@ def assemble(
         settings,
         whisper_cache_dir=cache_root / "whisper",
     )
+
     output = _output_settings(manifest.output)
     voiceover_alignments = load_voiceover_alignment_cache(base)
 
@@ -445,11 +590,37 @@ def assemble(
         ))
         cursor += duration
 
+    total_duration_sec = cursor
+    if manifest.outro:
+        total_duration_sec += manifest.outro.duration_sec
+
+    return manifest, base, asset_root, output, scenes, total_duration_sec
+
+
+def assemble(
+    manifest_path: Path,
+    settings: Settings | None = None,
+    status_cb=None,
+) -> SceneList:
+    """Load + validate manifest, resolve assets, probe VO durations,
+    return a renderer-agnostic SceneList.
+
+    ``settings`` is threaded down to inferred-timing readers (e.g. for the
+    Whisper cache directory). When ``None``, defaults are loaded via
+    ``load_settings()``.
+
+    ``status_cb`` is an optional ``Callable[[str], None]`` invoked with stage
+    labels at major boundaries (transcription, timing inference). The CLI uses
+    it to surface what's happening inside a long-running build. When ``None``,
+    no status emissions happen â€” keeps tests and library callers silent.
+    """
+    manifest, base, asset_root, output, scenes, total_duration_sec = assemble_visual_timeline(
+        manifest_path,
+        settings=settings,
+        status_cb=status_cb,
+    )
     intro = _intro_outro(manifest.intro, base=base, asset_root=asset_root)
     outro = _intro_outro(manifest.outro, base=base, asset_root=asset_root)
-    total_duration_sec = cursor
-    if outro:
-        total_duration_sec += outro.duration_sec
 
     return SceneList(
         title=manifest.title,
@@ -469,14 +640,6 @@ def assemble(
 
 
 def _scene_duration_without_voiceover(scene_spec) -> float:
-    durations = [clip.duration_sec for clip in scene_spec.visuals]
-    if any(duration is None for duration in durations):
-        raise AssemblerError(
-            f"scene {scene_spec.id!r}: visuals without voiceover must declare duration_sec"
-        )
-    total = round(sum(float(duration or 0.0) for duration in durations), 2)
-    if total <= 0:
-        raise AssemblerError(
-            f"scene {scene_spec.id!r}: visuals without voiceover must have positive duration"
-        )
-    return total
+    raise AssemblerError(
+        f"scene {scene_spec.id!r}: visual timing now requires measured voiceover"
+    )

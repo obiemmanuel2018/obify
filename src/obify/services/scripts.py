@@ -148,5 +148,6 @@ def stamp_script_generator(script: DevelopedScript, settings: PlanningSettings) 
         creative_treatment=script.creative_treatment,
         characters=script.characters,
         music_arcs=script.music_arcs,
+        sfx_cues=script.sfx_cues,
         quality_check=script.quality_check,
     )

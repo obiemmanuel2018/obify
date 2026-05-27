@@ -242,6 +242,42 @@ def test_planning_development_budgets_parsed(tmp_path: Path):
     )
 
 
+def test_planning_development_token_budgets_parsed(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  max_tokens: 6000\n"
+        "  development:\n"
+        "    token_budgets:\n"
+        "      producer: 1800\n"
+        "      scene_writer: 7000\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.planning.development.token_budgets == {
+        "producer": 1800,
+        "scene_writer": 7000,
+    }
+    assert s.planning.max_tokens_for_stage("producer") == 1800
+    assert s.planning.max_tokens_for_stage("visual_director") == 6000
+
+
+def test_planning_development_token_budgets_reject_unknown_stage(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  development:\n"
+        "    token_budgets:\n"
+        "      unknown_stage: 1000\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SettingsError, match="unsupported stage"):
+        load_settings(p)
+
+
 def test_planning_development_budget_allows_unlimited_max(tmp_path: Path):
     p = tmp_path / "settings.yaml"
     p.write_text(

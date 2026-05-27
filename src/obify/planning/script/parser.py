@@ -6,7 +6,13 @@ from typing import Any
 
 import yaml
 
-from obify.planning.script.models import ScriptDocument, ScriptMusicArc, ScriptScene, ScriptVisualClip
+from obify.planning.script.models import (
+    ScriptDocument,
+    ScriptMusicArc,
+    ScriptScene,
+    ScriptSfxCue,
+    ScriptVisualClip,
+)
 
 
 class ScriptParseError(ValueError):
@@ -15,7 +21,7 @@ class ScriptParseError(ValueError):
 
 _SCENE_HEADING_RE = re.compile(r"^##\s+(?P<heading>.+?)\s*$")
 _FIELD_RE = re.compile(
-    r"^(?P<label>voiceover direction|voiceover|visual clips|visual|ken burns|fit|transition in|motion|music|sfx|sound effects?|characters?|duration)\s*:\s*(?P<value>.*)$",
+    r"^(?P<label>voiceover direction|voiceover|visual clips|visual|ken burns|fit|transition in|motion|music|sfx start clip(?: id)?|sfx end clip(?: id)?|sfx|sound effects?|characters?|duration)\s*:\s*(?P<value>.*)$",
     re.IGNORECASE,
 )
 _SCENE_NUMBER_RE = re.compile(
@@ -41,6 +47,7 @@ def parse_script(text: str, *, path: Path | None = None) -> ScriptDocument:
         title=title,
         scenes=tuple(scenes),
         music_arcs=_parse_music_arcs(frontmatter),
+        sfx_cues=_parse_sfx_cues(frontmatter),
     )
 
 
@@ -108,6 +115,8 @@ def _parse_scenes(body: str, *, body_start_line: int) -> list[ScriptScene]:
                 motion=fields["motion"],
                 music=fields["music"],
                 sfx=fields["sfx"],
+                sfx_start_clip_id=fields["sfx_start_clip_id"],
+                sfx_end_clip_id=fields["sfx_end_clip_id"],
                 characters=_parse_character_ids(fields["characters"]),
                 duration=fields["duration"],
                 metadata=metadata,
@@ -129,6 +138,8 @@ def _parse_scene_fields(lines: list[str]) -> dict[str, Any]:
         "motion": None,
         "music": None,
         "sfx": None,
+        "sfx_start_clip_id": None,
+        "sfx_end_clip_id": None,
         "characters": None,
         "duration": None,
         "metadata": {},
@@ -195,6 +206,10 @@ def _canonical_field(label: str) -> str:
     normalized = label.lower().strip()
     if normalized.startswith("sound effect"):
         return "sfx"
+    if normalized.startswith("sfx start clip"):
+        return "sfx_start_clip_id"
+    if normalized.startswith("sfx end clip"):
+        return "sfx_end_clip_id"
     if normalized == "voiceover direction":
         return "voiceover_direction"
     if normalized == "visual clips":
@@ -249,8 +264,8 @@ def _scene_identity(heading: str, index: int) -> tuple[str, str]:
     if match:
         number = int(match.group("num"))
         title = match.group("title").strip(" :-–—") or f"Scene {number:02d}"
-        return f"scene-{number:02d}", title
-    return f"scene-{index:02d}", heading.strip()
+        return f"scene_{number:02d}", title
+    return f"scene_{index:02d}", heading.strip()
 
 
 def _parse_music_arcs(frontmatter: dict[str, Any]) -> tuple[ScriptMusicArc, ...]:
@@ -284,6 +299,47 @@ def _parse_music_arcs(frontmatter: dict[str, Any]) -> tuple[ScriptMusicArc, ...]
     return tuple(arcs)
 
 
+def _parse_sfx_cues(frontmatter: dict[str, Any]) -> tuple[ScriptSfxCue, ...]:
+    raw = frontmatter.get("sfx_cues")
+    if not isinstance(raw, list):
+        return ()
+    cues: list[ScriptSfxCue] = []
+    for index, item in enumerate(raw, start=1):
+        if not isinstance(item, dict):
+            continue
+        prompt = item.get("prompt")
+        start_clip_id = item.get("start_clip_id") or item.get("start_clip")
+        end_clip_id = item.get("end_clip_id") or item.get("end_clip")
+        if not (
+            isinstance(prompt, str)
+            and prompt.strip()
+            and isinstance(start_clip_id, str)
+            and start_clip_id.strip()
+        ):
+            continue
+        cue_id = item.get("id")
+        prompt_influence = _optional_float(item.get("prompt_influence"))
+        cues.append(
+            ScriptSfxCue(
+                id=cue_id.strip() if isinstance(cue_id, str) and cue_id.strip() else f"sfx-{index:02d}",
+                prompt=prompt.strip(),
+                start_clip_id=start_clip_id.strip(),
+                end_clip_id=end_clip_id.strip() if isinstance(end_clip_id, str) and end_clip_id.strip() else None,
+                prompt_influence=prompt_influence,
+            )
+        )
+    return tuple(cues)
+
+
+def _optional_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _parse_visual_clips(
     value: str | None,
 ) -> tuple[ScriptVisualClip, ...]:
@@ -309,10 +365,12 @@ def _parse_visual_clips(
             duration = item.get("duration")
             ken_burns = item.get("ken_burns")
             fit = item.get("fit")
+            clip_id = item.get("id") or item.get("clip_id")
             clips.append(
                 ScriptVisualClip(
                     type=clip_type.strip() if isinstance(clip_type, str) and clip_type.strip() else "still",
                     prompt=prompt.strip(),
+                    id=clip_id.strip() if isinstance(clip_id, str) and clip_id.strip() else None,
                     motion=item.get("motion").strip() if isinstance(item.get("motion"), str) and item.get("motion").strip() else None,
                     duration=duration.strip() if isinstance(duration, str) and duration.strip() else None,
                     anchor=item.get("anchor").strip() if isinstance(item.get("anchor"), str) and item.get("anchor").strip() else None,

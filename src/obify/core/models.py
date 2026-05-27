@@ -54,6 +54,7 @@ class VisualClip:
     """
     visual: Visual
     duration_sec: float | None = None
+    id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -80,7 +81,8 @@ class Scene:
 class MusicSettings:
     path: Path
     volume_db: float
-    scene_id: str | None = None
+    start_scene_id: str | None = None
+    end_scene_id: str | None = None
     timing_source: str | None = None
     loop: bool = False
     start_sec: float = 0.0
@@ -91,7 +93,8 @@ class MusicSettings:
 class SoundEffectSettings:
     path: Path
     volume_db: float
-    scene_id: str | None = None
+    start_clip_id: str | None = None
+    end_clip_id: str | None = None
     timing_source: str | None = None
     loop: bool = False
     start_sec: float = 0.0

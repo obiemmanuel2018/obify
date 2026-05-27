@@ -3,10 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from obify.core.anchor_validation import validate_manifest_anchors
 from obify.core.assembler import assemble
 from obify.core.models import MotionVisual, SceneList, StillVisual
 from obify.core.settings import Settings
-from obify.generation.timing import reconcile_voiceover_timing
 
 
 @dataclass(frozen=True)
@@ -53,6 +53,15 @@ def check_render_readiness(
             issues=[RenderReadinessIssue("error", f"missing manifest.yaml at {manifest_path}")],
         )
 
+    anchor_issues = _check_anchor_timing(manifest_path, settings=settings, status_cb=status_cb)
+    if anchor_issues:
+        return RenderReadinessReport(
+            video_dir=video_dir,
+            output_path=None,
+            scene_list=None,
+            issues=anchor_issues,
+        )
+
     try:
         scene_list = assemble(manifest_path, settings=settings, status_cb=status_cb)
     except Exception as exc:
@@ -67,13 +76,36 @@ def check_render_readiness(
     _check_output(scene_list, output_path, issues)
     _check_scenes(scene_list, issues)
     _check_audio(scene_list, issues)
-    _check_voiceover_timing(video_dir, scene_list, issues)
     return RenderReadinessReport(
         video_dir=video_dir,
         output_path=output_path,
         scene_list=scene_list,
         issues=issues,
     )
+
+
+def _check_anchor_timing(
+    manifest_path: Path,
+    *,
+    settings: Settings | None,
+    status_cb=None,
+) -> list[RenderReadinessIssue]:
+    report = validate_manifest_anchors(manifest_path, settings=settings, status_cb=status_cb)
+    issues: list[RenderReadinessIssue] = []
+    for scene in report.scenes:
+        if scene.report.ok:
+            continue
+        for issue in scene.report.issues:
+            clip = f"{issue.clip_id}: " if issue.clip_id else ""
+            anchor = f" anchor={issue.anchor!r}" if issue.anchor else ""
+            issues.append(
+                RenderReadinessIssue(
+                    issue.level,
+                    f"visual anchor timing failed: {clip}{issue.message}{anchor}",
+                    scene.scene_id,
+                )
+            )
+    return issues
 
 
 def render_readiness_error_summary(report: RenderReadinessReport) -> str:
@@ -146,7 +178,7 @@ def _check_scenes(scene_list: SceneList, issues: list[RenderReadinessIssue]) -> 
 def _check_audio(scene_list: SceneList, issues: list[RenderReadinessIssue]) -> None:
     total = scene_list.total_duration_sec
     for cue in scene_list.audio.music:
-        _check_file(cue.path, "music cue", None, issues)
+        _check_file(cue.path, "music arc", None, issues)
         _check_timed_audio(cue.path, cue.start_sec, cue.duration_sec, total, issues)
     for cue in scene_list.audio.sound_effects:
         _check_file(cue.path, "sound effect", None, issues)
@@ -159,16 +191,6 @@ def _check_audio(scene_list: SceneList, issues: list[RenderReadinessIssue]) -> N
         _check_file(segment.visual_path, "intro/outro visual", None, issues)
         if segment.voiceover_path is not None:
             _check_file(segment.voiceover_path, "intro/outro voiceover", None, issues)
-
-
-def _check_voiceover_timing(
-    video_dir: Path,
-    scene_list: SceneList,
-    issues: list[RenderReadinessIssue],
-) -> None:
-    report = reconcile_voiceover_timing(video_dir, scene_list)
-    for issue in report.issues:
-        _issue(issues, issue.level, issue.message, issue.scene_id)
 
 
 def _check_timed_audio(

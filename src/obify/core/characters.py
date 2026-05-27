@@ -66,6 +66,7 @@ class CharacterLockContext:
     lock_strength: LockStrength | None
     reference_images: tuple[str, ...]
     approved: bool
+    reference_prompts: tuple[dict[str, Any], ...] = ()
 
     def to_params(self) -> dict[str, Any]:
         if not self.character_ids:
@@ -74,6 +75,7 @@ class CharacterLockContext:
             "characters": list(self.character_ids),
             "character_lock_strength": self.lock_strength,
             "character_reference_images": list(self.reference_images),
+            "character_reference_prompts": list(self.reference_prompts),
             "character_references_approved": self.approved,
         }
 
@@ -271,11 +273,17 @@ def character_lock_context(
 ) -> CharacterLockContext:
     ids = _dedupe_ids(character_ids)
     if not ids:
-        return CharacterLockContext((), None, (), True)
+        return CharacterLockContext(
+            character_ids=(),
+            lock_strength=None,
+            reference_images=(),
+            approved=True,
+        )
 
     registry = registry or load_character_registry(video_dir)
     by_id = registry.by_id()
     references: list[str] = []
+    prompts: list[dict[str, Any]] = []
     strengths: list[LockStrength] = []
     approved = True
     missing: list[str] = []
@@ -288,6 +296,20 @@ def character_lock_context(
             continue
         strengths.append(character.lock_strength)
         approved = approved and character.approved
+        prompt = character_reference_prompt(character)
+        prompts.append(
+            {
+                key: value
+                for key, value in {
+                    "id": character.id,
+                    "name": character.name or _title_from_id(character.id),
+                    "description": character.description,
+                    "prompt": prompt,
+                    "visual_traits": character.visual_traits,
+                }.items()
+                if value not in (None, {}, [])
+            }
+        )
         for image in character.reference_images:
             resolved = _resolve_reference_path(video_dir, image)
             references.append(resolved.as_posix())
@@ -301,6 +323,7 @@ def character_lock_context(
         character_ids=ids,
         lock_strength=strength,
         reference_images=tuple(references),
+        reference_prompts=tuple(prompts),
         approved=approved,
     )
 

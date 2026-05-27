@@ -163,8 +163,36 @@ def load_voiceover_sidecar_alignment(voiceover_path: Path) -> Transcription | No
         data = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return None
-    alignment = data.get("alignment") if isinstance(data, dict) else None
-    return transcription_from_elevenlabs_alignment(alignment)
+    if not isinstance(data, dict):
+        return None
+    transcription = transcription_from_elevenlabs_forced_alignment(data.get("forced_alignment"))
+    if transcription is not None:
+        return transcription
+    return transcription_from_elevenlabs_alignment(data.get("alignment"))
+
+
+def transcription_from_elevenlabs_forced_alignment(value: object) -> Transcription | None:
+    if not isinstance(value, dict):
+        return None
+    raw_words = value.get("words")
+    if not isinstance(raw_words, list):
+        return None
+    words: list[Word] = []
+    for raw_word in raw_words:
+        if not isinstance(raw_word, dict):
+            continue
+        try:
+            text = str(raw_word["text"])
+            start = float(raw_word["start"])
+            end = float(raw_word["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not text.strip():
+            continue
+        words.append(Word(start=start, end=end, text=text))
+    if not words:
+        return None
+    return Transcription(words=words)
 
 
 def transcription_from_elevenlabs_alignment(value: object) -> Transcription | None:

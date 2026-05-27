@@ -3,7 +3,7 @@ from pathlib import Path
 import yaml
 
 from obify.core.render_readiness import check_render_readiness
-from obify.generation.timing import VoiceoverTimingEntry, write_voiceover_timing_cache
+from obify.core.transcription import Transcription, Word
 
 
 def _write_manifest(video: Path, *, include_sfx: bool = False) -> None:
@@ -106,7 +106,10 @@ def test_render_readiness_warns_for_audio_past_timeline(tmp_path: Path, monkeypa
     assert any("extends past final frame" in issue.message for issue in report.warnings)
 
 
-def test_render_readiness_warns_when_voiceover_timing_cache_missing(tmp_path: Path, monkeypatch):
+def test_render_readiness_uses_probed_voiceover_duration_without_timing_cache(
+    tmp_path: Path,
+    monkeypatch,
+):
     video = tmp_path / "video"
     video.mkdir()
     _write_manifest(video)
@@ -115,44 +118,29 @@ def test_render_readiness_warns_when_voiceover_timing_cache_missing(tmp_path: Pa
     report = check_render_readiness(video)
 
     assert report.ok
-    assert any("voiceover timing cache is missing" in issue.message for issue in report.warnings)
+    assert not any("voiceover timing cache" in issue.message for issue in report.issues)
 
 
-def test_render_readiness_errors_when_voiceover_timing_cache_drifts(tmp_path: Path, monkeypatch):
+def test_render_readiness_ignores_stale_voiceover_timing_cache(tmp_path: Path, monkeypatch):
     video = tmp_path / "video"
     video.mkdir()
     _write_manifest(video)
-    write_voiceover_timing_cache(
-        video,
-        [
-            VoiceoverTimingEntry(
-                scene_id="s1",
-                voiceover="assets/voiceover/s1.mp3",
-                duration_sec=9.0,
-            )
-        ],
-    )
-    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda path: 2.0)
-
-    report = check_render_readiness(video)
-
-    assert not report.ok
-    assert any("differs from measured scene duration" in issue.message for issue in report.errors)
-
-
-def test_render_readiness_accepts_matching_voiceover_timing_cache(tmp_path: Path, monkeypatch):
-    video = tmp_path / "video"
-    video.mkdir()
-    _write_manifest(video)
-    write_voiceover_timing_cache(
-        video,
-        [
-            VoiceoverTimingEntry(
-                scene_id="s1",
-                voiceover="assets/voiceover/s1.mp3",
-                duration_sec=2.0,
-            )
-        ],
+    cache = video / "cache" / "timing"
+    cache.mkdir(parents=True)
+    (cache / "voiceover.json").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "voiceovers": [
+                    {
+                        "scene_id": "s1",
+                        "voiceover": "assets/voiceover/s1.mp3",
+                        "duration_sec": 9.0,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
     )
     monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda path: 2.0)
 
@@ -160,3 +148,32 @@ def test_render_readiness_accepts_matching_voiceover_timing_cache(tmp_path: Path
 
     assert report.ok
     assert not any("voiceover timing cache" in issue.message for issue in report.issues)
+
+
+def test_render_readiness_accepts_implicit_visual_durations(tmp_path: Path, monkeypatch):
+    video = tmp_path / "video"
+    video.mkdir()
+    _write_manifest(video)
+    manifest = yaml.safe_load((video / "manifest.yaml").read_text(encoding="utf-8"))
+    manifest["scenes"][0].pop("visual")
+    manifest["scenes"][0]["visuals"] = [
+        {"type": "still", "path": "assets/stills/s1.png"},
+        {"type": "still", "path": "assets/stills/s1.png"},
+    ]
+    (video / "manifest.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda path: 2.0)
+    monkeypatch.setattr(
+        "obify.core.assembler.transcribe",
+        lambda *args, **kwargs: Transcription(
+            words=(
+                Word(start=0.0, end=1.0, text="First."),
+                Word(start=1.0, end=2.0, text="Second."),
+            )
+        ),
+    )
+
+    report = check_render_readiness(video)
+
+    assert report.ok
+    assert report.scene_list is not None
+    assert [clip.duration_sec for clip in report.scene_list.scenes[0].visuals] == [1.0, 1.0]

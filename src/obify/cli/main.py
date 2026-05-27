@@ -135,6 +135,8 @@ def _resolve_channel_path(raw: Path, settings: Settings) -> Path:
 @click.pass_context
 def validate(ctx: click.Context, video_path: Path) -> None:
     """Validate a video's manifest and assets without rendering."""
+    from obify.core.anchor_validation import validate_manifest_anchors
+
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
     manifest = video_path / "manifest.yaml"
@@ -142,12 +144,57 @@ def validate(ctx: click.Context, video_path: Path) -> None:
         click.secho(f"error: no manifest.yaml at {manifest}", fg="red")
         raise SystemExit(2)
     try:
+        anchor_validation = validate_manifest_anchors(manifest, settings=settings)
+        _print_anchor_validation(anchor_validation)
+        if not anchor_validation.ok:
+            click.secho("validation error: visual anchors failed strict timing validation", fg="red")
+            raise SystemExit(1)
         sl = assemble(manifest, settings=settings)
     except Exception as e:
+        if isinstance(e, SystemExit):
+            raise
         click.secho(f"validation error: {e}", fg="red")
         raise SystemExit(1)
     click.secho(f"OK: {sl.title} ({sl.slug}) — {len(sl.scenes)} scenes, "
                 f"{sl.total_duration_sec:.2f}s total", fg="green")
+
+
+def _print_anchor_validation(anchor_validation) -> None:
+    if not anchor_validation.scenes:
+        click.echo("Anchor validation: no anchored inferred visual scenes")
+        return
+
+    click.secho(
+        (
+            "Anchor validation: "
+            f"{anchor_validation.checked_anchor_count} anchors across "
+            f"{len(anchor_validation.scenes)} scenes"
+        ),
+        fg="cyan",
+    )
+    for scene in anchor_validation.scenes:
+        color = "green" if scene.report.ok else "red"
+        click.secho(
+            (
+                f"- {scene.scene_id}: {len(scene.report.clips)} clips, "
+                f"{scene.scene_duration_sec:.2f}s voiceover, {scene.source}"
+            ),
+            fg=color,
+        )
+        for clip in scene.report.clips:
+            start = "unmatched" if clip.start_sec is None else f"{clip.start_sec:.2f}s"
+            duration = "-" if clip.duration_sec is None else f"{clip.duration_sec:.2f}s"
+            anchor = clip.anchor or "<missing>"
+            click.echo(
+                f"  {clip.clip_id}: start={start}, duration={duration}, anchor={anchor!r}"
+            )
+        for issue in scene.report.issues:
+            anchor = f" anchor={issue.anchor!r}" if issue.anchor else ""
+            clip_id = f"{issue.clip_id}: " if issue.clip_id else ""
+            click.secho(
+                f"  {issue.level.upper()}: {clip_id}{issue.message}{anchor}",
+                fg="red" if issue.level == "error" else "yellow",
+            )
 
 
 @cli.command(name="inspect")
@@ -312,7 +359,7 @@ def script_develop_cmd(
         click.echo(f"story title: {request.title or story_path.stem}")
         if mode != "intelligent":
             raise ValueError(f"unsupported script development mode: {mode}")
-        with _ScriptDevelopmentLoader(settings.planning.provider) as loader:
+        with _ScriptDevelopmentLoader(settings.planning.provider, settings.planning.model) as loader:
             developed = _story_development_service(
                 StoryDevelopmentService,
                 settings.planning,
@@ -382,13 +429,15 @@ def _human_development_delta_status(delta_type: str) -> str:
 
 
 class _ScriptDevelopmentLoader:
-    def __init__(self, provider: str):
+    def __init__(self, provider: str, model: str | None = None):
         self.provider = provider
+        self.model = model
         self._started_at = 0.0
         self._stage = "starting development"
         self._status = None
         self._console = Console()
         self._last_logged_stage = ""
+        self._active_agent = ""
 
     def __enter__(self):
         self._started_at = time.monotonic()
@@ -439,58 +488,70 @@ class _ScriptDevelopmentLoader:
 
     def _stage_from_event(self, event: dict) -> str | None:
         name = event.get("event")
-        if name == "development_chain_stage_start":
-            stage = event.get("stage")
-            if isinstance(stage, str) and stage:
-                return f"running {stage.replace('_', ' ').replace('-', ' ')}"
-            return "running development chain"
-        if name == "development_chain_stage_complete":
-            stage = event.get("stage")
-            if isinstance(stage, str) and stage:
-                return f"completed {stage.replace('_', ' ').replace('-', ' ')}"
-            return "completed development stage"
-        if name == "development_chain_stage_cached":
-            stage = event.get("stage")
-            if isinstance(stage, str) and stage:
-                return f"using cached {stage.replace('_', ' ').replace('-', ' ')}"
-            return "using cached development stage"
+        if name in {"development_role_start", "development_chain_stage_start"}:
+            self._active_agent = _development_agent_label(event.get("stage"))
+            return f"running {self._active_agent}"
+        if name in {"development_role_complete", "development_chain_stage_complete"}:
+            agent = _development_agent_label(event.get("stage") or self._active_agent)
+            self._active_agent = ""
+            return f"completed {agent}"
+        if name in {"development_role_cached", "development_chain_stage_cached"}:
+            agent = _development_agent_label(event.get("stage"))
+            self._active_agent = ""
+            return f"using cached {agent}"
+        if name == "stage_start":
+            agent = _development_agent_label(event.get("stage") or self._active_agent)
+            self._active_agent = agent
+            return f"calling {agent} with {_development_provider_label(event, self.provider, self.model)}"
+        if name == "stage_result":
+            agent = _development_agent_label(event.get("stage") or self._active_agent)
+            return f"{agent} returned output"
         if name == "message_start":
-            return "starting development"
+            return self._with_active_agent("starting provider message")
         if name == "content_block_start":
             block_type = event.get("block_type")
             if block_type == "thinking":
-                return "analyzing story"
+                return self._with_active_agent("analyzing story")
             if block_type == "tool_use":
                 tool = event.get("tool")
                 if isinstance(tool, str) and tool:
-                    return f"checking context with {tool}"
-                return "checking context"
+                    return self._with_active_agent(f"checking context with {tool}")
+                return self._with_active_agent("checking context")
             if block_type == "text":
-                return "drafting script"
+                return self._with_active_agent("drafting script")
             return None
         if name == "content_block_delta":
             delta_type = event.get("delta_type")
             if isinstance(delta_type, str):
-                return _human_development_delta_status(delta_type)
+                return self._with_active_agent(_human_development_delta_status(delta_type))
             return None
         if name == "message_stop":
-            return "assembling response"
+            return self._with_active_agent("assembling response")
         if name == "structured_output":
-            return "building final script structure"
+            return self._with_active_agent("building final script structure")
         if name == "result":
-            return "finalizing output"
+            return self._with_active_agent("finalizing output")
         if name == "rate_limit_retry":
             wait = event.get("wait_seconds")
             if isinstance(wait, (int, float)):
-                return f"rate limited; retrying in {int(wait)}s"
-            return "rate limited; retrying"
+                return self._with_active_agent(f"rate limited; retrying in {int(wait)}s")
+            return self._with_active_agent("rate limited; retrying")
         return None
+
+    def _with_active_agent(self, stage: str) -> str:
+        if self._active_agent:
+            return f"{self._active_agent}: {stage}"
+        return stage
 
 
 def _development_stage_style(stage: str) -> str:
     if stage in {"development complete", "building final script structure", "finalizing output"}:
         return "green"
+    if stage.startswith("completed ") or "returned output" in stage:
+        return "green"
     if stage.startswith("checking context") or stage.startswith("rate limited"):
+        return "yellow"
+    if "checking context" in stage or "rate limited" in stage:
         return "yellow"
     if stage in {"preparing tool input", "finalizing reasoning"}:
         return "yellow"
@@ -500,9 +561,41 @@ def _development_stage_style(stage: str) -> str:
 
 
 def _should_log_development_stage(stage: str) -> bool:
-    if stage.startswith("running ") or stage.startswith("completed ") or stage.startswith("using cached "):
+    if (
+        stage.startswith("running ")
+        or stage.startswith("calling ")
+        or stage.startswith("completed ")
+        or stage.startswith("using cached ")
+        or "returned output" in stage
+    ):
         return True
-    return stage in {"development complete", "building final script structure"} or stage.startswith("rate limited")
+    return (
+        stage == "development complete"
+        or "building final script structure" in stage
+        or "rate limited" in stage
+    )
+
+
+def _development_agent_label(value) -> str:
+    if isinstance(value, str) and value.strip():
+        base = value.strip().replace("_", " ").replace("-", " ")
+    else:
+        base = "development"
+    if base.endswith(" agent"):
+        return base
+    return f"{base} agent"
+
+
+def _development_provider_label(event: dict, default_provider: str, default_model: str | None) -> str:
+    provider = event.get("provider")
+    if not isinstance(provider, str) or not provider.strip() or provider == "development_chain":
+        provider = default_provider
+    model = event.get("model")
+    if not isinstance(model, str) or not model.strip():
+        model = default_model
+    if model:
+        return f"{provider} {model}"
+    return provider
 
 
 def _story_development_service(service_cls, planning_settings, *, provider=None, stream_callback):
@@ -622,7 +715,7 @@ def _print_script_development_summary(document, fallback_title: str, issues) -> 
     click.echo(f"still cues: {_still_cue_count(document.scenes)}")
     click.echo(f"motion cues: {_motion_cue_count(document.scenes)}")
     click.echo(f"music arcs: {len(document.frontmatter.get('music_arcs') or [])}")
-    click.echo(f"sfx cues: {sum(1 for scene in document.scenes if scene.sfx)}")
+    click.echo(f"sfx cues: {len(document.sfx_cues) + sum(1 for scene in document.scenes if scene.sfx)}")
     warnings = [issue for issue in issues if issue.level == "warning"]
     if warnings:
         click.echo("warnings:")
@@ -1285,14 +1378,16 @@ def characters_generate_cmd(
             initial_delay_sec=retry_delay,
             backoff_factor=retry_backoff,
         )
-        result = build_character_references(
-            video_path,
-            force=force,
-            dry_run=dry_run,
-            providers=providers,
-            provider_override=provider_override,
-            retry_policy=retry_policy,
-        )
+        with _GenerationLoader("generating character references") as loader:
+            result = build_character_references(
+                video_path,
+                force=force,
+                dry_run=dry_run,
+                providers=providers,
+                provider_override=provider_override,
+                retry_policy=retry_policy,
+                progress_callback=loader.update,
+            )
     except Exception as exc:
         click.secho(f"characters generate error: {exc}", fg="red")
         raise SystemExit(1)
@@ -2511,6 +2606,11 @@ def create_video(
     is_flag=True,
     help="Render even when manifest.yaml lacks current approved-plan provenance.",
 )
+@click.option(
+    "--trace-visual-timing",
+    is_flag=True,
+    help="Print assembled visual clip timing and exit before rendering.",
+)
 @click.pass_context
 def build(
     ctx: click.Context,
@@ -2518,9 +2618,11 @@ def build(
     force: bool,
     renderer: str | None,
     allow_unapproved_plan: bool,
+    trace_visual_timing: bool,
 ) -> None:
     """Render a single video."""
     from obify.planning import assert_manifest_from_current_plan
+    from obify.core.render_readiness import check_render_readiness, render_readiness_error_summary
 
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
@@ -2533,6 +2635,14 @@ def build(
         except Exception as exc:
             click.secho(f"build error: {exc}", fg="red")
             raise SystemExit(1)
+    if trace_visual_timing:
+        readiness = check_render_readiness(video_path, settings=settings)
+        if not readiness.ok:
+            click.secho(render_readiness_error_summary(readiness), fg="red")
+            raise SystemExit(1)
+        assert readiness.scene_list is not None
+        _print_visual_timing_trace(readiness.scene_list)
+        return
     name = renderer or settings.renderer.default
     r = _select_renderer(name, ffmpeg_exe=settings.ffmpeg.exe)
 
@@ -2554,6 +2664,33 @@ def build(
     else:
         click.secho(f"failed: {result.error}", fg="red")
         raise SystemExit(1)
+
+
+def _print_visual_timing_trace(scene_list) -> None:
+    click.secho(
+        f"Visual timing: {scene_list.title} ({scene_list.slug}) "
+        f"{scene_list.total_duration_sec:.2f}s",
+        fg="cyan",
+    )
+    for scene in scene_list.scenes:
+        scene_start = scene.start_sec
+        scene_end = scene.start_sec + scene.duration_sec
+        click.secho(
+            f"- {scene.id}: {scene_start:.2f}s -> {scene_end:.2f}s "
+            f"({scene.duration_sec:.2f}s)",
+            fg="cyan",
+        )
+        cursor = scene_start
+        for index, clip in enumerate(scene.visuals, start=1):
+            duration = float(clip.duration_sec or 0.0)
+            start = cursor
+            end = cursor + duration
+            clip_id = clip.id or f"{scene.id}_clip_{index:02d}"
+            click.echo(
+                f"  {clip_id}: {start:.2f}s -> {end:.2f}s "
+                f"({duration:.2f}s, scene {start - scene_start:.2f}s -> {end - scene_start:.2f}s)"
+            )
+            cursor = end
 
 
 @cli.command()

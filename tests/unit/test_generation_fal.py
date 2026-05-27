@@ -84,6 +84,63 @@ def test_fal_image_provider_writes_downloaded_image(monkeypatch, tmp_path: Path)
     assert captured["timeout"] == 120
 
 
+def test_fal_image_provider_reports_queue_progress(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
+    events = []
+    captured = {}
+
+    class Queued:
+        position = 2
+
+    class InProgress:
+        logs = [{"message": "Rendering image"}]
+
+    class Completed:
+        logs = []
+
+    def fake_subscribe(
+        model_id,
+        arguments,
+        *,
+        with_logs=False,
+        on_enqueue=None,
+        on_queue_update=None,
+    ):
+        captured["with_logs"] = with_logs
+        if on_enqueue is not None:
+            on_enqueue("req-progress")
+        if on_queue_update is not None:
+            on_queue_update(Queued())
+            on_queue_update(InProgress())
+            on_queue_update(Completed())
+        return {
+            "request_id": "req-progress",
+            "images": [{"url": "https://cdn.example.test/image.png"}],
+        }
+
+    fake_module = types.SimpleNamespace(subscribe=fake_subscribe)
+    monkeypatch.setitem(sys.modules, "fal_client", fake_module)
+    monkeypatch.setattr("obify.generation.providers.fal.urlopen", lambda request, timeout: _FakeResponse())
+    provider = FalImageProvider(FalProviderSettings(api_key_env="OBIFY_FAL_KEY"))
+
+    provider.generate_image(
+        GenerationJob(
+            scene_id="s1",
+            asset_type=AssetType.STILL,
+            output_path=tmp_path / "still.png",
+            prompt="Premium sneaker",
+        ),
+        progress_callback=events.append,
+    )
+
+    assert captured["with_logs"] is True
+    stages = [event["stage"] for event in events]
+    assert "request queued" in stages
+    assert "request queued (position 2)" in stages
+    assert "processing request: Rendering image" in stages
+    assert "generation completed" in stages
+
+
 def test_fal_image_provider_uploads_character_references(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
     captured = {"uploads": []}
@@ -131,6 +188,9 @@ def test_fal_image_provider_uploads_character_references(monkeypatch, tmp_path: 
             "character_lock_strength": "high",
             "character_references_approved": True,
             "character_reference_images": [reference.resolve().as_posix()],
+            "character_reference_prompts": [
+                {"id": "shiphrah", "name": "Shiphrah", "prompt": "A Hebrew midwife."}
+            ],
         },
     )
 
@@ -144,6 +204,8 @@ def test_fal_image_provider_uploads_character_references(monkeypatch, tmp_path: 
     ]
     assert "Use the provided reference image(s)" in captured["arguments"]["prompt"]
     assert "Preserve the same face" in captured["arguments"]["prompt"]
+    assert "Reference image labels:" in captured["arguments"]["prompt"]
+    assert "1. Shiphrah" in captured["arguments"]["prompt"]
 
 
 def test_fal_image_provider_uses_configured_reference_model_for_references(
@@ -240,6 +302,133 @@ def test_fal_image_provider_can_send_single_reference_argument(monkeypatch, tmp_
     )
 
     assert captured["arguments"]["image_url"] == "https://fal.storage/shiphrah.png"
+
+
+def test_fal_image_provider_retries_content_policy_without_references(
+    monkeypatch,
+    tmp_path: Path,
+):
+    monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
+    reference = tmp_path / "shiphrah.png"
+    reference.write_bytes(PNG_BYTES)
+    calls = []
+
+    def fake_upload_file(path):
+        return f"https://fal.storage/{path.name}"
+
+    def fake_subscribe(model_id, arguments):
+        calls.append({"model_id": model_id, "arguments": arguments})
+        if len(calls) == 1:
+            raise RuntimeError(
+                [
+                    {
+                        "loc": ["body", "prompt"],
+                        "msg": "The content could not be processed because it contained material flagged by a content checker.",
+                        "type": "content_policy_violation",
+                    }
+                ]
+            )
+        return {
+            "request_id": "req-without-ref",
+            "images": [{"url": "https://cdn.example.test/image.png"}],
+        }
+
+    fake_module = types.SimpleNamespace(
+        subscribe=fake_subscribe,
+        upload_file=fake_upload_file,
+    )
+    monkeypatch.setitem(sys.modules, "fal_client", fake_module)
+    monkeypatch.setattr("obify.generation.providers.fal.urlopen", lambda request, timeout: _FakeResponse())
+    provider = FalImageProvider(
+        FalProviderSettings(
+            api_key_env="OBIFY_FAL_KEY",
+            image_model="openai/gpt-image-2",
+            image_reference_model="openai/gpt-image-2/edit",
+            image_reference_argument="image_urls",
+        )
+    )
+
+    result = provider.generate_image(
+        GenerationJob(
+            scene_id="scene_04",
+            asset_type=AssetType.STILL,
+            output_path=tmp_path / "scene_04_clip_02.png",
+            prompt="A sensitive scene prompt",
+            params={
+                "character_reference_images": [reference.resolve().as_posix()],
+                "character_reference_prompts": [
+                    {
+                        "id": "Widow's Son",
+                        "name": "Widow's Son",
+                        "description": "The widow's young son.",
+                        "prompt": "A small Phoenician boy in a simple cream linen shift.",
+                        "visual_traits": {
+                            "body_type": "very thin, fragile",
+                            "skin": "Levantine bronze, notably pale and drawn from famine",
+                            "depiction_rule": "never graphic or disturbing",
+                        },
+                    }
+                ],
+            },
+        )
+    )
+
+    assert result.provider_job_id == "req-without-ref"
+    assert result.metadata["model_id"] == "openai/gpt-image-2"
+    assert result.metadata["character_reference_count"] == 0
+    assert calls[0]["model_id"] == "openai/gpt-image-2/edit"
+    assert calls[0]["arguments"]["image_urls"] == ["https://fal.storage/shiphrah.png"]
+    assert "Use the provided reference image(s)" in calls[0]["arguments"]["prompt"]
+    assert "Reference image labels:" in calls[0]["arguments"]["prompt"]
+    assert "1. Widow's Son" in calls[0]["arguments"]["prompt"]
+    assert calls[1]["model_id"] == "openai/gpt-image-2"
+    assert "image_urls" not in calls[1]["arguments"]
+    assert calls[1]["arguments"]["prompt"].startswith("A sensitive scene prompt")
+    assert "Character identity notes" in calls[1]["arguments"]["prompt"]
+    assert "not required subjects" in calls[1]["arguments"]["prompt"]
+    assert "do not add characters" in calls[1]["arguments"]["prompt"]
+    assert "Character: Widow's Son" in calls[1]["arguments"]["prompt"]
+    assert "The widow's young son" in calls[1]["arguments"]["prompt"]
+    assert "simple cream linen shift" in calls[1]["arguments"]["prompt"]
+    assert "Visual traits: body_type: very thin, fragile" in calls[1]["arguments"]["prompt"]
+    assert "depiction_rule: never graphic or disturbing" in calls[1]["arguments"]["prompt"]
+
+
+def test_fal_image_provider_reports_content_policy_fix(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
+
+    def fake_subscribe(model_id, arguments):
+        del model_id, arguments
+        raise RuntimeError(
+            [
+                {
+                    "loc": ["body", "prompt"],
+                    "msg": "The content could not be processed because it contained material flagged by a content checker.",
+                    "type": "content_policy_violation",
+                    "input": {"prompt": "raw provider prompt should not be repeated"},
+                }
+            ]
+        )
+
+    fake_module = types.SimpleNamespace(subscribe=fake_subscribe)
+    monkeypatch.setitem(sys.modules, "fal_client", fake_module)
+    provider = FalImageProvider(FalProviderSettings(api_key_env="OBIFY_FAL_KEY"))
+
+    with pytest.raises(NonRetryableProviderError) as caught:
+        provider.generate_image(
+            GenerationJob(
+                scene_id="scene_04",
+                asset_type=AssetType.STILL,
+                output_path=tmp_path / "scene_04_clip_02.png",
+                prompt="A sensitive scene prompt",
+            )
+        )
+
+    message = str(caught.value)
+    assert "blocked by the provider content checker" in message
+    assert "Revise the generation prompt and rerun this asset" in message
+    assert "scene_04 still" in message
+    assert "raw provider prompt should not be repeated" not in message
 
 
 def test_fal_motion_provider_uploads_source_and_writes_downloaded_video(

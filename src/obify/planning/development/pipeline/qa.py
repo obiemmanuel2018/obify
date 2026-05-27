@@ -124,9 +124,13 @@ def _timing_warnings(script: DevelopedScript) -> list[str]:
             warnings.append(f"{scene.id} has voiceover but no duration_target from Scene Writer.")
         if len(scene.visual_clips) > 1:
             for index, clip in enumerate(scene.visual_clips, start=1):
-                if not (clip.duration or clip.anchor):
+                if clip.duration:
                     warnings.append(
-                        f"{scene.id} visual clip {index} may drift without duration or anchor"
+                        f"{scene.id} visual clip {index} uses unsupported duration timing; use anchor"
+                    )
+                if not clip.anchor:
+                    warnings.append(
+                        f"{scene.id} visual clip {index} may drift without anchor"
                     )
     return warnings
 

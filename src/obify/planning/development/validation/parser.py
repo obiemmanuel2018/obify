@@ -10,6 +10,7 @@ from obify.planning.development.models import (
     DevelopedScript,
     MusicArc,
     ProductionPriority,
+    SfxCue,
     StoryDevelopmentRequest,
     VisualClip,
 )
@@ -77,7 +78,7 @@ def developed_script_from_json(
             raise ValueError(f"scene {index} must be an object")
         scenes.append(
             DevelopedScene(
-                id=string(item.get("id")) or f"scene-{index:02d}",
+                id=string(item.get("id")) or f"scene_{index:02d}",
                 title=string(item.get("title")) or f"Scene {index:02d}",
                 voiceover=string(item.get("voiceover")),
                 audio_intent=string(item.get("audio_intent")),
@@ -93,6 +94,8 @@ def developed_script_from_json(
                 motion=string(item.get("motion")),
                 music=string(item.get("music")),
                 sfx=string(item.get("sfx")),
+                sfx_start_clip_id=string(item.get("sfx_start_clip_id")) or string(item.get("sfx_start_clip")),
+                sfx_end_clip_id=string(item.get("sfx_end_clip_id")) or string(item.get("sfx_end_clip")),
                 characters=string_tuple(item.get("characters")),
                 duration=string(item.get("duration")),
                 notes=string(item.get("notes")),
@@ -111,6 +114,7 @@ def developed_script_from_json(
         creative_treatment=mapping(data.get("creative_treatment")),
         characters=character_designs(data.get("characters")),
         music_arcs=music_arcs(data.get("music_arcs")),
+        sfx_cues=sfx_cues(data.get("sfx_cues")),
         quality_check=mapping(data.get("quality_check")),
     )
 
@@ -253,6 +257,31 @@ def music_arcs(value: Any) -> tuple[MusicArc, ...]:
     return tuple(arcs)
 
 
+def sfx_cues(value: Any) -> tuple[SfxCue, ...]:
+    if not isinstance(value, list):
+        return ()
+    cues: list[SfxCue] = []
+    for index, item in enumerate(value, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"sfx cue {index} must be an object")
+        cue_id = string(item.get("id")) or f"sfx-{index:02d}"
+        prompt = string(item.get("prompt"))
+        start_clip_id = string(item.get("start_clip_id")) or string(item.get("start_clip"))
+        if not prompt:
+            raise ValueError(f"sfx cue {cue_id!r} missing prompt")
+        if not start_clip_id:
+            raise ValueError(f"sfx cue {cue_id!r} missing start_clip_id")
+        cues.append(
+            SfxCue(
+                id=cue_id,
+                prompt=prompt,
+                start_clip_id=start_clip_id,
+                end_clip_id=string(item.get("end_clip_id")) or string(item.get("end_clip")),
+            )
+        )
+    return tuple(cues)
+
+
 def visual_clips(value: Any) -> tuple[VisualClip, ...]:
     if isinstance(value, list):
         clips: list[VisualClip] = []
@@ -267,6 +296,7 @@ def visual_clips(value: Any) -> tuple[VisualClip, ...]:
                 VisualClip(
                     type=clip_type,
                     prompt=prompt,
+                    id=string(item.get("id")) or string(item.get("clip_id")),
                     motion=string(item.get("motion")),
                     duration=string(item.get("duration")),
                     anchor=string(item.get("anchor")),

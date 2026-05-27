@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -65,8 +66,8 @@ title: Shiphrah and Puah
 music_arcs:
   - id: opening-bed
     prompt: Sparse, tense strings.
-    start_scene_id: scene-01
-    end_scene_id: scene-01
+    start_scene_id: scene_01
+    end_scene_id: scene_01
     purpose: Carry the opening tension.
 ---
 
@@ -99,6 +100,9 @@ Low room tone, distant footsteps.
 
 def test_parse_duration_hint():
     assert parse_duration_hint("25s") == 25
+    assert parse_duration_hint("1:05") == 65
+    assert parse_duration_hint("01:05") == 65
+    assert parse_duration_hint("1:02:03") == 3723
     assert parse_duration_hint("1m 30s") == 90
     assert parse_duration_hint("2 minutes") == 120
     assert parse_duration_hint("4.5") == 4.5
@@ -125,12 +129,101 @@ def test_manifest_dict_from_plan_compiles_generated_assets(tmp_path: Path):
     assert scene["visual"]["generation"]["model"] == "fal-ai/kling-video/v2.1/master/image-to-video"
     assert scene["visual"]["duration_sec"] == 25
     assert data["audio"]["music"][0]["generation"]["provider"] == "elevenlabs_music"
-    assert data["audio"]["music"][0]["scene_id"] == "scene-01"
-    assert data["audio"]["music"][0]["start_sec"] == 0
-    assert data["audio"]["music"][1]["path"] == "assets/music/scene-01.mp3"
+    assert data["audio"]["music"][0]["start_scene_id"] == "scene_01"
+    assert "end_scene_id" not in data["audio"]["music"][0]
+    assert "start_sec" not in data["audio"]["music"][0]
+    assert "duration_sec" not in data["audio"]["music"][0]
+    assert data["audio"]["music"][0]["loop"] is True
+    assert data["audio"]["music"][1]["path"] == "assets/music/scene_01.mp3"
     assert data["audio"]["music"][1]["role"] == "bed"
     assert data["audio"]["sound_effects"][0]["generation"]["provider"] == "elevenlabs_sfx"
-    assert data["audio"]["sound_effects"][0]["scene_id"] == "scene-01"
+    assert data["audio"]["sound_effects"][0]["start_clip_id"] == "scene_01_clip_01"
+    assert "scene_id" not in data["audio"]["sound_effects"][0]
+
+
+def test_manifest_dict_from_plan_resolves_music_arc_scene_id_separator(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Arc Scene References
+music_arcs:
+  - id: underscore-arc
+    prompt: Low sustained strings.
+    start_scene_id: scene_01
+    end_scene_id: scene_02
+    purpose: Carry both scenes.
+---
+
+## Scene 01: First
+duration: 1:05
+
+Voiceover:
+First narration.
+
+Visual:
+First visual.
+
+## Scene 02: Second
+duration: 0:55
+
+Voiceover:
+Second narration.
+
+Visual:
+Second visual.
+""",
+        encoding="utf-8",
+    )
+    plan = build_production_plan(video, planner="deterministic")
+
+    data = manifest_dict_from_plan(plan)
+
+    arc = data["audio"]["music"][0]
+    assert arc["path"] == "assets/music/underscore-arc.mp3"
+    assert arc["start_scene_id"] == "scene_01"
+    assert arc["end_scene_id"] == "scene_02"
+    assert "start_sec" not in arc
+    assert "duration_sec" not in arc
+
+
+def test_manifest_dict_from_plan_compiles_top_level_sfx_cues(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Clip SFX
+sfx_cues:
+  - id: sfx-sticks
+    prompt: Brittle sticks lifted from dust.
+    start_clip_id: scene_01_clip_01
+---
+
+## Scene 01: Sticks
+duration: 5s
+
+Voiceover:
+She gathered sticks.
+
+Visual Clips:
+  - id: scene_01_clip_01
+    type: still
+    prompt: Widow gathering sticks near the gate.
+    duration: 5s
+""",
+        encoding="utf-8",
+    )
+    plan = build_production_plan(video, planner="deterministic")
+
+    data = manifest_dict_from_plan(plan)
+
+    cue = data["audio"]["sound_effects"][0]
+    assert cue["path"] == "assets/sfx/sfx-sticks.mp3"
+    assert cue["start_clip_id"] == "scene_01_clip_01"
+    assert "end_clip_id" not in cue
+    assert "scene_id" not in cue
+    assert cue["generation"]["provider"] == "elevenlabs_sfx"
+    assert cue["generation"]["prompt"] == "Brittle sticks lifted from dust."
 
 
 def test_manifest_dict_from_plan_reuses_identical_scene_audio(tmp_path: Path):
@@ -178,30 +271,40 @@ Low room tone.
     data = manifest_dict_from_plan(plan)
 
     assert [cue["path"] for cue in data["audio"]["music"]] == [
-        "assets/music/scene-01.mp3",
-        "assets/music/scene-01.mp3",
+        "assets/music/scene_01.mp3",
+        "assets/music/scene_01.mp3",
     ]
     assert [cue["path"] for cue in data["audio"]["sound_effects"]] == [
-        "assets/sfx/scene-01.mp3",
-        "assets/sfx/scene-01.mp3",
+        "assets/sfx/scene_01.mp3",
+        "assets/sfx/scene_01.mp3",
     ]
-    assert data["audio"]["music"][1]["scene_id"] == "scene-02"
-    assert data["audio"]["sound_effects"][1]["scene_id"] == "scene-02"
+    assert data["audio"]["music"][1]["start_scene_id"] == "scene_02"
+    assert data["audio"]["sound_effects"][1]["start_clip_id"] == "scene_02_clip_01"
+    assert "scene_id" not in data["audio"]["sound_effects"][1]
 
 
 def test_write_manifest_from_plan_writes_loadable_manifest(tmp_path: Path):
     video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
     _write_project(video)
     plan = build_production_plan(video, planner="deterministic")
+    scene = plan.scenes[0]
+    voiceover = replace(
+        scene.voiceover,
+        voiceover_direction="Begin spare and quiet: 'She walks home again.' — then let it breathe.",
+    )
+    plan = replace(plan, scenes=(replace(scene, voiceover=voiceover), *plan.scenes[1:]))
     manifest_path = video / "manifest.yaml"
 
     write_manifest_from_plan(plan, manifest_path)
 
+    raw_manifest = manifest_path.read_text(encoding="utf-8")
+    assert "—" in raw_manifest
+    assert "\\u2014" not in raw_manifest
     manifest = load_manifest(manifest_path)
     assert manifest.slug == "episode-01"
-    assert manifest.scenes[0].voiceover.output == "assets/voiceover/scene-01.mp3"
+    assert manifest.scenes[0].voiceover.output == "assets/voiceover/scene_01.mp3"
     assert manifest.scenes[0].visuals[0].type == "generated_motion"
-    assert manifest.audio.music[0].path == "assets/music/scene-01.mp3"
+    assert manifest.audio.music[0].path == "assets/music/scene_01.mp3"
 
 
 def test_plan_json_round_trips_before_compiling(tmp_path: Path):
@@ -213,7 +316,7 @@ def test_plan_json_round_trips_before_compiling(tmp_path: Path):
     write_plan_json(plan, plan_path)
     loaded = load_plan_json(plan_path)
 
-    assert loaded.scenes[0].motion.output == "assets/motion/scene-01.mp4"
+    assert loaded.scenes[0].motion.output == "assets/motion/scene_01.mp4"
 
 
 def test_compile_requires_visual_asset(tmp_path: Path):
@@ -257,7 +360,8 @@ Sparse, tense strings.
 
     assert "voiceover" not in data["scenes"][0]
     assert data["scenes"][0]["visual"]["duration_sec"] == 8
-    assert data["audio"]["music"][0]["scene_id"] == "scene-01"
+    assert data["audio"]["music"][0]["start_scene_id"] == "scene_01"
+    assert "scene_id" not in data["audio"]["music"][0]
 
 
 def test_manifest_dict_from_plan_supports_generated_visual_clips(tmp_path: Path):
@@ -287,7 +391,7 @@ Visual Clips:
     assert "visual" not in data["scenes"][0]
     assert len(data["scenes"][0]["visuals"]) == 2
     assert data["scenes"][0]["visuals"][0]["type"] == "generated_still"
-    assert data["scenes"][0]["visuals"][0]["output"] == "assets/stills/scene-01-clip-01.png"
+    assert data["scenes"][0]["visuals"][0]["output"] == "assets/stills/scene_01_clip_01.png"
     assert data["scenes"][0]["visuals"][1]["duration_sec"] == 3
 
 
@@ -376,8 +480,8 @@ Visual Clips:
 
     clip = data["scenes"][0]["visuals"][0]
     assert clip["type"] == "generated_motion"
-    assert clip["source"] == "assets/stills/scene-01-clip-01.png"
-    assert clip["output"] == "assets/motion/scene-01-clip-01.mp4"
+    assert clip["source"] == "assets/stills/scene_01_clip_01.png"
+    assert clip["output"] == "assets/motion/scene_01_clip_01.mp4"
     assert clip["generation"]["prompt"] == "Slow push toward the opening window light."
     assert clip["source_generation"]["prompt"] == "Sunlit room seen from the doorway, cinematic still source."
     assert clip["anchor"] == "The light opened"

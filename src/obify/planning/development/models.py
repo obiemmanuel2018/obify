@@ -37,9 +37,18 @@ class MusicArc:
 
 
 @dataclass(frozen=True)
+class SfxCue:
+    id: str
+    prompt: str
+    start_clip_id: str
+    end_clip_id: str | None = None
+
+
+@dataclass(frozen=True)
 class VisualClip:
     type: str
     prompt: str
+    id: str | None = None
     motion: str | None = None
     duration: str | None = None
     anchor: str | None = None
@@ -67,6 +76,8 @@ class DevelopedScene:
     motion: str | None = None
     music: str | None = None
     sfx: str | None = None
+    sfx_start_clip_id: str | None = None
+    sfx_end_clip_id: str | None = None
     characters: tuple[str, ...] = ()
     duration: str | None = None
     notes: str | None = None
@@ -93,4 +104,5 @@ class DevelopedScript:
     creative_treatment: dict[str, Any] = field(default_factory=dict)
     characters: tuple[CharacterDesign, ...] = ()
     music_arcs: tuple[MusicArc, ...] = ()
+    sfx_cues: tuple[SfxCue, ...] = ()
     quality_check: dict[str, Any] = field(default_factory=dict)

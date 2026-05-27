@@ -52,8 +52,8 @@ title: Shiphrah and Puah
 music_arcs:
   - id: opening-bed
     prompt: Sparse, tense strings.
-    start_scene_id: scene-01
-    end_scene_id: scene-01
+    start_scene_id: scene_01
+    end_scene_id: scene_01
     purpose: Carry tension across the opening beat.
 ---
 
@@ -95,18 +95,18 @@ def test_build_production_plan_from_script_and_project_config(tmp_path: Path):
     assert plan.source_script == "script.md"
     assert len(plan.scenes) == 1
     scene = plan.scenes[0]
-    assert scene.id == "scene-01"
-    assert scene.voiceover.output == "assets/voiceover/scene-01.mp3"
+    assert scene.id == "scene_01"
+    assert scene.voiceover.output == "assets/voiceover/scene_01.mp3"
     assert "tone: serious" in scene.voiceover.voiceover_direction
     assert scene.voiceover.provider == "elevenlabs"
     assert scene.voiceover.model == "eleven_multilingual_v2"
-    assert scene.still.output == "assets/stills/scene-01.png"
+    assert scene.still.output == "assets/stills/scene_01.png"
     assert scene.still.provider == "fal"
-    assert scene.motion.output == "assets/motion/scene-01.mp4"
-    assert scene.motion.source == "assets/stills/scene-01.png"
+    assert scene.motion.output == "assets/motion/scene_01.mp4"
+    assert scene.motion.source == "assets/stills/scene_01.png"
     assert scene.motion.model == "fal-ai/kling-video/v2.1/master/image-to-video"
-    assert scene.music.output == "assets/music/scene-01.mp3"
-    assert scene.sfx.output == "assets/sfx/scene-01.mp3"
+    assert scene.music.output == "assets/music/scene_01.mp3"
+    assert scene.sfx.output == "assets/sfx/scene_01.mp3"
     assert plan.music_arcs[0].output == "assets/music/opening-bed.mp3"
     assert plan.music_arcs[0].provider == "elevenlabs_music"
     assert plan.metadata["planner_mode"] == "script"
@@ -130,7 +130,7 @@ def test_write_plan_json_drops_none_values(tmp_path: Path):
 
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["title"] == "Episode 01"
-    assert data["scenes"][0]["voiceover"]["output"] == "assets/voiceover/scene-01.mp3"
+    assert data["scenes"][0]["voiceover"]["output"] == "assets/voiceover/scene_01.mp3"
     assert "source" not in data["scenes"][0]["voiceover"]
 
 
@@ -177,7 +177,7 @@ Visual Clips:
     scene = plan.scenes[0]
     assert len(scene.visual_clips) == 2
     assert scene.still is None
-    assert scene.visual_clips[0].asset.output == "assets/stills/scene-01-clip-01.png"
+    assert scene.visual_clips[0].asset.output == "assets/stills/scene_01_clip_01.png"
     assert scene.visual_clips[1].duration == "3s"
 
 
@@ -302,6 +302,6 @@ Visual Clips:
     assert plan.scenes[0].still is None
     assert clip.type == "motion"
     assert clip.source_asset is not None
-    assert clip.source_asset.output == "assets/stills/scene-01-clip-01.png"
-    assert clip.asset.output == "assets/motion/scene-01-clip-01.mp4"
+    assert clip.source_asset.output == "assets/stills/scene_01_clip_01.png"
+    assert clip.asset.output == "assets/motion/scene_01_clip_01.mp4"
     assert clip.anchor == "The light opened"

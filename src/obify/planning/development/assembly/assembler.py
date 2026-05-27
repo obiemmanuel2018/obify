@@ -9,6 +9,7 @@ from obify.planning.development.models import (
     DevelopedScene,
     DevelopedScript,
     MusicArc,
+    SfxCue,
     VisualClip,
 )
 from obify.planning.development.pipeline.context import DevelopmentChainContext, StageResult, artifact_data
@@ -24,7 +25,8 @@ def assemble_developed_script(context: DevelopmentChainContext) -> DevelopedScri
     title = _production_title(request, producer_data)
     scene_rows = _list(artifact_data(context, "scene_writer").get("scenes"))
     visuals = _by_scene(_list(artifact_data(context, "visual_director").get("visuals")))
-    sfx = _by_scene(_list(artifact_data(context, "sound_music_designer").get("sfx")))
+    sfx_items = _list(artifact_data(context, "sound_music_designer").get("sfx"))
+    sfx = _by_sfx_scene(sfx_items)
     raw_characters = tuple(
         _character(item)
         for item in _list(artifact_data(context, "visual_director").get("characters"))
@@ -39,6 +41,7 @@ def assemble_developed_script(context: DevelopmentChainContext) -> DevelopedScri
         _music_arc(index, item)
         for index, item in enumerate(_list(artifact_data(context, "sound_music_designer").get("music_arcs")), start=1)
     )
+    sfx_cues = tuple(_sfx_cue(index, item) for index, item in enumerate(sfx_items, start=1))
     frontmatter = {
         "title": title,
         "source": request.path.name,
@@ -66,6 +69,7 @@ def assemble_developed_script(context: DevelopmentChainContext) -> DevelopedScri
         creative_treatment=_creative_treatment(context),
         characters=characters,
         music_arcs=music_arcs,
+        sfx_cues=sfx_cues,
     )
 
 
@@ -76,7 +80,7 @@ def _developed_scene(
     sfx_by_scene: dict[str, dict[str, Any]],
     character_aliases: dict[str, str],
 ) -> DevelopedScene:
-    scene_id = _string(row.get("id")) or f"scene-{index:02d}"
+    scene_id = _script_scene_ref(_string(row.get("id")) or f"scene_{index:02d}")
     visual = visuals_by_scene.get(scene_id, {})
     clips = _visual_clips(visual)
     return DevelopedScene(
@@ -88,6 +92,8 @@ def _developed_scene(
         visual_clips=clips,
         transition_in=_transition(_clean(visual.get("transition_in"))),
         sfx=_clean(sfx_by_scene.get(scene_id, {}).get("prompt")),
+        sfx_start_clip_id=_canonical_clip_id(_clean(sfx_by_scene.get(scene_id, {}).get("start_clip_id"))),
+        sfx_end_clip_id=_canonical_clip_id(_clean(sfx_by_scene.get(scene_id, {}).get("end_clip_id"))),
         characters=tuple(_normalize_scene_characters(_string_list(row.get("characters")), character_aliases)),
         duration=_clean(row.get("duration_target")),
     )
@@ -101,6 +107,7 @@ def _visual_clips(visual: dict[str, Any]) -> tuple[VisualClip, ...]:
             VisualClip(
                 type=clip_type,
                 prompt=_clean(item.get("prompt")) or "",
+                id=_clean(item.get("id")) or _clean(item.get("clip_id")),
                 motion=_clean(item.get("motion")),
                 duration=_clean(item.get("duration")),
                 anchor=_clean(item.get("anchor_text")) or _clean(item.get("anchor")),
@@ -113,13 +120,28 @@ def _visual_clips(visual: dict[str, Any]) -> tuple[VisualClip, ...]:
 
 
 def _music_arc(index: int, item: dict[str, Any]) -> MusicArc:
+    start_scene_id = _string(item.get("start_scene_id"))
+    end_scene_id = _string(item.get("end_scene_id"))
     return MusicArc(
         id=_string(item.get("id")) or f"music-arc-{index:02d}",
         prompt=_string(item.get("prompt")) or "Quiet cinematic bed.",
-        start_scene_id=_string(item.get("start_scene_id")),
-        end_scene_id=_string(item.get("end_scene_id")),
+        start_scene_id=_script_scene_ref(start_scene_id) if start_scene_id else start_scene_id,
+        end_scene_id=_script_scene_ref(end_scene_id) if end_scene_id else end_scene_id,
         purpose=_clean(item.get("purpose")),
         duck_under_voiceover=bool(item.get("duck_under_voiceover", True)),
+    )
+
+
+def _sfx_cue(index: int, item: dict[str, Any]) -> SfxCue:
+    start_clip_id = _string(item.get("start_clip_id"))
+    if not start_clip_id and _string(item.get("scene_id")):
+        start_clip_id = f"{_script_scene_ref(_string(item.get('scene_id')))}_clip_01"
+    end_clip_id = _clean(item.get("end_clip_id"))
+    return SfxCue(
+        id=_string(item.get("id")) or f"sfx-{index:02d}",
+        prompt=_string(item.get("prompt")) or "Subtle cinematic sound effect.",
+        start_clip_id=_canonical_clip_id(start_clip_id),
+        end_clip_id=_canonical_clip_id(end_clip_id) if end_clip_id else None,
     )
 
 
@@ -319,8 +341,52 @@ def _by_scene(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     for item in items:
         scene_id = _string(item.get("scene_id"))
         if scene_id:
-            result[scene_id] = item
+            result[_script_scene_ref(scene_id)] = item
     return result
+
+
+def _by_sfx_scene(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    result = {}
+    for item in items:
+        scene_id = _string(item.get("scene_id")) or _scene_id_from_clip_id(_string(item.get("start_clip_id")))
+        if scene_id:
+            result[_script_scene_ref(scene_id)] = item
+    return result
+
+
+def _scene_id_from_clip_id(clip_id: str) -> str:
+    if re.fullmatch(r"(?:scene[-_]?)?s?\d+", clip_id.strip(), re.IGNORECASE):
+        return _canonical_scene_ref(clip_id)
+    match = re.fullmatch(r"(.+?)[-_]clip[-_]\d+", clip_id.strip(), re.IGNORECASE)
+    if match:
+        return _canonical_scene_ref(match.group(1))
+    return ""
+
+
+def _canonical_scene_ref(scene_id: str) -> str:
+    match = re.fullmatch(r"(?:scene[-_]?)?s?(\d+)", scene_id.strip(), re.IGNORECASE)
+    if match:
+        return f"scene_{int(match.group(1)):02d}"
+    return scene_id.replace("-", "_")
+
+
+def _canonical_clip_id(clip_id: str) -> str:
+    if not clip_id:
+        return clip_id
+    scene_match = re.fullmatch(r"((?:scene[-_]?)?s?\d+)", clip_id.strip(), re.IGNORECASE)
+    if scene_match:
+        return f"{_script_scene_ref(scene_match.group(1))}_clip_01"
+    match = re.fullmatch(r"((?:scene[-_]?)?s?\d+)[-_]clip[-_](\d+)", clip_id.strip(), re.IGNORECASE)
+    if not match:
+        return clip_id
+    return f"{_script_scene_ref(match.group(1))}_clip_{int(match.group(2)):02d}"
+
+
+def _script_scene_ref(scene_id: str) -> str:
+    match = re.fullmatch(r"(?:scene[-_]?)?s?(\d+)", scene_id.strip(), re.IGNORECASE)
+    if match:
+        return f"scene_{int(match.group(1)):02d}"
+    return scene_id.replace("-", "_")
 
 
 def _list(value: Any) -> list[dict[str, Any]]:

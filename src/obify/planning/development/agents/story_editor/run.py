@@ -15,7 +15,23 @@ SPEC = RoleSpec(
     instructions=(
         "Enhance the source into the locked narrative source of truth. Use the producer brief, preserve "
         "source truth, separate factual claims from interpretation, and produce scene-ready narrative beats "
-        "that later agents can follow without reinterpreting the raw story."
+        "that later agents can follow without reinterpreting the raw story. "
+        "Think like a senior story editor for a cinematic short: find the central promise, sharpen the "
+        "viewer question, and arrange the material into a clear emotional progression with cause and effect. "
+        "Do not merely summarize paragraphs; convert the source into beats with a beginning, pressure, turn, "
+        "revelation, and release when the source supports that structure. "
+        "Every narrative beat must be specific, filmable, and useful to Scene Writer, Visual Director, and "
+        "Sound & Music Designer: include what changes in the story, why the beat matters, the emotional state, "
+        "what must be preserved, and what visual/audio potential is available. "
+        "Preserve names, sequence, claims, theology, history, and user-supplied meaning exactly where they are "
+        "source-bound; label interpretive framing separately and never upgrade it into fact. "
+        "Use allowed_inference only for cinematic emphasis, pacing, atmosphere, implied emotion, and scene order "
+        "where the source allows it. Use must_not_invent for unsupported dialogue, new named characters, new "
+        "miracles/events, causal claims, dates, locations, or moral conclusions not grounded in the source. "
+        "Make the emotional_arc intentional: each emotion should advance the viewer from curiosity or tension "
+        "toward clarity, awe, grief, hope, conviction, or release, with intensity matching the moment. "
+        "Scene writing guidance should define target scene count, voiceover posture, emphasis, and avoid-list "
+        "clearly enough that downstream agents can create an unforgettable video without adding new story facts."
     ),
     expected_data={
         "enhanced_story": "string",
@@ -23,7 +39,7 @@ SPEC = RoleSpec(
         "core_promise": "string",
         "narrative_beats": [
             {
-                "id": "string",
+                "id": "stable sceene id such as scene_01",
                 "title": "string",
                 "summary": "string",
                 "source_anchor": "string",
@@ -116,9 +132,9 @@ def _narrative_beats(sentences: list[str]) -> list[dict[str, Any]]:
                 "title": _beat_title(summary, index),
                 "summary": summary,
                 "source_anchor": summary[:220],
-                "emotional_state": "agent_interpretation_required",
+                "emotional_state": _emotional_state(summary, index, total),
                 "must_preserve": [summary[:220]],
-                "visual_potential": "agent_visual_interpretation_required",
+                "visual_potential": _visual_potential(summary),
             }
         )
     return beats
@@ -161,7 +177,7 @@ def _story_contract(
         "Do not add unsupported factual claims or named characters.",
     ]
     if truth_sensitivity == "high":
-        must_not_invent.append("Qualify or remove claims that cannot be traced to the source.")
+        must_not_invent.append("Qualify or remove claims that cannot be grounded in the source.")
     return {
         "must_preserve": must_preserve,
         "allowed_inference": allowed_inference,
@@ -171,7 +187,9 @@ def _story_contract(
 
 def _truth_review(sentences: list[str], truth_sensitivity: str) -> dict[str, list[str]]:
     verified = sentences[:8]
-    interpretive = []
+    interpretive = [
+        "Cinematic pacing, atmosphere, emotional emphasis, and scene grouping may be shaped without adding new facts.",
+    ]
     risky = []
     if truth_sensitivity == "high":
         risky.append("Any new historical, theological, or causal claim must be grounded or removed.")
@@ -199,13 +217,14 @@ def _scene_writing_guidance(
 
 def _emotional_arc(beats: list[dict[str, Any]]) -> list[dict[str, Any]]:
     arc = []
+    total = len(beats)
     for index, beat in enumerate(beats, start=1):
         arc.append(
             {
                 "beat_id": beat["id"],
                 "emotion": beat["emotional_state"],
-                "intensity": None,
-                "purpose": f"Agent should define the emotional purpose for {beat['title']}.",
+                "intensity": _emotion_intensity(index, total),
+                "purpose": _emotion_purpose(index, total, beat["title"]),
             }
         )
     return arc
@@ -215,7 +234,68 @@ def _core_promise(title: str, producer: dict[str, Any]) -> str:
     goal = _string(producer.get("production_goal"))
     if goal:
         return goal
-    return f"Agent should define the core promise for {title}."
+    return f"Reveal the central meaning of {title} through a clear, source-faithful cinematic story."
+
+
+def _emotional_state(text: str, index: int, total: int) -> str:
+    lowered = text.lower()
+    if any(word in lowered for word in ("death", "died", "grief", "weep", "widow", "famine")):
+        return "grief and need"
+    if any(word in lowered for word in ("fear", "afraid", "threat", "danger", "desperate")):
+        return "tension"
+    if any(word in lowered for word in ("miracle", "rose", "resurrection", "fulfilled", "restored")):
+        return "awe and release"
+    if any(word in lowered for word in ("asked", "commanded", "called", "went", "opened")):
+        return "anticipation"
+    if index == 1:
+        return "curiosity"
+    if index == total:
+        return "resolution"
+    return "quiet tension"
+
+
+def _visual_potential(text: str) -> str:
+    lowered = text.lower()
+    cues = {
+        "door": "threshold imagery and changing interior light",
+        "water": "water texture, vessel handling, and reflective surfaces",
+        "fire": "hearth light, ember texture, and warm shadows",
+        "wind": "moving dust, fabric, and open-space atmosphere",
+        "night": "low-light silhouettes and sparse negative space",
+        "widow": "intimate household detail, hands, cloth, and restrained faces",
+        "bread": "bread preparation, flour, hands, and hearth warmth",
+        "oil": "oil vessel detail and quiet tactile action",
+        "crowd": "distant human presence and compressed public space",
+    }
+    potentials = [
+        (lowered.index(key), value)
+        for key, value in cues.items()
+        if key in lowered
+    ]
+    potentials.sort(key=lambda item: item[0])
+    selected = [value for _, value in potentials]
+    if selected:
+        return "; ".join(selected[:3]) + "."
+    return "Filmable source action, symbolic objects, expressive faces or hands, and atmosphere drawn only from the beat."
+
+
+def _emotion_intensity(index: int, total: int) -> int:
+    if total <= 1:
+        return 5
+    if index == 1:
+        return 4
+    if index == total:
+        return 7
+    midpoint = (total + 1) / 2
+    return 6 if index < midpoint else 8
+
+
+def _emotion_purpose(index: int, total: int, title: str) -> str:
+    if index == 1:
+        return f"Open the viewer's question and establish the stakes for {title}."
+    if index == total:
+        return f"Resolve the emotional movement and make the meaning of {title} linger."
+    return f"Increase pressure and clarify why {title} matters before the next turn."
 
 
 def _string(value: Any) -> str:

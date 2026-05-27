@@ -6,6 +6,7 @@ import yaml
 
 from obify.core.settings import PlanningSettings, Settings
 from obify.planning.development import StoryDevelopmentAgentError
+from obify.planning.development.models import DevelopedScene, DevelopedScript, SfxCue
 from obify.services import (
     build_plan,
     compile_manifest,
@@ -14,6 +15,7 @@ from obify.services import (
     resolve_video_path,
     validate_project_script,
 )
+from obify.services.scripts import stamp_script_generator
 
 
 class _GenericStageProvider:
@@ -147,6 +149,24 @@ class _GenericStageProvider:
             },
         }
         return {"output": json.dumps(payloads[stage])}
+
+
+def test_stamp_script_generator_preserves_sfx_cues():
+    script = DevelopedScript(
+        title="Story",
+        scenes=(DevelopedScene(id="scene-01", title="Scene", voiceover="Narration.", visual="Visual."),),
+        sfx_cues=(
+            SfxCue(
+                id="sfx-01",
+                prompt="Wind at the gate.",
+                start_clip_id="scene-01-clip-01",
+            ),
+        ),
+    )
+
+    stamped = stamp_script_generator(script, PlanningSettings(provider="openai", model="gpt-5.5"))
+
+    assert stamped.sfx_cues == script.sfx_cues
 
 
 def _write_script_project(video: Path) -> None:

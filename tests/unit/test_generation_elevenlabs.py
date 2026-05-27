@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from base64 import b64encode
 from pathlib import Path
 
 import pytest
@@ -19,7 +18,10 @@ class _FakeHeaders(dict):
 
 
 class _FakeResponse:
-    headers = _FakeHeaders({"request-id": "req-123"})
+    def __init__(self, payload, *, headers=None, binary=False):
+        self.payload = payload
+        self.headers = _FakeHeaders(headers or {"request-id": "req-123"})
+        self.binary = binary
 
     def __enter__(self):
         return self
@@ -28,16 +30,9 @@ class _FakeResponse:
         return False
 
     def read(self):
-        return json.dumps(
-            {
-                "audio_base64": b64encode(b"audio-bytes").decode("ascii"),
-                "normalized_alignment": {
-                    "characters": list("Hello."),
-                    "character_start_times_seconds": [0, 0.1, 0.2, 0.3, 0.4, 0.5],
-                    "character_end_times_seconds": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
-                },
-            }
-        ).encode("utf-8")
+        if self.binary:
+            return self.payload
+        return json.dumps(self.payload).encode("utf-8")
 
 
 def test_elevenlabs_provider_writes_audio_and_uses_settings(monkeypatch, tmp_path: Path):
@@ -45,11 +40,26 @@ def test_elevenlabs_provider_writes_audio_and_uses_settings(monkeypatch, tmp_pat
     captured = {}
 
     def fake_urlopen(request, timeout):
-        captured["url"] = request.full_url
-        captured["headers"] = dict(request.header_items())
-        captured["payload"] = json.loads(request.data.decode("utf-8"))
-        captured["timeout"] = timeout
-        return _FakeResponse()
+        calls = captured.setdefault("calls", [])
+        call = {
+            "url": request.full_url,
+            "headers": dict(request.header_items()),
+            "data": request.data,
+            "timeout": timeout,
+        }
+        calls.append(call)
+        if request.full_url.endswith("/forced-alignment"):
+            return _FakeResponse(
+                {
+                    "words": [
+                        {"text": "Hello.", "start": 0.0, "end": 0.5, "loss": 0.01}
+                    ],
+                    "loss": 0.01,
+                },
+                headers={"request-id": "align-123"},
+            )
+        call["payload"] = json.loads(request.data.decode("utf-8"))
+        return _FakeResponse(b"audio-bytes", binary=True)
 
     monkeypatch.setattr("obify.generation.providers.elevenlabs.urlopen", fake_urlopen)
     output = tmp_path / "voice.mp3"
@@ -73,12 +83,22 @@ def test_elevenlabs_provider_writes_audio_and_uses_settings(monkeypatch, tmp_pat
 
     assert output.read_bytes() == b"audio-bytes"
     assert result.provider_job_id == "req-123"
-    assert captured["url"] == "https://api.example.test/v1/text-to-speech/voice-job/with-timestamps"
-    assert captured["headers"]["Xi-api-key"] == "test-key"
-    assert captured["payload"] == {"text": "Hello.", "model_id": "model-job"}
-    assert captured["timeout"] == 120
+    tts_call, alignment_call = captured["calls"]
+    assert tts_call["url"] == "https://api.example.test/v1/text-to-speech/voice-job"
+    assert tts_call["headers"]["Xi-api-key"] == "test-key"
+    assert tts_call["headers"]["Accept"] == "audio/mpeg"
+    assert tts_call["payload"] == {"text": "Hello.", "model_id": "model-job"}
+    assert tts_call["timeout"] == 120
+    assert alignment_call["url"] == "https://api.example.test/v1/forced-alignment"
+    assert alignment_call["headers"]["Xi-api-key"] == "test-key"
+    assert b'name="text"\r\n\r\nHello.' in alignment_call["data"]
+    assert b'name="file"; filename="voice.mp3"' in alignment_call["data"]
     assert (tmp_path / "voice.mp3.alignment.json").exists()
-    assert result.metadata["alignment"]["characters"] == list("Hello.")
+    sidecar = json.loads((tmp_path / "voice.mp3.alignment.json").read_text(encoding="utf-8"))
+    assert sidecar["forced_alignment"]["words"][0]["text"] == "Hello."
+    assert "alignment" not in result.metadata
+    assert result.metadata["forced_alignment"]["words"][0]["text"] == "Hello."
+    assert result.metadata["alignment_source"] == "elevenlabs_forced_alignment"
 
 
 def test_elevenlabs_provider_requires_api_key(monkeypatch, tmp_path: Path):

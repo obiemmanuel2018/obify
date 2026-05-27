@@ -151,6 +151,7 @@ def check_anthropic_story_development_readiness(
 def _claude_agent_options(options_cls: Any, settings: PlanningSettings, agent_input: dict[str, Any] | None = None) -> Any:
     system = (agent_input or {}).get("system")
     stderr = (agent_input or {}).get("_stderr_callback")
+    max_tokens = _effective_max_tokens(settings, agent_input or {})
     kwargs = {
         "model": settings.model,
         "system_prompt": system if isinstance(system, str) and system.strip() else None,
@@ -161,6 +162,7 @@ def _claude_agent_options(options_cls: Any, settings: PlanningSettings, agent_in
             "schema": _stage_response_schema(agent_input),
         },
         "stderr": stderr if callable(stderr) else None,
+        "max_output_tokens": max_tokens,
     }
     kwargs = {key: value for key, value in kwargs.items() if value is not None}
     while True:
@@ -170,6 +172,16 @@ def _claude_agent_options(options_cls: Any, settings: PlanningSettings, agent_in
             if not kwargs:
                 raise
             kwargs.pop(next(reversed(kwargs)))
+
+
+def _effective_max_tokens(settings: PlanningSettings, agent_input: dict[str, Any]) -> int | None:
+    value = agent_input.get("settings", {}).get("max_tokens")
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    stage = agent_input.get("stage")
+    if isinstance(stage, str):
+        return settings.max_tokens_for_stage(stage)
+    return settings.max_tokens
 
 
 def _handle_stream_event(

@@ -6,6 +6,8 @@ from click.testing import CliRunner
 from unittest.mock import patch
 
 from obify.cli.main import _ScriptDevelopmentLoader, cli
+from obify.core.transcription import Word
+from obify.generation.timing import VoiceoverAlignmentEntry, write_voiceover_alignment_cache
 from obify.renderers.base import FakeRenderer
 
 
@@ -98,6 +100,102 @@ def test_validate_command_succeeds(tmp_path: Path, stub_duration):
     result = runner.invoke(cli, ["validate", str(v)])
     assert result.exit_code == 0, result.output
     assert "OK" in result.output or "valid" in result.output.lower()
+    assert "Anchor validation" in result.output
+
+
+def test_validate_command_reports_strict_anchor_timing(tmp_path: Path, monkeypatch):
+    v = _make_video(tmp_path)
+    manifest = yaml.safe_load((v / "manifest.yaml").read_text(encoding="utf-8"))
+    manifest["scenes"][0].pop("visual")
+    manifest["scenes"][0]["visuals"] = [
+        {
+            "id": "s1_clip_01",
+            "type": "generated_still",
+            "output": "assets/stills/img.png",
+            "generation": {"prompt": "first"},
+            "anchor": "He waited",
+        },
+        {
+            "id": "s1_clip_02",
+            "type": "generated_still",
+            "output": "assets/stills/img.png",
+            "generation": {"prompt": "second"},
+            "anchor": "everything changed",
+        },
+    ]
+    (v / "manifest.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    write_voiceover_alignment_cache(
+        v,
+        [
+            VoiceoverAlignmentEntry(
+                scene_id="s1",
+                voiceover="assets/voiceover/vo.mp3",
+                duration_sec=5.0,
+                words=(
+                    Word(start=0.0, end=0.5, text="He"),
+                    Word(start=0.5, end=1.0, text="waited."),
+                    Word(start=2.0, end=2.5, text="everything"),
+                    Word(start=2.5, end=5.0, text="changed."),
+                ),
+            )
+        ],
+    )
+    monkeypatch.setattr("obify.core.anchor_validation.probe_duration_sec", lambda path: 5.0)
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda path: 5.0)
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["validate", str(v)])
+
+    assert result.exit_code == 0, result.output
+    assert "Anchor validation: 2 anchors across 1 scenes" in result.output
+    assert "s1_clip_01: start=0.00s, duration=2.00s" in result.output
+    assert "s1_clip_02: start=2.00s, duration=3.00s" in result.output
+
+
+def test_validate_command_fails_when_anchor_would_fall_back(tmp_path: Path, monkeypatch):
+    v = _make_video(tmp_path)
+    manifest = yaml.safe_load((v / "manifest.yaml").read_text(encoding="utf-8"))
+    manifest["scenes"][0].pop("visual")
+    manifest["scenes"][0]["visuals"] = [
+        {
+            "id": "s1_clip_01",
+            "type": "generated_still",
+            "output": "assets/stills/img.png",
+            "generation": {"prompt": "first"},
+            "anchor": "missing phrase",
+        },
+        {
+            "id": "s1_clip_02",
+            "type": "generated_still",
+            "output": "assets/stills/img.png",
+            "generation": {"prompt": "second"},
+            "anchor": "everything changed",
+        },
+    ]
+    (v / "manifest.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    write_voiceover_alignment_cache(
+        v,
+        [
+            VoiceoverAlignmentEntry(
+                scene_id="s1",
+                voiceover="assets/voiceover/vo.mp3",
+                duration_sec=5.0,
+                words=(
+                    Word(start=0.0, end=0.5, text="first."),
+                    Word(start=2.0, end=2.5, text="everything"),
+                    Word(start=2.5, end=5.0, text="changed."),
+                ),
+            )
+        ],
+    )
+    monkeypatch.setattr("obify.core.anchor_validation.probe_duration_sec", lambda path: 5.0)
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["validate", str(v)])
+
+    assert result.exit_code == 1
+    assert "anchor phrase was not found" in result.output
+    assert "visual anchors failed strict timing validation" in result.output
 
 
 def test_validate_command_fails_on_missing_asset(tmp_path: Path, stub_duration):
@@ -580,6 +678,28 @@ def test_script_development_loader_prints_agent_progress(capsys):
     assert "analyzing story" in output
     assert "checking context with Read" in output
     assert "building final script structure" in output
+
+
+def test_script_development_loader_prints_role_agent_context(capsys):
+    with _ScriptDevelopmentLoader("openai", "gpt-5.5") as loader:
+        loader.update({"event": "development_role_start", "stage": "story_editor"})
+        loader.update({
+            "event": "stage_start",
+            "provider": "openai",
+            "model": "gpt-5.5",
+            "stage": "story_editor",
+        })
+        loader.update({"event": "content_block_start", "block_type": "thinking"})
+        loader.update({"event": "stage_result", "provider": "openai", "stage": "story_editor"})
+        loader.update({"event": "development_role_complete", "stage": "story_editor"})
+
+    output = capsys.readouterr().out
+
+    assert "running story editor agent" in output
+    assert "calling story editor agent with openai gpt-5.5" in output
+    assert "story editor agent: analyzing story" in output
+    assert "story editor agent returned output" in output
+    assert "completed story editor agent" in output
 
 
 def test_generation_stage_formats_provider_context():

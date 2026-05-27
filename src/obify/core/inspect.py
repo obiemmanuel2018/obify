@@ -100,24 +100,25 @@ def inspect_video(video_dir: Path) -> InspectReport:
             else:
                 issues.append(InspectIssue("error", f"{scene_id}: generated still missing output"))
 
-        if "pace" in scene:
-            issues.append(InspectIssue(
-                "error",
-                f"{scene_id}: pace field has been removed; use visual duration_sec or omit it",
-            ))
-
         visuals = scene.get("visuals") or ([scene["visual"]] if scene.get("visual") else [])
         if not visuals:
             issues.append(InspectIssue("error", f"{scene_id}: no visual or visuals"))
-        elif (
-            len(visuals) > 1
-            and all(visual.get("duration_sec") is None for visual in visuals)
-        ):
+        elif len(visuals) > 1 and any(not visual.get("anchor") for visual in visuals):
             issues.append(InspectIssue(
-                "warning",
-                f"{scene_id}: multiple visuals have no durations; obify will infer timing",
+                "error",
+                f"{scene_id}: multiple visuals require anchors for timing",
             ))
         for visual in visuals:
+            if "duration_sec" in visual:
+                issues.append(InspectIssue(
+                    "error",
+                    f"{scene_id}: visual duration_sec is not supported; use anchors",
+                ))
+            if "cue" in visual:
+                issues.append(InspectIssue(
+                    "error",
+                    f"{scene_id}: visual cue is not supported; use anchors",
+                ))
             vtype = visual.get("type")
             if vtype == "generated_still":
                 output_path = visual.get("output")

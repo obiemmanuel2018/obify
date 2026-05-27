@@ -10,6 +10,7 @@ from obify.planning.development.models import (
     DevelopedScript,
     MusicArc,
     ProductionPriority,
+    SfxCue,
     StoryDevelopmentRequest,
     VisualClip,
 )
@@ -25,6 +26,7 @@ class ProductionPriorityOutput(BaseModel):
 class VisualClipOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    id: str | None = None
     type: str = "still"
     prompt: str
     motion: str | None = None
@@ -57,6 +59,8 @@ class DevelopedSceneOutput(BaseModel):
     motion: str | None = None
     music: str | None = None
     sfx: str | None = None
+    sfx_start_clip_id: str | None = None
+    sfx_end_clip_id: str | None = None
     production_priority: ProductionPriorityOutput = Field(
         default_factory=ProductionPriorityOutput
     )
@@ -85,6 +89,15 @@ class MusicArcOutput(BaseModel):
     duck_under_voiceover: bool = True
 
 
+class SfxCueOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    prompt: str
+    start_clip_id: str
+    end_clip_id: str | None = None
+
+
 class DevelopedScriptOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -95,6 +108,7 @@ class DevelopedScriptOutput(BaseModel):
     creative_treatment: dict[str, Any] = Field(default_factory=dict)
     characters: list[CharacterDesignOutput] = Field(default_factory=list)
     music_arcs: list[MusicArcOutput] = Field(default_factory=list)
+    sfx_cues: list[SfxCueOutput] = Field(default_factory=list)
     quality_check: dict[str, Any] = Field(default_factory=dict)
     scenes: list[DevelopedSceneOutput]
 
@@ -141,6 +155,7 @@ def developed_script_from_output(
                 VisualClip(
                     type=clip.type,
                     prompt=clip.prompt,
+                    id=clip.id,
                     motion=clip.motion,
                     duration=clip.duration,
                     anchor=clip.anchor,
@@ -154,6 +169,8 @@ def developed_script_from_output(
             motion=scene.motion,
             music=scene.music,
             sfx=scene.sfx,
+            sfx_start_clip_id=scene.sfx_start_clip_id,
+            sfx_end_clip_id=scene.sfx_end_clip_id,
             characters=tuple(scene.characters),
             duration=scene.duration,
             notes=scene.notes,
@@ -195,6 +212,15 @@ def developed_script_from_output(
                 duck_under_voiceover=arc.duck_under_voiceover,
             )
             for arc in parsed.music_arcs
+        ),
+        sfx_cues=tuple(
+            SfxCue(
+                id=cue.id,
+                prompt=cue.prompt,
+                start_clip_id=cue.start_clip_id,
+                end_clip_id=cue.end_clip_id,
+            )
+            for cue in parsed.sfx_cues
         ),
         quality_check=parsed.quality_check,
     )

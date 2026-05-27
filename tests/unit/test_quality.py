@@ -306,7 +306,8 @@ def test_cue_alignment_state_counts_scene_anchored_cues():
                 MusicSettings(
                     path=Path("/abs/cue.mp3"),
                     volume_db=-12,
-                    scene_id="s0",
+                    start_scene_id="s0",
+                    end_scene_id="s0",
                     timing_source="measured_voiceover",
                     start_sec=0.0,
                     duration_sec=5.0,
@@ -316,8 +317,9 @@ def test_cue_alignment_state_counts_scene_anchored_cues():
                 SoundEffectSettings(
                     path=Path("/abs/hit.mp3"),
                     volume_db=-10,
-                    scene_id="s0",
-                    timing_source="measured_voiceover",
+                    start_clip_id="s0-clip-01",
+                    end_clip_id="s0-clip-01",
+                    timing_source="measured_visual_clip",
                     start_sec=0.0,
                     duration_sec=5.0,
                 )
@@ -349,7 +351,8 @@ def test_inspect_output_checks_scene_anchored_music_alignment(monkeypatch, tmp_p
                 MusicSettings(
                     path=Path("/abs/cue.mp3"),
                     volume_db=-12,
-                    scene_id="s0",
+                    start_scene_id="s0",
+                    end_scene_id="s0",
                     timing_source="measured_voiceover",
                     start_sec=1.0,
                     duration_sec=4.0,
@@ -404,8 +407,9 @@ def test_inspect_output_checks_scene_anchored_sfx_alignment(monkeypatch, tmp_pat
                 SoundEffectSettings(
                     path=Path("/abs/hit.mp3"),
                     volume_db=-10,
-                    scene_id="s0",
-                    timing_source="measured_voiceover",
+                    start_clip_id="s0-clip-01",
+                    end_clip_id="s0-clip-01",
+                    timing_source="measured_visual_clip",
                     start_sec=0.0,
                     duration_sec=5.0,
                 )

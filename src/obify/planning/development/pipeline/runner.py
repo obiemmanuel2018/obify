@@ -34,7 +34,7 @@ ROLE_AGENT_SPECS = (
 DEVELOPMENT_STAGE_SPECS = ROLE_AGENT_SPECS
 DEVELOPMENT_STAGE_NAMES = tuple(role for _, role, _, _ in ROLE_AGENT_SPECS)
 DEFAULT_AGENTIC_STAGE_NAMES = DEVELOPMENT_STAGE_NAMES
-DEVELOPMENT_CACHE_VERSION = "role-agent-development-v4"
+DEVELOPMENT_CACHE_VERSION = "role-agent-development-v5"
 
 
 class DevelopmentPipelineError(ValueError):

@@ -8,6 +8,7 @@ import yaml
 
 from obify.planning.script.models import (
     ScriptDocument,
+    ScriptAudioMix,
     ScriptMusicArc,
     ScriptScene,
     ScriptSfxCue,
@@ -21,7 +22,7 @@ class ScriptParseError(ValueError):
 
 _SCENE_HEADING_RE = re.compile(r"^##\s+(?P<heading>.+?)\s*$")
 _FIELD_RE = re.compile(
-    r"^(?P<label>voiceover direction|voiceover|visual clips|visual|ken burns|fit|transition in|motion|music|sfx start clip(?: id)?|sfx end clip(?: id)?|sfx|sound effects?|characters?|duration)\s*:\s*(?P<value>.*)$",
+    r"^(?P<label>voiceover direction|voiceover|visual clips|visual|ken burns|fit|transition in|audio intent|motion|music|sfx start clip(?: id)?|sfx end clip(?: id)?|sfx|sound effects?|characters?|duration)\s*:\s*(?P<value>.*)$",
     re.IGNORECASE,
 )
 _SCENE_NUMBER_RE = re.compile(
@@ -112,6 +113,7 @@ def _parse_scenes(body: str, *, body_start_line: int) -> list[ScriptScene]:
                 visual_ken_burns=fields["visual_ken_burns"],
                 visual_fit=fields["visual_fit"],
                 transition_in=fields["transition_in"],
+                audio_intent=fields["audio_intent"],
                 motion=fields["motion"],
                 music=fields["music"],
                 sfx=fields["sfx"],
@@ -135,6 +137,7 @@ def _parse_scene_fields(lines: list[str]) -> dict[str, Any]:
         "visual_ken_burns": None,
         "visual_fit": None,
         "transition_in": None,
+        "audio_intent": None,
         "motion": None,
         "music": None,
         "sfx": None,
@@ -220,6 +223,8 @@ def _canonical_field(label: str) -> str:
         return "visual_fit"
     if normalized == "transition in":
         return "transition_in"
+    if normalized == "audio intent":
+        return "audio_intent"
     if normalized == "character":
         return "characters"
     return normalized
@@ -294,6 +299,7 @@ def _parse_music_arcs(frontmatter: dict[str, Any]) -> tuple[ScriptMusicArc, ...]
                 end_scene_id=end_scene_id.strip(),
                 purpose=purpose.strip() if isinstance(purpose, str) and purpose.strip() else None,
                 duck_under_voiceover=bool(item.get("duck_under_voiceover", True)),
+                mix=_parse_audio_mix(item.get("mix")),
             )
         )
     return tuple(arcs)
@@ -326,6 +332,7 @@ def _parse_sfx_cues(frontmatter: dict[str, Any]) -> tuple[ScriptSfxCue, ...]:
                 start_clip_id=start_clip_id.strip(),
                 end_clip_id=end_clip_id.strip() if isinstance(end_clip_id, str) and end_clip_id.strip() else None,
                 prompt_influence=prompt_influence,
+                mix=_parse_audio_mix(item.get("mix")),
             )
         )
     return tuple(cues)
@@ -338,6 +345,26 @@ def _optional_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _parse_audio_mix(value: Any) -> ScriptAudioMix | None:
+    if not isinstance(value, dict):
+        return None
+    role = value.get("role")
+    base_gain_db = _optional_float(value.get("base_gain_db"))
+    if not isinstance(role, str) or not role.strip() or base_gain_db is None:
+        return None
+    duck_under_voiceover = value.get("duck_under_voiceover")
+    priority = value.get("priority")
+    return ScriptAudioMix(
+        role=role.strip(),
+        base_gain_db=base_gain_db,
+        duck_under_voiceover=bool(duck_under_voiceover) if duck_under_voiceover is not None else True,
+        ducked_gain_db=_optional_float(value.get("ducked_gain_db")),
+        fade_in_sec=max(0.0, _optional_float(value.get("fade_in_sec")) or 0.0),
+        fade_out_sec=max(0.0, _optional_float(value.get("fade_out_sec")) or 0.0),
+        priority=priority.strip() if isinstance(priority, str) and priority.strip() else "background",
+    )
 
 
 def _parse_visual_clips(

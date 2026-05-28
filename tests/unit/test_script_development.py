@@ -1126,6 +1126,7 @@ def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_typ
         development=DevelopmentSettings(
             budgets=DevelopmentBudgetsSettings(
                 motion_scenes=DevelopmentBudgetSettings(mode="max", count=0),
+                still_clips_per_scene=DevelopmentBudgetSettings(mode="max", count=4, strategy="balanced"),
             )
         )
     )
@@ -1145,6 +1146,8 @@ def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_typ
     }
     assert visual_constraints["allowed_clip_types"] == ["still"]
     assert visual_constraints["max_motion_clips"] == 0
+    assert visual_constraints["max_visual_clips_per_scene"] == 4
+    assert visual_constraints["still_clip_density_strategy"] == "balanced"
     assert "slow_zoom_in" in visual_constraints["supported_ken_burns"]
     assert "dissolve" in visual_constraints["supported_transitions"]
 
@@ -1202,7 +1205,7 @@ def test_role_response_size_validation_rejects_oversized_stage_output():
         validate_role_response_size("producer", artifact, settings)
 
 
-def test_visual_director_fallback_writes_generation_ready_prompts(tmp_path: Path):
+def test_visual_director_fallback_writes_generation_ready_still_prompts(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Visual Fallback\n---\n\nA small source idea.", encoding="utf-8")
     request = parse_story_file(story)
@@ -1244,22 +1247,112 @@ def test_visual_director_fallback_writes_generation_ready_prompts(tmp_path: Path
     result = run_visual_director(context, settings)
     clips = [visual["clips"][0] for visual in result.data["visuals"]]
 
-    motion_clip = clips[0]
+    first_clip = clips[0]
     still_clip = clips[1]
-    assert motion_clip["id"] == "scene_01_clip_01"
-    assert motion_clip["type"] == "motion"
-    assert "source first frame for a cinematic video clip" in motion_clip["prompt"]
-    assert "no readable text" in motion_clip["prompt"]
-    assert "provider-safe neutral depiction" in motion_clip["prompt"]
-    assert "No cuts" in motion_clip["motion"]
-    assert motion_clip["anchor_text"] == "The light opened over the quiet room."
-    assert motion_clip["fit"] == "loop"
-    assert motion_clip["ken_burns"] is None
+    assert first_clip["id"] == "scene_01_clip_01"
+    assert first_clip["type"] == "still"
+    assert "cinematic still image" in first_clip["prompt"]
+    assert "no readable text" in first_clip["prompt"]
+    assert "provider-safe neutral depiction" in first_clip["prompt"]
+    assert "motion" not in first_clip
+    assert first_clip["anchor_text"] == "The light opened over the quiet room."
+    assert first_clip["fit"] == "cover"
+    assert first_clip["ken_burns"] == "slow_zoom_in"
     assert still_clip["id"] == "scene_02_clip_01"
     assert still_clip["type"] == "still"
     assert "cinematic still image" in still_clip["prompt"]
     assert still_clip["fit"] == "cover"
-    assert still_clip["ken_burns"] == "subtle_zoom_in"
+    assert still_clip["ken_burns"] == "hold"
+
+
+def test_visual_director_fallback_names_scene_characters_in_prompts(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Character Prompt\n---\n\nElijah met the widow.", encoding="utf-8")
+    request = parse_story_file(story)
+    context = DevelopmentChainContext(
+        request=request,
+        artifacts=(
+            StageResult(
+                "scene_writer",
+                "ok",
+                {
+                    "scenes": [
+                        {
+                            "id": "scene-01",
+                            "title": "At The Gate",
+                            "voiceover": "Elijah met the widow at the gate.",
+                            "story_beat": "Elijah met the widow at the city gate.",
+                            "purpose": "Establish both characters clearly.",
+                            "characters": ["Elijah", "The Widow"],
+                        },
+                    ]
+                },
+            ),
+        ),
+    )
+
+    result = run_visual_director(context, PlanningSettings())
+    prompt = result.data["visuals"][0]["clips"][0]["prompt"]
+    character_ids = [character["id"] for character in result.data["characters"]]
+
+    assert "visible named characters are Elijah, The Widow" in prompt
+    assert "Elijah has consistent face, age, wardrobe" in prompt
+    assert "The Widow has consistent face, age, wardrobe" in prompt
+    assert character_ids == ["Elijah", "The Widow"]
+
+
+def test_visual_director_fallback_does_not_choose_visual_density(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Dense Visuals\n---\n\nA long narrated scene.", encoding="utf-8")
+    request = parse_story_file(story)
+    voiceover = (
+        "The widow reaches the gate before the sun has climbed high. "
+        "She bends down and searches the dust for two thin sticks. "
+        "Elijah stands in the shade and calls to her for water. "
+        "She turns toward the street as if obedience costs her nothing. "
+        "Then he asks for bread, and her feet stop on the stone. "
+        "The last flour waits at home beside the oil. "
+        "Her son sits in the dim room without enough strength to cry. "
+        "The whole day narrows to the choice in her hand."
+    )
+    context = DevelopmentChainContext(
+        request=request,
+        artifacts=(
+            StageResult(
+                "scene_writer",
+                "ok",
+                {
+                    "scenes": [
+                        {
+                            "id": "scene-01",
+                            "title": "The Request",
+                            "voiceover": voiceover,
+                            "story_beat": "The widow gathers sticks, hears Elijah, and faces the cost of bread.",
+                            "purpose": "Keep each narrated turn visually grounded.",
+                            "characters": ["Elijah", "The Widow", "Widow's Son"],
+                        },
+                    ]
+                },
+            ),
+        ),
+    )
+
+    settings = PlanningSettings(
+        development=DevelopmentSettings(
+            budgets=DevelopmentBudgetsSettings(
+                still_clips_per_scene=DevelopmentBudgetSettings(mode="max", count=3, strategy="balanced"),
+            )
+        )
+    )
+
+    result = run_visual_director(context, settings)
+    clips = result.data["visuals"][0]["clips"]
+
+    assert len(clips) == 1
+    assert clips[0]["id"] == "scene_01_clip_01"
+    assert clips[0]["type"] == "still"
+    assert clips[0]["anchor_text"] == "The widow reaches the gate before the sun"
+    assert "Visual beat" not in clips[0]["prompt"]
 
 
 def test_sound_music_designer_fallback_writes_classic_score_and_sfx_prompts(tmp_path: Path):
@@ -1939,6 +2032,75 @@ def test_agentic_script_assembly_renders_sfx_clip_refs_with_underscores(tmp_path
     assert script.sfx_cues[0].end_clip_id == "scene_01_clip_03"
 
 
+def test_agentic_script_assembly_repairs_mojibake_unicode(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("A widow's story.", encoding="utf-8")
+    request = parse_story_file(story)
+    context = DevelopmentChainContext(request=request)
+    context = context.add(StageResult("producer", "ok", _default_stage_payload("producer")["data"]))
+    context = context.add(StageResult("story_editor", "ok", _default_stage_payload("story_editor")["data"]))
+    context = context.add(
+        StageResult(
+            "scene_writer",
+            "ok",
+            {
+                "scenes": [
+                    {
+                        "id": "scene-01",
+                        "title": "Widow\u00e2\u20ac\u2122s Choice",
+                        "duration_target": "12s",
+                        "characters": ["Widow\u00e2\u20ac\u2122s Son"],
+                        "voiceover": "The jar is nearly empty \u00e2\u20ac\u201d but it is not done.",
+                        "voiceover_direction": "Pause after \u00e2\u20ac\u0153empty\u00e2\u20ac\u009d.",
+                    }
+                ]
+            },
+        )
+    )
+    context = context.add(
+        StageResult(
+            "visual_director",
+            "ok",
+            {
+                "characters": [
+                    {
+                        "id": "widow-son",
+                        "name": "Widow\u00e2\u20ac\u2122s Son",
+                        "prompt": "Reference portrait of the widow\u00e2\u20ac\u2122s son.",
+                    }
+                ],
+                "visuals": [
+                    {
+                        "scene_id": "scene-01",
+                        "transition_in": "fade",
+                        "clips": [
+                            {
+                                "type": "still",
+                                "prompt": "A clay jar \u00e2\u20ac\u201d almost empty.",
+                                "anchor": "jar is nearly empty",
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+    )
+    context = context.add(StageResult("sound_music_designer", "ok", {"sfx": [], "music_arcs": []}))
+
+    script = assemble_developed_script(context)
+    rendered = render_developed_script(script)
+
+    assert script.scenes[0].title == "Widow\u2019s Choice"
+    assert script.scenes[0].voiceover == "The jar is nearly empty \u2014 but it is not done."
+    assert script.scenes[0].voiceover_direction == "Pause after \u201cempty\u201d."
+    assert script.scenes[0].characters == ("Widow's Son",)
+    assert script.characters[0].name == "Widow\u2019s Son"
+    assert script.scenes[0].visual_clips[0].prompt == "A clay jar \u2014 almost empty."
+    assert "\u2014" in rendered
+    assert "\\u2014" not in rendered
+    assert "\u00e2\u20ac" not in rendered
+
+
 def test_agentic_script_assembly_normalizes_scene_level_sfx_clip_refs(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("A widow gathers sticks.", encoding="utf-8")
@@ -2295,7 +2457,7 @@ def test_rendered_script_rejects_multi_clip_silent_scene_without_durations():
     )
 
 
-def test_rendered_script_rejects_more_than_one_motion_clip_per_scene():
+def test_rendered_script_allows_multiple_motion_clips_per_scene():
     script = DevelopedScript(
         title="Too Much Motion",
         scenes=(
@@ -2326,7 +2488,4 @@ def test_rendered_script_rejects_more_than_one_motion_clip_per_scene():
     document = parse_script(rendered)
     issues = validate_script(document)
 
-    assert any(
-        "uses 2 motion clips; keep at most one motion clip per scene" in issue.message
-        for issue in issues
-    )
+    assert not any("motion clips; keep at most one motion clip per scene" in issue.message for issue in issues)

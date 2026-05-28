@@ -7,6 +7,7 @@ from obify.core.project import ProjectConfig, load_project_config
 from obify.core.settings import PlanningSettings
 from obify.planning.context import PlannerMode, PlanningContext
 from obify.planning.models import (
+    AudioMixPlan,
     MusicArcPlan,
     PlannedAsset,
     PlannedVisualClip,
@@ -135,6 +136,7 @@ def _scene_plan(scene, defaults: dict[str, Any]) -> ScenePlan:
             duration=scene.duration,
             provider=_default_provider(defaults, "music"),
             model=_default_model(defaults, "music"),
+            mix=_copy_mix(scene.music_mix),
         )
     sfx = None
     sfx_start_clip_id = None
@@ -150,6 +152,7 @@ def _scene_plan(scene, defaults: dict[str, Any]) -> ScenePlan:
             duration=scene.duration,
             provider=_default_provider(defaults, "sfx"),
             model=_default_model(defaults, "sfx"),
+            mix=_copy_mix(scene.sfx_mix),
         )
     return ScenePlan(
         id=scene_id,
@@ -162,6 +165,7 @@ def _scene_plan(scene, defaults: dict[str, Any]) -> ScenePlan:
         visual_ken_burns=scene.visual_ken_burns,
         visual_fit=scene.visual_fit,
         transition_in=scene.transition_in,
+        audio_intent=scene.audio_intent,
         motion=motion,
         music=music,
         sfx=sfx,
@@ -181,6 +185,7 @@ def _music_arc_plan(arc, defaults: dict[str, Any]) -> MusicArcPlan:
         duck_under_voiceover=arc.duck_under_voiceover,
         provider=_default_provider(defaults, "music"),
         model=_default_model(defaults, "music"),
+        mix=_copy_mix(arc.mix),
     )
 
 
@@ -194,6 +199,21 @@ def _sfx_cue_plan(cue, defaults: dict[str, Any]) -> SfxCuePlan:
         prompt_influence=cue.prompt_influence,
         provider=_default_provider(defaults, "sfx"),
         model=_default_model(defaults, "sfx"),
+        mix=_copy_mix(cue.mix),
+    )
+
+
+def _copy_mix(mix) -> AudioMixPlan | None:
+    if mix is None:
+        return None
+    return AudioMixPlan(
+        role=mix.role,
+        base_gain_db=mix.base_gain_db,
+        duck_under_voiceover=mix.duck_under_voiceover,
+        ducked_gain_db=mix.ducked_gain_db,
+        fade_in_sec=mix.fade_in_sec,
+        fade_out_sec=mix.fade_out_sec,
+        priority=mix.priority,
     )
 
 
@@ -207,6 +227,7 @@ def _planned_visual_clips(scene, defaults: dict[str, Any]) -> tuple[PlannedVisua
         clip_type = clip.type if hasattr(clip, "type") else clip["type"]
         prompt = clip.prompt if hasattr(clip, "prompt") else clip["prompt"]
         motion_prompt = clip.motion if hasattr(clip, "motion") else clip.get("motion")
+        duration = clip.duration if hasattr(clip, "duration") else clip.get("duration")
         anchor = clip.anchor if hasattr(clip, "anchor") else clip.get("anchor")
         ken_burns = clip.ken_burns if hasattr(clip, "ken_burns") else clip.get("ken_burns")
         fit = clip.fit if hasattr(clip, "fit") else clip.get("fit")
@@ -238,7 +259,7 @@ def _planned_visual_clips(scene, defaults: dict[str, Any]) -> tuple[PlannedVisua
                 output=f"assets/motion/{scene_id}_clip_{index:02d}.mp4",
                 source=still_asset.output,
                 prompt=motion_prompt,
-                duration=None,
+                duration=duration,
                 provider=_default_provider(defaults, "motion"),
                 model=_default_model(defaults, "motion"),
             )
@@ -248,7 +269,7 @@ def _planned_visual_clips(scene, defaults: dict[str, Any]) -> tuple[PlannedVisua
                 type=clip_type,
                 asset=asset,
                 source_asset=source_asset,
-                duration=None,
+                duration=duration,
                 anchor=anchor,
                 ken_burns=ken_burns,
                 fit=fit,

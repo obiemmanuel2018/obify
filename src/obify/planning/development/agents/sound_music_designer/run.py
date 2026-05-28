@@ -12,27 +12,17 @@ SPEC = RoleSpec(
     role="sound_music_designer",
     title="Sound & Music Designer",
     instructions=(
-        "Assign scene ambience/SFX and production-level music arcs that support the Story Editor's emotional "
-        "arc and the Scene Writer's locked beats. Tie SFX to scene action, keep music below voiceover, and "
-        "respect production_constraints.budgets. SFX and music prompts must be self-contained for generation; "
-        "do not use relational motif-recall wording that depends on previous scenes. "
-        "SFX timing references must use visual clip ids, not bare scene ids. Use start_clip_id/end_clip_id values "
-        "like scene_01_clip_01; if the cue covers the whole scene or no exact clip is known, use that scene's "
-        "first clip id such as scene_01_clip_01, never scene_01 by itself. "
-        "Design the sound like a classic film score: memorable, emotionally precise, elegant, and never busy. "
-        "Music should give the video a recognizable emotional signature through a small motif, restrained "
-        "orchestration, clear harmonic color, and a beginning-to-end arc that makes the story linger after viewing. "
-        "Prefer timeless acoustic palettes unless the locked story asks for another world: warm strings, low piano, "
-        "subtle choir or breath tones, hand percussion, bowed textures, sustained drones, and sparse solo instruments. "
-        "Avoid generic trailer rises, over-compressed impacts, pop-song vocals, distracting melodies under narration, "
-        "and effects that announce themselves instead of serving the scene. "
-        "SFX should feel motivated by visible action and environment: room tone, cloth, breath, footsteps, vessels, "
-        "wind, fire, water, crowd distance, and silence should be placed with intention and mixed as cinematic detail. "
-        "Use silence and near-silence as deliberate emotional tools when they make the moment more unforgettable. "
-        "Each SFX prompt must specify source, distance, texture, intensity, space, and how it sits under voiceover. "
-        "Each music prompt must specify instrumentation, tempo/pace, emotional color, dynamic contour, mix position, "
-        "voiceover ducking, and what not to include. "
-        "If a motif recurs, restate the exact sound, instrumentation, texture, and emotional color."
+        "Create generation-ready ambience/SFX cues and music arcs from the Story Editor's emotional arc, "
+        "audio_potential, and the Scene Writer's locked scenes. Respect production_constraints.budgets. "
+        "SFX must be motivated by visible action, environment, silence, or a clear narration anchor; prompts must "
+        "specify source, distance, texture, intensity, and acoustic space. "
+        "Use visual clip ids for SFX timing, never bare scene ids. If no exact clip is known, reference that scene's "
+        "first clip, such as scene_01_clip_01. "
+        "Music should be restrained under narration with a clear emotional role, instrumentation, tempo/pace, "
+        "dynamic contour, mix position, and exclusions. Avoid trailer hits, busy percussion, pop vocals, and effects "
+        "that draw attention away from the story. "
+        "Put gain, ducking, fades, role, and priority in mix objects. Prompts must be self-contained; if a motif "
+        "recurs, restate the exact sound instead of relying on previous cues."
     ),
     expected_data={
         "sfx": [
@@ -42,6 +32,15 @@ SPEC = RoleSpec(
                 "end_clip_id": "visual clip id such as scene_01_clip_01, or null",
                 "prompt": "string",
                 "anchor": "string or null",
+                "mix": {
+                    "role": "ambient|foley|foreground|transition|hit",
+                    "base_gain_db": "number",
+                    "duck_under_voiceover": "boolean",
+                    "ducked_gain_db": "number or null",
+                    "fade_in_sec": "number",
+                    "fade_out_sec": "number",
+                    "priority": "background|foreground",
+                },
             }
         ],
         "music_arcs": [
@@ -52,6 +51,15 @@ SPEC = RoleSpec(
                 "prompt": "string",
                 "purpose": "string or null",
                 "duck_under_voiceover": "boolean",
+                "mix": {
+                    "role": "score|music",
+                    "base_gain_db": "number",
+                    "duck_under_voiceover": "boolean",
+                    "ducked_gain_db": "number or null",
+                    "fade_in_sec": "number",
+                    "fade_out_sec": "number",
+                    "priority": "background|foreground",
+                },
             }
         ],
     },
@@ -66,10 +74,23 @@ def run(context: DevelopmentChainContext, settings: PlanningSettings) -> StageRe
         if isinstance(story_editor.get("emotional_arc"), list)
         else []
     )
+    audio_potential_by_beat = _audio_potential_by_beat(story_editor)
+    sfx_limit = _sfx_limit(settings)
     sfx = []
     for index, scene in enumerate(items, start=1):
+        if sfx_limit is not None and len(sfx) >= sfx_limit:
+            break
+        beat_audio_potential = audio_potential_by_beat.get(str(scene.get("source_beat_id") or ""))
         cue = _sfx_prompt(
-            str(scene.get("story_beat") or ""), str(scene.get("title") or "")
+            " ".join(
+                str(value or "")
+                for value in (
+                    scene.get("story_beat"),
+                    scene.get("purpose"),
+                    beat_audio_potential,
+                )
+            ),
+            str(scene.get("title") or ""),
         )
         if cue:
             sfx.append(
@@ -78,6 +99,15 @@ def run(context: DevelopmentChainContext, settings: PlanningSettings) -> StageRe
                     "start_clip_id": f"{str(scene.get('id')).replace('-', '_')}_clip_01",
                     "prompt": cue,
                     "anchor": scene.get("source_anchor") or scene.get("title"),
+                    "mix": {
+                        "role": "ambient",
+                        "base_gain_db": -12.0,
+                        "duck_under_voiceover": True,
+                        "ducked_gain_db": -26.0,
+                        "fade_in_sec": 0.5,
+                        "fade_out_sec": 1.0,
+                        "priority": "background",
+                    },
                 }
             )
     music_arcs = []
@@ -90,6 +120,15 @@ def run(context: DevelopmentChainContext, settings: PlanningSettings) -> StageRe
                 "prompt": _music_prompt(emotional_arc),
                 "purpose": _music_purpose(emotional_arc),
                 "duck_under_voiceover": True,
+                "mix": {
+                    "role": "score",
+                    "base_gain_db": -8.0,
+                    "duck_under_voiceover": True,
+                    "ducked_gain_db": -22.0,
+                    "fade_in_sec": 1.5,
+                    "fade_out_sec": 2.0,
+                    "priority": "background",
+                },
             }
         )
     return StageResult(
@@ -108,17 +147,37 @@ def _sfx_prompt(text: str, title: str = "") -> str | None:
         "crowd": "Distant crowd murmur with softened edges, no distinct words, wide exterior space, low intensity under narration.",
         "wind": "Soft dry wind moving through open space, light dust texture, distant and cinematic, never overpowering voiceover.",
         "night": "Sparse night ambience, low air tone, faint distant insects, near-silence shaped for tension beneath narration.",
-        "widow": "Sparse ancient household ambience, linen cloth movement, dry room tone, fragile breath detail, intimate and low in the mix.",
         "sticks": "Brittle sticks lifted from dust, dry scrape and small hand movement, soft wind bed underneath, close but restrained.",
         "oil": "Small clay vessel handling and faint oil pour, rounded ceramic texture, quiet miracle-like detail under voiceover.",
         "meal": "Dry flour shifting inside a clay jar, soft granular movement, close domestic texture, minimal room tone.",
         "bread": "Quiet hand-prep of flatbread, low hearth texture, cloth and palm movement, warm intimate detail beneath narration.",
         "breath": "Near-silent room tone with a delicate returning inhale, intimate close perspective, emotional but not theatrical.",
-        "resurrection": "Restrained sacred silence opening into subtle breath and cloth movement, no impact hit, reverent and unforgettable.",
     }
     for key, value in cues.items():
         if key in lowered:
             return value
+    return None
+
+
+def _audio_potential_by_beat(story_editor: dict) -> dict[str, str]:
+    value = story_editor.get("narrative_beats")
+    if not isinstance(value, list):
+        return {}
+    mapped: dict[str, str] = {}
+    for beat in value:
+        if not isinstance(beat, dict):
+            continue
+        beat_id = str(beat.get("id") or "").strip()
+        audio_potential = str(beat.get("audio_potential") or "").strip()
+        if beat_id and audio_potential:
+            mapped[beat_id] = audio_potential
+    return mapped
+
+
+def _sfx_limit(settings: PlanningSettings) -> int | None:
+    budget = settings.development.budgets.sfx_cues
+    if budget.mode in {"max", "exact"}:
+        return max(0, budget.count)
     return None
 
 

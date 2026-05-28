@@ -24,7 +24,9 @@ def test_smoke_fixture_covers_full_generation_pipeline():
         "elevenlabs_music",
         "elevenlabs_sfx",
     }
-    assert plan.jobs_for(AssetType.MOTION)[0].params["duration_sec"] == 5
+    motion = plan.jobs_for(AssetType.MOTION)[0]
+    assert "duration_sec" not in motion.params
+    assert motion.params["clip_id"] == "scene-01_clip_01"
 
 
 def test_smoke_command_dry_run_is_free():

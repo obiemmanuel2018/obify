@@ -70,7 +70,7 @@ def manifest_dict_from_plan(
         if scene.music:
             music.append(
                 _reuse_audio_path(
-                    _music_manifest(scene.id, scene.music, cursor_sec, duration_sec),
+                    _music_manifest(scene, scene.music),
                     reusable_audio,
                     asset_type="music",
                 )
@@ -159,6 +159,8 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
     data: dict[str, Any] = {
         "id": scene.id,
     }
+    if duration_sec is not None:
+        data["duration_sec"] = duration_sec
     if scene.voiceover:
         data["voiceover"] = {
             "type": "generated",
@@ -197,6 +199,7 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
             "type": "generated_motion",
             "source": source,
             "output": scene.motion.output,
+            "duration_sec": duration_sec,
             "generation": _generation_spec(
                 scene.motion,
                 prompt=scene.motion.prompt,
@@ -210,6 +213,7 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
             "id": _default_clip_id(scene.id),
             "type": "still",
             "path": scene.still.output,
+            "duration_sec": duration_sec,
             **({"ken_burns": scene.visual_ken_burns} if scene.visual_ken_burns else {}),
             **({"fit": scene.visual_fit} if scene.visual_fit else {}),
         }
@@ -220,16 +224,15 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
 
 
 def _music_manifest(
-    scene_id: str,
+    scene,
     asset: PlannedAsset,
-    start_sec: float,
-    duration_sec: float | None,
 ) -> dict[str, Any]:
     return {
         "path": asset.output,
         "role": "bed",
-        "start_scene_id": scene_id,
+        "start_scene_id": scene.id,
         "loop": True,
+        "mix": _mix_manifest(asset.mix or _default_music_mix(scene.audio_intent)),
         "generation": _generation_spec(asset, prompt=asset.prompt),
     }
 
@@ -249,6 +252,7 @@ def _visual_clip_manifest(scene, clip) -> dict[str, Any]:
                 "ken_burns": clip.ken_burns,
                 "fit": clip.fit,
                 "anchor": clip.anchor,
+                "duration_sec": parse_duration_hint(clip.duration) if clip.duration else None,
             }
         )
     if clip.type == "motion":
@@ -273,6 +277,7 @@ def _visual_clip_manifest(scene, clip) -> dict[str, Any]:
                 "fit": clip.fit,
                 "characters": list(scene.characters),
                 "anchor": clip.anchor,
+                "duration_sec": parse_duration_hint(clip.duration) if clip.duration else None,
             }
         )
     raise ManifestCompileError(
@@ -290,6 +295,7 @@ def _sfx_manifest(
         "path": asset.output,
         "start_clip_id": start_clip_id,
         **({"end_clip_id": end_clip_id} if end_clip_id != start_clip_id else {}),
+        "mix": _mix_manifest(asset.mix or _default_sfx_mix(scene.audio_intent)),
         "generation": _generation_spec(asset, prompt=asset.prompt),
     }
 
@@ -302,6 +308,7 @@ def _sfx_cue_manifest(cue) -> dict[str, Any]:
             "start_clip_id": cue.start_clip_id,
             "end_clip_id": end_clip_id if end_clip_id != cue.start_clip_id else None,
             "prompt_influence": cue.prompt_influence,
+            "mix": _mix_manifest(cue.mix or _default_sfx_mix(None)),
             "generation": {
                 "provider": cue.provider,
                 "model": cue.model,
@@ -348,6 +355,7 @@ def _music_arc_manifest(
         "start_scene_id": start_scene_id,
         **({"end_scene_id": end_scene_id} if end_scene_id != start_scene_id else {}),
         "loop": True,
+        "mix": _mix_manifest(arc.mix or _default_music_mix(None, duck_under_voiceover=arc.duck_under_voiceover)),
         "generation": _drop_none(
             {
                 "provider": arc.provider,
@@ -428,6 +436,85 @@ def _generation_spec(
         "voiceover_direction": voiceover_direction,
         "duration_sec": duration_sec,
     })
+
+
+def _mix_manifest(mix) -> dict[str, Any]:
+    return _drop_none(
+        {
+            "role": mix.role,
+            "base_gain_db": mix.base_gain_db,
+            "duck_under_voiceover": mix.duck_under_voiceover,
+            "ducked_gain_db": mix.ducked_gain_db,
+            "fade_in_sec": mix.fade_in_sec,
+            "fade_out_sec": mix.fade_out_sec,
+            "priority": mix.priority,
+        }
+    )
+
+
+def _default_music_mix(audio_intent: str | None, *, duck_under_voiceover: bool | None = None):
+    from obify.planning.models import AudioMixPlan
+
+    intent = (audio_intent or "voiceover_led").strip().lower()
+    if duck_under_voiceover is None:
+        duck_under_voiceover = intent not in {"music_only", "ambient_only", "silence"}
+    if not duck_under_voiceover:
+        return AudioMixPlan(
+            role="score",
+            base_gain_db=-3.0,
+            duck_under_voiceover=False,
+            ducked_gain_db=None,
+            fade_in_sec=1.5,
+            fade_out_sec=2.0,
+            priority="foreground",
+        )
+    if intent == "mixed":
+        base_gain_db, ducked_gain_db = -6.0, -20.0
+    else:
+        base_gain_db, ducked_gain_db = -8.0, -22.0
+    return AudioMixPlan(
+        role="score",
+        base_gain_db=base_gain_db,
+        duck_under_voiceover=True,
+        ducked_gain_db=ducked_gain_db,
+        fade_in_sec=1.5,
+        fade_out_sec=2.0,
+        priority="background",
+    )
+
+
+def _default_sfx_mix(audio_intent: str | None):
+    from obify.planning.models import AudioMixPlan
+
+    intent = (audio_intent or "voiceover_led").strip().lower()
+    if intent in {"music_only", "ambient_only"}:
+        return AudioMixPlan(
+            role="ambient",
+            base_gain_db=-10.0,
+            duck_under_voiceover=False,
+            fade_in_sec=0.5,
+            fade_out_sec=1.0,
+            priority="foreground" if intent == "ambient_only" else "background",
+        )
+    if intent == "mixed":
+        return AudioMixPlan(
+            role="foley",
+            base_gain_db=-8.0,
+            duck_under_voiceover=True,
+            ducked_gain_db=-18.0,
+            fade_in_sec=0.2,
+            fade_out_sec=0.5,
+            priority="foreground",
+        )
+    return AudioMixPlan(
+        role="ambient",
+        base_gain_db=-12.0,
+        duck_under_voiceover=True,
+        ducked_gain_db=-26.0,
+        fade_in_sec=0.5,
+        fade_out_sec=1.0,
+        priority="background",
+    )
 
 
 def _output_defaults(defaults: dict[str, Any]) -> dict[str, Any]:

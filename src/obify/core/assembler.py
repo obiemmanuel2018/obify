@@ -16,6 +16,7 @@ from obify.core.manifest import (
     load_manifest,
 )
 from obify.core.models import (
+    AudioMixSettings,
     AudioSettings,
     IntroOutro,
     MotionVisual,
@@ -47,7 +48,7 @@ class _ResolvedMusicCue:
     spec: object
     start_sec: float
     duration_sec: float | None
-    volume_db: float | None
+    mix: AudioMixSettings
     loop: bool
     timing_source: str | None = None
 
@@ -171,6 +172,23 @@ def _visual_clips(
     """
     raw_clips = scene_spec.visuals  # always a list after manifest normalisation
     if len(raw_clips) > 1:
+        explicit = [getattr(vc, "duration_sec", None) for vc in raw_clips]
+        if all(duration is not None for duration in explicit):
+            total_explicit = sum(float(duration) for duration in explicit)
+            scale = scene_duration / total_explicit if total_explicit > 0 else 1.0
+            return [
+                VisualClip(
+                    id=_visual_clip_id(scene_spec.id, index, vc),
+                    visual=_visual(
+                        vc,
+                        base=base,
+                        asset_root=asset_root,
+                        default_ken_burns=default_ken_burns,
+                    ),
+                    duration_sec=round(float(duration) * scale, 6),
+                )
+                for index, (vc, duration) in enumerate(zip(raw_clips, explicit), start=1)
+            ]
         if voiceover_path is None:
             raise AssemblerError(
                 f"scene {scene_spec.id!r}: multi-visual timing requires a voiceover path"
@@ -209,7 +227,10 @@ def _visual_clips(
             for index, (vc, d) in enumerate(zip(raw_clips, durations), start=1)
         ]
 
-    durations = _distribute_durations(raw_clips, scene_duration)
+    durations = [
+        getattr(vc, "duration_sec", None) or distributed
+        for vc, distributed in zip(raw_clips, _distribute_durations(raw_clips, scene_duration))
+    ]
     return [
         VisualClip(
             id=_visual_clip_id(scene_spec.id, index, vc),
@@ -277,7 +298,7 @@ def _audio(
             )
         music.append(MusicSettings(
             path=path,
-            volume_db=cue.volume_db if cue.volume_db is not None else -18.0,
+            mix=cue.mix,
             start_scene_id=start_scene_id,
             end_scene_id=end_scene_id,
             timing_source=timing_source,
@@ -318,7 +339,7 @@ def _audio(
             )
         sound_effects.append(SoundEffectSettings(
             path=path,
-            volume_db=effect.volume_db,
+            mix=_mix_settings(effect.mix),
             start_clip_id=start_clip_id,
             end_clip_id=end_clip_id,
             timing_source=timing_source,
@@ -349,7 +370,7 @@ def _resolved_music_cues(
             spec=ms,
             start_sec=ms.start_sec or 0.0,
             duration_sec=ms.duration_sec,
-            volume_db=ms.volume_db,
+            mix=_mix_settings(ms.mix),
             loop=ms.loop,
         )
         for ms in music_specs
@@ -408,7 +429,7 @@ def _resolve_floating_music_cues(
                     spec=ms,
                     start_sec=segment_start,
                     duration_sec=round(segment_end - segment_start, 2),
-                    volume_db=ms.volume_db if ms.volume_db is not None else -16.0,
+                    mix=_mix_settings(ms.mix),
                     loop=True,
                 )
             )
@@ -435,8 +456,20 @@ def _resolve_timed_music_cue(ms, chronological_specs, music_end_sec: float) -> _
         spec=ms,
         start_sec=start_sec,
         duration_sec=duration_sec,
-        volume_db=ms.volume_db if ms.volume_db is not None else -14.0,
+        mix=_mix_settings(ms.mix),
         loop=True,
+    )
+
+
+def _mix_settings(spec) -> AudioMixSettings:
+    return AudioMixSettings(
+        role=spec.role,
+        base_gain_db=spec.base_gain_db,
+        duck_under_voiceover=spec.duck_under_voiceover,
+        ducked_gain_db=spec.ducked_gain_db,
+        fade_in_sec=spec.fade_in_sec,
+        fade_out_sec=spec.fade_out_sec,
+        priority=spec.priority,
     )
 
 
@@ -640,6 +673,8 @@ def assemble(
 
 
 def _scene_duration_without_voiceover(scene_spec) -> float:
+    if scene_spec.duration_sec is not None:
+        return scene_spec.duration_sec
     raise AssemblerError(
-        f"scene {scene_spec.id!r}: visual timing now requires measured voiceover"
+        f"scene {scene_spec.id!r}: scenes without voiceover require duration_sec"
     )

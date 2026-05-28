@@ -61,6 +61,10 @@ planning:
         # one of: highest_impact, hook_and_turning_points, evenly_spaced,
         # motion_first, motion_last, none
         strategy: highest_impact
+      still_clips_per_scene:
+        mode: max
+        count: 6
+        strategy: dense_anchors
       music_tracks:
         mode: max
         count: 2

@@ -49,7 +49,7 @@ def validate_developed_script(
                 f"{scene.id} has invalid estimated_voiceover_duration {scene.estimated_voiceover_duration!r}"
             )
         errors.extend(_audio_intent_errors(scene))
-        errors.extend(_visual_clip_errors(scene))
+        errors.extend(_visual_clip_errors(scene, settings or PlanningSettings()))
         if scene.voiceover is None and scene.audio_intent is None:
             errors.append(f"{scene.id} must declare voiceover or audio_intent")
     errors.extend(_character_reference_errors(script))
@@ -63,6 +63,7 @@ def validate_rendered_script(
     script: DevelopedScript,
     *,
     request: StoryDevelopmentRequest,
+    settings: PlanningSettings | None = None,
 ) -> list[str]:
     rendered = render_developed_script(script)
     try:
@@ -71,7 +72,10 @@ def validate_rendered_script(
         return [f"rendered script parse error: {exc}"]
     return [
         script_issue_message(issue)
-        for issue in validate_script(document)
+        for issue in validate_script(
+            document,
+            max_visual_clips_per_scene=(settings or PlanningSettings()).development.budgets.still_clips_per_scene.count,
+        )
         if issue.level == "error"
     ]
 
@@ -192,17 +196,14 @@ def _canonical_scene_ref(scene_id: str) -> str:
     return scene_id.replace("-", "_")
 
 
-def _visual_clip_errors(scene) -> list[str]:
+def _visual_clip_errors(scene, settings: PlanningSettings) -> list[str]:
     errors: list[str] = []
     multi_clip = len(scene.visual_clips) > 1
-    multi_clip_motion_count = 0
     for index, clip in enumerate(scene.visual_clips, start=1):
         clip_type = clip.type.strip().lower()
         if clip_type not in {"still", "motion"}:
             errors.append(f"{scene.id} visual clip {index} has unsupported type {clip.type!r}")
             continue
-        if clip_type == "motion":
-            multi_clip_motion_count += 1
         if clip_type == "motion" and not (clip.motion and clip.motion.strip()):
             errors.append(f"{scene.id} visual clip {index} type 'motion' requires a motion prompt")
         if _has_value(clip.ken_burns) and clip.ken_burns not in KEN_BURNS_VARIANTS:
@@ -222,10 +223,12 @@ def _visual_clip_errors(scene) -> list[str]:
             errors.append(
                 f"{scene.id} visual clip {index} needs anchor for timing alignment"
             )
-    if multi_clip and len(scene.visual_clips) > 3:
-        errors.append(f"{scene.id} uses {len(scene.visual_clips)} visual clips; keep multi-clip scenes to 3 or fewer")
-    if multi_clip and multi_clip_motion_count > 1:
-        errors.append(f"{scene.id} uses {multi_clip_motion_count} motion clips; keep at most one motion clip per scene")
+    max_visual_clips = settings.development.budgets.still_clips_per_scene.count
+    if multi_clip and len(scene.visual_clips) > max_visual_clips:
+        errors.append(
+            f"{scene.id} uses {len(scene.visual_clips)} visual clips; "
+            f"keep multi-clip scenes to {max_visual_clips} or fewer"
+        )
     return errors
 
 

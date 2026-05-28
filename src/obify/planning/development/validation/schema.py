@@ -5,6 +5,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from obify.planning.development.models import (
+    AudioMix,
     CharacterDesign,
     DevelopedScene,
     DevelopedScript,
@@ -21,6 +22,18 @@ class ProductionPriorityOutput(BaseModel):
     music: int = Field(default=0, ge=0, le=10)
     sfx: int = Field(default=0, ge=0, le=10)
     reason: str | None = None
+
+
+class AudioMixOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: str
+    base_gain_db: float
+    duck_under_voiceover: bool = True
+    ducked_gain_db: float | None = None
+    fade_in_sec: float = Field(default=0.0, ge=0)
+    fade_out_sec: float = Field(default=0.0, ge=0)
+    priority: str = "background"
 
 
 class VisualClipOutput(BaseModel):
@@ -58,7 +71,9 @@ class DevelopedSceneOutput(BaseModel):
     transition_in: str | None = None
     motion: str | None = None
     music: str | None = None
+    music_mix: AudioMixOutput | None = None
     sfx: str | None = None
+    sfx_mix: AudioMixOutput | None = None
     sfx_start_clip_id: str | None = None
     sfx_end_clip_id: str | None = None
     production_priority: ProductionPriorityOutput = Field(
@@ -87,6 +102,7 @@ class MusicArcOutput(BaseModel):
     end_scene_id: str
     purpose: str | None = None
     duck_under_voiceover: bool = True
+    mix: AudioMixOutput | None = None
 
 
 class SfxCueOutput(BaseModel):
@@ -96,6 +112,7 @@ class SfxCueOutput(BaseModel):
     prompt: str
     start_clip_id: str
     end_clip_id: str | None = None
+    mix: AudioMixOutput | None = None
 
 
 class DevelopedScriptOutput(BaseModel):
@@ -168,7 +185,9 @@ def developed_script_from_output(
             ),
             motion=scene.motion,
             music=scene.music,
+            music_mix=_mix_from_output(scene.music_mix),
             sfx=scene.sfx,
+            sfx_mix=_mix_from_output(scene.sfx_mix),
             sfx_start_clip_id=scene.sfx_start_clip_id,
             sfx_end_clip_id=scene.sfx_end_clip_id,
             characters=tuple(scene.characters),
@@ -210,6 +229,7 @@ def developed_script_from_output(
                 end_scene_id=arc.end_scene_id,
                 purpose=arc.purpose,
                 duck_under_voiceover=arc.duck_under_voiceover,
+                mix=_mix_from_output(arc.mix),
             )
             for arc in parsed.music_arcs
         ),
@@ -219,8 +239,23 @@ def developed_script_from_output(
                 prompt=cue.prompt,
                 start_clip_id=cue.start_clip_id,
                 end_clip_id=cue.end_clip_id,
+                mix=_mix_from_output(cue.mix),
             )
             for cue in parsed.sfx_cues
         ),
         quality_check=parsed.quality_check,
+    )
+
+
+def _mix_from_output(mix: AudioMixOutput | None) -> AudioMix | None:
+    if mix is None:
+        return None
+    return AudioMix(
+        role=mix.role,
+        base_gain_db=mix.base_gain_db,
+        duck_under_voiceover=mix.duck_under_voiceover,
+        ducked_gain_db=mix.ducked_gain_db,
+        fade_in_sec=mix.fade_in_sec,
+        fade_out_sec=mix.fade_out_sec,
+        priority=mix.priority,
     )

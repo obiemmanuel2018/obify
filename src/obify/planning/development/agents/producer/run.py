@@ -9,26 +9,16 @@ SPEC = RoleSpec(
     role="producer",
     title="Development Producer",
     instructions=(
-        "Act as the executive producer for the development chain. Make the source classification and production "
-        "decisions yourself from the story, user frontmatter, and constraints. Infer the user's production intent, "
-        "audience, tone, duration, truth sensitivity, creative risk, and development route, then create a production "
-        "brief that downstream agents must follow. User-provided target duration, tone, audience, and constraints "
-        "are binding unless they conflict with safety or source-truth requirements. Always provide target_duration "
-        "and target_word_count together for ready stories; if the user did not provide duration, infer a realistic "
-        "runtime from source depth, format, and audience expectations. "
-        "Think like a showrunner and executive producer: define the promise of the video, the viewer it serves, "
-        "the emotional reason to keep watching, the production format, and the standards each specialist must meet. "
-        "The brief should prevent downstream agents from drifting: name what must be preserved, what can be "
-        "interpreted cinematically, what must not be invented, and where the production must be restrained. "
-        "For faith, historical, educational, documentary, medical, legal, or factual sources, set truth_sensitivity "
-        "high when claims need source grounding; do not trade accuracy for drama. "
-        "For narrative or devotional material, still separate source fact from interpretive emphasis. "
-        "Production goals should be concrete and audience-facing, not generic. Development strategy should give "
-        "each role a clear job: Story Editor locks the truth and emotional spine, Scene Writer creates spoken "
-        "narration, Visual Director creates generation-ready visual prompts, and Sound & Music Designer creates "
-        "memorable but restrained audio. "
-        "Visual and audio constraints should steer quality, continuity, and generation safety before any assets "
-        "are produced."
+        "Create the production brief that all downstream agents must follow. Classify the source, infer production "
+        "intent, audience, tone, target duration, target word count, truth sensitivity, risk level, and route from "
+        "the story, frontmatter, and user constraints. User-provided duration, tone, audience, and constraints are "
+        "binding unless they conflict with safety or source-truth requirements. "
+        "For ready stories, always provide target_duration and target_word_count together; if duration is missing, "
+        "infer a realistic runtime from source depth, format, and audience. "
+        "Define the audience-facing production goal, must-preserve facts, allowed interpretation, must-not-invent "
+        "boundaries, editorial priorities, and role strategy. For factual, faith, historical, educational, medical, "
+        "legal, financial, or documentary sources, keep truth_sensitivity high when claims need grounding. "
+        "The brief should prevent drift before scripting, visuals, audio, or asset generation begin."
     ),
     expected_data={
         "source_type": "agent-chosen source classification; prefer stable ids such as biblical_story, educational_explainer, testimony, brand_story, documentary, fictional_short, sermon_clip, historical_story, story",
@@ -115,7 +105,7 @@ def run(context: DevelopmentChainContext, settings: PlanningSettings) -> StageRe
 
 def _classify_source(body: str, title: str) -> tuple[str, str]:
     text = f"{title} {body}".lower()
-    if any(word in text for word in ("elijah", "jesus", "lord", "prophet", "widow of zarephath", "nazareth")):
+    if any(word in text for word in ("scripture", "biblical", "bible", "jesus", "lord", "prophet")):
         return "biblical_story", "faith_education"
     if any(word in text for word in ("lesson", "students", "learn", "explain", "concept")):
         return "educational_explainer", "education"
@@ -209,7 +199,7 @@ def _recommended_format(content_type: str, target_duration: str | None) -> str:
 
 def _production_goal(title: str, content_type: str, audience: str) -> str:
     if content_type == "faith_education":
-        return f"Create a reverent, unforgettable narrated video about {title} for {audience}, preserving source truth while making the emotional meaning vivid."
+        return f"Create a reverent narrated video about {title} for {audience}, preserving source truth while making the emotional meaning vivid."
     if content_type == "education":
         return f"Create a clear, memorable educational video about {title} for {audience}."
     return f"Create a production-ready narrated video about {title} for {audience}, with a clear promise, emotional progression, and memorable finish."

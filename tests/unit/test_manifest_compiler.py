@@ -134,10 +134,14 @@ def test_manifest_dict_from_plan_compiles_generated_assets(tmp_path: Path):
     assert "start_sec" not in data["audio"]["music"][0]
     assert "duration_sec" not in data["audio"]["music"][0]
     assert data["audio"]["music"][0]["loop"] is True
+    assert data["audio"]["music"][0]["mix"]["base_gain_db"] == -8.0
+    assert data["audio"]["music"][0]["mix"]["ducked_gain_db"] == -22.0
     assert data["audio"]["music"][1]["path"] == "assets/music/scene_01.mp3"
     assert data["audio"]["music"][1]["role"] == "bed"
     assert data["audio"]["sound_effects"][0]["generation"]["provider"] == "elevenlabs_sfx"
     assert data["audio"]["sound_effects"][0]["start_clip_id"] == "scene_01_clip_01"
+    assert data["audio"]["sound_effects"][0]["mix"]["base_gain_db"] == -12.0
+    assert data["audio"]["sound_effects"][0]["mix"]["ducked_gain_db"] == -26.0
     assert "scene_id" not in data["audio"]["sound_effects"][0]
 
 
@@ -361,6 +365,8 @@ Sparse, tense strings.
     assert "voiceover" not in data["scenes"][0]
     assert data["scenes"][0]["visual"]["duration_sec"] == 8
     assert data["audio"]["music"][0]["start_scene_id"] == "scene_01"
+    assert data["audio"]["music"][0]["mix"]["base_gain_db"] == -3.0
+    assert data["audio"]["music"][0]["mix"]["duck_under_voiceover"] is False
     assert "scene_id" not in data["audio"]["music"][0]
 
 

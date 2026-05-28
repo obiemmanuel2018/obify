@@ -63,7 +63,7 @@ def plan_generation(
                 )
             )
 
-        for visual in scene.visuals:
+        for visual_index, visual in enumerate(scene.visuals, start=1):
             if isinstance(visual, GeneratedStillVisualClipSpec):
                 jobs.append(
                     _still_job(
@@ -100,7 +100,7 @@ def plan_generation(
                         scene.id,
                         visual,
                         include_existing,
-                        duration_sec=voiceover_durations.get(scene.id),
+                        clip_id=visual.id or f"{scene.id}_clip_{visual_index:02d}",
                     )
                 )
 
@@ -210,16 +210,13 @@ def _motion_job(
     spec: GeneratedMotionVisualClipSpec,
     include_existing: bool,
     *,
-    duration_sec: float | None = None,
+    clip_id: str,
 ) -> GenerationJob:
     defaults = manifest.generation.defaults.motion
     output = _resolve(video_dir, spec.output)
     params = _params(spec.generation, defaults)
-    if duration_sec is not None:
-        params["duration_sec"] = duration_sec
-        params["timing_source"] = TIMING_SOURCE_MEASURED_VOICEOVER
-    elif "duration_sec" in params:
-        params["timing_source"] = TIMING_SOURCE_HINT
+    params.pop("duration_sec", None)
+    params["clip_id"] = clip_id
     return GenerationJob(
         scene_id=scene_id,
         asset_type=AssetType.MOTION,
@@ -300,7 +297,7 @@ def _music_job(
                 key: value
                 for key, value in {
                     "role": spec.role,
-                    "volume_db": spec.volume_db,
+                    "mix": spec.mix.model_dump(mode="json"),
                     "loop": True if spec.start_scene_id and spec.role == "bed" else spec.loop,
                     "start_sec": start_sec if start_sec is not None else spec.start_sec,
                     "duration_sec": duration_sec,
@@ -321,9 +318,9 @@ def _sfx_job(
     spec: SoundEffectSpec,
     include_existing: bool,
 ) -> GenerationJob:
-    defaults = manifest.generation.defaults.sfx
     output = _resolve(video_dir, spec.path)
     generation = spec.generation
+    defaults = manifest.generation.defaults.sfx
     provider = generation.provider or defaults.provider
     params = _params(generation, defaults)
     params.pop("duration_sec", None)
@@ -342,10 +339,9 @@ def _sfx_job(
             **{
                 key: value
                 for key, value in {
-                    "volume_db": spec.volume_db,
+                    "mix": spec.mix.model_dump(mode="json"),
                     "loop": spec.loop,
                     "start_sec": spec.start_sec,
-                    "duration_sec_hint": generation.duration_sec or spec.duration_sec or defaults.duration_sec,
                     "prompt_influence": spec.prompt_influence,
                     "start_clip_id": spec.start_clip_id,
                     "end_clip_id": spec.end_clip_id or spec.start_clip_id,

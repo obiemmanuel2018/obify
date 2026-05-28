@@ -16,6 +16,16 @@ def validate_motion_job(job: GenerationJob) -> None:
         raise MotionValidationError(f"motion job {job.scene_id!r} requires a source image")
     if not job.source_path.exists():
         raise MotionValidationError(f"motion source image missing: {job.source_path}")
+    if not job.params.get("clip_id"):
+        raise MotionValidationError(f"motion job {job.scene_id!r} requires clip_id")
+    if job.params.get("duration_sec") is None:
+        raise MotionValidationError(
+            f"motion job {job.scene_id!r} requires visual clip duration"
+        )
+    if job.params.get("timing_source") != "measured_visual_clip":
+        raise MotionValidationError(
+            f"motion job {job.scene_id!r} requires measured visual clip timing"
+        )
 
 
 def validate_motion_output(job: GenerationJob) -> None:

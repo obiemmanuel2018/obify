@@ -9,6 +9,17 @@ AssetKind = Literal["voiceover", "still", "motion", "music", "sfx"]
 
 
 @dataclass(frozen=True)
+class AudioMixPlan:
+    role: str
+    base_gain_db: float
+    duck_under_voiceover: bool = True
+    ducked_gain_db: float | None = None
+    fade_in_sec: float = 0.0
+    fade_out_sec: float = 0.0
+    priority: str = "background"
+
+
+@dataclass(frozen=True)
 class PlannedAsset:
     kind: AssetKind
     output: str
@@ -19,6 +30,7 @@ class PlannedAsset:
     duration: str | None = None
     provider: str | None = None
     model: str | None = None
+    mix: AudioMixPlan | None = None
 
 
 @dataclass(frozen=True)
@@ -32,6 +44,7 @@ class MusicArcPlan:
     duck_under_voiceover: bool = True
     provider: str | None = None
     model: str | None = None
+    mix: AudioMixPlan | None = None
 
 
 @dataclass(frozen=True)
@@ -44,6 +57,7 @@ class SfxCuePlan:
     prompt_influence: float | None = None
     provider: str | None = None
     model: str | None = None
+    mix: AudioMixPlan | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +84,7 @@ class ScenePlan:
     visual_ken_burns: str | None = None
     visual_fit: str | None = None
     transition_in: str | None = None
+    audio_intent: str | None = None
     motion: PlannedAsset | None = None
     music: PlannedAsset | None = None
     sfx: PlannedAsset | None = None
@@ -143,6 +158,7 @@ def _scene_from_dict(data: Any) -> ScenePlan:
         visual_ken_burns=_optional_str(data.get("visual_ken_burns")),
         visual_fit=_optional_str(data.get("visual_fit")),
         transition_in=_optional_str(data.get("transition_in")),
+        audio_intent=_optional_str(data.get("audio_intent")),
         motion=_optional_asset_from_dict(data.get("motion"), "motion"),
         music=_optional_asset_from_dict(data.get("music"), "music"),
         sfx=_optional_asset_from_dict(data.get("sfx"), "sfx"),
@@ -165,6 +181,7 @@ def _music_arc_from_dict(data: Any) -> MusicArcPlan:
         duck_under_voiceover=bool(duck_under_voiceover) if duck_under_voiceover is not None else True,
         provider=_optional_str(data.get("provider")),
         model=_optional_str(data.get("model")),
+        mix=_optional_mix_from_dict(data.get("mix")),
     )
 
 
@@ -180,6 +197,7 @@ def _sfx_cue_from_dict(data: Any) -> SfxCuePlan:
         prompt_influence=_optional_float(data.get("prompt_influence")),
         provider=_optional_str(data.get("provider")),
         model=_optional_str(data.get("model")),
+        mix=_optional_mix_from_dict(data.get("mix")),
     )
 
 
@@ -224,6 +242,7 @@ def _asset_from_dict(data: Any, expected_kind: AssetKind) -> PlannedAsset:
         duration=_optional_str(data.get("duration")),
         provider=_optional_str(data.get("provider")),
         model=_optional_str(data.get("model")),
+        mix=_optional_mix_from_dict(data.get("mix")),
     )
 
 
@@ -250,6 +269,25 @@ def _optional_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _optional_mix_from_dict(data: Any) -> AudioMixPlan | None:
+    if not isinstance(data, dict):
+        return None
+    role = _optional_str(data.get("role"))
+    base_gain_db = _optional_float(data.get("base_gain_db"))
+    if role is None or base_gain_db is None:
+        return None
+    duck_under_voiceover = data.get("duck_under_voiceover")
+    return AudioMixPlan(
+        role=role,
+        base_gain_db=base_gain_db,
+        duck_under_voiceover=bool(duck_under_voiceover) if duck_under_voiceover is not None else True,
+        ducked_gain_db=_optional_float(data.get("ducked_gain_db")),
+        fade_in_sec=max(0.0, _optional_float(data.get("fade_in_sec")) or 0.0),
+        fade_out_sec=max(0.0, _optional_float(data.get("fade_out_sec")) or 0.0),
+        priority=_optional_str(data.get("priority")) or "background",
+    )
 
 
 def _mapping(value: Any) -> dict[str, Any]:

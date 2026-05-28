@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from obify.generation.models import AssetType, GenerationPlan, JobStatus
@@ -11,6 +12,7 @@ from obify.generation.runner import RetryPolicy, run_generation_plan
 from obify.generation.timing import refresh_voiceover_timing_cache
 from obify.generation.motion.models import MotionBuildResult
 from obify.generation.motion.validation import validate_motion_job, validate_motion_output
+from obify.generation.visual_timing import visual_clip_windows
 
 
 def build_motion(
@@ -34,6 +36,11 @@ def build_motion(
     )
     motion_jobs = full_plan.jobs_for(AssetType.MOTION)
     if not dry_run:
+        motion_jobs = _resolve_motion_timing(
+            video_dir,
+            motion_jobs,
+            voiceover_durations=voiceover_durations or {},
+        )
         for job in motion_jobs:
             validate_motion_job(job)
 
@@ -56,3 +63,51 @@ def build_motion(
                 validate_motion_output(result.job)
 
     return MotionBuildResult(plan=plan, run=run)
+
+
+def _resolve_motion_timing(
+    video_dir: Path,
+    jobs: list,
+    *,
+    voiceover_durations: dict[str, float],
+) -> list:
+    if not jobs:
+        return jobs
+    windows = visual_clip_windows(
+        video_dir,
+        voiceover_durations,
+        purpose="motion",
+    )
+    return [_resolve_motion_job_timing(job, windows) for job in jobs]
+
+
+def _resolve_motion_job_timing(
+    job,
+    windows: dict[str, tuple[float, float]],
+):
+    clip_id = job.params.get("clip_id")
+    if not clip_id:
+        raise ValueError(
+            f"motion job {job.scene_id!r} requires clip_id for visual clip timing"
+        )
+
+    window = windows.get(clip_id)
+    if window is None:
+        raise ValueError(
+            f"motion job {job.scene_id!r} references unknown clip_id {clip_id!r}"
+        )
+    params = {
+        **job.params,
+        "start_sec": window[0],
+        "duration_sec": _provider_motion_generation_duration(job.provider, window[1]),
+        "timing_source": "measured_visual_clip",
+    }
+    return replace(job, params=params)
+
+
+def _provider_motion_generation_duration(
+    provider: str | None,
+    duration_sec: object,
+) -> float:
+    del provider
+    return float(duration_sec)

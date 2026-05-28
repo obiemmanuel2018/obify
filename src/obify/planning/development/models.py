@@ -27,6 +27,17 @@ class ProductionPriority:
 
 
 @dataclass(frozen=True)
+class AudioMix:
+    role: str
+    base_gain_db: float
+    duck_under_voiceover: bool = True
+    ducked_gain_db: float | None = None
+    fade_in_sec: float = 0.0
+    fade_out_sec: float = 0.0
+    priority: str = "background"
+
+
+@dataclass(frozen=True)
 class MusicArc:
     id: str
     prompt: str
@@ -34,6 +45,7 @@ class MusicArc:
     end_scene_id: str
     purpose: str | None = None
     duck_under_voiceover: bool = True
+    mix: AudioMix | None = None
 
 
 @dataclass(frozen=True)
@@ -42,6 +54,7 @@ class SfxCue:
     prompt: str
     start_clip_id: str
     end_clip_id: str | None = None
+    mix: AudioMix | None = None
 
 
 @dataclass(frozen=True)
@@ -75,7 +88,9 @@ class DevelopedScene:
     timing_risk: str | None = None
     motion: str | None = None
     music: str | None = None
+    music_mix: AudioMix | None = None
     sfx: str | None = None
+    sfx_mix: AudioMix | None = None
     sfx_start_clip_id: str | None = None
     sfx_end_clip_id: str | None = None
     characters: tuple[str, ...] = ()

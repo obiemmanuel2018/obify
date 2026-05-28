@@ -90,7 +90,7 @@ def _video_input_args_for_clip(clip: VisualClip, *, duration: float) -> list[str
 
 
 def _audio_input_args(scene: Scene) -> list[str]:
-    return ["-i", scene.voiceover_path.as_posix()]
+    return ["-i", (scene.voiceover_path or _silent_audio()).as_posix()]
 
 
 def _music_input_args(cue) -> list[str]:
@@ -437,6 +437,15 @@ def _music_playback_duration(cue, total_duration_sec: float) -> float:
     return min(cue.duration_sec, max(0.0, total_duration_sec - cue.start_sec))
 
 
+def _voiceover_windows(scenes: list[Scene]) -> list[tuple[float, float]]:
+    windows: list[tuple[float, float]] = []
+    for scene in scenes:
+        if scene.id.startswith("io-") or scene.voiceover_path is None:
+            continue
+        windows.append((scene.start_sec, scene.start_sec + scene.duration_sec))
+    return windows
+
+
 def should_render_chunked(scene_list: SceneList) -> bool:
     visual_inputs = sum(len(scene.visuals) for scene in _all_scenes(scene_list))
     threshold = (
@@ -673,6 +682,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
 
     music_cues = [*scene_list.audio.music, *scene_list.audio.sound_effects]
     n_music = len(music_cues)
+    voiceover_windows = _voiceover_windows(all_scenes)
     music_input_indices: list[int] = []
     for cue in music_cues:
         music_input_indices.append(vo_offset + n + len(music_input_indices))
@@ -733,9 +743,10 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
             chunks.append(music_chunk(
                 input_label=f"[{cue_input_idx}:a]",
                 out_label=cue_label,
-                volume_db=cue.volume_db,
+                mix=cue.mix,
                 total_duration_sec=cue_total,
                 start_sec=cue.start_sec,
+                voiceover_windows=voiceover_windows,
             ))
             music_labels.append(cue_label)
 
@@ -750,17 +761,8 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
             )
             music_bus = "[music_pre_duck]"
 
-        # Auto-duck music under VO, but keep it present. FFmpeg's amix defaults
-        # to normalize=1, which was reducing the music bed again at every mix.
-        # Preserve cue levels here and use a moderate duck so score accents
-        # remain audible under narration.
-        chunks.append("[vo_only]asplit=2[vo_mix][vo_key]")
         chunks.append(
-            f"{music_bus}[vo_key]sidechaincompress="
-            f"threshold=0.08:ratio=3:attack=30:release=650:makeup=1.5[music_ducked]"
-        )
-        chunks.append(
-            "[vo_mix][music_ducked]amix=inputs=2:duration=first:dropout_transition=0:"
+            f"[vo_only]{music_bus}amix=inputs=2:duration=first:dropout_transition=0:"
             "normalize=0[aout]"
         )
     a_label = "[aout]"
@@ -823,6 +825,7 @@ def build_chunked_stitch_command(
 
     music_cues = [*scene_list.audio.music, *scene_list.audio.sound_effects]
     n_music = len(music_cues)
+    voiceover_windows = _voiceover_windows(all_scenes)
     music_input_indices: list[int] = []
     for cue in music_cues:
         music_input_indices.append(vo_offset + len(all_scenes) + len(music_input_indices))
@@ -863,9 +866,10 @@ def build_chunked_stitch_command(
             chunks.append(music_chunk(
                 input_label=f"[{music_input_indices[i]}:a]",
                 out_label=cue_label,
-                volume_db=cue.volume_db,
+                mix=cue.mix,
                 total_duration_sec=cue_total,
                 start_sec=cue.start_sec,
+                voiceover_windows=voiceover_windows,
             ))
             music_labels.append(cue_label)
 
@@ -879,13 +883,8 @@ def build_chunked_stitch_command(
             )
             music_bus = "[music_pre_duck]"
 
-        chunks.append("[vo_only]asplit=2[vo_mix][vo_key]")
         chunks.append(
-            f"{music_bus}[vo_key]sidechaincompress="
-            f"threshold=0.08:ratio=3:attack=30:release=650:makeup=1.5[music_ducked]"
-        )
-        chunks.append(
-            "[vo_mix][music_ducked]amix=inputs=2:duration=first:dropout_transition=0:"
+            f"[vo_only]{music_bus}amix=inputs=2:duration=first:dropout_transition=0:"
             "normalize=0[aout]"
         )
 

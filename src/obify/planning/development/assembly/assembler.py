@@ -5,6 +5,7 @@ from typing import Any
 
 from obify.core.models import KEN_BURNS_VARIANTS
 from obify.planning.development.models import (
+    AudioMix,
     CharacterDesign,
     DevelopedScene,
     DevelopedScript,
@@ -129,6 +130,7 @@ def _music_arc(index: int, item: dict[str, Any]) -> MusicArc:
         end_scene_id=_script_scene_ref(end_scene_id) if end_scene_id else end_scene_id,
         purpose=_clean(item.get("purpose")),
         duck_under_voiceover=bool(item.get("duck_under_voiceover", True)),
+        mix=_audio_mix(item.get("mix")),
     )
 
 
@@ -142,7 +144,36 @@ def _sfx_cue(index: int, item: dict[str, Any]) -> SfxCue:
         prompt=_string(item.get("prompt")) or "Subtle cinematic sound effect.",
         start_clip_id=_canonical_clip_id(start_clip_id),
         end_clip_id=_canonical_clip_id(end_clip_id) if end_clip_id else None,
+        mix=_audio_mix(item.get("mix")),
     )
+
+
+def _audio_mix(value: Any) -> AudioMix | None:
+    if not isinstance(value, dict):
+        return None
+    role = _clean(value.get("role"))
+    base_gain_db = _float(value.get("base_gain_db"))
+    if role is None or base_gain_db is None:
+        return None
+    duck_under_voiceover = value.get("duck_under_voiceover")
+    return AudioMix(
+        role=role,
+        base_gain_db=base_gain_db,
+        duck_under_voiceover=bool(duck_under_voiceover) if duck_under_voiceover is not None else True,
+        ducked_gain_db=_float(value.get("ducked_gain_db")),
+        fade_in_sec=max(0.0, _float(value.get("fade_in_sec")) or 0.0),
+        fade_out_sec=max(0.0, _float(value.get("fade_out_sec")) or 0.0),
+        priority=_clean(value.get("priority")) or "background",
+    )
+
+
+def _float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _character(item: dict[str, Any]) -> CharacterDesign:
@@ -328,6 +359,7 @@ def _is_character_name(value: str) -> bool:
 def _character_key(value: str) -> str:
     normalized = _normalize_text(value).lower()
     normalized = normalized.replace("'s", "s")
+    normalized = normalized.replace("\u2019s", "s")
     return " ".join(re.findall(r"[a-z0-9]+", normalized))
 
 
@@ -484,6 +516,61 @@ def _string(value: Any) -> str:
 
 
 def _normalize_text(value: str) -> str:
+    replacements = {
+        "\u00c3\u00a2\u00e2\u201a\u00ac\u00e2\u201e\u00a2": "\u2019",
+        "\u00c3\u00a2\u00e2\u201a\u00ac\u00cb\u0153": "\u2018",
+        "\u00c3\u00a2\u00e2\u201a\u00ac\u00c5\u201c": "\u201c",
+        "\u00c3\u00a2\u00e2\u201a\u00ac\u00c2\u009d": "\u201d",
+        "\u00c3\u00a2\u00e2\u201a\u00ac\u00e2\u20ac\u009d": "\u2014",
+        "\u00c3\u00a2\u00e2\u201a\u00ac\u00e2\u20ac\u0153": "\u2013",
+        "\u00c3\u00a2\u00e2\u201a\u00ac\u00c2\u00a6": "\u2026",
+        "\u00e2\u20ac\u2122": "\u2019",
+        "\u00e2\u20ac\u02dc": "\u2018",
+        "\u00e2\u20ac\u0153": "\u201c",
+        "\u00e2\u20ac\u009d": "\u201d",
+        "\u00e2\u20ac\u201d": "\u2014",
+        "\u00e2\u20ac\u201c": "\u2013",
+        "\u00e2\u20ac\u00a6": "\u2026",
+        "\u00c2 ": " ",
+    }
+    normalized = _repair_mojibake_runs(value)
+    for source, target in replacements.items():
+        normalized = normalized.replace(source, target)
+    return normalized
+
+
+def _repair_mojibake_runs(value: str) -> str:
+    return re.sub(
+        r"[^\x00-\x7F]+",
+        lambda match: _repair_mojibake_segment(match.group(0)),
+        value,
+    )
+
+
+def _repair_mojibake_segment(value: str) -> str:
+    if not _looks_like_mojibake(value):
+        return value
+    repaired = value
+    for _ in range(3):
+        try:
+            candidate = repaired.encode("cp1252").decode("utf-8")
+        except UnicodeError:
+            break
+        if candidate == repaired or _mojibake_score(candidate) > _mojibake_score(repaired):
+            break
+        repaired = candidate
+        if not _looks_like_mojibake(repaired):
+            break
+    return repaired
+
+
+def _looks_like_mojibake(value: str) -> bool:
+    return any(marker in value for marker in ("\u00c3", "\u00c2", "\u00e2", "\ufffd"))
+
+
+def _mojibake_score(value: str) -> int:
+    return sum(value.count(marker) for marker in ("\u00c3", "\u00c2", "\u00e2", "\ufffd"))
+
     replacements = {
         "â€™": "'",
         "â€˜": "'",

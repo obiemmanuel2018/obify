@@ -27,6 +27,42 @@ RenderStyle = Literal["standard", "cinematic", "documentary", "shorts"]
 KenBurnsQuality = Literal["standard", "premium"]
 TextKind = Literal["title", "caption", "label"]
 TextPosition = Literal["center", "lower", "upper"]
+ShotType = Literal["establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"]
+EditEmphasis = Literal["low", "medium", "high"]
+EditCutStyle = Literal["normal", "hard", "soft", "delayed", "audio_first", "picture_first"]
+CameraMove = Literal["slow_push", "pull_back", "pan", "drift", "locked", "settle"]
+CameraIntensity = Literal["subtle", "normal", "dramatic"]
+CameraAnchor = Literal["center", "face_left_third", "object_right", "horizon"]
+GradeTemperature = Literal["neutral", "warm", "cool"]
+GradeContrast = Literal["soft", "normal", "strong"]
+GradeSaturation = Literal["restrained", "normal", "rich"]
+GradeVignette = Literal["none", "subtle", "strong"]
+GradeGrain = Literal["none", "fine", "visible"]
+
+
+@dataclass(frozen=True)
+class EditSettings:
+    emphasis: EditEmphasis = "medium"
+    hold_after_sec: float = 0.0
+    silence_after_sec: float = 0.0
+    cut_style: EditCutStyle = "normal"
+
+
+@dataclass(frozen=True)
+class CameraSettings:
+    move: CameraMove = "slow_push"
+    intensity: CameraIntensity = "subtle"
+    anchor: CameraAnchor = "center"
+    settle_last_sec: float = 0.0
+
+
+@dataclass(frozen=True)
+class GradeSettings:
+    temperature: GradeTemperature = "neutral"
+    contrast: GradeContrast = "normal"
+    saturation: GradeSaturation = "normal"
+    vignette: GradeVignette = "none"
+    grain: GradeGrain = "none"
 
 
 @dataclass(frozen=True)
@@ -55,6 +91,10 @@ class VisualClip:
     visual: Visual
     duration_sec: float | None = None
     id: str | None = None
+    shot_type: ShotType | None = None
+    edit: EditSettings | None = None
+    camera: CameraSettings | None = None
+    grade: GradeSettings | None = None
 
 
 @dataclass(frozen=True)
@@ -78,9 +118,20 @@ class Scene:
 
 
 @dataclass(frozen=True)
+class AudioMixSettings:
+    role: str
+    base_gain_db: float
+    duck_under_voiceover: bool = True
+    ducked_gain_db: float | None = None
+    fade_in_sec: float = 0.0
+    fade_out_sec: float = 0.0
+    priority: str = "background"
+
+
+@dataclass(frozen=True)
 class MusicSettings:
     path: Path
-    volume_db: float
+    mix: AudioMixSettings
     start_scene_id: str | None = None
     end_scene_id: str | None = None
     timing_source: str | None = None
@@ -92,7 +143,7 @@ class MusicSettings:
 @dataclass(frozen=True)
 class SoundEffectSettings:
     path: Path
-    volume_db: float
+    mix: AudioMixSettings
     start_clip_id: str | None = None
     end_clip_id: str | None = None
     timing_source: str | None = None

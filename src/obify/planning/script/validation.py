@@ -10,7 +10,11 @@ _MOTION_FITS = {"loop", "trim", "stretch"}
 _TRANSITIONS = {"cut", "fade", "dissolve", "wipe_left", "wipe_right", "slide_left", "slide_right"}
 
 
-def validate_script(document: ScriptDocument) -> tuple[ScriptIssue, ...]:
+def validate_script(
+    document: ScriptDocument,
+    *,
+    max_visual_clips_per_scene: int = 6,
+) -> tuple[ScriptIssue, ...]:
     issues: list[ScriptIssue] = []
     if not document.title:
         issues.append(ScriptIssue("warning", "script has no title in frontmatter or # heading"))
@@ -116,50 +120,38 @@ def validate_script(document: ScriptDocument) -> tuple[ScriptIssue, ...]:
                         scene.line,
                     )
                 )
-        if len(scene.visual_clips) > 3:
+        if len(scene.visual_clips) > max_visual_clips_per_scene:
             issues.append(
                 ScriptIssue(
                     "error",
-                    f"{scene.id} uses {len(scene.visual_clips)} Visual Clips; keep multi-clip scenes to 3 or fewer",
-                    scene.line,
-                )
-            )
-        motion_clip_count = sum(
-            1 for clip in scene.visual_clips if clip.type.strip().lower() == "motion"
-        )
-        if motion_clip_count > 1:
-            issues.append(
-                ScriptIssue(
-                    "error",
-                    f"{scene.id} uses {motion_clip_count} motion clips; keep at most one motion clip per scene",
+                    f"{scene.id} uses {len(scene.visual_clips)} Visual Clips; "
+                    f"keep multi-clip scenes to {max_visual_clips_per_scene} or fewer",
                     scene.line,
                 )
             )
         if len(scene.visual_clips) > 1:
+            every_clip_has_duration = all(
+                bool(clip.duration and clip.duration.strip())
+                for clip in scene.visual_clips
+            )
             for index, clip in enumerate(scene.visual_clips, start=1):
                 has_duration = bool(clip.duration and clip.duration.strip())
                 has_anchor = bool(clip.anchor and clip.anchor.strip())
-                if has_duration:
-                    issues.append(
-                        ScriptIssue(
-                            "error",
-                            f"{scene.id} visual clip {index} uses unsupported duration timing; use anchor",
-                            scene.line,
-                        )
-                    )
+                if every_clip_has_duration:
+                    continue
                 if scene.voiceover is None:
                     issues.append(
                         ScriptIssue(
                             "error",
-                            f"{scene.id} visual clip {index} needs Voiceover for anchor timing",
+                            f"{scene.id} visual clip {index} needs explicit duration or Voiceover for anchor timing",
                             scene.line,
                         )
                     )
-                elif not has_anchor:
+                elif not has_anchor and not has_duration:
                     issues.append(
                         ScriptIssue(
                             "error",
-                            f"{scene.id} visual clip {index} needs anchor for timing alignment",
+                            f"{scene.id} visual clip {index} needs anchor or duration for timing alignment",
                             scene.line,
                         )
                     )

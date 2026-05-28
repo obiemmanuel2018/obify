@@ -5,6 +5,7 @@ from typing import Any
 
 from obify.core.settings import PlanningSettings
 from obify.planning.development.models import (
+    AudioMix,
     CharacterDesign,
     DevelopedScene,
     DevelopedScript,
@@ -93,7 +94,9 @@ def developed_script_from_json(
                 transition_in=string(item.get("transition_in")),
                 motion=string(item.get("motion")),
                 music=string(item.get("music")),
+                music_mix=audio_mix(item.get("music_mix")),
                 sfx=string(item.get("sfx")),
+                sfx_mix=audio_mix(item.get("sfx_mix")),
                 sfx_start_clip_id=string(item.get("sfx_start_clip_id")) or string(item.get("sfx_start_clip")),
                 sfx_end_clip_id=string(item.get("sfx_end_clip_id")) or string(item.get("sfx_end_clip")),
                 characters=string_tuple(item.get("characters")),
@@ -252,6 +255,7 @@ def music_arcs(value: Any) -> tuple[MusicArc, ...]:
                     if duck_under_voiceover is not None
                     else True
                 ),
+                mix=audio_mix(item.get("mix")),
             )
         )
     return tuple(arcs)
@@ -277,6 +281,7 @@ def sfx_cues(value: Any) -> tuple[SfxCue, ...]:
                 prompt=prompt,
                 start_clip_id=start_clip_id,
                 end_clip_id=string(item.get("end_clip_id")) or string(item.get("end_clip")),
+                mix=audio_mix(item.get("mix")),
             )
         )
     return tuple(cues)
@@ -319,6 +324,34 @@ def production_priority(value: Any) -> ProductionPriority:
         sfx=int_between(value.get("sfx"), minimum=0, maximum=10),
         reason=string(value.get("reason")),
     )
+
+
+def audio_mix(value: Any) -> AudioMix | None:
+    if not isinstance(value, dict):
+        return None
+    role = string(value.get("role"))
+    base_gain_db = optional_float(value.get("base_gain_db"))
+    if role is None or base_gain_db is None:
+        return None
+    duck_under_voiceover = value.get("duck_under_voiceover")
+    return AudioMix(
+        role=role,
+        base_gain_db=base_gain_db,
+        duck_under_voiceover=bool(duck_under_voiceover) if duck_under_voiceover is not None else True,
+        ducked_gain_db=optional_float(value.get("ducked_gain_db")),
+        fade_in_sec=max(0.0, optional_float(value.get("fade_in_sec")) or 0.0),
+        fade_out_sec=max(0.0, optional_float(value.get("fade_out_sec")) or 0.0),
+        priority=string(value.get("priority")) or "background",
+    )
+
+
+def optional_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def int_between(value: Any, *, minimum: int, maximum: int) -> int:

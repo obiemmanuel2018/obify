@@ -101,6 +101,9 @@ class DevelopmentBudgetsSettings:
     motion_scenes: DevelopmentBudgetSettings = field(
         default_factory=DevelopmentBudgetSettings
     )
+    still_clips_per_scene: DevelopmentBudgetSettings = field(
+        default_factory=lambda: DevelopmentBudgetSettings(count=6, strategy="dense_anchors")
+    )
     music_tracks: DevelopmentBudgetSettings = field(
         default_factory=lambda: DevelopmentBudgetSettings(count=2, strategy="reusable_beds")
     )
@@ -325,7 +328,7 @@ def _token_budget_settings(value) -> dict[str, int]:
 def _development_budgets_settings(value) -> DevelopmentBudgetsSettings:
     if not isinstance(value, dict):
         raise SettingsError("planning.development.budgets must be a mapping")
-    allowed = {"motion_scenes", "music_tracks", "sfx_cues"}
+    allowed = {"motion_scenes", "still_clips_per_scene", "music_tracks", "sfx_cues"}
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise SettingsError(
@@ -337,6 +340,7 @@ def _development_budgets_settings(value) -> DevelopmentBudgetsSettings:
             value.get("motion_scenes", {}) or {},
             label="planning.development.budgets.motion_scenes",
             default_count=4,
+            minimum_count=-1,
             default_strategy="highest_impact",
             strategies={
                 "highest_impact",
@@ -347,10 +351,19 @@ def _development_budgets_settings(value) -> DevelopmentBudgetsSettings:
                 "none",
             },
         ),
+        still_clips_per_scene=_development_budget_settings(
+            value.get("still_clips_per_scene", {}) or {},
+            label="planning.development.budgets.still_clips_per_scene",
+            default_count=6,
+            minimum_count=1,
+            default_strategy="dense_anchors",
+            strategies={"dense_anchors", "balanced", "minimal"},
+        ),
         music_tracks=_development_budget_settings(
             value.get("music_tracks", {}) or {},
             label="planning.development.budgets.music_tracks",
             default_count=2,
+            minimum_count=-1,
             default_strategy="reusable_beds",
             strategies={"reusable_beds", "highest_impact", "scene_specific", "none"},
         ),
@@ -358,6 +371,7 @@ def _development_budgets_settings(value) -> DevelopmentBudgetsSettings:
             value.get("sfx_cues", {}) or {},
             label="planning.development.budgets.sfx_cues",
             default_count=6,
+            minimum_count=-1,
             default_strategy="story_beats_only",
             strategies={"story_beats_only", "highest_impact", "scene_specific", "none"},
         ),
@@ -369,6 +383,7 @@ def _development_budget_settings(
     *,
     label: str,
     default_count: int,
+    minimum_count: int,
     default_strategy: str,
     strategies: set[str],
 ) -> DevelopmentBudgetSettings:
@@ -388,9 +403,9 @@ def _development_budget_settings(
         value.get("count"),
         default=default_count,
         label=f"{label}.count",
-        minimum=-1,
+        minimum=minimum_count,
     )
-    if strategy == "none":
+    if strategy == "none" and minimum_count <= 0:
         count = 0
     mode = _choice(
         value.get("mode"),

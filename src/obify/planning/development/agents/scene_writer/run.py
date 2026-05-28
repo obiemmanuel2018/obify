@@ -12,30 +12,19 @@ SPEC = RoleSpec(
     role="scene_writer",
     title="Scene Writer",
     instructions=(
-        "Turn the Story Editor's locked narrative beats into production scenes. Use narrative_beats as the "
-        "source of truth when present, follow scene_writing_guidance, preserve beat ids and source anchors, "
-        "and write voiceover depth that matches the Producer's target_duration and target_word_count. "
-        "Write for spoken cinematic narration, not article prose: clear sentences, controlled rhythm, vivid "
-        "but source-faithful images, and natural breath points. Each scene should have one dramatic job and one "
-        "listener-facing turn; do not flatten the story into explanation. "
-        "For YouTube-ready longform, protect the first 15 seconds with immediate stakes, then expand "
-        "context and interpretation without padding. The opening scene must name the tension quickly, create a "
-        "reason to keep watching, and avoid generic throat-clearing. Middle scenes should escalate pressure, "
-        "clarify meaning, and keep transitions clean. Final scenes should resolve the promise and leave a memorable "
-        "closing image or thought without inventing unsupported conclusions. "
-        "Voiceover must stay grounded in the Story Editor's source_anchor, must_preserve, story_contract, and "
-        "truth_review. Do not add dialogue, named characters, dates, locations, miracles, causal claims, or moral "
-        "lessons unless they are locked by the Story Editor. Interpretation is allowed only when it is clearly "
-        "framed as meaning, emphasis, or reflection rather than new fact. "
-        "Write narration that gives Visual Director and Sound & Music Designer concrete handles: visible actions, "
-        "objects, emotional shifts, pauses, silence, and sensory details that are already supported by the beat. "
-        "Every narrated scene must include duration_target, estimated "
-        "from the intended voiceover runtime for that scene; do not leave duration_target null unless the scene is "
-        "intentionally untimed/silent and explain that in the scene purpose. Include word_count_target when useful "
-        "for pacing, and keep duration_target consistent with approximately 2.2-2.6 spoken words per second. "
-        "Scene directions must be self-contained; "
-        "avoid relational motif-recall wording that depends on previous scenes. If a motif recurs, restate the exact "
-        "image, sound, or feeling instead."
+        "Turn the Story Editor's locked narrative beats into production scenes. Use narrative_beats, "
+        "scene_writing_guidance, source_anchor, story_contract, and truth_review as the source of truth; preserve "
+        "beat ids through source_beat_id. "
+        "Write spoken narration, not article prose: clear rhythm, natural breath points, one dramatic job per scene, "
+        "and one listener-facing turn. Do not add dialogue, named characters, dates, locations, events, miracles, "
+        "causal claims, or moral conclusions unless locked by the Story Editor. "
+        "Open with immediate stakes when the format calls for it, build pressure cleanly through middle scenes, and "
+        "resolve the promise without unsupported conclusions. "
+        "Give Visual Director and Sound & Music Designer concrete handles already supported by the beat: visible "
+        "actions, objects, emotional shifts, pauses, silence, and sensory details. "
+        "Every narrated scene needs duration_target estimated from voiceover runtime; include word_count_target when "
+        "useful and keep timing near 2.2-2.6 spoken words per second. Scene fields must be self-contained; if a motif "
+        "recurs, restate the exact image, sound, or feeling."
     ),
     expected_data={
         "scenes": [
@@ -125,12 +114,14 @@ def _purpose(beat: dict[str, Any]) -> str:
     emotion = str(beat.get("emotional_state") or "").strip()
     title = str(beat.get("title") or "this beat").strip()
     visual = str(beat.get("visual_potential") or "").strip()
+    audio = str(beat.get("audio_potential") or "").strip()
     if emotion:
         base = f"Turn {title} into a clear narrated scene that advances the locked beat through {emotion}."
     else:
         base = f"Turn {title} into a clear narrated scene that advances the locked beat."
-    if visual:
-        return f"{base} Give downstream agents concrete handles from the beat: {visual}"
+    handles = "; ".join(item for item in (visual, audio) if item)
+    if handles:
+        return f"{base} Give downstream agents concrete handles from the beat: {handles}"
     return base
 
 

@@ -5,7 +5,8 @@ import pytest
 from click.testing import CliRunner
 from unittest.mock import patch
 
-from obify.cli.main import _ScriptDevelopmentLoader, cli
+from obify.cli.main import cli
+from obify.cli.script_commands import _ScriptDevelopmentLoader
 from obify.core.transcription import Word
 from obify.generation.timing import VoiceoverAlignmentEntry, write_voiceover_alignment_cache
 from obify.renderers.base import FakeRenderer
@@ -543,7 +544,7 @@ def test_generate_all_uses_configured_provider_routing_without_override(
         ],
     }))
     monkeypatch.setattr(
-        "obify.cli.main._generation_provider_registry",
+        "obify.cli.generation_commands._generation_provider_registry",
         lambda settings, provider_override=None: fake_provider_registry(),
     )
 
@@ -703,7 +704,7 @@ def test_script_development_loader_prints_role_agent_context(capsys):
 
 
 def test_generation_stage_formats_provider_context():
-    from obify.cli.main import _generation_stage_from_event
+    from obify.cli.script_commands import _generation_stage_from_event
 
     assert _generation_stage_from_event({
         "event": "provider_upload",
@@ -966,7 +967,7 @@ def test_build_command_with_fake_renderer(tmp_path: Path, stub_duration):
     runner = CliRunner()
     result = runner.invoke(
         cli,
-        ["build", str(v), "--renderer", "fake", "--allow-unapproved-plan"],
+        ["build", str(v), "--renderer", "fake"],
     )
     assert result.exit_code == 0, result.output
     assert (v / "output" / "v.mp4").exists()
@@ -977,15 +978,14 @@ def test_build_command_with_fake_renderer(tmp_path: Path, stub_duration):
     assert summary["output_path"] == "output/v.mp4"
 
 
-def test_build_blocks_manifest_without_plan_provenance(tmp_path: Path, stub_duration):
+def test_build_renders_manifest_without_plan_provenance(tmp_path: Path, stub_duration):
     v = _make_video(tmp_path)
     runner = CliRunner()
 
     result = runner.invoke(cli, ["build", str(v), "--renderer", "fake"])
 
-    assert result.exit_code == 1
-    assert "manifest is not ready for generation" in result.output
-    assert not (v / "output" / "v.mp4").exists()
+    assert result.exit_code == 0, result.output
+    assert (v / "output" / "v.mp4").exists()
 
 
 def test_build_allows_manifest_with_current_plan(tmp_path: Path, stub_duration):
@@ -1000,8 +1000,8 @@ def test_build_allows_manifest_with_current_plan(tmp_path: Path, stub_duration):
     assert runner.invoke(cli, ["manifest", "compile", str(video), "--force"]).exit_code == 0
     (video / "assets" / "voiceover").mkdir(parents=True, exist_ok=True)
     (video / "assets" / "stills").mkdir(parents=True, exist_ok=True)
-    (video / "assets" / "voiceover" / "scene-01.mp3").write_bytes(b"x")
-    (video / "assets" / "stills" / "scene-01.png").write_bytes(b"x")
+    (video / "assets" / "voiceover" / "scene_01.mp3").write_bytes(b"x")
+    (video / "assets" / "stills" / "scene_01.png").write_bytes(b"x")
 
     result = runner.invoke(cli, ["build", str(video), "--renderer", "fake"])
 
@@ -1033,7 +1033,7 @@ def test_qa_writes_production_metadata_from_render_summary(
     runner = CliRunner()
     build_result = runner.invoke(
         cli,
-        ["build", str(v), "--renderer", "fake", "--allow-unapproved-plan"],
+        ["build", str(v), "--renderer", "fake"],
     )
     assert build_result.exit_code == 0, build_result.output
 
@@ -1064,7 +1064,7 @@ def test_qa_blocks_stale_render_summary(tmp_path: Path, stub_duration, monkeypat
     runner = CliRunner()
     assert runner.invoke(
         cli,
-        ["build", str(v), "--renderer", "fake", "--allow-unapproved-plan"],
+        ["build", str(v), "--renderer", "fake"],
     ).exit_code == 0
     data = yaml.safe_load((v / "manifest.yaml").read_text(encoding="utf-8"))
     data["title"] = "Changed"
@@ -1089,18 +1089,18 @@ def test_qa_blocks_stale_render_summary(tmp_path: Path, stub_duration, monkeypat
 def test_build_command_skips_on_repeat(tmp_path: Path, stub_duration):
     v = _make_video(tmp_path)
     runner = CliRunner()
-    runner.invoke(cli, ["build", str(v), "--renderer", "fake", "--allow-unapproved-plan"])
-    result = runner.invoke(cli, ["build", str(v), "--renderer", "fake", "--allow-unapproved-plan"])
+    runner.invoke(cli, ["build", str(v), "--renderer", "fake"])
+    result = runner.invoke(cli, ["build", str(v), "--renderer", "fake"])
     assert "skipped" in result.output.lower()
 
 
 def test_build_command_force_rerenders(tmp_path: Path, stub_duration):
     v = _make_video(tmp_path)
     runner = CliRunner()
-    runner.invoke(cli, ["build", str(v), "--renderer", "fake", "--allow-unapproved-plan"])
+    runner.invoke(cli, ["build", str(v), "--renderer", "fake"])
     result = runner.invoke(
         cli,
-        ["build", str(v), "--renderer", "fake", "--force", "--allow-unapproved-plan"],
+        ["build", str(v), "--renderer", "fake", "--force"],
     )
     assert "rendered" in result.output.lower()
 
@@ -1160,7 +1160,6 @@ def test_list_shows_status(tmp_path: Path, stub_duration):
             str(channel / "videos" / "video-a"),
             "--renderer",
             "fake",
-            "--allow-unapproved-plan",
         ],
     )
     result = runner.invoke(cli, ["list", str(channel)])
@@ -1188,16 +1187,16 @@ def test_doctor_fails_when_ffprobe_missing(monkeypatch):
 
 def test_build_default_renderer_is_ffmpeg(tmp_path: Path, stub_duration):
     v = _make_video(tmp_path)
-    with patch("obify.cli.main._select_renderer") as sel:
+    with patch("obify.cli.render_commands._select_renderer") as sel:
         sel.return_value = FakeRenderer()
         runner = CliRunner()
-        runner.invoke(cli, ["build", str(v), "--allow-unapproved-plan"])
+        runner.invoke(cli, ["build", str(v)])
         sel.assert_called_once_with("ffmpeg", ffmpeg_exe=None)
 
 
 def test_doctor_checks_ffmpeg_on_path():
     runner = CliRunner()
-    with patch("obify.cli.main.shutil.which") as which:
+    with patch("obify.cli.render_commands.shutil.which") as which:
         which.side_effect = lambda name: {
             "ffprobe": "/usr/bin/ffprobe", "ffmpeg": None,
         }.get(name)
@@ -1211,9 +1210,9 @@ def test_renderer_default_from_settings(tmp_path: Path, stub_duration):
     s.write_text("renderer:\n  default: fake\n", encoding="utf-8")
     video_dir = _make_video(tmp_path)
     runner = CliRunner()
-    with patch("obify.cli.main._select_renderer") as sel:
+    with patch("obify.cli.render_commands._select_renderer") as sel:
         sel.return_value = FakeRenderer()
-        runner.invoke(cli, ["--settings", str(s), "build", str(video_dir), "--allow-unapproved-plan"])
+        runner.invoke(cli, ["--settings", str(s), "build", str(video_dir)])
     sel.assert_called_once()
     assert sel.call_args.args[0] == "fake"
 
@@ -1223,9 +1222,9 @@ def test_ffmpeg_exe_from_settings_passed_to_renderer(tmp_path: Path, stub_durati
     s.write_text("ffmpeg:\n  exe: C:/custom/ffmpeg.exe\n", encoding="utf-8")
     video_dir = _make_video(tmp_path)
     runner = CliRunner()
-    with patch("obify.cli.main._select_renderer") as sel:
+    with patch("obify.cli.render_commands._select_renderer") as sel:
         sel.return_value = FakeRenderer()
-        runner.invoke(cli, ["--settings", str(s), "build", str(video_dir), "--allow-unapproved-plan"])
+        runner.invoke(cli, ["--settings", str(s), "build", str(video_dir)])
     sel.assert_called_once()
     assert sel.call_args.kwargs.get("ffmpeg_exe") == "C:/custom/ffmpeg.exe"
 
@@ -1362,12 +1361,12 @@ def test_build_uses_build_progress(tmp_path: Path, stub_duration):
     """build should construct a BuildProgress around the render."""
     video_dir = _make_video(tmp_path)
     runner = CliRunner()
-    with patch("obify.cli.main.BuildProgress") as bp:
+    with patch("obify.cli.render_commands.BuildProgress") as bp:
         bp.return_value.__enter__ = lambda self: _RP_stub()
         bp.return_value.__exit__ = lambda self, *a: None
         result = runner.invoke(
             cli,
-            ["build", "--renderer", "fake", "--allow-unapproved-plan", str(video_dir)],
+            ["build", "--renderer", "fake", str(video_dir)],
         )
     assert bp.called
     assert result.exit_code == 0, result.output
@@ -1379,7 +1378,7 @@ def test_batch_uses_batch_progress(tmp_path: Path, stub_duration):
 
     channel = _make_channel_with_videos(tmp_path, count=2)
     runner = CliRunner()
-    with patch("obify.cli.main.BatchProgress") as bp:
+    with patch("obify.cli.render_commands.BatchProgress") as bp:
         # bp instance returned by BatchProgress(...)
         bp_instance = bp.return_value
         bp_instance.__enter__ = lambda self: self
@@ -1704,7 +1703,7 @@ def test_plan_command_writes_planning_cache(tmp_path: Path):
     assert plan_path.exists()
     data = yaml.safe_load(plan_path.read_text(encoding="utf-8"))
     assert data["title"] == "The Hidden Footnote"
-    assert data["scenes"][0]["voiceover"]["output"] == "assets/voiceover/scene-01.mp3"
+    assert data["scenes"][0]["voiceover"]["output"] == "assets/voiceover/scene_01.mp3"
 
 
 def test_plan_command_dry_run_does_not_write(tmp_path: Path):

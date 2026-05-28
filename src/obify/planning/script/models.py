@@ -6,6 +6,17 @@ from typing import Any, Literal
 
 
 @dataclass(frozen=True)
+class ScriptAudioMix:
+    role: str
+    base_gain_db: float
+    duck_under_voiceover: bool = True
+    ducked_gain_db: float | None = None
+    fade_in_sec: float = 0.0
+    fade_out_sec: float = 0.0
+    priority: str = "background"
+
+
+@dataclass(frozen=True)
 class ScriptMusicArc:
     id: str
     prompt: str
@@ -13,6 +24,7 @@ class ScriptMusicArc:
     end_scene_id: str
     purpose: str | None = None
     duck_under_voiceover: bool = True
+    mix: ScriptAudioMix | None = None
 
 
 @dataclass(frozen=True)
@@ -22,6 +34,7 @@ class ScriptSfxCue:
     start_clip_id: str
     end_clip_id: str | None = None
     prompt_influence: float | None = None
+    mix: ScriptAudioMix | None = None
 
 
 @dataclass(frozen=True)
@@ -49,8 +62,11 @@ class ScriptScene:
     visual_fit: str | None = None
     transition_in: str | None = None
     motion: str | None = None
+    audio_intent: str | None = None
     music: str | None = None
+    music_mix: ScriptAudioMix | None = None
     sfx: str | None = None
+    sfx_mix: ScriptAudioMix | None = None
     sfx_start_clip_id: str | None = None
     sfx_end_clip_id: str | None = None
     characters: tuple[str, ...] = ()

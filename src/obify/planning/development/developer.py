@@ -4,6 +4,7 @@ import re
 
 from obify.core.settings import PlanningSettings
 from obify.planning.development.models import (
+    AudioMix,
     DevelopedScene,
     DevelopedScript,
     MusicArc,
@@ -175,6 +176,15 @@ def _music_arcs(chunks: list[str], indexes: set[int]) -> tuple[MusicArc, ...]:
                 end_scene_id=f"scene_{group[-1]:02d}",
                 purpose="Carry the emotional bed across adjacent story beats.",
                 duck_under_voiceover=True,
+                mix=AudioMix(
+                    role="score",
+                    base_gain_db=-8.0,
+                    duck_under_voiceover=True,
+                    ducked_gain_db=-22.0,
+                    fade_in_sec=1.5,
+                    fade_out_sec=2.0,
+                    priority="background",
+                ),
             )
         )
     return tuple(arcs)

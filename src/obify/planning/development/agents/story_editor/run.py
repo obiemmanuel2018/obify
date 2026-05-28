@@ -13,25 +13,18 @@ SPEC = RoleSpec(
     role="story_editor",
     title="Story Editor",
     instructions=(
-        "Enhance the source into the locked narrative source of truth. Use the producer brief, preserve "
-        "source truth, separate factual claims from interpretation, and produce scene-ready narrative beats "
-        "that later agents can follow without reinterpreting the raw story. "
-        "Think like a senior story editor for a cinematic short: find the central promise, sharpen the "
-        "viewer question, and arrange the material into a clear emotional progression with cause and effect. "
-        "Do not merely summarize paragraphs; convert the source into beats with a beginning, pressure, turn, "
-        "revelation, and release when the source supports that structure. "
-        "Every narrative beat must be specific, filmable, and useful to Scene Writer, Visual Director, and "
-        "Sound & Music Designer: include what changes in the story, why the beat matters, the emotional state, "
-        "what must be preserved, and what visual/audio potential is available. "
-        "Preserve names, sequence, claims, theology, history, and user-supplied meaning exactly where they are "
-        "source-bound; label interpretive framing separately and never upgrade it into fact. "
-        "Use allowed_inference only for cinematic emphasis, pacing, atmosphere, implied emotion, and scene order "
-        "where the source allows it. Use must_not_invent for unsupported dialogue, new named characters, new "
-        "miracles/events, causal claims, dates, locations, or moral conclusions not grounded in the source. "
-        "Make the emotional_arc intentional: each emotion should advance the viewer from curiosity or tension "
-        "toward clarity, awe, grief, hope, conviction, or release, with intensity matching the moment. "
-        "Scene writing guidance should define target scene count, voiceover posture, emphasis, and avoid-list "
-        "clearly enough that downstream agents can create an unforgettable video without adding new story facts."
+        "Create the locked editorial map for downstream agents; do not write the final video script. "
+        "Use the Producer brief and source material to define the central promise, viewer question, truth boundaries, "
+        "and scene-ready narrative beats. Preserve source-bound names, sequence, claims, theology, history, and "
+        "user-supplied meaning exactly; separate interpretation from fact. "
+        "Each narrative beat must state what changes, why it matters, the emotional state, what must be preserved, "
+        "and the visual/audio potential available to Scene Writer, Visual Director, and Sound & Music Designer. "
+        "Use allowed_inference only for pacing, atmosphere, emphasis, implied emotion, or scene order when the source "
+        "supports it. Use must_not_invent for unsupported dialogue, new named characters, new miracles/events, causal "
+        "claims, dates, locations, or moral conclusions. "
+        "Tie emotional_arc directly to narrative beat ids; it should clarify progression and intensity, not create a "
+        "second outline. Scene writing guidance should define target scene count, voiceover posture, emphasis, and "
+        "avoid-list clearly enough that later agents do not reinterpret the raw story."
     ),
     expected_data={
         "enhanced_story": "string",
@@ -39,13 +32,14 @@ SPEC = RoleSpec(
         "core_promise": "string",
         "narrative_beats": [
             {
-                "id": "stable sceene id such as scene_01",
+                "id": "stable beat id such as beat_01",
                 "title": "string",
                 "summary": "string",
                 "source_anchor": "string",
                 "emotional_state": "string",
                 "must_preserve": ["string"],
                 "visual_potential": "string",
+                "audio_potential": "string",
             }
         ],
         "emotional_arc": [
@@ -135,6 +129,7 @@ def _narrative_beats(sentences: list[str]) -> list[dict[str, Any]]:
                 "emotional_state": _emotional_state(summary, index, total),
                 "must_preserve": [summary[:220]],
                 "visual_potential": _visual_potential(summary),
+                "audio_potential": _audio_potential(summary),
             }
         )
     return beats
@@ -277,6 +272,30 @@ def _visual_potential(text: str) -> str:
     if selected:
         return "; ".join(selected[:3]) + "."
     return "Filmable source action, symbolic objects, expressive faces or hands, and atmosphere drawn only from the beat."
+
+
+def _audio_potential(text: str) -> str:
+    lowered = text.lower()
+    cues = {
+        "door": "threshold creak, interior room tone, and changing air pressure",
+        "water": "vessel handling, poured water, and close reflective texture",
+        "fire": "hearth crackle, ember movement, and warm room tone",
+        "wind": "moving dust, cloth movement, and open-air hush",
+        "night": "sparse night tone, distant ambience, and restrained silence",
+        "bread": "hands on flour, bread handling, and hearth detail",
+        "oil": "small vessel movement and intimate tactile sound",
+        "crowd": "distant public murmur and compressed exterior space",
+    }
+    potentials = [
+        (lowered.index(key), value)
+        for key, value in cues.items()
+        if key in lowered
+    ]
+    potentials.sort(key=lambda item: item[0])
+    selected = [value for _, value in potentials]
+    if selected:
+        return "; ".join(selected[:3]) + "."
+    return "Restrained ambience, motivated foley, silence, and emotional music color drawn only from the beat."
 
 
 def _emotion_intensity(index: int, total: int) -> int:

@@ -13,6 +13,28 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class EditSpec(_Strict):
+    emphasis: Literal["low", "medium", "high"] = "medium"
+    hold_after_sec: float = Field(default=0.0, ge=0)
+    silence_after_sec: float = Field(default=0.0, ge=0)
+    cut_style: Literal["normal", "hard", "soft", "delayed", "audio_first", "picture_first"] = "normal"
+
+
+class CameraSpec(_Strict):
+    move: Literal["slow_push", "pull_back", "pan", "drift", "locked", "settle"] = "slow_push"
+    intensity: Literal["subtle", "normal", "dramatic"] = "subtle"
+    anchor: Literal["center", "face_left_third", "object_right", "horizon"] = "center"
+    settle_last_sec: float = Field(default=0.0, ge=0)
+
+
+class GradeSpec(_Strict):
+    temperature: Literal["neutral", "warm", "cool"] = "neutral"
+    contrast: Literal["soft", "normal", "strong"] = "normal"
+    saturation: Literal["restrained", "normal", "rich"] = "normal"
+    vignette: Literal["none", "subtle", "strong"] = "none"
+    grain: Literal["none", "fine", "visible"] = "none"
+
+
 # ---------------------------------------------------------------------------
 # Visual specs
 # ---------------------------------------------------------------------------
@@ -21,6 +43,7 @@ class StillVisualSpec(_Strict):
     type: Literal["still"]
     path: str
     fit: Literal["cover", "contain"] = "cover"
+    duration_sec: float | None = Field(default=None, gt=0)
     ken_burns: Literal[
         "slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right",
         "subtle_zoom_in", "dramatic_zoom_in", "subtle_zoom_out", "dramatic_zoom_out",
@@ -34,6 +57,7 @@ class MotionVisualSpec(_Strict):
     type: Literal["motion"]
     path: str
     fit: Literal["loop", "trim", "stretch"] = "loop"
+    duration_sec: float | None = Field(default=None, gt=0)
 
 
 class GenerationSpec(_Strict):
@@ -88,6 +112,7 @@ class GeneratedMotionVisualSpec(_Strict):
     source: str
     output: str
     fit: Literal["loop", "trim", "stretch"] = "loop"
+    duration_sec: float | None = Field(default=None, gt=0)
     generation: GenerationSpec = Field(default_factory=GenerationSpec)
 
 
@@ -114,6 +139,11 @@ class StillVisualClipSpec(_Strict):
         "pan_up", "pan_down", "hold",
     ] | None = None
     anchor: str | None = None
+    duration_sec: float | None = Field(default=None, gt=0)
+    shot_type: Literal["establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"] | None = None
+    edit: EditSpec | None = None
+    camera: CameraSpec | None = None
+    grade: GradeSpec | None = None
 
 
 class MotionVisualClipSpec(_Strict):
@@ -122,6 +152,11 @@ class MotionVisualClipSpec(_Strict):
     path: str
     fit: Literal["loop", "trim", "stretch"] = "loop"
     anchor: str | None = None
+    duration_sec: float | None = Field(default=None, gt=0)
+    shot_type: Literal["establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"] | None = None
+    edit: EditSpec | None = None
+    camera: CameraSpec | None = None
+    grade: GradeSpec | None = None
 
 
 class GeneratedMotionVisualClipSpec(_Strict):
@@ -134,6 +169,11 @@ class GeneratedMotionVisualClipSpec(_Strict):
     source_generation: GenerationSpec | None = None
     characters: list[str] = Field(default_factory=list)
     anchor: str | None = None
+    duration_sec: float | None = Field(default=None, gt=0)
+    shot_type: Literal["establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"] | None = None
+    edit: EditSpec | None = None
+    camera: CameraSpec | None = None
+    grade: GradeSpec | None = None
 
 
 class GeneratedStillVisualClipSpec(_Strict):
@@ -151,6 +191,11 @@ class GeneratedStillVisualClipSpec(_Strict):
     characters: list[str] = Field(default_factory=list)
     generation: GenerationSpec = Field(default_factory=GenerationSpec)
     anchor: str | None = None
+    duration_sec: float | None = Field(default=None, gt=0)
+    shot_type: Literal["establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"] | None = None
+    edit: EditSpec | None = None
+    camera: CameraSpec | None = None
+    grade: GradeSpec | None = None
 
 
 VisualClipSpec = Annotated[
@@ -160,6 +205,16 @@ VisualClipSpec = Annotated[
 
 
 VoiceoverSpec = str | GeneratedVoiceoverSpec
+
+
+class AudioMixSpec(_Strict):
+    role: Literal["score", "music", "ambient", "foley", "foreground", "transition", "hit"] = "ambient"
+    base_gain_db: float
+    duck_under_voiceover: bool = True
+    ducked_gain_db: float | None = None
+    fade_in_sec: float = Field(default=0.0, ge=0)
+    fade_out_sec: float = Field(default=0.0, ge=0)
+    priority: Literal["background", "foreground"] = "background"
 
 
 class TextOverlaySpec(_Strict):
@@ -193,6 +248,7 @@ class TextOverlaySpec(_Strict):
 
 class SceneSpec(_Strict):
     id: str
+    duration_sec: float | None = Field(default=None, gt=0)
     voiceover: VoiceoverSpec | None = None
     characters: list[str] = Field(default_factory=list)
     still: GeneratedStillSpec | None = None
@@ -246,7 +302,7 @@ class MusicSpec(_Strict):
     role: Literal["bed", "timed"] = "timed"
     start_scene_id: str | None = None
     end_scene_id: str | None = None
-    volume_db: float | None = None
+    mix: AudioMixSpec
     loop: bool = False
     start_sec: float | None = Field(default=None, ge=0)
     duration_sec: float | None = Field(default=None, gt=0)
@@ -257,7 +313,7 @@ class SoundEffectSpec(_Strict):
     path: str
     start_clip_id: str | None = None
     end_clip_id: str | None = None
-    volume_db: float = -10.0
+    mix: AudioMixSpec
     start_sec: float = Field(default=0.0, ge=0)
     duration_sec: float | None = Field(default=None, gt=0)
     loop: bool = False

@@ -17,6 +17,7 @@ def render_developed_script(script: DevelopedScript) -> str:
                 "end_scene_id": arc.end_scene_id,
                 "purpose": arc.purpose,
                 "duck_under_voiceover": arc.duck_under_voiceover,
+                **({"mix": _mix_payload(arc.mix)} if arc.mix else {}),
             }
             for arc in script.music_arcs
         ]
@@ -27,12 +28,15 @@ def render_developed_script(script: DevelopedScript) -> str:
                 "prompt": cue.prompt,
                 "start_clip_id": cue.start_clip_id,
                 **({"end_clip_id": cue.end_clip_id} if cue.end_clip_id else {}),
+                **({"mix": _mix_payload(cue.mix)} if cue.mix else {}),
             }
             for cue in script.sfx_cues
         ]
     if frontmatter:
         lines.append("---")
-        lines.extend(yaml.safe_dump(frontmatter, sort_keys=False).strip().splitlines())
+        lines.extend(
+            yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True).strip().splitlines()
+        )
         lines.append("---")
     lines.append("")
     lines.append(f"# {script.title}")
@@ -53,6 +57,10 @@ def render_developed_script(script: DevelopedScript) -> str:
             lines.append("")
             lines.append("Voiceover Direction:")
             lines.append(scene.voiceover_direction.strip())
+        if scene.audio_intent:
+            lines.append("")
+            lines.append("Audio Intent:")
+            lines.append(scene.audio_intent.strip())
         lines.append("")
         if scene.visual_clips:
             lines.append("Visual Clips:")
@@ -68,7 +76,11 @@ def render_developed_script(script: DevelopedScript) -> str:
                 }
                 for clip in scene.visual_clips
             ]
-            clip_lines = yaml.safe_dump(clip_payload, sort_keys=False).strip().splitlines()
+            clip_lines = yaml.safe_dump(
+                clip_payload,
+                sort_keys=False,
+                allow_unicode=True,
+            ).strip().splitlines()
             lines.extend(f"  {line}" if line else "" for line in clip_lines)
         elif scene.visual:
             lines.append("Visual:")
@@ -107,3 +119,15 @@ def render_developed_script(script: DevelopedScript) -> str:
             lines.append(scene.music.strip())
     lines.append("")
     return "\n".join(lines)
+
+
+def _mix_payload(mix) -> dict:
+    return {
+        "role": mix.role,
+        "base_gain_db": mix.base_gain_db,
+        "duck_under_voiceover": mix.duck_under_voiceover,
+        **({"ducked_gain_db": mix.ducked_gain_db} if mix.ducked_gain_db is not None else {}),
+        "fade_in_sec": mix.fade_in_sec,
+        "fade_out_sec": mix.fade_out_sec,
+        "priority": mix.priority,
+    }

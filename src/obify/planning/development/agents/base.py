@@ -206,12 +206,18 @@ def _public_data(data: dict[str, Any]) -> dict[str, Any]:
 def _production_constraints(settings: PlanningSettings, role: str) -> dict[str, Any]:
     budgets = settings.development.budgets
     motion_budget = budgets.motion_scenes
+    still_clip_budget = budgets.still_clips_per_scene
     constraints: dict[str, Any] = {
         "budgets": {
             "motion_scenes": {
                 "mode": motion_budget.mode,
                 "count": motion_budget.count,
                 "strategy": motion_budget.strategy,
+            },
+            "still_clips_per_scene": {
+                "mode": still_clip_budget.mode,
+                "count": still_clip_budget.count,
+                "strategy": still_clip_budget.strategy,
             },
             "music_tracks": {
                 "mode": budgets.music_tracks.mode,
@@ -244,8 +250,9 @@ def _production_constraints(settings: PlanningSettings, role: str) -> dict[str, 
         constraints["visuals"] = {
             "allowed_clip_types": ["still"] if motion_budget.mode == "max" and motion_budget.count <= 0 else ["still", "motion"],
             "max_motion_clips": max_motion_clips,
-            "max_visual_clips_per_scene": 3,
+            "max_visual_clips_per_scene": still_clip_budget.count,
             "motion_selection_strategy": motion_budget.strategy,
+            "still_clip_density_strategy": still_clip_budget.strategy,
             "supported_transitions": list(SUPPORTED_TRANSITIONS),
             "supported_ken_burns": list(KEN_BURNS_VARIANTS),
             "supported_still_fits": list(SUPPORTED_STILL_FITS),

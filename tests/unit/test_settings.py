@@ -208,6 +208,10 @@ def test_planning_development_budgets_parsed(tmp_path: Path):
         "        mode: exact\n"
         "        count: 4\n"
         "        strategy: highest_impact\n"
+        "      still_clips_per_scene:\n"
+        "        mode: max\n"
+        "        count: 5\n"
+        "        strategy: balanced\n"
         "      music_tracks:\n"
         "        mode: max\n"
         "        count: 2\n"
@@ -227,6 +231,11 @@ def test_planning_development_budgets_parsed(tmp_path: Path):
                 mode="exact",
                 count=4,
                 strategy="highest_impact",
+            ),
+            still_clips_per_scene=DevelopmentBudgetSettings(
+                mode="max",
+                count=5,
+                strategy="balanced",
             ),
             music_tracks=DevelopmentBudgetSettings(
                 mode="max",

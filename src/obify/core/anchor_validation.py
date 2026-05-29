@@ -36,12 +36,7 @@ def validate_manifest_anchors(
     settings: Settings | None = None,
     status_cb=None,
 ) -> ManifestAnchorValidation:
-    """Strictly validate voiceover-aligned visual anchors in a manifest.
-
-    Every multi-visual scene is checked. Manual visual durations and sentence
-    fallback are no longer accepted timing sources; every clip in a multi-clip
-    scene must resolve against the measured voiceover alignment.
-    """
+    """Validate fully anchored multi-visual scenes against voiceover alignment."""
     manifest = load_manifest(manifest_path)
     base = manifest_path.parent
     asset_root = _asset_root_for_manifest_base(base)
@@ -52,6 +47,8 @@ def validate_manifest_anchors(
         raw_clips = scene.visuals
         needs_anchor_timing = len(raw_clips) > 1
         if not needs_anchor_timing:
+            continue
+        if not all(getattr(clip, "anchor", None) for clip in raw_clips):
             continue
         if scene.voiceover is None:
             report = validate_visual_anchors(

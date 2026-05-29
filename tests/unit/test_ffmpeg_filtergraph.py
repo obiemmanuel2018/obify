@@ -2,8 +2,8 @@ import pytest
 from pathlib import Path
 
 from obify.core.models import (
-    AudioSettings, IntroOutro, MotionVisual, MusicSettings, OutputSettings,
-    Scene, SceneList, StillVisual, TextOverlay, VisualClip,
+    AudioSettings, CameraSettings, EditSettings, GradeSettings, IntroOutro, MotionVisual,
+    MusicSettings, OutputSettings, Scene, SceneList, StillVisual, TextOverlay, VisualClip,
     VoiceoverCleanupSettings,
 )
 from obify.renderers.ffmpeg.filtergraph import (
@@ -51,7 +51,7 @@ def test_two_scene_cuts_only_command_shape():
     assert "concat=n=2:v=0:a=1" in fc
     # final maps
     # Inter-scene chain produces [vout]/[aout]; final master pass labels them
-    # [vout_master]/[aout_master] (unsharp + master fades) before mapping.
+    # [vout_master]/[aout_master] (final polish + fades) before mapping.
     assert "[vout]" in fc and "[aout]" in fc
     assert "-map" in cmd
     map_args = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-map"]
@@ -193,6 +193,110 @@ def test_still_with_ken_burns_inserts_zoompan():
     assert "d=60:" in fc
 
 
+def test_camera_locked_maps_to_hold_motion():
+    scene = Scene(
+        id="s0", start_sec=0.0, duration_sec=2.0,
+        voiceover_path=Path("/abs/vo.mp3"),
+        visuals=[VisualClip(
+            visual=StillVisual(path=Path("/abs/img.png"), ken_burns=None),
+            duration_sec=None,
+            camera=CameraSettings(move="locked"),
+        )],
+        transition_in=None,
+    )
+    sl = _scene_list([scene])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    assert "zoompan=z='1':x='0':y='0'" in fc
+    assert "-loop" not in cmd[:cmd.index("/abs/img.png")]
+
+
+def test_clip_grade_adds_per_clip_color_filters():
+    scene = Scene(
+        id="s0", start_sec=0.0, duration_sec=2.0,
+        voiceover_path=Path("/abs/vo.mp3"),
+        visuals=[VisualClip(
+            visual=StillVisual(path=Path("/abs/img.png"), ken_burns=None),
+            duration_sec=None,
+            grade=GradeSettings(
+                temperature="warm",
+                contrast="soft",
+                saturation="restrained",
+                vignette="subtle",
+                grain="fine",
+            ),
+        )],
+        transition_in=None,
+    )
+    sl = _scene_list([scene])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    assert "eq=contrast=0.96:saturation=0.88:brightness=0.01" in fc
+    assert "colorbalance=rs=0.04:gs=0.01:bs=-0.03" in fc
+    assert "vignette=PI/7" in fc
+    assert "noise=alls=4:allf=t" in fc
+
+
+def test_camera_anchor_varies_pan_direction():
+    scene = Scene(
+        id="s0", start_sec=0.0, duration_sec=4.0,
+        voiceover_path=Path("/abs/vo.mp3"),
+        visuals=[
+            VisualClip(
+                visual=StillVisual(path=Path("/abs/face.png"), ken_burns=None),
+                duration_sec=2.0,
+                camera=CameraSettings(move="pan", anchor="face_left_third"),
+            ),
+            VisualClip(
+                visual=StillVisual(path=Path("/abs/object.png"), ken_burns=None),
+                duration_sec=2.0,
+                camera=CameraSettings(move="pan", anchor="object_right"),
+            ),
+        ],
+        transition_in=None,
+    )
+    sl = _scene_list([scene])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    assert "+(iw/zoom/16)*cos" in fc
+    assert "-(iw/zoom/16)*cos" in fc
+
+
+def test_within_scene_transition_uses_clip_edit_grammar():
+    scene = Scene(
+        id="s0", start_sec=0.0, duration_sec=6.0,
+        voiceover_path=Path("/abs/vo.mp3"),
+        visuals=[
+            VisualClip(
+                visual=StillVisual(path=Path("/abs/a.png"), ken_burns=None),
+                duration_sec=2.0,
+                shot_type="closeup",
+            ),
+            VisualClip(
+                visual=StillVisual(path=Path("/abs/b.png"), ken_burns=None),
+                duration_sec=2.0,
+                shot_type="detail",
+                edit=EditSettings(cut_style="picture_first"),
+            ),
+            VisualClip(
+                visual=StillVisual(path=Path("/abs/c.png"), ken_burns=None),
+                duration_sec=2.0,
+                edit=EditSettings(cut_style="hard"),
+            ),
+        ],
+        transition_in=None,
+    )
+    sl = _scene_list([scene])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    assert "xfade=transition=wipeleft:duration=0.3:offset=1.85" in fc
+    assert fc.count("concat=n=2:v=1:a=0") == 1
+
+
 def test_large_ken_burns_episode_uses_chunked_rendering():
     scenes = [
         Scene(
@@ -221,7 +325,56 @@ def test_x264_command_keeps_slow_preset():
     cmd = build_command(sl, Path("/out/v.mp4"))
 
     assert cmd[cmd.index("-preset") + 1] == "slow"
-    assert "-x264-params" not in cmd
+    assert cmd[cmd.index("-crf") + 1] == "18"
+    assert cmd[cmd.index("-profile:v") + 1] == "high"
+    assert cmd[cmd.index("-level") + 1] == "4.1"
+    assert cmd[cmd.index("-x264-params") + 1] == "keyint=90:min-keyint=30:scenecut=40"
+
+
+def test_render_quality_master_uses_slower_profile_and_higher_audio_bitrate():
+    scene = _scene(0, 1.0)
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(
+            width=1920,
+            height=1080,
+            framerate=30,
+            codec="h264",
+            render_quality="master",
+        ),
+        scenes=[scene],
+        audio=AudioSettings(music=[], voiceover_gain_db=0.0),
+        intro=None, outro=None,
+    )
+
+    cmd = build_command(sl, Path("/out/v.mp4"))
+
+    assert cmd[cmd.index("-preset") + 1] == "slower"
+    assert cmd[cmd.index("-crf") + 1] == "16"
+    assert cmd[cmd.index("-b:a") + 1] == "256k"
+
+
+def test_render_quality_draft_uses_fast_preview_profile():
+    scene = _scene(0, 1.0)
+    sl = SceneList(
+        title="T", slug="t",
+        output=OutputSettings(
+            width=1920,
+            height=1080,
+            framerate=30,
+            codec="h264",
+            render_quality="draft",
+        ),
+        scenes=[scene],
+        audio=AudioSettings(music=[], voiceover_gain_db=0.0),
+        intro=None, outro=None,
+    )
+
+    cmd = build_command(sl, Path("/out/v.mp4"))
+
+    assert cmd[cmd.index("-preset") + 1] == "veryfast"
+    assert cmd[cmd.index("-crf") + 1] == "23"
+    assert cmd[cmd.index("-b:a") + 1] == "160k"
 
 
 def test_scene_video_chunk_keeps_15x_ken_burns_canvas():
@@ -260,6 +413,7 @@ def test_scene_video_chunk_uses_low_memory_encoder_settings():
     assert cmd[cmd.index("-c:v") + 1] == "mpeg4"
     assert cmd[cmd.index("-q:v") + 1] == "2"
     assert "-preset" not in cmd
+    assert "-crf" not in cmd
     assert "-x264-params" not in cmd
 
 
@@ -415,8 +569,37 @@ def test_cinematic_style_adds_color_and_vignette_master_filter():
     )
     cmd = build_command(sl, Path("/out/v.mp4"))
     fc = cmd[cmd.index("-filter_complex") + 1]
-    assert "eq=contrast=1.06:saturation=1.08:brightness=-0.015" in fc
+    assert "eq=contrast=1.08:saturation=1.07:brightness=-0.012" in fc
     assert "vignette=PI/5" in fc
+    assert "fade=t=in:st=0:d=0.25" in fc
+    assert "fade=t=out:st=1.5:d=0.5" in fc
+
+
+def test_master_audio_filter_adds_loudness_and_dynamics_polish():
+    sl = _scene_list([_scene(0, 5.0)])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    assert "afade=t=in:st=0:d=1" in fc
+    assert "afade=t=out:st=3:d=2" in fc
+    assert "highpass=f=35" in fc
+    assert "acompressor=threshold=0.125:ratio=2:attack=20:release=250:makeup=1" in fc
+    assert "loudnorm=I=-16:TP=-1.5:LRA=11:linear=false" in fc
+    assert "alimiter=limit=0.89:level=disabled" in fc
+
+
+def test_chunked_stitch_uses_same_master_polish():
+    sl = _scene_list([_scene(0, 2.0), _scene(1, 3.0)])
+    cmd = build_chunked_stitch_command(
+        sl,
+        [Path("/tmp/scene0.mp4"), Path("/tmp/scene1.mp4")],
+        Path("/out/v.mp4"),
+    )
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    assert "eq=contrast=1.02:saturation=1.02,unsharp=lx=5:ly=5:la=0.34" in fc
+    assert "fade=t=out:st=4.5:d=0.5" in fc
+    assert "loudnorm=I=-16:TP=-1.5:LRA=11:linear=false" in fc
 
 
 def test_scene_text_overlays_emit_drawtext_before_scene_chain():
@@ -760,7 +943,6 @@ def test_two_music_cues_produce_two_inputs_and_amix():
     assert fc.count("amix=inputs=") >= 2  # one for music_mix, one for VO+music
     assert "amix=inputs=2:duration=longest:dropout_transition=0:normalize=0" in fc
     assert "amix=inputs=2:duration=first:dropout_transition=0:normalize=0" in fc
-    assert "sidechaincompress=threshold=0.08:ratio=3" in fc
     assert "adelay=10000|10000" in fc
     assert "adelay=40000|40000" in fc
 

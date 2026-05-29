@@ -253,6 +253,10 @@ def _visual_clip_manifest(scene, clip) -> dict[str, Any]:
                 "fit": clip.fit,
                 "anchor": clip.anchor,
                 "duration_sec": parse_duration_hint(clip.duration) if clip.duration else None,
+                "shot_type": clip.shot_type,
+                "edit": clip.edit,
+                "camera": clip.camera,
+                "grade": clip.grade,
             }
         )
     if clip.type == "motion":
@@ -278,6 +282,10 @@ def _visual_clip_manifest(scene, clip) -> dict[str, Any]:
                 "characters": list(scene.characters),
                 "anchor": clip.anchor,
                 "duration_sec": parse_duration_hint(clip.duration) if clip.duration else None,
+                "shot_type": clip.shot_type,
+                "edit": clip.edit,
+                "camera": clip.camera,
+                "grade": clip.grade,
             }
         )
     raise ManifestCompileError(
@@ -527,7 +535,13 @@ def _output_defaults(defaults: dict[str, Any]) -> dict[str, Any]:
         "codec": output.get("codec", "h264"),
         **{
             key: output[key]
-            for key in ("transition_dur_sec", "style", "ken_burns_quality", "default_ken_burns")
+            for key in (
+                "transition_dur_sec",
+                "style",
+                "ken_burns_quality",
+                "default_ken_burns",
+                "render_quality",
+            )
             if key in output
         },
     }

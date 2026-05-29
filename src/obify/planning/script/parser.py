@@ -403,7 +403,15 @@ def _parse_visual_clips(
                     anchor=item.get("anchor").strip() if isinstance(item.get("anchor"), str) and item.get("anchor").strip() else None,
                     ken_burns=ken_burns.strip() if isinstance(ken_burns, str) and ken_burns.strip() else None,
                     fit=fit.strip() if isinstance(fit, str) and fit.strip() else None,
+                    shot_type=item.get("shot_type").strip() if isinstance(item.get("shot_type"), str) and item.get("shot_type").strip() else None,
+                    edit=_mapping_or_none(item.get("edit")),
+                    camera=_mapping_or_none(item.get("camera")),
+                    grade=_mapping_or_none(item.get("grade")),
                 )
             )
         return tuple(clips)
     return ()
+
+
+def _mapping_or_none(value: Any) -> dict[str, Any] | None:
+    return value if isinstance(value, dict) and value else None

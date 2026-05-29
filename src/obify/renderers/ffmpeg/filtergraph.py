@@ -71,7 +71,7 @@ def _video_input_args_for_clip(clip: VisualClip, *, duration: float) -> list[str
     """
     visual = clip.visual
     if isinstance(visual, StillVisual):
-        if visual.ken_burns is not None:
+        if _clip_ken_burns(clip) is not None:
             return ["-i", visual.path.as_posix()]
         return ["-loop", "1", "-t", _fmt(duration),
                 "-i", visual.path.as_posix()]
@@ -112,6 +112,80 @@ def _ken_burns_scale(output: OutputSettings) -> float:
     return 1.5
 
 
+def _clip_ken_burns(clip: VisualClip, *, scene_idx: int = 0, clip_idx: int = 0) -> str | None:
+    visual = clip.visual
+    if not isinstance(visual, StillVisual):
+        return None
+    if visual.ken_burns is not None:
+        return visual.ken_burns
+    if clip.shot_type == "final_hold":
+        return "hold"
+    camera = clip.camera
+    if camera is None:
+        return None
+    if camera.move == "locked":
+        return "hold"
+    if camera.move == "pull_back":
+        return {
+            "subtle": "subtle_zoom_out",
+            "normal": "slow_zoom_out",
+            "dramatic": "dramatic_zoom_out",
+        }[camera.intensity]
+    if camera.move == "pan":
+        if camera.anchor == "face_left_third":
+            return "subtle_pan_left" if camera.intensity == "subtle" else "pan_left"
+        if camera.anchor == "object_right":
+            return "subtle_pan_right" if camera.intensity == "subtle" else "pan_right"
+        if (scene_idx + clip_idx) % 2:
+            return "subtle_pan_left" if camera.intensity == "subtle" else "pan_left"
+        return {
+            "subtle": "subtle_pan_right",
+            "normal": "pan_right",
+            "dramatic": "dramatic_pan_right",
+        }[camera.intensity]
+    if camera.move == "drift":
+        if camera.anchor == "horizon":
+            return "pan_down"
+        if camera.anchor == "object_right":
+            return "subtle_pan_right" if camera.intensity == "subtle" else "pan_right"
+        if (scene_idx + clip_idx) % 2:
+            return "subtle_pan_right" if camera.intensity == "subtle" else "pan_right"
+        return "subtle_pan_left" if camera.intensity == "subtle" else "pan_left"
+    if camera.move == "settle":
+        return "pan_left_settle" if camera.anchor == "horizon" else "zoom_in_hold"
+    return {
+        "subtle": "subtle_zoom_in",
+        "normal": "slow_zoom_in",
+        "dramatic": "dramatic_zoom_in",
+    }[camera.intensity]
+
+
+def _grade_video_filter(grade) -> str:
+    if grade is None:
+        return ""
+    contrast = {"soft": 0.96, "normal": 1.0, "strong": 1.08}[grade.contrast]
+    saturation = {"restrained": 0.88, "normal": 1.0, "rich": 1.12}[grade.saturation]
+    brightness = {"cool": -0.01, "neutral": 0.0, "warm": 0.01}[grade.temperature]
+    filters = [f"eq=contrast={contrast:g}:saturation={saturation:g}:brightness={brightness:g}"]
+    if grade.temperature == "warm":
+        filters.append("colorbalance=rs=0.04:gs=0.01:bs=-0.03")
+    elif grade.temperature == "cool":
+        filters.append("colorbalance=rs=-0.03:gs=0.0:bs=0.04")
+    if grade.vignette == "subtle":
+        filters.append("vignette=PI/7")
+    elif grade.vignette == "strong":
+        filters.append("vignette=PI/4")
+    if grade.grain == "fine":
+        filters.append("noise=alls=4:allf=t")
+    elif grade.grain == "visible":
+        filters.append("noise=alls=8:allf=t")
+    return ",".join(filters)
+
+
+def _append_optional_filter(chain: str, filter_text: str) -> str:
+    return f"{chain},{filter_text}" if filter_text else chain
+
+
 def _per_input_video_filter_flat(
     flat_idx: int, scene_idx: int, clip_idx: int, clip: VisualClip,
     output: OutputSettings, *, duration: float,
@@ -126,13 +200,15 @@ def _per_input_video_filter_flat(
     """
     out_label = f"[v_{scene_idx}_{clip_idx}]"
     visual = clip.visual
+    ken_burns = _clip_ken_burns(clip, scene_idx=scene_idx, clip_idx=clip_idx)
+    grade_filter = _grade_video_filter(clip.grade)
     # Scale-and-crop ("cover") — fills the output frame with no letterbox/pillarbox.
     # Sources whose aspect ratio doesn't match output are scaled so the smaller
     # dimension matches, then the overflow is cropped from the center. AI-generated
     # square stills (1024x1024) lose some top/bottom; portraits lose more sides.
     # If you ever want letterbox-with-black-bars instead, swap `increase`→`decrease`
     # and replace the `crop` filter with the equivalent `pad` filter.
-    if isinstance(visual, StillVisual) and visual.ken_burns is not None:
+    if isinstance(visual, StillVisual) and ken_burns is not None:
         # Smooth Ken Burns chain at 1.5x working resolution:
         #   1. lanczos scale to fit inside 1.5x output canvas, pad with black.
         #   2. zoompan operates on the 2880x1620 canvas — each integer-pixel
@@ -151,7 +227,7 @@ def _per_input_video_filter_flat(
         upscale_w = int(output.width * scale)
         upscale_h = int(output.height * scale)
         kb = kenburns_filter(
-            visual.ken_burns,
+            ken_burns,
             frames=frames, width=upscale_w, height=upscale_h,
             fps=output.framerate,
         )
@@ -163,14 +239,14 @@ def _per_input_video_filter_flat(
             f"scale={upscale_w}:{upscale_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
             f"pad={upscale_w}:{upscale_h}:(ow-iw)/2:(oh-ih)/2:color=black,"
         )
-        return (
+        chain = (
             f"[{flat_idx}:v]"
             f"{fit_filter}"
             f"setsar=1,"
             f"{kb},"
             f"scale={output.width}:{output.height}:flags=lanczos"
-            f"{out_label}"
         )
+        return f"{_append_optional_filter(chain, grade_filter)}{out_label}"
 
     # Non-ken-burns: letterbox-fit ("contain"). Image is scaled to fit inside
     # the output frame preserving its aspect ratio; remaining canvas is black.
@@ -187,7 +263,7 @@ def _per_input_video_filter_flat(
             f"pad={output.width}:{output.height}:(ow-iw)/2:(oh-ih)/2:color=black,"
             f"setsar=1,fps={output.framerate}"
         )
-    return f"{base}{out_label}"
+    return f"{_append_optional_filter(base, grade_filter)}{out_label}"
 
 
 # Boundaries with effective xfade duration < this threshold fall back to a
@@ -243,6 +319,52 @@ def _effective_input_durations(
     return out
 
 
+def _within_scene_boundary_transitions(clips: list[VisualClip]) -> list[str]:
+    if len(clips) < 2:
+        return []
+    transitions: list[str] = []
+    for left, right in zip(clips, clips[1:]):
+        transitions.append(_visual_boundary_transition(left, right))
+    return transitions
+
+
+def _visual_boundary_transition(left: VisualClip, right: VisualClip) -> str:
+    left_style = left.edit.cut_style if left.edit is not None else "normal"
+    right_style = right.edit.cut_style if right.edit is not None else "normal"
+    left_emphasis = left.edit.emphasis if left.edit is not None else "medium"
+    right_emphasis = right.edit.emphasis if right.edit is not None else "medium"
+
+    if "hard" in {left_style, right_style}:
+        return "cut"
+    if right_style == "picture_first":
+        return "wipe_left"
+    if right_style == "audio_first":
+        return "fade"
+    if left_style == "delayed" or left_emphasis == "high":
+        return "fade"
+    if right.shot_type == "establishing" and left.shot_type in {"detail", "closeup", "reaction"}:
+        return "slide_right"
+    if right.shot_type in {"detail", "insert"}:
+        return "wipe_left"
+    if right_emphasis == "high":
+        return "fade"
+    return "dissolve"
+
+
+def _apply_boundary_transition_styles(
+    boundary_durs: list[float], boundary_transitions: list[str],
+) -> list[float]:
+    if len(boundary_durs) != len(boundary_transitions):
+        raise ValueError(
+            f"boundary_durs/boundary_transitions length mismatch: "
+            f"{len(boundary_durs)} != {len(boundary_transitions)}"
+        )
+    return [
+        0.0 if transition == "cut" else duration
+        for duration, transition in zip(boundary_durs, boundary_transitions)
+    ]
+
+
 def _xfade_offsets(
     logical_durs: list[float], *, boundary_durs: list[float]
 ) -> list[float]:
@@ -268,6 +390,7 @@ def _xfade_offsets(
 def _within_scene_xfade_chain(
     scene_idx: int, n_clips: int, framerate: int,
     *, boundary_durs: list[float], boundary_offsets: list[float],
+    boundary_transitions: list[str] | None = None,
 ) -> list[str]:
     """Collapse N per-clip streams into one scene stream.
 
@@ -299,6 +422,12 @@ def _within_scene_xfade_chain(
             f"boundary_durs/boundary_offsets length must be n_clips-1; "
             f"got {len(boundary_durs)}/{len(boundary_offsets)} for {n_clips} clips"
         )
+    transitions = boundary_transitions or ["dissolve"] * (n_clips - 1)
+    if len(transitions) != n_clips - 1:
+        raise ValueError(
+            f"boundary_transitions length must be n_clips-1; "
+            f"got {len(transitions)} for {n_clips} clips"
+        )
 
     chunks: list[str] = []
     # 1. Per-clip normalisation — required for xfade input matching.
@@ -318,7 +447,8 @@ def _within_scene_xfade_chain(
             tmp = f"[xf_{scene_idx}_{k}]"
             chunks.append(
                 f"{prev_label}{next_label}"
-                f"xfade=transition=dissolve:duration={d:g}:offset={boundary_offsets[k]:g}"
+                f"xfade=transition={_ffmpeg_xfade_transition(transitions[k])}:"
+                f"duration={d:g}:offset={boundary_offsets[k]:g}"
                 f"{tmp}"
             )
             chunks.append(f"{tmp}{norm}{step_out}")
@@ -329,6 +459,11 @@ def _within_scene_xfade_chain(
         prev_label = step_out
 
     return chunks
+
+
+def _ffmpeg_xfade_transition(transition: str) -> str:
+    from obify.renderers.ffmpeg.transitions import ffmpeg_xfade_transition
+    return ffmpeg_xfade_transition(transition)
 
 
 def _video_chain(
@@ -461,7 +596,7 @@ def _x264_output_args(
     output_path: Path,
     *,
     duration_sec: float,
-    crf: str = "18",
+    crf: str | None = None,
     audio: bool = True,
     low_memory: bool = False,
 ) -> list[str]:
@@ -482,26 +617,73 @@ def _x264_output_args(
             "-c:v", "mpeg4",
             "-q:v", "2",
         ]
+        selected_crf = None
+        audio_bitrate = "192k"
     else:
+        profile = _render_profile(output)
+        selected_crf = crf or profile.crf
+        audio_bitrate = profile.audio_bitrate
         args = ["-c:v", codec]
-        args.extend(["-preset", "slow"])
-    args.extend(["-crf", crf, "-pix_fmt", PIX_FMT, "-r", str(output.framerate)])
+        args.extend([
+            "-preset", profile.preset,
+            "-profile:v", "high",
+            "-level", _h264_level(output),
+            "-x264-params", profile.x264_params,
+        ])
+    if selected_crf is not None:
+        args.extend(["-crf", selected_crf])
+    args.extend(["-pix_fmt", PIX_FMT, "-r", str(output.framerate)])
     if audio:
-        args.extend(["-c:a", "aac", "-b:a", "192k"])
+        args.extend(["-c:a", "aac", "-b:a", audio_bitrate])
     else:
         args.append("-an")
     args.extend(["-movflags", "+faststart", "-t", _fmt(duration_sec), output_path.as_posix()])
     return args
 
 
+def _h264_level(output: OutputSettings) -> str:
+    pixels = output.width * output.height
+    if pixels >= 3840 * 2160:
+        return "5.1"
+    if pixels >= 2560 * 1440:
+        return "5.0"
+    if output.framerate > 30:
+        return "4.2"
+    return "4.1"
+
+
 def _style_video_filter(style: str) -> str:
     if style == "cinematic":
-        return "eq=contrast=1.06:saturation=1.08:brightness=-0.015,vignette=PI/5,unsharp=lx=5:ly=5:la=0.35"
+        return "eq=contrast=1.08:saturation=1.07:brightness=-0.012,vignette=PI/5,unsharp=lx=5:ly=5:la=0.36"
     if style == "documentary":
-        return "eq=contrast=1.03:saturation=0.98,unsharp=lx=5:ly=5:la=0.3"
+        return "eq=contrast=1.035:saturation=0.98:brightness=0.002,unsharp=lx=5:ly=5:la=0.28"
     if style == "shorts":
-        return "eq=contrast=1.08:saturation=1.12,unsharp=lx=5:ly=5:la=0.45"
-    return "unsharp=lx=5:ly=5:la=0.4"
+        return "eq=contrast=1.1:saturation=1.14:brightness=0.005,unsharp=lx=5:ly=5:la=0.46"
+    return "eq=contrast=1.02:saturation=1.02,unsharp=lx=5:ly=5:la=0.34"
+
+
+def _master_video_filter(style: str, *, total_duration_sec: float) -> str:
+    fade_in = min(0.25, max(0.0, total_duration_sec / 4.0))
+    fade_out = min(0.5, max(0.0, total_duration_sec / 4.0))
+    fade_out_start = max(0.0, total_duration_sec - fade_out)
+    filters = [_style_video_filter(style)]
+    if fade_in > 0:
+        filters.append(f"fade=t=in:st=0:d={fade_in:g}")
+    if fade_out > 0:
+        filters.append(f"fade=t=out:st={fade_out_start:g}:d={fade_out:g}")
+    return ",".join(filters)
+
+
+def _master_audio_filter(*, total_duration_sec: float) -> str:
+    fade_out_st = max(0.0, total_duration_sec - 2.0)
+    return (
+        f"afade=t=in:st=0:d=1,"
+        f"afade=t=out:st={fade_out_st:g}:d=2,"
+        "highpass=f=35,"
+        "acompressor=threshold=0.125:ratio=2:attack=20:release=250:makeup=1,"
+        "loudnorm=I=-16:TP=-1.5:LRA=11:linear=false,"
+        "alimiter=limit=0.89:level=disabled"
+    )
 
 
 def _escape_drawtext_text(text: str) -> str:
@@ -609,7 +791,9 @@ def build_scene_video_command(scene: Scene, output: OutputSettings, output_path:
     cmd: list[str] = ["ffmpeg", "-y"]
     resolved_clips = _resolve_clip_durations(scene)
     logical = [c.duration_sec for c in resolved_clips]
+    boundary_transitions = _within_scene_boundary_transitions(resolved_clips)
     boundary = _clamped_xfade_durations(logical, xfade_dur=output.transition_dur_sec)
+    boundary = _apply_boundary_transition_styles(boundary, boundary_transitions)
     offsets = _xfade_offsets(logical, boundary_durs=boundary)
     effective = _effective_input_durations(logical, boundary_durs=boundary)
 
@@ -626,6 +810,7 @@ def build_scene_video_command(scene: Scene, output: OutputSettings, output_path:
     chunks.extend(_within_scene_xfade_chain(
         0, len(resolved_clips), output.framerate,
         boundary_durs=boundary, boundary_offsets=offsets,
+        boundary_transitions=boundary_transitions,
     ))
     overlay_chunks, final_label = _scene_text_overlay_chunks(0, scene, output)
     chunks.extend(overlay_chunks)
@@ -649,6 +834,47 @@ class _ResolvedScene:
     effective: list[float]   # per-clip effective ffmpeg input duration
     boundary: list[float]    # per-boundary clamped xfade duration (0.0 = concat)
     offsets: list[float]     # per-boundary xfade offset
+    transitions: list[str]   # per-boundary transition grammar
+
+
+@dataclass(frozen=True)
+class _RenderProfile:
+    preset: str
+    crf: str
+    audio_bitrate: str
+    x264_params: str
+
+
+_RENDER_PROFILES: dict[str, _RenderProfile] = {
+    "draft": _RenderProfile(
+        preset="veryfast",
+        crf="23",
+        audio_bitrate="160k",
+        x264_params="keyint=90:min-keyint=30:scenecut=40",
+    ),
+    "balanced": _RenderProfile(
+        preset="medium",
+        crf="20",
+        audio_bitrate="192k",
+        x264_params="keyint=90:min-keyint=30:scenecut=40",
+    ),
+    "premium": _RenderProfile(
+        preset="slow",
+        crf="18",
+        audio_bitrate="192k",
+        x264_params="keyint=90:min-keyint=30:scenecut=40",
+    ),
+    "master": _RenderProfile(
+        preset="slower",
+        crf="16",
+        audio_bitrate="256k",
+        x264_params="keyint=90:min-keyint=30:scenecut=40",
+    ),
+}
+
+
+def _render_profile(output: OutputSettings) -> _RenderProfile:
+    return _RENDER_PROFILES.get(output.render_quality, _RENDER_PROFILES["premium"])
 
 
 def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
@@ -662,14 +888,16 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     for scene in all_scenes:
         resolved_clips = _resolve_clip_durations(scene)
         logical = [c.duration_sec for c in resolved_clips]
+        boundary_transitions = _within_scene_boundary_transitions(resolved_clips)
         boundary = _clamped_xfade_durations(
             logical, xfade_dur=scene_list.output.transition_dur_sec
         )
+        boundary = _apply_boundary_transition_styles(boundary, boundary_transitions)
         offsets = _xfade_offsets(logical, boundary_durs=boundary)
         effective = _effective_input_durations(logical, boundary_durs=boundary)
         resolved_scenes.append(_ResolvedScene(
             scene=scene, clips=resolved_clips, effective=effective,
-            boundary=boundary, offsets=offsets,
+            boundary=boundary, offsets=offsets, transitions=boundary_transitions,
         ))
         for clip, eff in zip(resolved_clips, effective):
             cmd.extend(_video_input_args_for_clip(clip, duration=eff))
@@ -707,6 +935,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
         chunks.extend(_within_scene_xfade_chain(
             scene_idx, len(rs.clips), scene_list.output.framerate,
             boundary_durs=rs.boundary, boundary_offsets=rs.offsets,
+            boundary_transitions=rs.transitions,
         ))
 
     scene_video_labels: list[str] = []
@@ -768,15 +997,15 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     a_label = "[aout]"
 
     # Master polish before mapping:
-    #   • subtle unsharp on the final video to compensate lanczos softness
-    #     (lx/ly = 5 is the kernel radius, la = 0.4 is a gentle amount)
-    #   • master audio fade-in 1s and fade-out 2s for clean start/end
+    #   • final style pass, subtle sharpening, and clean video edge fades
+    #   • final audio fades, voice-safe filtering, compression, loudness, limiting
     total = scene_list.total_duration_sec
-    chunks.append(f"{v_label}{_style_video_filter(scene_list.output.style)}[vout_master]")
-    fade_out_st = max(0.0, total - 2.0)
     chunks.append(
-        f"{a_label}afade=t=in:st=0:d=1,afade=t=out:st={fade_out_st:g}:d=2,"
-        f"alimiter=limit=0.89:level=disabled[aout_master]"
+        f"{v_label}{_master_video_filter(scene_list.output.style, total_duration_sec=total)}"
+        "[vout_master]"
+    )
+    chunks.append(
+        f"{a_label}{_master_audio_filter(total_duration_sec=total)}[aout_master]"
     )
     v_label = "[vout_master]"
     a_label = "[aout_master]"
@@ -789,11 +1018,8 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     cmd.extend(["-filter_complex_threads", "1", "-filter_complex", ";".join(chunks)])
     cmd.extend(["-map", v_label, "-map", a_label])
 
-    # Premium x264 settings: preset=slow trades encode time for ~30% smaller
-    # files at the same quality. CRF 18 is "visually lossless" (broadcast/master
-    # tier). Audio AAC at 192 kb/s is YouTube's recommended ceiling.
     cmd.extend(_x264_output_args(
-        scene_list.output, output_path, duration_sec=total, crf="18", audio=True,
+        scene_list.output, output_path, duration_sec=total, audio=True,
     ))
     return cmd
 
@@ -889,17 +1115,18 @@ def build_chunked_stitch_command(
         )
 
     total = scene_list.total_duration_sec
-    chunks.append(f"{v_label}{_style_video_filter(scene_list.output.style)}[vout_master]")
-    fade_out_st = max(0.0, total - 2.0)
     chunks.append(
-        f"[aout]afade=t=in:st=0:d=1,afade=t=out:st={fade_out_st:g}:d=2,"
-        f"alimiter=limit=0.89:level=disabled[aout_master]"
+        f"{v_label}{_master_video_filter(scene_list.output.style, total_duration_sec=total)}"
+        "[vout_master]"
+    )
+    chunks.append(
+        f"[aout]{_master_audio_filter(total_duration_sec=total)}[aout_master]"
     )
 
     cmd.extend(["-filter_complex_threads", "1", "-filter_complex", ";".join(chunks)])
     cmd.extend(["-map", "[vout_master]", "-map", "[aout_master]"])
     cmd.extend(_x264_output_args(
-        scene_list.output, output_path, duration_sec=total, crf="18", audio=True,
+        scene_list.output, output_path, duration_sec=total, audio=True,
     ))
     return cmd
 
@@ -928,7 +1155,7 @@ def _resolve_clip_durations(scene: Scene) -> list[VisualClip]:
         result: list[VisualClip] = []
         for c in clips:
             if c.duration_sec is None:
-                result.append(VisualClip(visual=c.visual, duration_sec=per_implicit, id=c.id))
+                result.append(_replace_clip_duration(c, per_implicit))
             else:
                 result.append(c)
         return result
@@ -938,7 +1165,19 @@ def _resolve_clip_durations(scene: Scene) -> list[VisualClip]:
     result = []
     for c in clips:
         if c.duration_sec is None:
-            result.append(VisualClip(visual=c.visual, duration_sec=remainder, id=c.id))
+            result.append(_replace_clip_duration(c, remainder))
         else:
             result.append(c)
     return result
+
+
+def _replace_clip_duration(clip: VisualClip, duration_sec: float) -> VisualClip:
+    return VisualClip(
+        visual=clip.visual,
+        duration_sec=duration_sec,
+        id=clip.id,
+        shot_type=clip.shot_type,
+        edit=clip.edit,
+        camera=clip.camera,
+        grade=clip.grade,
+    )

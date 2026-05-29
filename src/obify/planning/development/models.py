@@ -67,6 +67,10 @@ class VisualClip:
     anchor: str | None = None
     ken_burns: str | None = None
     fit: str | None = None
+    shot_type: str | None = None
+    edit: dict[str, Any] | None = None
+    camera: dict[str, Any] | None = None
+    grade: dict[str, Any] | None = None
     movement_reason: str | None = None
     notes: str | None = None
 

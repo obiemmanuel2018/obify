@@ -316,6 +316,25 @@ class _AgenticAssemblyStageProvider:
                                     "ken_burns": "slow_zoom_in",
                                     "fit": "cover",
                                     "anchor": "The choice was made",
+                                    "shot_type": "establishing",
+                                    "edit": {
+                                        "emphasis": "medium",
+                                        "hold_after_sec": 0.0,
+                                        "silence_after_sec": 0.0,
+                                        "cut_style": "soft",
+                                    },
+                                    "camera": {
+                                        "move": "slow_push",
+                                        "intensity": "subtle",
+                                        "anchor": "horizon",
+                                    },
+                                    "grade": {
+                                        "temperature": "warm",
+                                        "contrast": "soft",
+                                        "saturation": "restrained",
+                                        "vignette": "subtle",
+                                        "grain": "fine",
+                                    },
                                 },
                                 {
                                     "type": "still",
@@ -1150,6 +1169,36 @@ def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_typ
     assert visual_constraints["still_clip_density_strategy"] == "balanced"
     assert "slow_zoom_in" in visual_constraints["supported_ken_burns"]
     assert "dissolve" in visual_constraints["supported_transitions"]
+    assert visual_constraints["directorial_metadata"]["shot_type"] == [
+        "establishing",
+        "medium",
+        "closeup",
+        "insert",
+        "reaction",
+        "detail",
+        "final_hold",
+    ]
+    assert visual_constraints["directorial_metadata"]["edit"]["cut_style"] == [
+        "normal",
+        "hard",
+        "soft",
+        "delayed",
+        "audio_first",
+        "picture_first",
+    ]
+    assert visual_constraints["directorial_metadata"]["camera"]["move"] == [
+        "slow_push",
+        "pull_back",
+        "pan",
+        "drift",
+        "locked",
+        "settle",
+    ]
+    assert visual_constraints["directorial_metadata"]["grade"]["temperature"] == [
+        "neutral",
+        "warm",
+        "cool",
+    ]
 
 
 def test_visual_director_agent_input_allows_motion_when_budget_allows(tmp_path: Path):
@@ -1258,6 +1307,10 @@ def test_visual_director_fallback_writes_generation_ready_still_prompts(tmp_path
     assert first_clip["anchor_text"] == "The light opened over the quiet room."
     assert first_clip["fit"] == "cover"
     assert first_clip["ken_burns"] == "slow_zoom_in"
+    assert "shot_type" not in first_clip
+    assert "camera" not in first_clip
+    assert "grade" not in first_clip
+    assert "edit" not in first_clip
     assert still_clip["id"] == "scene_02_clip_01"
     assert still_clip["type"] == "still"
     assert "cinematic still image" in still_clip["prompt"]
@@ -1768,6 +1821,14 @@ def test_agentic_script_assembly_preserves_multi_visual_clips(tmp_path: Path):
     assert scene.visual_clips[0].prompt.startswith("Wide frame")
     assert scene.visual_clips[0].ken_burns == "slow_zoom_in"
     assert scene.visual_clips[0].anchor == "The choice was made"
+    assert scene.visual_clips[0].shot_type == "establishing"
+    assert scene.visual_clips[0].camera == {
+        "move": "slow_push",
+        "intensity": "subtle",
+        "anchor": "horizon",
+    }
+    assert scene.visual_clips[0].grade["temperature"] == "warm"
+    assert scene.visual_clips[0].edit["cut_style"] == "soft"
     assert scene.visual_clips[1].ken_burns == "hold"
     assert scene.visual_clips[1].fit == "contain"
     assert scene.transition_in == "dissolve"
@@ -1776,6 +1837,9 @@ def test_agentic_script_assembly_preserves_multi_visual_clips(tmp_path: Path):
     assert "Visual Clips:" in rendered
     document = parse_script(rendered, path=tmp_path / "script.md")
     assert len(document.scenes[1].visual_clips) == 2
+    assert document.scenes[1].visual_clips[0].shot_type == "establishing"
+    assert document.scenes[1].visual_clips[0].camera["anchor"] == "horizon"
+    assert document.scenes[1].visual_clips[0].grade["grain"] == "fine"
     assert not [issue for issue in validate_script(document) if issue.level == "error"]
 
 
@@ -2249,6 +2313,25 @@ def test_rendered_script_preserves_visual_clips():
                         type="still",
                         prompt="Wide establishing still of the courtyard.",
                         duration="4s",
+                        shot_type="establishing",
+                        edit={
+                            "emphasis": "medium",
+                            "hold_after_sec": 0.0,
+                            "silence_after_sec": 0.0,
+                            "cut_style": "soft",
+                        },
+                        camera={
+                            "move": "slow_push",
+                            "intensity": "subtle",
+                            "anchor": "horizon",
+                        },
+                        grade={
+                            "temperature": "neutral",
+                            "contrast": "normal",
+                            "saturation": "restrained",
+                            "vignette": "subtle",
+                            "grain": "none",
+                        },
                     ),
                     VisualClip(
                         type="still",
@@ -2268,6 +2351,10 @@ def test_rendered_script_preserves_visual_clips():
     assert len(document.scenes[0].visual_clips) == 2
     assert document.scenes[0].visual is None
     assert document.scenes[0].visual_clips[0].prompt.startswith("Wide establishing")
+    assert document.scenes[0].visual_clips[0].shot_type == "establishing"
+    assert document.scenes[0].visual_clips[0].camera["anchor"] == "horizon"
+    assert document.scenes[0].visual_clips[0].grade["temperature"] == "neutral"
+    assert document.scenes[0].visual_clips[0].edit["cut_style"] == "soft"
 
 
 def test_rendered_script_preserves_motion_visual_clip():

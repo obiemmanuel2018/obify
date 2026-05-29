@@ -145,6 +145,11 @@ class StillVisualClipSpec(_Strict):
     camera: CameraSpec | None = None
     grade: GradeSpec | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_removed_fields(cls, data: Any) -> Any:
+        return _reject_removed_visual_fields(data)
+
 
 class MotionVisualClipSpec(_Strict):
     id: str | None = None
@@ -157,6 +162,11 @@ class MotionVisualClipSpec(_Strict):
     edit: EditSpec | None = None
     camera: CameraSpec | None = None
     grade: GradeSpec | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_removed_fields(cls, data: Any) -> Any:
+        return _reject_removed_visual_fields(data)
 
 
 class GeneratedMotionVisualClipSpec(_Strict):
@@ -174,6 +184,11 @@ class GeneratedMotionVisualClipSpec(_Strict):
     edit: EditSpec | None = None
     camera: CameraSpec | None = None
     grade: GradeSpec | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_removed_fields(cls, data: Any) -> Any:
+        return _reject_removed_visual_fields(data)
 
 
 class GeneratedStillVisualClipSpec(_Strict):
@@ -197,6 +212,11 @@ class GeneratedStillVisualClipSpec(_Strict):
     camera: CameraSpec | None = None
     grade: GradeSpec | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_removed_fields(cls, data: Any) -> Any:
+        return _reject_removed_visual_fields(data)
+
 
 VisualClipSpec = Annotated[
     Union[StillVisualClipSpec, MotionVisualClipSpec, GeneratedMotionVisualClipSpec, GeneratedStillVisualClipSpec],
@@ -205,6 +225,12 @@ VisualClipSpec = Annotated[
 
 
 VoiceoverSpec = str | GeneratedVoiceoverSpec
+
+
+def _reject_removed_visual_fields(data: Any) -> Any:
+    if isinstance(data, dict) and "cue" in data:
+        raise ValueError("cue was removed; use anchor or duration_sec timing")
+    return data
 
 
 class AudioMixSpec(_Strict):
@@ -265,6 +291,8 @@ class SceneSpec(_Strict):
     def _normalise_visuals(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
+        if "pace" in data:
+            raise ValueError("pace was removed; use visual clip anchors or duration_sec timing")
         has_singular = "visual" in data and data["visual"] is not None
         has_plural = "visuals" in data and data["visuals"] is not None
 
@@ -308,6 +336,27 @@ class MusicSpec(_Strict):
     duration_sec: float | None = Field(default=None, gt=0)
     generation: GenerationSpec = Field(default_factory=GenerationSpec)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalise_legacy_volume(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        volume_db = data.pop("volume_db", None)
+        if data.get("mix") is None:
+            data["mix"] = {
+                "role": "score",
+                "base_gain_db": -16.0 if volume_db is None else volume_db,
+                "duck_under_voiceover": True,
+            }
+        if "loop" not in data:
+            data["loop"] = True
+        return data
+
+    @property
+    def volume_db(self) -> float:
+        return self.mix.base_gain_db
+
 
 class SoundEffectSpec(_Strict):
     path: str
@@ -319,6 +368,25 @@ class SoundEffectSpec(_Strict):
     loop: bool = False
     prompt_influence: float | None = Field(default=None, ge=0.0, le=1.0)
     generation: GenerationSpec = Field(default_factory=GenerationSpec)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalise_legacy_volume(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        volume_db = data.pop("volume_db", None)
+        if data.get("mix") is None:
+            data["mix"] = {
+                "role": "ambient",
+                "base_gain_db": -12.0 if volume_db is None else volume_db,
+                "duck_under_voiceover": True,
+            }
+        return data
+
+    @property
+    def volume_db(self) -> float:
+        return self.mix.base_gain_db
 
 
 # ---------------------------------------------------------------------------
@@ -372,6 +440,7 @@ class OutputSpec(_Strict):
     transition_dur_sec: float = Field(default=0.3, ge=0)
     style: Literal["standard", "cinematic", "documentary", "shorts"] = "standard"
     ken_burns_quality: Literal["standard", "premium"] = "standard"
+    render_quality: Literal["draft", "balanced", "premium", "master"] = "premium"
     default_ken_burns: Literal[
         "slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right",
         "subtle_zoom_in", "dramatic_zoom_in", "subtle_zoom_out", "dramatic_zoom_out",
@@ -436,6 +505,133 @@ class ManifestModel(_Strict):
         if not re.match(r"^[a-z0-9][a-z0-9-]*$", v):
             raise ValueError(f"slug must be lowercase-kebab-case, got {v!r}")
         return v
+
+    @model_validator(mode="after")
+    def _normalise_legacy_music_timing(self):
+        music = _normalise_music_timing(self.audio.music, self.scenes)
+        if music != self.audio.music:
+            object.__setattr__(
+                self,
+                "audio",
+                self.audio.model_copy(update={"music": music}),
+            )
+        return self
+
+
+def _normalise_music_timing(
+    cues: list[MusicSpec],
+    scenes: list[SceneSpec],
+) -> list[MusicSpec]:
+    if not cues:
+        return cues
+    total = _manifest_hint_music_end(scenes)
+    timed = [
+        cue.model_copy(update={"start_sec": cue.start_sec if cue.start_sec is not None else 0.0})
+        for cue in cues
+        if cue.role == "timed"
+    ]
+    timed = sorted(timed, key=lambda cue: cue.start_sec or 0.0)
+    timed = [_music_with_default_duration(cue, total, timed) for cue in timed]
+    bed_cues = [cue for cue in cues if cue.role == "bed"]
+    if not bed_cues:
+        return [
+            _music_with_default_duration(cue, total, timed)
+            for cue in cues
+        ]
+
+    output: list[MusicSpec] = []
+    for cue in cues:
+        if cue.role != "bed":
+            output.append(_music_with_default_duration(
+                cue.model_copy(update={"start_sec": cue.start_sec if cue.start_sec is not None else 0.0}),
+                total,
+                timed,
+            ))
+            continue
+        output.extend(_bed_segments(cue, total, timed))
+    return sorted(
+        [cue for cue in output if cue.duration_sec is None or cue.duration_sec > 0],
+        key=lambda cue: (cue.start_sec or 0.0, 0 if cue.role == "timed" else 1),
+    )
+
+
+def _music_with_default_duration(
+    cue: MusicSpec,
+    total: float | None,
+    timed: list[MusicSpec],
+) -> MusicSpec:
+    start = cue.start_sec if cue.start_sec is not None else 0.0
+    if cue.duration_sec is not None or total is None:
+        return cue.model_copy(update={"start_sec": start})
+    later_starts = [
+        other.start_sec or 0.0
+        for other in timed
+        if (other.start_sec or 0.0) > start
+    ]
+    end = min(later_starts, default=total)
+    return cue.model_copy(update={"start_sec": start, "duration_sec": max(0.0, round(end - start, 2))})
+
+
+def _bed_segments(
+    cue: MusicSpec,
+    total: float | None,
+    timed: list[MusicSpec],
+) -> list[MusicSpec]:
+    if cue.start_sec is not None or cue.duration_sec is not None or total is None:
+        return [_music_with_default_duration(cue, total, timed)]
+    blockers = [
+        (timed_cue.start_sec or 0.0, (timed_cue.start_sec or 0.0) + float(timed_cue.duration_sec or 0.0))
+        for timed_cue in timed
+        if timed_cue.duration_sec is not None
+    ]
+    segments = [(0.0, total)]
+    for block_start, block_end in sorted(blockers):
+        next_segments: list[tuple[float, float]] = []
+        for segment_start, segment_end in segments:
+            if block_end <= segment_start or block_start >= segment_end:
+                next_segments.append((segment_start, segment_end))
+                continue
+            if segment_start < block_start:
+                next_segments.append((segment_start, min(block_start, segment_end)))
+            if block_end < segment_end:
+                next_segments.append((max(block_end, segment_start), segment_end))
+        segments = next_segments
+    return [
+        cue.model_copy(update={
+            "start_sec": round(start, 2),
+            "duration_sec": round(end - start, 2),
+        })
+        for start, end in segments
+        if round(end - start, 2) > 0
+    ]
+
+
+def _manifest_hint_duration(scenes: list[SceneSpec]) -> float | None:
+    total = 0.0
+    for scene in scenes:
+        if scene.duration_sec is not None:
+            total += scene.duration_sec
+            continue
+        durations = [clip.duration_sec for clip in scene.visuals]
+        if durations and all(duration is not None for duration in durations):
+            total += sum(float(duration) for duration in durations)
+            continue
+        return None
+    return round(total, 2)
+
+
+def _manifest_hint_music_end(scenes: list[SceneSpec]) -> float | None:
+    total = _manifest_hint_duration(scenes)
+    if total is None or not scenes:
+        return total
+    final_scene = scenes[-1]
+    if len(final_scene.visuals) < 2:
+        return total
+    durations = [clip.duration_sec for clip in final_scene.visuals]
+    if not durations or any(duration is None for duration in durations):
+        return total
+    final_shot_duration = float(durations[-1] or 0.0)
+    return round(max(0.0, total - final_shot_duration), 2)
 
 
 def load_manifest(path: Path) -> ManifestModel:

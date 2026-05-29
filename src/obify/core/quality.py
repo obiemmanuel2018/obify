@@ -40,6 +40,8 @@ class QualityReport:
     expected_duration_sec: float | None = None
     actual_duration_sec: float | None = None
     production: dict[str, Any] | None = None
+    preview: dict[str, Any] | None = None
+    creative: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
@@ -70,6 +72,8 @@ class QualityReport:
             "expected_duration_sec": self.expected_duration_sec,
             "actual_duration_sec": self.actual_duration_sec,
             "production": self.production,
+            "preview": self.preview,
+            "creative": self.creative,
             "checks": [check.to_dict() for check in self.checks],
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
@@ -89,6 +93,12 @@ _MAX_VOLUME_RE = re.compile(r"max_volume:\s+(?P<value>-?(?:inf|\d+(?:\.\d+)?))\s
 _MEAN_VOLUME_RE = re.compile(r"mean_volume:\s+(?P<value>-?(?:inf|\d+(?:\.\d+)?))\s+dB")
 _MIN_OUTPUT_SIZE_BYTES = 16 * 1024
 _MIN_NON_SILENT_MAX_VOLUME_DB = -45.0
+_AUDIO_STREAM_DURATION_TOLERANCE_SEC = 0.35
+_VIDEO_STREAM_DURATION_TOLERANCE_SEC = 0.35
+_AUDIO_MEAN_TARGET_MIN_DB = -28.0
+_AUDIO_MEAN_TARGET_MAX_DB = -10.0
+_PREVIEW_TIMEOUT_SEC = 120
+_DEFAULT_PREVIEW_FRAMES = 12
 
 
 def _probe(path: Path) -> dict:
@@ -131,6 +141,47 @@ def _fps(stream: dict) -> float | None:
     return numerator / denominator
 
 
+def _float_or_none(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _int_or_none(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _stream_duration(stream: dict) -> float | None:
+    return _float_or_none(stream.get("duration"))
+
+
+def _format_bitrate(value: int | None) -> str:
+    if value is None:
+        return "unknown"
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.2f} Mbps"
+    if value >= 1_000:
+        return f"{value / 1_000:.1f} kbps"
+    return f"{value} bps"
+
+
+def _minimum_video_bitrate(width: int, height: int) -> int:
+    pixels = width * height
+    if pixels >= 3840 * 2160:
+        return 12_000_000
+    if pixels >= 2560 * 1440:
+        return 6_000_000
+    if pixels >= 1920 * 1080:
+        return 3_500_000
+    if pixels >= 1280 * 720:
+        return 1_800_000
+    return 900_000
+
+
 def _playback_analysis(path: Path) -> str:
     cmd = [
         "ffmpeg",
@@ -170,6 +221,23 @@ def _black_segments(stderr: str) -> list[tuple[float, float, float]]:
             float(match.group("duration")),
         ))
     return segments
+
+
+def _non_edge_black_segments(
+    segments: list[tuple[float, float, float]],
+    *,
+    total_duration_sec: float | None,
+) -> list[tuple[float, float, float]]:
+    if total_duration_sec is None:
+        return segments
+    result: list[tuple[float, float, float]] = []
+    for start, end, duration in segments:
+        starts_at_edge = start <= 0.75
+        ends_at_edge = end >= total_duration_sec - 0.75
+        if starts_at_edge or ends_at_edge:
+            continue
+        result.append((start, end, duration))
+    return result
 
 
 def _volume_value(pattern: re.Pattern[str], stderr: str) -> float | None:
@@ -260,10 +328,7 @@ def inspect_output(output_path: Path, scene_list: SceneList) -> QualityReport:
             f"{video.get('pix_fmt')}, expected yuv420p",
         ))
 
-    try:
-        actual_duration = float(fmt.get("duration"))
-    except (TypeError, ValueError):
-        actual_duration = None
+    actual_duration = _float_or_none(fmt.get("duration"))
     expected_duration = scene_list.total_duration_sec
     checks.append(QualityCheck(
         "duration",
@@ -289,9 +354,56 @@ def inspect_output(output_path: Path, scene_list: SceneList) -> QualityReport:
         f"{format_name or 'unknown'}, expected mp4-compatible container",
     ))
 
+    if video:
+        video_duration = _stream_duration(video) or actual_duration
+        checks.append(QualityCheck(
+            "video_duration",
+            (
+                video_duration is not None
+                and abs(video_duration - expected_duration) <= _VIDEO_STREAM_DURATION_TOLERANCE_SEC
+            ),
+            (
+                f"{video_duration:.3f}s, expected {expected_duration:.3f}s"
+                if video_duration is not None
+                else f"unknown, expected {expected_duration:.3f}s"
+            ),
+        ))
+
+        actual_w = int(video.get("width", 0))
+        actual_h = int(video.get("height", 0))
+        minimum_bitrate = _minimum_video_bitrate(actual_w, actual_h)
+        video_bitrate = _int_or_none(video.get("bit_rate")) or _int_or_none(fmt.get("bit_rate"))
+        checks.append(QualityCheck(
+            "video_bitrate",
+            video_bitrate is not None and video_bitrate >= minimum_bitrate,
+            (
+                f"{_format_bitrate(video_bitrate)}, expected at least "
+                f"{_format_bitrate(minimum_bitrate)} for {actual_w}x{actual_h}"
+            ),
+            severity="warning",
+        ))
+
+    if audio:
+        audio_duration = _stream_duration(audio) or actual_duration
+        checks.append(QualityCheck(
+            "audio_duration",
+            (
+                audio_duration is not None
+                and abs(audio_duration - expected_duration) <= _AUDIO_STREAM_DURATION_TOLERANCE_SEC
+            ),
+            (
+                f"{audio_duration:.3f}s, expected {expected_duration:.3f}s"
+                if audio_duration is not None
+                else f"unknown, expected {expected_duration:.3f}s"
+            ),
+        ))
+
     if video and audio:
         analysis = _playback_analysis(output_path)
-        black_segments = _black_segments(analysis)
+        black_segments = _non_edge_black_segments(
+            _black_segments(analysis),
+            total_duration_sec=actual_duration,
+        )
         if black_segments:
             detail = ", ".join(
                 f"{start:.2f}-{end:.2f}s ({duration:.2f}s)"
@@ -316,6 +428,18 @@ def inspect_output(output_path: Path, scene_list: SceneList) -> QualityReport:
             f"max {_fmt_db(max_volume)}, mean {_fmt_db(mean_volume)}; clipping threshold -0.1 dB",
         ))
         checks.append(QualityCheck(
+            "audio_loudness_window",
+            (
+                mean_volume is not None
+                and _AUDIO_MEAN_TARGET_MIN_DB <= mean_volume <= _AUDIO_MEAN_TARGET_MAX_DB
+            ),
+            (
+                f"mean {_fmt_db(mean_volume)}, expected roughly "
+                f"{_AUDIO_MEAN_TARGET_MIN_DB:.0f} to {_AUDIO_MEAN_TARGET_MAX_DB:.0f} dB"
+            ),
+            severity="warning",
+        ))
+        checks.append(QualityCheck(
             "audio_silence",
             max_volume is not None and max_volume >= _MIN_NON_SILENT_MAX_VOLUME_DB,
             (
@@ -329,6 +453,17 @@ def inspect_output(output_path: Path, scene_list: SceneList) -> QualityReport:
         checks,
         expected_duration_sec=expected_duration,
         actual_duration_sec=actual_duration,
+        preview=_preview_payload(
+            scene_list=scene_list,
+            output_path=output_path,
+            output_size=output_size,
+            format_info=fmt,
+            video=video,
+            audio=audio,
+            checks=checks,
+            actual_duration_sec=actual_duration,
+        ),
+        creative=_creative_feedback(checks, scene_list, preview=None),
     )
 
 
@@ -341,6 +476,80 @@ def write_quality_report(report: QualityReport, path: Path) -> Path:
 
 def default_quality_report_path(video_dir: Path) -> Path:
     return Path(video_dir) / "cache" / "qa" / "report.json"
+
+
+def default_quality_preview_dir(video_dir: Path) -> Path:
+    return Path(video_dir) / "cache" / "qa" / "previews"
+
+
+def create_quality_preview_artifacts(
+    output_path: Path,
+    scene_list: SceneList,
+    preview_dir: Path,
+    *,
+    max_frames: int = _DEFAULT_PREVIEW_FRAMES,
+) -> dict[str, Any]:
+    preview_dir = Path(preview_dir)
+    preview_dir.mkdir(parents=True, exist_ok=True)
+    output_path = Path(output_path)
+
+    frames: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for index, point in enumerate(_review_frame_points(scene_list, max_frames=max_frames), start=1):
+        frame_path = preview_dir / f"frame_{index:03d}.jpg"
+        command = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            f"{point['timestamp_sec']:.3f}",
+            "-i",
+            str(output_path),
+            "-frames:v",
+            "1",
+            "-q:v",
+            "2",
+            str(frame_path),
+        ]
+        error = _run_preview_command(command)
+        if error:
+            errors.append(f"{frame_path.name}: {error}")
+            continue
+        if frame_path.exists():
+            frames.append({
+                "path": str(frame_path),
+                "timestamp_sec": point["timestamp_sec"],
+                "scene_id": point["scene_id"],
+                "label": f"{point['scene_id']} @ {point['timestamp_sec']:.2f}s",
+            })
+        else:
+            errors.append(f"{frame_path.name}: ffmpeg did not create preview frame")
+
+    contact_sheet = preview_dir / "contact_sheet.jpg"
+    sheet_error = _create_contact_sheet(output_path, scene_list, contact_sheet)
+    if sheet_error:
+        errors.append(f"{contact_sheet.name}: {sheet_error}")
+
+    return {
+        "directory": str(preview_dir),
+        "frames": frames,
+        "contact_sheet": str(contact_sheet) if contact_sheet.exists() else None,
+        "errors": errors,
+    }
+
+
+def refresh_creative_feedback(report: QualityReport, scene_list: SceneList) -> QualityReport:
+    return QualityReport(
+        output_path=report.output_path,
+        checks=report.checks,
+        expected_duration_sec=report.expected_duration_sec,
+        actual_duration_sec=report.actual_duration_sec,
+        production=report.production,
+        preview=report.preview,
+        creative=_creative_feedback(report.checks, scene_list, preview=report.preview),
+    )
 
 
 def cue_alignment_state(scene_list: SceneList) -> dict[str, Any]:
@@ -483,3 +692,273 @@ def _visual_clip_windows(scene_list: SceneList) -> dict[str, tuple[float, float]
 
 def _clip_id_lookup_keys(clip_id: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys((clip_id, clip_id.replace("-", "_"), clip_id.replace("_", "-"))))
+
+
+def _creative_feedback(
+    checks: list[QualityCheck],
+    scene_list: SceneList,
+    *,
+    preview: dict[str, Any] | None,
+) -> dict[str, Any]:
+    failures = [check for check in checks if not check.ok and check.blocks_release]
+    warnings = [check for check in checks if not check.ok and not check.blocks_release]
+    suggestions = _quality_suggestions(failures, warnings, scene_list, preview=preview)
+    score = max(0, 100 - (len(failures) * 18) - (len(warnings) * 5))
+    if failures:
+        review_level = "fix_before_publish"
+    elif warnings or _preview_errors(preview):
+        review_level = "review_recommended"
+    else:
+        review_level = "publish_ready"
+    return {
+        "score": score,
+        "review_level": review_level,
+        "summary": _creative_summary(score, review_level, len(failures), len(warnings)),
+        "suggestions": suggestions,
+    }
+
+
+def _creative_summary(score: int, review_level: str, failures: int, warnings: int) -> str:
+    if review_level == "publish_ready":
+        return f"Creative QA score {score}/100: render is ready for final human review."
+    if review_level == "review_recommended":
+        return f"Creative QA score {score}/100: review {warnings} warning(s) before publishing."
+    return f"Creative QA score {score}/100: fix {failures} blocking issue(s) before publishing."
+
+
+def _quality_suggestions(
+    failures: list[QualityCheck],
+    warnings: list[QualityCheck],
+    scene_list: SceneList,
+    *,
+    preview: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    by_name = {check.name: check for check in failures + warnings}
+    suggestions: list[dict[str, Any]] = []
+    for name in _suggestion_order():
+        check = by_name.get(name)
+        if check is None:
+            continue
+        suggestions.append(_suggestion_for_check(check, scene_list))
+    preview_errors = _preview_errors(preview)
+    if preview_errors:
+        suggestions.append({
+            "priority": "medium",
+            "area": "review",
+            "title": "Regenerate QA preview frames",
+            "detail": "; ".join(preview_errors[:3]),
+            "action": "Run `obify qa` again after confirming ffmpeg can extract frames.",
+        })
+    if not suggestions:
+        suggestions.append({
+            "priority": "low",
+            "area": "review",
+            "title": "Watch the contact sheet and final render",
+            "detail": f"{len(scene_list.scenes)} scene(s), {scene_list.total_duration_sec:.2f}s total.",
+            "action": "Open cache/qa/previews/contact_sheet.jpg and scan scene continuity before upload.",
+        })
+    return suggestions
+
+
+def _suggestion_order() -> tuple[str, ...]:
+    return (
+        "output_exists",
+        "output_size",
+        "video_stream",
+        "audio_stream",
+        "duration",
+        "video_duration",
+        "audio_duration",
+        "resolution",
+        "framerate",
+        "video_codec",
+        "audio_codec",
+        "pixel_format",
+        "container",
+        "audio_peak",
+        "audio_silence",
+        "black_frames",
+        "video_bitrate",
+        "audio_loudness_window",
+    )
+
+
+def _suggestion_for_check(check: QualityCheck, scene_list: SceneList) -> dict[str, Any]:
+    priority = "high" if check.blocks_release else "medium"
+    catalog = {
+        "output_exists": ("render", "Render output is missing", "Run `obify build` to create the final MP4."),
+        "output_size": ("render", "Rendered file is too small", "Rerender with ffmpeg and inspect the output file."),
+        "video_stream": ("render", "Video stream is missing", "Rerender the video; the output has no playable video track."),
+        "audio_stream": ("audio", "Audio stream is missing", "Check voiceover/music inputs, then rerender."),
+        "duration": ("timing", "Final duration does not match the plan", "Rerender from the current manifest and inspect scene timing."),
+        "video_duration": ("timing", "Video stream duration is off", "Review scene durations and rerender from the current manifest."),
+        "audio_duration": ("audio", "Audio stream duration is off", "Review audio cue alignment and rerender."),
+        "resolution": ("render", "Output resolution is wrong", "Fix manifest output resolution or renderer settings, then rerender."),
+        "framerate": ("render", "Output framerate is wrong", "Fix manifest framerate or renderer settings, then rerender."),
+        "video_codec": ("render", "Video codec is not publish-ready", "Render with the configured delivery codec."),
+        "audio_codec": ("audio", "Audio codec is not publish-ready", "Render with AAC audio for MP4 delivery."),
+        "pixel_format": ("render", "Pixel format may not play everywhere", "Render with yuv420p for broad playback compatibility."),
+        "container": ("render", "Container is not MP4-compatible", "Render to an MP4-compatible container."),
+        "audio_peak": ("audio", "Audio is clipping or too hot", "Lower voice/music/SFX gain or rerun the mastered audio chain."),
+        "audio_silence": ("audio", "Audio is effectively silent", "Check voiceover paths, music/SFX mix, and audio filter graph."),
+        "black_frames": ("visual", "Unexpected black section detected", "Open the contact sheet and review the reported timestamp range."),
+        "video_bitrate": ("visual", "Video bitrate may be too low", "Increase render bitrate or CRF quality for sharper final output."),
+        "audio_loudness_window": ("audio", "Audio loudness needs review", "Listen to the final mix and adjust gain if narration feels buried or harsh."),
+    }
+    area, title, action = catalog.get(
+        check.name,
+        ("review", f"Review {check.name}", "Inspect the QA report and rerun the affected stage."),
+    )
+    detail = check.detail
+    if check.name in {"duration", "video_duration", "audio_duration"}:
+        detail = f"{detail}; expected timeline has {len(scene_list.scenes)} scene(s)"
+    return {
+        "priority": priority,
+        "area": area,
+        "title": title,
+        "detail": detail,
+        "action": action,
+    }
+
+
+def _preview_errors(preview: dict[str, Any] | None) -> list[str]:
+    if not isinstance(preview, dict):
+        return []
+    artifacts = preview.get("artifacts")
+    if not isinstance(artifacts, dict):
+        return []
+    errors = artifacts.get("errors")
+    if not isinstance(errors, list):
+        return []
+    return [str(error) for error in errors if error]
+
+
+def _review_frame_points(scene_list: SceneList, *, max_frames: int) -> list[dict[str, Any]]:
+    points: list[dict[str, Any]] = []
+    for scene in scene_list.scenes:
+        if scene.duration_sec <= 0:
+            continue
+        if scene.duration_sec <= 0.2:
+            timestamp = scene.start_sec + (scene.duration_sec / 2)
+        else:
+            timestamp = scene.start_sec + min(max(scene.duration_sec / 2, 0.1), scene.duration_sec - 0.1)
+        points.append({
+            "scene_id": scene.id,
+            "timestamp_sec": round(timestamp, 3),
+        })
+    if max_frames <= 0 or len(points) <= max_frames:
+        return points
+    if max_frames == 1:
+        return [points[len(points) // 2]]
+    step = (len(points) - 1) / (max_frames - 1)
+    sampled_indexes = [round(index * step) for index in range(max_frames)]
+    sampled: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for index in sampled_indexes:
+        if index in seen:
+            continue
+        seen.add(index)
+        sampled.append(points[index])
+    return sampled
+
+
+def _run_preview_command(command: list[str]) -> str | None:
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=_PREVIEW_TIMEOUT_SEC,
+        )
+    except FileNotFoundError:
+        return "ffmpeg binary not found on PATH"
+    except subprocess.TimeoutExpired:
+        return f"ffmpeg preview generation timed out after {_PREVIEW_TIMEOUT_SEC}s"
+    if proc.returncode != 0:
+        return proc.stderr.strip() or "ffmpeg preview generation failed"
+    return None
+
+
+def _create_contact_sheet(
+    output_path: Path,
+    scene_list: SceneList,
+    contact_sheet: Path,
+) -> str | None:
+    total_duration = max(scene_list.total_duration_sec, 0.1)
+    interval = max(total_duration / _DEFAULT_PREVIEW_FRAMES, 0.25)
+    command = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        str(output_path),
+        "-vf",
+        f"fps=1/{interval:.3f},scale=320:-1,tile=3x4",
+        "-frames:v",
+        "1",
+        str(contact_sheet),
+    ]
+    return _run_preview_command(command)
+
+
+def _preview_payload(
+    *,
+    scene_list: SceneList,
+    output_path: Path,
+    output_size: int,
+    format_info: dict[str, Any],
+    video: dict[str, Any] | None,
+    audio: dict[str, Any] | None,
+    checks: list[QualityCheck],
+    actual_duration_sec: float | None,
+) -> dict[str, Any]:
+    failing = [check for check in checks if not check.ok]
+    return {
+        "output": {
+            "path": str(output_path),
+            "size_bytes": output_size,
+            "duration_sec": actual_duration_sec,
+            "format": format_info.get("format_name"),
+            "bitrate": _format_bitrate(_int_or_none(format_info.get("bit_rate"))),
+        },
+        "video": _stream_preview(video),
+        "audio": _stream_preview(audio),
+        "timeline": {
+            "scenes": len(scene_list.scenes),
+            "expected_duration_sec": scene_list.total_duration_sec,
+            "visual_clips": sum(len(scene.visuals) for scene in scene_list.scenes),
+            "music_cues": len(scene_list.audio.music),
+            "sound_effect_cues": len(scene_list.audio.sound_effects),
+        },
+        "attention": [
+            {
+                "name": check.name,
+                "severity": check.severity,
+                "detail": check.detail,
+            }
+            for check in failing
+        ],
+    }
+
+
+def _stream_preview(stream: dict[str, Any] | None) -> dict[str, Any] | None:
+    if stream is None:
+        return None
+    preview: dict[str, Any] = {
+        "codec": stream.get("codec_name"),
+        "duration_sec": _stream_duration(stream),
+        "bitrate": _format_bitrate(_int_or_none(stream.get("bit_rate"))),
+    }
+    if stream.get("codec_type") == "video":
+        preview.update({
+            "resolution": (
+                f"{stream.get('width')}x{stream.get('height')}"
+                if stream.get("width") and stream.get("height")
+                else None
+            ),
+            "framerate": _fps(stream),
+            "pixel_format": stream.get("pix_fmt"),
+        })
+    return preview

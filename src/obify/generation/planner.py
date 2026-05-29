@@ -30,6 +30,7 @@ def plan_generation(
     *,
     include_existing: bool = True,
     voiceover_durations: dict[str, float] | None = None,
+    include_timing_hints: bool = False,
 ) -> GenerationPlan:
     manifest = load_manifest(video_dir / "manifest.yaml")
     character_registry = load_character_registry(video_dir)
@@ -101,6 +102,8 @@ def plan_generation(
                         visual,
                         include_existing,
                         clip_id=visual.id or f"{scene.id}_clip_{visual_index:02d}",
+                        voiceover_durations=voiceover_durations,
+                        include_timing_hints=include_timing_hints,
                     )
                 )
 
@@ -211,11 +214,20 @@ def _motion_job(
     include_existing: bool,
     *,
     clip_id: str,
+    voiceover_durations: dict[str, float],
+    include_timing_hints: bool,
 ) -> GenerationJob:
     defaults = manifest.generation.defaults.motion
     output = _resolve(video_dir, spec.output)
     params = _params(spec.generation, defaults)
-    params.pop("duration_sec", None)
+    duration_sec = voiceover_durations.get(scene_id)
+    if duration_sec is not None:
+        params["duration_sec"] = duration_sec
+        params["timing_source"] = TIMING_SOURCE_MEASURED_VOICEOVER
+    elif params.get("duration_sec") is not None:
+        params.pop("duration_sec", None)
+        if include_timing_hints:
+            params["timing_source"] = TIMING_SOURCE_HINT
     params["clip_id"] = clip_id
     return GenerationJob(
         scene_id=scene_id,
@@ -324,6 +336,8 @@ def _sfx_job(
     provider = generation.provider or defaults.provider
     params = _params(generation, defaults)
     params.pop("duration_sec", None)
+    start_clip_id = spec.start_clip_id or _first_visual_clip_id(manifest)
+    end_clip_id = spec.end_clip_id or start_clip_id
     return GenerationJob(
         scene_id=f"sfx-{index + 1:02d}",
         asset_type=AssetType.SFX,
@@ -343,13 +357,22 @@ def _sfx_job(
                     "loop": spec.loop,
                     "start_sec": spec.start_sec,
                     "prompt_influence": spec.prompt_influence,
-                    "start_clip_id": spec.start_clip_id,
-                    "end_clip_id": spec.end_clip_id or spec.start_clip_id,
+                    "start_clip_id": start_clip_id,
+                    "end_clip_id": end_clip_id,
                 }.items()
                 if value is not None
             },
         },
     )
+
+
+def _first_visual_clip_id(manifest: ManifestModel) -> str | None:
+    for scene in manifest.scenes:
+        if not scene.visuals:
+            continue
+        first = scene.visuals[0]
+        return first.id or f"{scene.id}_clip_01"
+    return None
 
 
 def _resolve(video_dir: Path, raw: str) -> Path:

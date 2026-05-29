@@ -309,6 +309,28 @@ def test_planning_development_budget_allows_unlimited_max(tmp_path: Path):
     assert s.planning.development.budgets.motion_scenes.is_unlimited
 
 
+def test_planning_development_still_clip_budget_allows_unlimited_max(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  development:\n"
+        "    budgets:\n"
+        "      still_clips_per_scene:\n"
+        "        mode: max\n"
+        "        count: -1\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.planning.development.budgets.still_clips_per_scene == DevelopmentBudgetSettings(
+        mode="max",
+        count=-1,
+        strategy="dense_anchors",
+    )
+    assert s.planning.development.budgets.still_clips_per_scene.is_unlimited
+
+
 def test_planning_development_budget_rejects_unlimited_exact(tmp_path: Path):
     p = tmp_path / "settings.yaml"
     p.write_text(

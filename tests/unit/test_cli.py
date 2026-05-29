@@ -1046,6 +1046,15 @@ def test_qa_writes_production_metadata_from_render_summary(
         )
 
     monkeypatch.setattr("obify.core.quality.inspect_output", fake_inspect_output)
+    monkeypatch.setattr(
+        "obify.core.quality.create_quality_preview_artifacts",
+        lambda output_path, scene_list, preview_dir: {
+            "directory": str(preview_dir),
+            "frames": [],
+            "contact_sheet": None,
+            "errors": [],
+        },
+    )
 
     result = runner.invoke(cli, ["qa", str(v)])
 
@@ -1055,6 +1064,9 @@ def test_qa_writes_production_metadata_from_render_summary(
     assert report["production"]["render_run_id"] == summary["run_id"]
     assert report["production"]["manifest_hash"] == summary["manifest_hash"]
     assert report["production"]["rendered_output_path"] == "output/v.mp4"
+    assert Path(report["preview"]["artifacts"]["directory"]).name == "previews"
+    assert report["creative"]["review_level"] == "publish_ready"
+    assert "Creative QA score" in result.output
 
 
 def test_qa_blocks_stale_render_summary(tmp_path: Path, stub_duration, monkeypatch):
@@ -1077,6 +1089,15 @@ def test_qa_blocks_stale_render_summary(tmp_path: Path, stub_duration, monkeypat
         )
 
     monkeypatch.setattr("obify.core.quality.inspect_output", fake_inspect_output)
+    monkeypatch.setattr(
+        "obify.core.quality.create_quality_preview_artifacts",
+        lambda output_path, scene_list, preview_dir: {
+            "directory": str(preview_dir),
+            "frames": [],
+            "contact_sheet": None,
+            "errors": [],
+        },
+    )
 
     result = runner.invoke(cli, ["qa", str(v)])
     allowed = runner.invoke(cli, ["qa", str(v), "--allow-stale-render"])

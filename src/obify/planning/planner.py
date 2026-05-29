@@ -6,6 +6,7 @@ from typing import Any
 from obify.core.project import ProjectConfig, load_project_config
 from obify.core.settings import PlanningSettings
 from obify.planning.context import PlannerMode, PlanningContext
+from obify.planning.director import enhance_directorial_quality
 from obify.planning.models import (
     AudioMixPlan,
     MusicArcPlan,
@@ -66,7 +67,7 @@ def plan_from_script(
         if document.path is not None
         else "script.md"
     )
-    return ProductionPlan(
+    plan = ProductionPlan(
         version=1,
         title=title,
         slug=slug,
@@ -83,6 +84,7 @@ def plan_from_script(
             "sfx_cue_count": len(sfx_cues),
         },
     )
+    return enhance_directorial_quality(plan)
 
 
 def _validate_script_for_planning(document) -> None:
@@ -231,6 +233,10 @@ def _planned_visual_clips(scene, defaults: dict[str, Any]) -> tuple[PlannedVisua
         anchor = clip.anchor if hasattr(clip, "anchor") else clip.get("anchor")
         ken_burns = clip.ken_burns if hasattr(clip, "ken_burns") else clip.get("ken_burns")
         fit = clip.fit if hasattr(clip, "fit") else clip.get("fit")
+        shot_type = clip.shot_type if hasattr(clip, "shot_type") else clip.get("shot_type")
+        edit = clip.edit if hasattr(clip, "edit") else clip.get("edit")
+        camera = clip.camera if hasattr(clip, "camera") else clip.get("camera")
+        grade = clip.grade if hasattr(clip, "grade") else clip.get("grade")
         clip_id = clip.id if hasattr(clip, "id") else clip.get("id") or clip.get("clip_id")
         clip_id = _canonical_clip_id(clip_id) if clip_id else f"{scene_id}_clip_{index:02d}"
         if clip_type not in {"still", "motion"}:
@@ -273,6 +279,10 @@ def _planned_visual_clips(scene, defaults: dict[str, Any]) -> tuple[PlannedVisua
                 anchor=anchor,
                 ken_burns=ken_burns,
                 fit=fit,
+                shot_type=shot_type,
+                edit=edit if isinstance(edit, dict) else None,
+                camera=camera if isinstance(camera, dict) else None,
+                grade=grade if isinstance(grade, dict) else None,
             )
         )
     return tuple(planned)

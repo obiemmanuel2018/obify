@@ -443,6 +443,7 @@ def _qa_artifacts(report: dict[str, Any] | None) -> dict[str, Any] | None:
         "summary": report.get("summary"),
         "created_at": report.get("created_at"),
         "output_path": report.get("output_path"),
+        "creative": report.get("creative"),
         "cue_alignment": (
             report.get("production", {}).get("cue_alignment")
             if isinstance(report.get("production"), dict)

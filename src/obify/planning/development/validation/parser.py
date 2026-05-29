@@ -307,12 +307,20 @@ def visual_clips(value: Any) -> tuple[VisualClip, ...]:
                     anchor=string(item.get("anchor")),
                     ken_burns=string(item.get("ken_burns")),
                     fit=string(item.get("fit")),
+                    shot_type=string(item.get("shot_type")),
+                    edit=mapping_or_none(item.get("edit")),
+                    camera=mapping_or_none(item.get("camera")),
+                    grade=mapping_or_none(item.get("grade")),
                     movement_reason=string(item.get("movement_reason")),
                     notes=string(item.get("notes")),
                 )
             )
         return tuple(clips)
     return ()
+
+
+def mapping_or_none(value: Any) -> dict[str, Any] | None:
+    return value if isinstance(value, dict) and value else None
 
 
 def production_priority(value: Any) -> ProductionPriority:

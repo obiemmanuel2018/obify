@@ -165,6 +165,22 @@ Visual Clips:
   - type: still
     prompt: Wide establishing still of the empty courtyard.
     duration: 4s
+    shot_type: establishing
+    camera:
+      move: locked
+      intensity: subtle
+      anchor: horizon
+    grade:
+      temperature: warm
+      contrast: soft
+      saturation: rich
+      vignette: subtle
+      grain: fine
+    edit:
+      emphasis: high
+      hold_after_sec: 0.4
+      silence_after_sec: 0.1
+      cut_style: delayed
   - type: still
     prompt: Close still of waiting hands in torchlight.
     duration: 3s
@@ -178,7 +194,112 @@ Visual Clips:
     assert len(scene.visual_clips) == 2
     assert scene.still is None
     assert scene.visual_clips[0].asset.output == "assets/stills/scene_01_clip_01.png"
+    assert scene.visual_clips[0].shot_type == "establishing"
+    assert scene.visual_clips[0].camera == {
+        "move": "locked",
+        "intensity": "subtle",
+        "anchor": "horizon",
+    }
+    assert scene.visual_clips[0].grade["temperature"] == "warm"
+    assert scene.visual_clips[0].edit["cut_style"] == "delayed"
     assert scene.visual_clips[1].duration == "3s"
+
+
+def test_build_production_plan_adds_directorial_quality_defaults(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Directorial Episode
+---
+
+## Scene 01: Threat
+duration: 8s
+
+Voiceover:
+The king thought fear would be enough.
+
+Visual Clips:
+  - type: still
+    prompt: Wide establishing still of the dark royal court.
+    duration: 4s
+  - type: still
+    prompt: Close still of waiting hands in torchlight.
+    duration: 4s
+
+## Scene 02: Dawn
+duration: 8s
+
+Voiceover:
+At dawn, hope returned quietly.
+
+Visual Clips:
+  - type: still
+    prompt: Warm dawn light crossing the doorway.
+    duration: 8s
+""",
+        encoding="utf-8",
+    )
+
+    plan = build_production_plan(video)
+
+    first_scene = plan.scenes[0]
+    assert plan.metadata["directorial_quality_pass"] == "phase_1"
+    assert first_scene.visual_clips[0].shot_type == "establishing"
+    assert first_scene.visual_clips[0].camera == {
+        "move": "slow_push",
+        "intensity": "subtle",
+        "anchor": "horizon",
+    }
+    assert first_scene.visual_clips[0].grade["temperature"] == "cool"
+    assert first_scene.visual_clips[1].shot_type == "detail"
+    assert first_scene.visual_clips[1].ken_burns == "subtle_pan_right"
+    assert plan.scenes[1].transition_in == "fade"
+    assert plan.scenes[1].visual_clips[0].grade["temperature"] == "warm"
+
+
+def test_build_production_plan_adds_richer_transition_defaults(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Transition Episode
+---
+
+## Scene 01: Room
+duration: 5s
+
+Voiceover:
+She waited in the room.
+
+Visual:
+A quiet room before the journey.
+
+## Scene 02: Road
+duration: 5s
+
+Voiceover:
+Meanwhile, across the road, the village came into view.
+
+Visual:
+A wide road leading toward the village.
+
+## Scene 03: Door
+duration: 5s
+
+Voiceover:
+The door opened, and the truth was revealed.
+
+Visual:
+A doorway opening into warm light.
+""",
+        encoding="utf-8",
+    )
+
+    plan = build_production_plan(video)
+
+    assert plan.scenes[1].transition_in == "slide_right"
+    assert plan.scenes[2].transition_in == "wipe_left"
 
 
 def test_build_production_plan_preserves_visual_grammar(tmp_path: Path):

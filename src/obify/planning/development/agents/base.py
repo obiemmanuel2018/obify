@@ -6,7 +6,22 @@ from typing import Any, Protocol
 
 from obify.core.models import KEN_BURNS_VARIANTS
 from obify.core.settings import PlanningSettings
-from obify.core.models import MotionFit, StillFit, TransitionIn
+from obify.core.models import (
+    CameraAnchor,
+    CameraIntensity,
+    CameraMove,
+    EditCutStyle,
+    EditEmphasis,
+    GradeContrast,
+    GradeGrain,
+    GradeSaturation,
+    GradeTemperature,
+    GradeVignette,
+    MotionFit,
+    ShotType,
+    StillFit,
+    TransitionIn,
+)
 
 from obify.planning.development.pipeline.context import DevelopmentChainContext, StageResult
 from obify.planning.development.validation.parser import agent_response_text, extract_json_object_text
@@ -15,6 +30,17 @@ from typing import get_args
 SUPPORTED_TRANSITIONS = tuple(get_args(TransitionIn))
 SUPPORTED_STILL_FITS = tuple(get_args(StillFit))
 SUPPORTED_MOTION_FITS = tuple(get_args(MotionFit))
+SUPPORTED_SHOT_TYPES = tuple(get_args(ShotType))
+SUPPORTED_EDIT_EMPHASIS = tuple(get_args(EditEmphasis))
+SUPPORTED_EDIT_CUT_STYLES = tuple(get_args(EditCutStyle))
+SUPPORTED_CAMERA_MOVES = tuple(get_args(CameraMove))
+SUPPORTED_CAMERA_INTENSITIES = tuple(get_args(CameraIntensity))
+SUPPORTED_CAMERA_ANCHORS = tuple(get_args(CameraAnchor))
+SUPPORTED_GRADE_TEMPERATURES = tuple(get_args(GradeTemperature))
+SUPPORTED_GRADE_CONTRASTS = tuple(get_args(GradeContrast))
+SUPPORTED_GRADE_SATURATIONS = tuple(get_args(GradeSaturation))
+SUPPORTED_GRADE_VIGNETTES = tuple(get_args(GradeVignette))
+SUPPORTED_GRADE_GRAINS = tuple(get_args(GradeGrain))
 
 class RoleAgentError(RuntimeError):
     pass
@@ -257,11 +283,34 @@ def _production_constraints(settings: PlanningSettings, role: str) -> dict[str, 
             "supported_ken_burns": list(KEN_BURNS_VARIANTS),
             "supported_still_fits": list(SUPPORTED_STILL_FITS),
             "supported_motion_fits": list(SUPPORTED_MOTION_FITS),
+            "directorial_metadata": {
+                "shot_type": list(SUPPORTED_SHOT_TYPES),
+                "edit": {
+                    "emphasis": list(SUPPORTED_EDIT_EMPHASIS),
+                    "cut_style": list(SUPPORTED_EDIT_CUT_STYLES),
+                    "hold_after_sec": "number >= 0",
+                    "silence_after_sec": "number >= 0",
+                },
+                "camera": {
+                    "move": list(SUPPORTED_CAMERA_MOVES),
+                    "intensity": list(SUPPORTED_CAMERA_INTENSITIES),
+                    "anchor": list(SUPPORTED_CAMERA_ANCHORS),
+                    "settle_last_sec": "number >= 0",
+                },
+                "grade": {
+                    "temperature": list(SUPPORTED_GRADE_TEMPERATURES),
+                    "contrast": list(SUPPORTED_GRADE_CONTRASTS),
+                    "saturation": list(SUPPORTED_GRADE_SATURATIONS),
+                    "vignette": list(SUPPORTED_GRADE_VIGNETTES),
+                    "grain": list(SUPPORTED_GRADE_GRAINS),
+                },
+            },
             "rules": [
                 "Use type='still' for ordinary generated images.",
                 "Use type='motion' only when the motion budget allows it.",
                 "When motion is not allowed, express camera movement through ken_burns on still clips.",
                 "Do not exceed max_visual_clips_per_scene.",
+                "Choose directorial metadata only from directorial_metadata.",
             ],
         }
     return constraints

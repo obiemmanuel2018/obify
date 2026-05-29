@@ -57,10 +57,6 @@ def render_developed_script(script: DevelopedScript) -> str:
             lines.append("")
             lines.append("Voiceover Direction:")
             lines.append(scene.voiceover_direction.strip())
-        if scene.audio_intent:
-            lines.append("")
-            lines.append("Audio Intent:")
-            lines.append(scene.audio_intent.strip())
         lines.append("")
         if scene.visual_clips:
             lines.append("Visual Clips:")
@@ -73,6 +69,10 @@ def render_developed_script(script: DevelopedScript) -> str:
                     **({"anchor": clip.anchor} if clip.anchor else {}),
                     **({"ken_burns": clip.ken_burns} if clip.ken_burns else {}),
                     **({"fit": clip.fit} if clip.fit else {}),
+                    **({"shot_type": clip.shot_type} if clip.shot_type else {}),
+                    **({"edit": clip.edit} if clip.edit else {}),
+                    **({"camera": clip.camera} if clip.camera else {}),
+                    **({"grade": clip.grade} if clip.grade else {}),
                 }
                 for clip in scene.visual_clips
             ]

@@ -47,6 +47,10 @@ class VisualClipOutput(BaseModel):
     anchor: str | None = None
     ken_burns: str | None = None
     fit: str | None = None
+    shot_type: str | None = None
+    edit: dict[str, Any] | None = None
+    camera: dict[str, Any] | None = None
+    grade: dict[str, Any] | None = None
     movement_reason: str | None = None
     notes: str | None = None
 
@@ -178,6 +182,10 @@ def developed_script_from_output(
                     anchor=clip.anchor,
                     ken_burns=clip.ken_burns,
                     fit=clip.fit,
+                    shot_type=clip.shot_type,
+                    edit=clip.edit,
+                    camera=clip.camera,
+                    grade=clip.grade,
                     movement_reason=clip.movement_reason,
                     notes=clip.notes,
                 )

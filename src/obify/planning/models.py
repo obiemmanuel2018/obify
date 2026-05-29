@@ -70,6 +70,10 @@ class PlannedVisualClip:
     anchor: str | None = None
     ken_burns: str | None = None
     fit: str | None = None
+    shot_type: str | None = None
+    edit: dict[str, Any] | None = None
+    camera: dict[str, Any] | None = None
+    grade: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -217,6 +221,10 @@ def _visual_clip_from_dict(data: Any) -> PlannedVisualClip:
         anchor=_optional_str(data.get("anchor")),
         ken_burns=_optional_str(data.get("ken_burns")),
         fit=_optional_str(data.get("fit")),
+        shot_type=_optional_str(data.get("shot_type")),
+        edit=_mapping_or_none(data.get("edit")),
+        camera=_mapping_or_none(data.get("camera")),
+        grade=_mapping_or_none(data.get("grade")),
     )
 
 
@@ -292,6 +300,10 @@ def _optional_mix_from_dict(data: Any) -> AudioMixPlan | None:
 
 def _mapping(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _mapping_or_none(value: Any) -> dict[str, Any] | None:
+    return value if isinstance(value, dict) else None
 
 
 def _list_of_dicts(value: Any) -> list[dict[str, Any]]:

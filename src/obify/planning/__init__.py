@@ -6,6 +6,7 @@ from obify.planning.compiler import (
     parse_duration_hint,
     write_manifest_from_plan,
 )
+from obify.planning.director import enhance_directorial_quality
 from obify.planning.models import (
     PlannedAsset,
     ProductionPlan,
@@ -60,6 +61,7 @@ __all__ = [
     "build_production_plan",
     "compile_plan_file",
     "hash_plan_file",
+    "enhance_directorial_quality",
     "inspect_plan",
     "inspect_plan_status",
     "load_plan_json",

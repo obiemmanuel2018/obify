@@ -4,6 +4,7 @@ import pytest
 
 from obify.core.assembler import assemble, AssemblerError
 from obify.core.models import StillVisual, MotionVisual, VisualClip
+from obify.core.settings import Settings
 from obify.core.transcription import Word
 from obify.generation.timing import VoiceoverAlignmentEntry, write_voiceover_alignment_cache
 
@@ -493,6 +494,31 @@ def test_assemble_applies_default_ken_burns_to_stills(tmp_path: Path, monkeypatc
     assert sl.scenes[0].visuals[0].visual.ken_burns == "subtle_zoom_in"
 
 
+def test_assemble_preserves_render_quality(tmp_path: Path, monkeypatch):
+    base = _make_video(tmp_path)
+    _write_manifest(base, {
+        "version": 1,
+        "title": "T", "slug": "t",
+        "output": {
+            "resolution": "1920x1080",
+            "framerate": 30,
+            "format": "mp4",
+            "codec": "h264",
+            "render_quality": "master",
+        },
+        "scenes": [
+            {"id": "s1",
+             "voiceover": "assets/voiceover/scene-01.mp3",
+             "visual": {"type": "still", "path": "assets/stills/scene-01.png"}},
+        ],
+    })
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 5.0)
+
+    sl = assemble(base / "manifest.yaml")
+
+    assert sl.output.render_quality == "master"
+
+
 def test_explicit_ken_burns_wins_over_default(tmp_path: Path, monkeypatch):
     base = _make_video(tmp_path)
     _write_manifest(base, {
@@ -550,6 +576,43 @@ def test_assemble_text_overlays_and_title_card(tmp_path: Path, monkeypatch):
     assert [overlay.text for overlay in overlays] == ["Opening Hook", "Manual caption"]
     assert overlays[0].kind == "title"
     assert overlays[0].duration_sec == pytest.approx(3.0)
+
+
+def test_assemble_preserves_visual_directorial_metadata(tmp_path: Path, monkeypatch):
+    base = tmp_path / "video"
+    (base / "assets" / "voiceover").mkdir(parents=True)
+    (base / "assets" / "stills").mkdir(parents=True)
+    (base / "assets" / "voiceover" / "s.mp3").write_bytes(b"x")
+    (base / "assets" / "stills" / "s.png").write_bytes(b"x")
+    _write_manifest(base, {
+        "version": 1,
+        "title": "T",
+        "slug": "t",
+        "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+        "scenes": [{
+            "id": "s1",
+            "voiceover": "assets/voiceover/s.mp3",
+            "visual": {
+                "id": "s1_clip_01",
+                "type": "still",
+                "path": "assets/stills/s.png",
+                "shot_type": "closeup",
+                "edit": {"emphasis": "high", "hold_after_sec": 1.2},
+                "camera": {"move": "locked", "intensity": "subtle", "anchor": "center"},
+                "grade": {"temperature": "warm", "contrast": "soft", "saturation": "restrained"},
+            },
+        }],
+    })
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 5.0)
+
+    sl = assemble(base / "manifest.yaml", settings=Settings())
+    clip = sl.scenes[0].visuals[0]
+
+    assert clip.shot_type == "closeup"
+    assert clip.edit.emphasis == "high"
+    assert clip.edit.hold_after_sec == pytest.approx(1.2)
+    assert clip.camera.move == "locked"
+    assert clip.grade.temperature == "warm"
 
 
 def test_assemble_missing_asset_raises(tmp_path: Path):

@@ -18,6 +18,17 @@ from obify.planning.development.pipeline.context import DevelopmentChainContext,
 _TRANSITIONS = {"cut", "fade", "dissolve", "wipe_left", "wipe_right", "slide_left", "slide_right"}
 _STILL_FITS = {"cover", "contain"}
 _MOTION_FITS = {"loop", "trim", "stretch"}
+_SHOT_TYPES = {"establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"}
+_EDIT_EMPHASIS = {"low", "medium", "high"}
+_CUT_STYLES = {"normal", "hard", "soft", "delayed", "audio_first", "picture_first"}
+_CAMERA_MOVES = {"slow_push", "pull_back", "pan", "drift", "locked", "settle"}
+_CAMERA_INTENSITIES = {"subtle", "normal", "dramatic"}
+_CAMERA_ANCHORS = {"center", "face_left_third", "object_right", "horizon"}
+_GRADE_TEMPERATURES = {"neutral", "warm", "cool"}
+_GRADE_CONTRASTS = {"soft", "normal", "strong"}
+_GRADE_SATURATIONS = {"restrained", "normal", "rich"}
+_GRADE_VIGNETTES = {"none", "subtle", "strong"}
+_GRADE_GRAINS = {"none", "fine", "visible"}
 
 
 def assemble_developed_script(context: DevelopmentChainContext) -> DevelopedScript:
@@ -114,6 +125,10 @@ def _visual_clips(visual: dict[str, Any]) -> tuple[VisualClip, ...]:
                 anchor=_clean(item.get("anchor_text")) or _clean(item.get("anchor")),
                 ken_burns=_ken_burns(_clean(item.get("ken_burns"))),
                 fit=_fit(_clean(item.get("fit")), clip_type),
+                shot_type=_shot_type(_clean(item.get("shot_type"))),
+                edit=_edit(item.get("edit")),
+                camera=_camera(item.get("camera")),
+                grade=_grade(item.get("grade")),
                 notes=_clean(item.get("visual_intent")),
             )
         )
@@ -505,6 +520,86 @@ def _fit(value: str | None, clip_type: str) -> str | None:
     if clip_type == "motion":
         return "trim" if "trim" in normalized else "loop"
     return "contain" if "contain" in normalized else "cover"
+
+
+def _shot_type(value: str | None) -> str | None:
+    normalized = _token(value)
+    if normalized in _SHOT_TYPES:
+        return normalized
+    if normalized in {"wide", "wide_shot", "establish"}:
+        return "establishing"
+    if normalized in {"close", "close_up", "portrait"}:
+        return "closeup"
+    if normalized in {"object", "hands"}:
+        return "detail"
+    return None
+
+
+def _edit(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    edit: dict[str, Any] = {}
+    emphasis = _token(_clean(value.get("emphasis")))
+    if emphasis in _EDIT_EMPHASIS:
+        edit["emphasis"] = emphasis
+    cut_style = _token(_clean(value.get("cut_style")))
+    if cut_style in _CUT_STYLES:
+        edit["cut_style"] = cut_style
+    hold_after_sec = _nonnegative_float(value.get("hold_after_sec"))
+    if hold_after_sec is not None:
+        edit["hold_after_sec"] = hold_after_sec
+    silence_after_sec = _nonnegative_float(value.get("silence_after_sec"))
+    if silence_after_sec is not None:
+        edit["silence_after_sec"] = silence_after_sec
+    return edit or None
+
+
+def _camera(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    camera: dict[str, Any] = {}
+    move = _token(_clean(value.get("move")))
+    if move in _CAMERA_MOVES:
+        camera["move"] = move
+    intensity = _token(_clean(value.get("intensity")))
+    if intensity in _CAMERA_INTENSITIES:
+        camera["intensity"] = intensity
+    anchor = _token(_clean(value.get("anchor")))
+    if anchor in _CAMERA_ANCHORS:
+        camera["anchor"] = anchor
+    settle_last_sec = _nonnegative_float(value.get("settle_last_sec"))
+    if settle_last_sec is not None:
+        camera["settle_last_sec"] = settle_last_sec
+    return camera or None
+
+
+def _grade(value: Any) -> dict[str, str] | None:
+    if not isinstance(value, dict):
+        return None
+    grade: dict[str, str] = {}
+    temperature = _token(_clean(value.get("temperature")))
+    if temperature in _GRADE_TEMPERATURES:
+        grade["temperature"] = temperature
+    contrast = _token(_clean(value.get("contrast")))
+    if contrast in _GRADE_CONTRASTS:
+        grade["contrast"] = contrast
+    saturation = _token(_clean(value.get("saturation")))
+    if saturation in _GRADE_SATURATIONS:
+        grade["saturation"] = saturation
+    vignette = _token(_clean(value.get("vignette")))
+    if vignette in _GRADE_VIGNETTES:
+        grade["vignette"] = vignette
+    grain = _token(_clean(value.get("grain")))
+    if grain in _GRADE_GRAINS:
+        grade["grain"] = grain
+    return grade or None
+
+
+def _nonnegative_float(value: Any) -> float | None:
+    parsed = _float(value)
+    if parsed is None:
+        return None
+    return max(0.0, parsed)
 
 
 def _token(value: str | None) -> str:

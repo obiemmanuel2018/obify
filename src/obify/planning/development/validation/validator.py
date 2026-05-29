@@ -221,10 +221,10 @@ def _visual_clip_errors(scene, settings: PlanningSettings) -> list[str]:
             )
         if multi_clip and scene.voiceover is not None and not _has_value(clip.anchor):
             errors.append(
-                f"{scene.id} visual clip {index} needs anchor for timing alignment"
+                f"{scene.id} visual clip {index} needs duration or anchor for timing alignment"
             )
     max_visual_clips = settings.development.budgets.still_clips_per_scene.count
-    if multi_clip and len(scene.visual_clips) > max_visual_clips:
+    if multi_clip and max_visual_clips >= 0 and len(scene.visual_clips) > max_visual_clips:
         errors.append(
             f"{scene.id} uses {len(scene.visual_clips)} visual clips; "
             f"keep multi-clip scenes to {max_visual_clips} or fewer"

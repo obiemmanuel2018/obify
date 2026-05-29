@@ -6,6 +6,17 @@ from obify.core.render_readiness import check_render_readiness
 from obify.core.transcription import Transcription, Word
 
 
+def _png_header(width: int, height: int) -> bytes:
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        b"\x00\x00\x00\rIHDR"
+        + width.to_bytes(4, "big")
+        + height.to_bytes(4, "big")
+        + b"\x08\x02\x00\x00\x00"
+        + b"\x00\x00\x00\x00"
+    )
+
+
 def _write_manifest(video: Path, *, include_sfx: bool = False) -> None:
     (video / "assets" / "voiceover").mkdir(parents=True)
     (video / "assets" / "stills").mkdir(parents=True)
@@ -177,3 +188,42 @@ def test_render_readiness_accepts_implicit_visual_durations(tmp_path: Path, monk
     assert report.ok
     assert report.scene_list is not None
     assert [clip.duration_sec for clip in report.scene_list.scenes[0].visuals] == [1.0, 1.0]
+
+
+def test_render_readiness_rejects_tiny_still_asset(tmp_path: Path, monkeypatch):
+    video = tmp_path / "video"
+    video.mkdir()
+    _write_manifest(video)
+    (video / "assets" / "stills" / "s1.png").write_bytes(_png_header(120, 120))
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda path: 2.0)
+
+    report = check_render_readiness(video)
+
+    assert not report.ok
+    assert any("still visual is too small" in issue.message for issue in report.errors)
+
+
+def test_render_readiness_warns_on_low_resolution_and_duplicate_stills(
+    tmp_path: Path,
+    monkeypatch,
+):
+    video = tmp_path / "video"
+    video.mkdir()
+    _write_manifest(video)
+    image = _png_header(1280, 720)
+    (video / "assets" / "stills" / "s1.png").write_bytes(image)
+    (video / "assets" / "stills" / "s2.png").write_bytes(image)
+    manifest = yaml.safe_load((video / "manifest.yaml").read_text(encoding="utf-8"))
+    manifest["scenes"][0]["visuals"] = [
+        {"type": "still", "path": "assets/stills/s1.png", "duration_sec": 1},
+        {"type": "still", "path": "assets/stills/s2.png", "duration_sec": 1},
+    ]
+    manifest["scenes"][0].pop("visual")
+    (video / "manifest.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda path: 2.0)
+
+    report = check_render_readiness(video)
+
+    assert report.ok
+    assert any("below output resolution" in issue.message for issue in report.warnings)
+    assert any("repeats an existing image" in issue.message for issue in report.warnings)

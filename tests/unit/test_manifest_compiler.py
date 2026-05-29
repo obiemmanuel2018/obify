@@ -323,6 +323,45 @@ def test_plan_json_round_trips_before_compiling(tmp_path: Path):
     assert loaded.scenes[0].motion.output == "assets/motion/scene_01.mp4"
 
 
+def test_script_compile_preserves_unicode_in_plan_and_manifest(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-04"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Widow of Zarephath
+---
+
+## Scene 01: The Empty Jar
+duration: 7s
+
+Voiceover:
+The widow's jar was nearly empty — but her story wasn't finished.
+
+Visual Clips:
+  - type: still
+    prompt: A clay jar — almost empty, morning light on worn hands.
+    duration: 7s
+    anchor: jar was nearly empty
+""",
+        encoding="utf-8",
+    )
+    plan = build_production_plan(video, planner="deterministic")
+    plan_path = video / "cache" / "planning" / "plan.json"
+    manifest_path = video / "manifest.yaml"
+
+    write_plan_json(plan, plan_path)
+    write_manifest_from_plan(load_plan_json(plan_path), manifest_path)
+
+    raw_plan = plan_path.read_text(encoding="utf-8")
+    raw_manifest = manifest_path.read_text(encoding="utf-8")
+    assert "—" in raw_plan
+    assert "—" in raw_manifest
+    assert "\\u2014" not in raw_plan
+    assert "\\u2014" not in raw_manifest
+    assert "wasn't" in raw_plan
+    assert "wasn't" in raw_manifest
+
+
 def test_compile_requires_visual_asset(tmp_path: Path):
     video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
     _write_project(video)

@@ -18,6 +18,9 @@ from obify.core.manifest import (
 from obify.core.models import (
     AudioMixSettings,
     AudioSettings,
+    CameraSettings,
+    EditSettings,
+    GradeSettings,
     IntroOutro,
     MotionVisual,
     MusicSettings,
@@ -32,6 +35,7 @@ from obify.core.models import (
     VoiceoverCleanupSettings,
 )
 from obify.core.sentence_timing import (
+    infer_visual_durations,
     infer_visual_durations_from_anchors,
 )
 from obify.core.settings import Settings
@@ -64,6 +68,7 @@ def _output_settings(spec) -> OutputSettings:
         style=spec.style,
         default_ken_burns=spec.default_ken_burns,
         ken_burns_quality=spec.ken_burns_quality,
+        render_quality=spec.render_quality,
     )
 
 
@@ -122,6 +127,49 @@ def _text_overlay(spec) -> TextOverlay:
     )
 
 
+def _edit_settings(spec) -> EditSettings | None:
+    if spec is None:
+        return None
+    return EditSettings(
+        emphasis=spec.emphasis,
+        hold_after_sec=spec.hold_after_sec,
+        silence_after_sec=spec.silence_after_sec,
+        cut_style=spec.cut_style,
+    )
+
+
+def _camera_settings(spec) -> CameraSettings | None:
+    if spec is None:
+        return None
+    return CameraSettings(
+        move=spec.move,
+        intensity=spec.intensity,
+        anchor=spec.anchor,
+        settle_last_sec=spec.settle_last_sec,
+    )
+
+
+def _grade_settings(spec) -> GradeSettings | None:
+    if spec is None:
+        return None
+    return GradeSettings(
+        temperature=spec.temperature,
+        contrast=spec.contrast,
+        saturation=spec.saturation,
+        vignette=spec.vignette,
+        grain=spec.grain,
+    )
+
+
+def _visual_clip_metadata(spec) -> dict:
+    return {
+        "shot_type": getattr(spec, "shot_type", None),
+        "edit": _edit_settings(getattr(spec, "edit", None)),
+        "camera": _camera_settings(getattr(spec, "camera", None)),
+        "grade": _grade_settings(getattr(spec, "grade", None)),
+    }
+
+
 def _text_overlays(scene_spec) -> list[TextOverlay]:
     overlays = [_text_overlay(spec) for spec in scene_spec.text_overlays]
     if scene_spec.title_card is None:
@@ -167,8 +215,8 @@ def _visual_clips(
     """Convert normalised manifest visuals into timeline clips.
 
     Single-visual scenes fill the full measured scene duration. Multi-visual
-    voiceover scenes are timed by clip anchors only; sentence fallback is no
-    longer a timing source for anchored production manifests.
+    voiceover scenes prefer clip anchors when present, with legacy sentence
+    timing and remainder distribution kept for older manifests.
     """
     raw_clips = scene_spec.visuals  # always a list after manifest normalisation
     if len(raw_clips) > 1:
@@ -186,8 +234,35 @@ def _visual_clips(
                         default_ken_burns=default_ken_burns,
                     ),
                     duration_sec=round(float(duration) * scale, 6),
+                    **_visual_clip_metadata(vc),
                 )
                 for index, (vc, duration) in enumerate(zip(raw_clips, explicit), start=1)
+            ]
+        if any(duration is not None for duration in explicit):
+            explicit_total = sum(float(duration or 0.0) for duration in explicit)
+            implicit_count = sum(1 for duration in explicit if duration is None)
+            implicit_duration = (
+                max(0.0, scene_duration - explicit_total) / implicit_count
+                if implicit_count
+                else 0.0
+            )
+            durations = [
+                float(duration) if duration is not None else implicit_duration
+                for duration in explicit
+            ]
+            return [
+                VisualClip(
+                    id=_visual_clip_id(scene_spec.id, index, vc),
+                    visual=_visual(
+                        vc,
+                        base=base,
+                        asset_root=asset_root,
+                        default_ken_burns=default_ken_burns,
+                    ),
+                    duration_sec=d,
+                    **_visual_clip_metadata(vc),
+                )
+                for index, (vc, d) in enumerate(zip(raw_clips, durations), start=1)
             ]
         if voiceover_path is None:
             raise AssemblerError(
@@ -209,8 +284,10 @@ def _visual_clips(
             scene_duration,
         )
         if durations is None:
-            raise AssemblerError(
-                f"scene {scene_spec.id!r}: multi-visual timing requires valid clip anchors"
+            durations = infer_visual_durations(
+                len(raw_clips),
+                transcription,
+                scene_duration,
             )
 
         return [
@@ -223,6 +300,7 @@ def _visual_clips(
                     default_ken_burns=default_ken_burns,
                 ),
                 duration_sec=d,
+                **_visual_clip_metadata(vc),
             )
             for index, (vc, d) in enumerate(zip(raw_clips, durations), start=1)
         ]
@@ -241,6 +319,7 @@ def _visual_clips(
                 default_ken_burns=default_ken_burns,
             ),
             duration_sec=d,
+            **_visual_clip_metadata(vc),
         )
         for index, (vc, d) in enumerate(zip(raw_clips, durations), start=1)
     ]

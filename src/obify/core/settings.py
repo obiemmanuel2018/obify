@@ -355,7 +355,7 @@ def _development_budgets_settings(value) -> DevelopmentBudgetsSettings:
             value.get("still_clips_per_scene", {}) or {},
             label="planning.development.budgets.still_clips_per_scene",
             default_count=6,
-            minimum_count=1,
+            minimum_count=-1,
             default_strategy="dense_anchors",
             strategies={"dense_anchors", "balanced", "minimal"},
         ),

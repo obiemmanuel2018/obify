@@ -261,7 +261,7 @@ def _pacing_feedback(
     recommendations: list[str] = []
     for scene in script.scenes:
         voiceover = scene.voiceover or ""
-        if len(scene.visual_clips) > max_visual_clips_per_scene:
+        if max_visual_clips_per_scene >= 0 and len(scene.visual_clips) > max_visual_clips_per_scene:
             warnings.append(f"{scene.id} has more than {max_visual_clips_per_scene} visual clips.")
             recommendations.append(
                 f"{scene.id}: Reduce the scene to {max_visual_clips_per_scene} or fewer visual clips before generation."

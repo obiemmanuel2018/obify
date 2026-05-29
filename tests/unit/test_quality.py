@@ -12,7 +12,9 @@ from obify.core.models import (
     VisualClip,
 )
 from obify.core.quality import (
+    create_quality_preview_artifacts,
     cue_alignment_state,
+    default_quality_preview_dir,
     default_quality_report_path,
     inspect_output,
     write_quality_report,
@@ -58,8 +60,15 @@ def test_inspect_output_passes_expected_media(monkeypatch, tmp_path: Path):
                             "height": 1080,
                             "avg_frame_rate": "30/1",
                             "pix_fmt": "yuv420p",
+                            "duration": "5.02",
+                            "bit_rate": "6000000",
                         },
-                        {"codec_type": "audio", "codec_name": "aac"},
+                        {
+                            "codec_type": "audio",
+                            "codec_name": "aac",
+                            "duration": "5.02",
+                            "bit_rate": "192000",
+                        },
                     ],
                 })
             else:
@@ -70,6 +79,10 @@ def test_inspect_output_passes_expected_media(monkeypatch, tmp_path: Path):
     monkeypatch.setattr("obify.core.quality.subprocess.run", fake_run)
     report = inspect_output(out, _scene_list())
     assert report.ok
+    assert report.preview is not None
+    assert report.preview["timeline"]["visual_clips"] == 1
+    assert report.preview["video"]["bitrate"] == "6.00 Mbps"
+    assert next(check for check in report.checks if check.name == "video_bitrate").ok
 
 
 def test_inspect_output_reports_resolution_failure(monkeypatch, tmp_path: Path):
@@ -144,6 +157,90 @@ def test_inspect_output_warns_about_black_frames(monkeypatch, tmp_path: Path):
     assert not black_check.ok
     assert black_check.severity == "warning"
     assert black_check.detail == "1.00-2.20s (1.20s)"
+
+
+def test_inspect_output_ignores_edge_black_from_master_fades(monkeypatch, tmp_path: Path):
+    out = tmp_path / "out.mp4"
+    out.write_bytes(b"x" * 32768)
+
+    def fake_run(cmd, capture_output, text, **kwargs):
+        class Result:
+            returncode = 0
+            if cmd[0] == "ffprobe":
+                stderr = ""
+                stdout = json.dumps({
+                    "format": {"duration": "5.0", "format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "codec_name": "h264",
+                            "width": 1920,
+                            "height": 1080,
+                            "avg_frame_rate": "30/1",
+                            "pix_fmt": "yuv420p",
+                        },
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ],
+                })
+            else:
+                stdout = ""
+                stderr = (
+                    "black_start:0 black_end:0.42 black_duration:0.42\n"
+                    "black_start:4.55 black_end:5.0 black_duration:0.45\n"
+                    "mean_volume: -20.0 dB\nmax_volume: -3.0 dB\n"
+                )
+        return Result()
+
+    monkeypatch.setattr("obify.core.quality.subprocess.run", fake_run)
+    report = inspect_output(out, _scene_list())
+
+    assert report.ok
+    black_check = next(check for check in report.checks if check.name == "black_frames")
+    assert black_check.ok
+    assert black_check.detail == "none >= 0.5s"
+
+
+def test_inspect_output_warns_about_low_video_bitrate(monkeypatch, tmp_path: Path):
+    out = tmp_path / "out.mp4"
+    out.write_bytes(b"x" * 32768)
+
+    def fake_run(cmd, capture_output, text, **kwargs):
+        class Result:
+            returncode = 0
+            if cmd[0] == "ffprobe":
+                stderr = ""
+                stdout = json.dumps({
+                    "format": {
+                        "duration": "5.0",
+                        "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+                        "bit_rate": "900000",
+                    },
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "codec_name": "h264",
+                            "width": 1920,
+                            "height": 1080,
+                            "avg_frame_rate": "30/1",
+                            "pix_fmt": "yuv420p",
+                        },
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ],
+                })
+            else:
+                stdout = ""
+                stderr = "mean_volume: -20.0 dB\nmax_volume: -3.0 dB\n"
+        return Result()
+
+    monkeypatch.setattr("obify.core.quality.subprocess.run", fake_run)
+    report = inspect_output(out, _scene_list())
+
+    assert report.ok
+    bitrate_check = next(check for check in report.checks if check.name == "video_bitrate")
+    assert not bitrate_check.ok
+    assert bitrate_check.severity == "warning"
+    assert report.preview is not None
+    assert report.preview["attention"][0]["name"] == "video_bitrate"
 
 
 def test_inspect_output_reports_clipped_audio(monkeypatch, tmp_path: Path):
@@ -290,8 +387,127 @@ def test_write_quality_report(monkeypatch, tmp_path: Path):
     data = json.loads(report_path.read_text(encoding="utf-8"))
     assert data["ok"] is True
     assert data["checks"]
+    assert data["creative"] is None
     assert data["production"]["plan_hash"] == "sha256:plan"
     assert data["production"]["render_run_id"] == "render-test"
+
+
+def test_inspect_output_adds_creative_publish_ready_feedback(monkeypatch, tmp_path: Path):
+    out = tmp_path / "out.mp4"
+    out.write_bytes(b"x" * 32768)
+
+    def fake_run(cmd, capture_output, text, **kwargs):
+        class Result:
+            returncode = 0
+            if cmd[0] == "ffprobe":
+                stderr = ""
+                stdout = json.dumps({
+                    "format": {
+                        "duration": "5.0",
+                        "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+                        "bit_rate": "6000000",
+                    },
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "codec_name": "h264",
+                            "width": 1920,
+                            "height": 1080,
+                            "avg_frame_rate": "30/1",
+                            "pix_fmt": "yuv420p",
+                            "duration": "5.0",
+                            "bit_rate": "6000000",
+                        },
+                        {"codec_type": "audio", "codec_name": "aac", "duration": "5.0"},
+                    ],
+                })
+            else:
+                stdout = ""
+                stderr = "mean_volume: -20.0 dB\nmax_volume: -3.0 dB\n"
+        return Result()
+
+    monkeypatch.setattr("obify.core.quality.subprocess.run", fake_run)
+
+    report = inspect_output(out, _scene_list())
+
+    assert report.creative is not None
+    assert report.creative["review_level"] == "publish_ready"
+    assert report.creative["score"] == 100
+    assert report.creative["suggestions"][0]["title"] == "Watch the contact sheet and final render"
+
+
+def test_inspect_output_adds_creative_fix_suggestion_for_clipped_audio(
+    monkeypatch,
+    tmp_path: Path,
+):
+    out = tmp_path / "out.mp4"
+    out.write_bytes(b"x" * 32768)
+
+    def fake_run(cmd, capture_output, text, **kwargs):
+        class Result:
+            returncode = 0
+            if cmd[0] == "ffprobe":
+                stderr = ""
+                stdout = json.dumps({
+                    "format": {"duration": "5.0", "format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "codec_name": "h264",
+                            "width": 1920,
+                            "height": 1080,
+                            "avg_frame_rate": "30/1",
+                            "pix_fmt": "yuv420p",
+                        },
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ],
+                })
+            else:
+                stdout = ""
+                stderr = "mean_volume: -12.0 dB\nmax_volume: 0.0 dB\n"
+        return Result()
+
+    monkeypatch.setattr("obify.core.quality.subprocess.run", fake_run)
+
+    report = inspect_output(out, _scene_list())
+
+    assert report.creative is not None
+    assert report.creative["review_level"] == "fix_before_publish"
+    assert report.creative["suggestions"][0]["title"] == "Audio is clipping or too hot"
+    assert report.creative["suggestions"][0]["priority"] == "high"
+
+
+def test_create_quality_preview_artifacts_writes_scene_frames(monkeypatch, tmp_path: Path):
+    out = tmp_path / "out.mp4"
+    out.write_bytes(b"x" * 32768)
+    commands = []
+
+    def fake_run(cmd, capture_output, text, timeout):
+        commands.append(cmd)
+        Path(cmd[-1]).write_bytes(b"jpg")
+
+        class Result:
+            returncode = 0
+            stderr = ""
+            stdout = ""
+
+        return Result()
+
+    monkeypatch.setattr("obify.core.quality.subprocess.run", fake_run)
+
+    artifacts = create_quality_preview_artifacts(
+        out,
+        _scene_list(),
+        default_quality_preview_dir(tmp_path),
+    )
+
+    assert artifacts["errors"] == []
+    assert len(artifacts["frames"]) == 1
+    assert artifacts["frames"][0]["scene_id"] == "s0"
+    assert artifacts["frames"][0]["timestamp_sec"] == 2.5
+    assert Path(artifacts["frames"][0]["path"]).exists()
+    assert Path(artifacts["contact_sheet"]).exists()
+    assert len(commands) == 2
 
 
 def test_cue_alignment_state_counts_scene_anchored_cues():

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from obify.core.anchor_validation import validate_manifest_anchors
 from obify.core.assembler import assemble
+from obify.core.asset_quality import file_fingerprint, inspect_still_quality
 from obify.core.models import MotionVisual, SceneList, StillVisual
 from obify.core.settings import Settings
 
@@ -145,6 +146,7 @@ def _check_scenes(scene_list: SceneList, issues: list[RenderReadinessIssue]) -> 
         issues.append(RenderReadinessIssue("error", "manifest has no renderable scenes"))
         return
 
+    seen_stills: dict[str, tuple[Path, str]] = {}
     for scene in scene_list.scenes:
         if scene.duration_sec <= 0:
             _issue(issues, "error", "scene duration must be positive", scene.id)
@@ -161,6 +163,13 @@ def _check_scenes(scene_list: SceneList, issues: list[RenderReadinessIssue]) -> 
             visual = clip.visual
             if isinstance(visual, StillVisual):
                 _check_file(visual.path, "still visual", scene.id, issues)
+                _check_still_quality(
+                    visual.path,
+                    scene.id,
+                    scene_list,
+                    seen_stills,
+                    issues,
+                )
             elif isinstance(visual, MotionVisual):
                 _check_file(visual.path, "motion visual", scene.id, issues)
         if scene.visuals and abs(visual_total - scene.duration_sec) > 0.1:
@@ -172,7 +181,45 @@ def _check_scenes(scene_list: SceneList, issues: list[RenderReadinessIssue]) -> 
                     f"{scene.duration_sec:.2f}s"
                 ),
                 scene.id,
-            )
+        )
+
+
+def _check_still_quality(
+    path: Path,
+    scene_id: str,
+    scene_list: SceneList,
+    seen_stills: dict[str, tuple[Path, str]],
+    issues: list[RenderReadinessIssue],
+) -> None:
+    if not path.exists() or not path.is_file() or path.stat().st_size <= 0:
+        return
+
+    for issue in inspect_still_quality(
+        path,
+        output_width=scene_list.output.width,
+        output_height=scene_list.output.height,
+    ):
+        _issue(issues, issue.level, issue.message, scene_id)
+
+    fingerprint = file_fingerprint(path)
+    if fingerprint is None:
+        return
+    previous = seen_stills.get(fingerprint)
+    if previous is None:
+        seen_stills[fingerprint] = (path, scene_id)
+        return
+    previous_path, previous_scene_id = previous
+    if path == previous_path and scene_id == previous_scene_id:
+        return
+    _issue(
+        issues,
+        "warning",
+        (
+            f"still visual repeats an existing image: {path} "
+            f"(also used by {previous_scene_id}: {previous_path})"
+        ),
+        scene_id,
+    )
 
 
 def _check_audio(scene_list: SceneList, issues: list[RenderReadinessIssue]) -> None:

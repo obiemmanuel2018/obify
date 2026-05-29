@@ -25,6 +25,7 @@ MotionFit = Literal["loop", "trim", "stretch"]
 StillFit = Literal["cover", "contain"]
 RenderStyle = Literal["standard", "cinematic", "documentary", "shorts"]
 KenBurnsQuality = Literal["standard", "premium"]
+RenderQuality = Literal["draft", "balanced", "premium", "master"]
 TextKind = Literal["title", "caption", "label"]
 TextPosition = Literal["center", "lower", "upper"]
 ShotType = Literal["establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"]
@@ -128,7 +129,7 @@ class AudioMixSettings:
     priority: str = "background"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class MusicSettings:
     path: Path
     mix: AudioMixSettings
@@ -139,8 +140,43 @@ class MusicSettings:
     start_sec: float = 0.0
     duration_sec: float = 0.01
 
+    def __init__(
+        self,
+        path: Path,
+        mix: AudioMixSettings | None = None,
+        start_scene_id: str | None = None,
+        end_scene_id: str | None = None,
+        timing_source: str | None = None,
+        loop: bool = False,
+        start_sec: float = 0.0,
+        duration_sec: float = 0.01,
+        volume_db: float | None = None,
+    ):
+        if mix is None:
+            mix = AudioMixSettings(
+                role="score",
+                base_gain_db=-16.0 if volume_db is None else float(volume_db),
+                duck_under_voiceover=True,
+                ducked_gain_db=None,
+                fade_in_sec=0.0,
+                fade_out_sec=0.0,
+                priority="background",
+            )
+        object.__setattr__(self, "path", path)
+        object.__setattr__(self, "mix", mix)
+        object.__setattr__(self, "start_scene_id", start_scene_id)
+        object.__setattr__(self, "end_scene_id", end_scene_id)
+        object.__setattr__(self, "timing_source", timing_source)
+        object.__setattr__(self, "loop", loop)
+        object.__setattr__(self, "start_sec", start_sec)
+        object.__setattr__(self, "duration_sec", duration_sec)
 
-@dataclass(frozen=True)
+    @property
+    def volume_db(self) -> float:
+        return self.mix.base_gain_db
+
+
+@dataclass(frozen=True, init=False)
 class SoundEffectSettings:
     path: Path
     mix: AudioMixSettings
@@ -150,6 +186,41 @@ class SoundEffectSettings:
     loop: bool = False
     start_sec: float = 0.0
     duration_sec: float = 0.01
+
+    def __init__(
+        self,
+        path: Path,
+        mix: AudioMixSettings | None = None,
+        start_clip_id: str | None = None,
+        end_clip_id: str | None = None,
+        timing_source: str | None = None,
+        loop: bool = False,
+        start_sec: float = 0.0,
+        duration_sec: float = 0.01,
+        volume_db: float | None = None,
+    ):
+        if mix is None:
+            mix = AudioMixSettings(
+                role="ambient",
+                base_gain_db=-12.0 if volume_db is None else float(volume_db),
+                duck_under_voiceover=True,
+                ducked_gain_db=None,
+                fade_in_sec=0.0,
+                fade_out_sec=0.0,
+                priority="background",
+            )
+        object.__setattr__(self, "path", path)
+        object.__setattr__(self, "mix", mix)
+        object.__setattr__(self, "start_clip_id", start_clip_id)
+        object.__setattr__(self, "end_clip_id", end_clip_id)
+        object.__setattr__(self, "timing_source", timing_source)
+        object.__setattr__(self, "loop", loop)
+        object.__setattr__(self, "start_sec", start_sec)
+        object.__setattr__(self, "duration_sec", duration_sec)
+
+    @property
+    def volume_db(self) -> float:
+        return self.mix.base_gain_db
 
 
 @dataclass(frozen=True)
@@ -184,6 +255,7 @@ class OutputSettings:
     style: RenderStyle = "standard"
     default_ken_burns: KenBurns | None = None
     ken_burns_quality: KenBurnsQuality = "standard"
+    render_quality: RenderQuality = "premium"
 
 
 @dataclass(frozen=True)

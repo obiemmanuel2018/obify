@@ -143,7 +143,7 @@ def validate_script(
                     issues.append(
                         ScriptIssue(
                             "error",
-                            f"{scene.id} visual clip {index} needs explicit duration or Voiceover for anchor timing",
+                            f"{scene.id} visual clip {index} needs explicit duration when the scene has no Voiceover",
                             scene.line,
                         )
                     )

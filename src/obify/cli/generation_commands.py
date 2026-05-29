@@ -435,7 +435,7 @@ def generate_plan_cmd(ctx: click.Context, video_path: Path) -> None:
         raise SystemExit(2)
 
     try:
-        plan = plan_generation(video_path)
+        plan = plan_generation(video_path, include_timing_hints=True)
     except Exception as exc:
         click.secho(f"generation plan error: {exc}", fg="red")
         raise SystemExit(1)

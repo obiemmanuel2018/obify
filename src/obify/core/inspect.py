@@ -60,6 +60,11 @@ def inspect_video(video_dir: Path) -> InspectReport:
     overlay_count = 0
     for scene in scenes:
         scene_id = scene.get("id", "<unknown>")
+        if "pace" in scene:
+            issues.append(InspectIssue(
+                "error",
+                f"{scene_id}: pace field has been removed; use visual clip anchors or duration_sec timing",
+            ))
         vo = scene.get("voiceover")
         if isinstance(vo, dict):
             vo_output = vo.get("output")
@@ -105,15 +110,10 @@ def inspect_video(video_dir: Path) -> InspectReport:
             issues.append(InspectIssue("error", f"{scene_id}: no visual or visuals"))
         elif len(visuals) > 1 and any(not visual.get("anchor") for visual in visuals):
             issues.append(InspectIssue(
-                "error",
-                f"{scene_id}: multiple visuals require anchors for timing",
+                "warning",
+                f"{scene_id}: some visual clips have no anchors; obify will infer timing",
             ))
         for visual in visuals:
-            if "duration_sec" in visual:
-                issues.append(InspectIssue(
-                    "error",
-                    f"{scene_id}: visual duration_sec is not supported; use anchors",
-                ))
             if "cue" in visual:
                 issues.append(InspectIssue(
                     "error",

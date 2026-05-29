@@ -93,8 +93,11 @@ def build(
 def qa(ctx: click.Context, video_path: Path, allow_stale_render: bool) -> None:
     """Inspect the rendered MP4 against the manifest's YouTube-ready basics."""
     from obify.core.quality import (
+        create_quality_preview_artifacts,
+        default_quality_preview_dir,
         default_quality_report_path,
         inspect_output,
+        refresh_creative_feedback,
         write_quality_report,
     )
     from obify.core.render_summary import (
@@ -120,6 +123,12 @@ def qa(ctx: click.Context, video_path: Path, allow_stale_render: bool) -> None:
         scene_list = assemble(manifest, settings=settings)
         output_path = video_path / "output" / f"{scene_list.slug}.mp4"
         report = inspect_output(output_path, scene_list)
+        preview = dict(report.preview or {})
+        preview["artifacts"] = create_quality_preview_artifacts(
+            output_path,
+            scene_list,
+            default_quality_preview_dir(video_path),
+        )
         report = type(report)(
             output_path=report.output_path,
             checks=report.checks,
@@ -130,7 +139,10 @@ def qa(ctx: click.Context, video_path: Path, allow_stale_render: bool) -> None:
                 if render_summary
                 else None
             ),
+            preview=preview,
+            creative=report.creative,
         )
+        report = refresh_creative_feedback(report, scene_list)
         report_path = write_quality_report(report, default_quality_report_path(video_path))
     except Exception as e:
         click.secho(f"qa error: {e}", fg="red")
@@ -143,6 +155,10 @@ def qa(ctx: click.Context, video_path: Path, allow_stale_render: bool) -> None:
         fg = "green" if check.ok else ("yellow" if check.severity == "warning" else "red")
         click.secho(f"{mark:<4} {check.name:<14} {check.detail}", fg=fg)
     click.secho(f"report: {report_path}", fg="cyan")
+    if report.creative:
+        click.secho(report.creative["summary"], fg="cyan")
+        for suggestion in report.creative.get("suggestions", [])[:3]:
+            click.echo(f"- {suggestion['priority']}: {suggestion['title']}")
     if not report.ok:
         raise SystemExit(1)
 

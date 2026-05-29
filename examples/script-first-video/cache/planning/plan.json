@@ -43,12 +43,12 @@
   },
   "scenes": [
     {
-      "id": "scene-01",
+      "id": "scene_01",
       "title": "Opening",
       "duration": "5s",
       "voiceover": {
         "kind": "voiceover",
-        "output": "assets/voiceover/scene-01.mp3",
+        "output": "assets/voiceover/scene_01.mp3",
         "text": "Obify starts with a simple script and turns each scene into a production plan.",
         "provider": "elevenlabs",
         "model": "eleven_multilingual_v2"
@@ -57,23 +57,25 @@
       "characters": [],
       "still": {
         "kind": "still",
-        "output": "assets/stills/scene-01.png",
+        "output": "assets/stills/scene_01.png",
         "prompt": "A clean creative desk with a laptop showing a video timeline, warm studio light, cinematic but practical.",
         "provider": "fal",
         "model": "openai/gpt-image-2"
       },
+      "visual_ken_burns": "hold",
+      "visual_fit": "cover",
       "motion": {
         "kind": "motion",
-        "output": "assets/motion/scene-01.mp4",
+        "output": "assets/motion/scene_01.mp4",
         "prompt": "Slow push in with subtle parallax, stable camera, no text in frame.",
-        "source": "assets/stills/scene-01.png",
+        "source": "assets/stills/scene_01.png",
         "duration": "5s",
         "provider": "fal",
         "model": "fal-ai/kling-video/v2.1/master/image-to-video"
       },
       "music": {
         "kind": "music",
-        "output": "assets/music/scene-01.mp3",
+        "output": "assets/music/scene_01.mp3",
         "prompt": "Short warm technology underscore, soft pulse, instrumental, no vocals.",
         "duration": "5s",
         "provider": "elevenlabs_music",
@@ -81,7 +83,7 @@
       },
       "sfx": {
         "kind": "sfx",
-        "output": "assets/sfx/scene-01.mp3",
+        "output": "assets/sfx/scene_01.mp3",
         "prompt": "Gentle interface chime at the start of the scene.",
         "duration": "5s",
         "provider": "elevenlabs_sfx",
@@ -90,10 +92,13 @@
     }
   ],
   "music_arcs": [],
+  "sfx_cues": [],
   "metadata": {
     "planner": "obify script planner",
     "planner_mode": "script",
     "scene_count": 1,
-    "music_arc_count": 0
+    "music_arc_count": 0,
+    "sfx_cue_count": 0,
+    "directorial_quality_pass": "phase_1"
   }
 }

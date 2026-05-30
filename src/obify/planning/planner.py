@@ -194,7 +194,7 @@ def _with_channel_announcement_scene(
     if not announcement:
         return scenes
     image_path = _announcement_image_manifest_path(
-        announcement["intent_image_path"],
+        announcement["ident_image_path"],
         video_dir=project_config.video_dir,
         channel_dir=project_config.channel_dir,
     )
@@ -231,12 +231,12 @@ def _channel_announcement_config(config: dict[str, Any]) -> dict[str, str] | Non
     raw = opening.get("channel_announcement")
     if not isinstance(raw, dict) or not bool(raw.get("enabled")):
         return None
-    image_path = _optional_text(raw.get("intent_image_path"))
+    image_path = _optional_text(raw.get("ident_image_path"))
     if not image_path:
         raise PlanningError(
-            "opening.channel_announcement.enabled requires intent_image_path"
+            "opening.channel_announcement.enabled requires ident_image_path"
         )
-    return {"intent_image_path": image_path}
+    return {"ident_image_path": image_path}
 
 
 def _announcement_image_manifest_path(
@@ -265,7 +265,7 @@ def _announcement_image_manifest_path(
         return Path(os.path.relpath(resolved, video_dir.resolve())).as_posix()
     roots = ", ".join(str(root) for root in allowed_roots)
     raise PlanningError(
-        "opening.channel_announcement.intent_image_path must point inside the "
+        "opening.channel_announcement.ident_image_path must point inside the "
         f"video or channel directory so it can be written safely to the manifest: {roots}"
     )
 

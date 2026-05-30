@@ -2,9 +2,9 @@ import pytest
 from pathlib import Path
 
 from obify.core.models import (
-    AudioSettings, CameraSettings, EditSettings, GradeSettings, IntroOutro, MotionVisual,
-    MusicSettings, OutputSettings, Scene, SceneList, StillVisual, TextOverlay, VisualClip,
-    VoiceoverCleanupSettings,
+    AmbienceSettings, AudioSettings, CameraSettings, EditSettings, GradeSettings, IntroOutro,
+    MotionVisual, MusicSettings, OutputSettings, Scene, SceneList, SoundEffectSettings,
+    StillVisual, TextOverlay, VisualClip, VoiceoverCleanupSettings,
 )
 from obify.renderers.ffmpeg.filtergraph import (
     build_chunked_stitch_command,
@@ -1104,6 +1104,76 @@ def test_music_cue_loop_uses_infinite_stream_loop():
     cmd = build_command(sl, Path("/out/v.mp4"))
     music_i = cmd.index("/abs/bed.mp3")
     assert cmd[music_i - 3:music_i + 1] == ["-stream_loop", "-1", "-i", "/abs/bed.mp3"]
+
+
+def test_sound_effect_cue_is_added_and_mixed():
+    scenes = [_scene(0, 5.0)]
+    sl = SceneList(
+        title="T",
+        slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=scenes,
+        audio=AudioSettings(
+            voiceover_gain_db=0.0,
+            sound_effects=[
+                SoundEffectSettings(
+                    path=Path("/abs/hit.mp3"),
+                    volume_db=-6,
+                    start_sec=1.25,
+                    duration_sec=0.75,
+                )
+            ],
+        ),
+        intro=None,
+        outro=None,
+    )
+
+    cmd = build_command(sl, Path("/out/v.mp4"))
+
+    assert "/abs/hit.mp3" in cmd
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "volume=-6dB" in fc
+    assert "atrim=0:0.75" in fc
+    assert "adelay=1250|1250" in fc
+    assert "amix=inputs=2:duration=first:dropout_transition=0:normalize=0" in fc
+
+
+def test_ambience_cue_can_loop_and_is_mixed():
+    scenes = [_scene(0, 5.0)]
+    sl = SceneList(
+        title="T",
+        slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=scenes,
+        audio=AudioSettings(
+            voiceover_gain_db=0.0,
+            ambience=[
+                AmbienceSettings(
+                    path=Path("/abs/room-tone.mp3"),
+                    volume_db=-18,
+                    start_sec=0.5,
+                    duration_sec=4.0,
+                    loop=True,
+                )
+            ],
+        ),
+        intro=None,
+        outro=None,
+    )
+
+    cmd = build_command(sl, Path("/out/v.mp4"))
+
+    ambience_i = cmd.index("/abs/room-tone.mp3")
+    assert cmd[ambience_i - 3:ambience_i + 1] == [
+        "-stream_loop",
+        "-1",
+        "-i",
+        "/abs/room-tone.mp3",
+    ]
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "volume=-18dB" in fc
+    assert "atrim=0:4" in fc
+    assert "adelay=500|500" in fc
 
 
 # ---------------------------------------------------------------------------

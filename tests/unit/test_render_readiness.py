@@ -17,7 +17,14 @@ def _png_header(width: int, height: int) -> bytes:
     )
 
 
-def _write_manifest(video: Path, *, include_sfx: bool = False) -> None:
+def _write_manifest(
+    video: Path,
+    *,
+    include_sfx: bool = False,
+    include_ambience: bool = False,
+    write_ambience_asset: bool = True,
+    ambience_bytes: bytes = b"ambience",
+) -> None:
     (video / "assets" / "voiceover").mkdir(parents=True)
     (video / "assets" / "stills").mkdir(parents=True)
     (video / "assets" / "music").mkdir(parents=True)
@@ -27,6 +34,8 @@ def _write_manifest(video: Path, *, include_sfx: bool = False) -> None:
     (video / "assets" / "music" / "bed.mp3").write_bytes(b"music")
     if include_sfx:
         (video / "assets" / "sfx" / "hit.mp3").write_bytes(b"sfx")
+    if include_ambience and write_ambience_asset:
+        (video / "assets" / "sfx" / "room-tone.mp3").write_bytes(ambience_bytes)
     audio = {
         "music": [
             {
@@ -42,6 +51,14 @@ def _write_manifest(video: Path, *, include_sfx: bool = False) -> None:
                 "path": "assets/sfx/hit.mp3",
                 "start_sec": 0.5,
                 "duration_sec": 1,
+            }
+        ]
+    if include_ambience:
+        audio["ambience"] = [
+            {
+                "path": "assets/sfx/room-tone.mp3",
+                "start_scene_id": "s1",
+                "duration_sec": 2,
             }
         ]
     (video / "manifest.yaml").write_text(
@@ -87,6 +104,18 @@ def test_render_readiness_ok_for_complete_assets(tmp_path: Path, monkeypatch):
     assert report.scene_list is not None
     assert report.output_path == video / "output" / "render-ready.mp4"
     assert any("output folder will be created" in issue.message for issue in report.warnings)
+
+
+def test_render_readiness_checks_ambience_assets(tmp_path: Path, monkeypatch):
+    video = tmp_path / "video"
+    video.mkdir()
+    _write_manifest(video, include_ambience=True, ambience_bytes=b"")
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda path: 2.0)
+
+    report = check_render_readiness(video)
+
+    assert not report.ok
+    assert any("ambience is empty" in issue.message for issue in report.errors)
 
 
 def test_render_readiness_reports_empty_visual(tmp_path: Path, monkeypatch):

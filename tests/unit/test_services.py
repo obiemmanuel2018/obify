@@ -360,7 +360,7 @@ def test_channel_announcement_inserts_voiceover_scene_with_configured_still(tmp_
                 "opening": {
                         "channel_announcement": {
                             "enabled": True,
-                            "intent_image_path": "assets/brand/intent.png",
+                            "ident_image_path": "assets/brand/intent.png",
                         }
                     },
                 "defaults": {

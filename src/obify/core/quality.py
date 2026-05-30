@@ -555,11 +555,13 @@ def refresh_creative_feedback(report: QualityReport, scene_list: SceneList) -> Q
 def cue_alignment_state(scene_list: SceneList) -> dict[str, Any]:
     music = _cue_alignment_counts(scene_list.audio.music)
     sfx = _cue_alignment_counts(scene_list.audio.sound_effects)
+    ambience = _cue_alignment_counts(scene_list.audio.ambience)
     return {
         "anchored_music_cues": music,
         "anchored_sfx_cues": sfx,
-        "anchored_total": music + sfx,
-        "timing_locked": (music + sfx) > 0,
+        "anchored_ambience_cues": ambience,
+        "anchored_total": music + sfx + ambience,
+        "timing_locked": (music + sfx + ambience) > 0,
     }
 
 
@@ -593,6 +595,21 @@ def _timing_alignment_checks(scene_list: SceneList) -> list[QualityCheck]:
         )
         if check is not None:
             checks.append(check)
+    for index, cue in enumerate(scene_list.audio.ambience, start=1):
+        check = _scene_range_alignment_check(
+            kind="ambience",
+            index=index,
+            scene_map=scene_map,
+            start_scene_id=cue.start_scene_id,
+            end_scene_id=cue.end_scene_id or cue.start_scene_id,
+            start_sec=cue.start_sec,
+            duration_sec=cue.duration_sec,
+            timing_source=cue.timing_source,
+            starts_before_scene_sec=cue.starts_before_scene_sec,
+            ends_after_scene_sec=cue.ends_after_scene_sec,
+        )
+        if check is not None:
+            checks.append(check)
     return checks
 
 
@@ -616,6 +633,8 @@ def _scene_range_alignment_check(
     start_sec: float,
     duration_sec: float,
     timing_source: str | None,
+    starts_before_scene_sec: float = 0.0,
+    ends_after_scene_sec: float = 0.0,
 ) -> QualityCheck | None:
     if not start_scene_id or timing_source != "measured_voiceover":
         return None
@@ -627,15 +646,17 @@ def _scene_range_alignment_check(
             False,
             f"scene range {start_scene_id!r} -> {end_scene_id!r} does not exist in assembled scene timeline",
         )
-    expected_duration = round(end_scene.start_sec + end_scene.duration_sec - start_scene.start_sec, 2)
-    start_ok = abs(start_sec - start_scene.start_sec) <= 0.05
+    expected_start = max(0.0, start_scene.start_sec - starts_before_scene_sec)
+    expected_end = end_scene.start_sec + end_scene.duration_sec + ends_after_scene_sec
+    expected_duration = round(expected_end - expected_start, 2)
+    start_ok = abs(start_sec - expected_start) <= 0.05
     duration_ok = abs(duration_sec - expected_duration) <= 0.05
     return QualityCheck(
         f"{kind}_cue_alignment_{index:02d}",
         start_ok and duration_ok,
         (
             f"scene range {start_scene_id} -> {end_scene_id}: "
-            f"start {start_sec:.2f}s vs {start_scene.start_sec:.2f}s, "
+            f"start {start_sec:.2f}s vs {expected_start:.2f}s, "
             f"duration {duration_sec:.2f}s vs {expected_duration:.2f}s"
         ),
     )
@@ -931,6 +952,7 @@ def _preview_payload(
             "visual_clips": sum(len(scene.visuals) for scene in scene_list.scenes),
             "music_cues": len(scene_list.audio.music),
             "sound_effect_cues": len(scene_list.audio.sound_effects),
+            "ambience_cues": len(scene_list.audio.ambience),
         },
         "attention": [
             {

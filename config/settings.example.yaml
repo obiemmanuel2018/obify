@@ -81,7 +81,7 @@ planning:
 # opening:
 #   channel_announcement:
 #     enabled: true
-#     intent_image_path: assets/brand/intent.png
+#     ident_image_path: assets/brand/intent.png
 
 generation:
   # `obify generate readiness` checks these provider settings and verifies

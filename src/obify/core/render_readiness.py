@@ -230,6 +230,9 @@ def _check_audio(scene_list: SceneList, issues: list[RenderReadinessIssue]) -> N
     for cue in scene_list.audio.sound_effects:
         _check_file(cue.path, "sound effect", None, issues)
         _check_timed_audio(cue.path, cue.start_sec, cue.duration_sec, total, issues)
+    for cue in scene_list.audio.ambience:
+        _check_file(cue.path, "ambience", None, issues)
+        _check_timed_audio(cue.path, cue.start_sec, cue.duration_sec, total, issues)
     for segment in (scene_list.intro, scene_list.outro):
         if segment is None:
             continue

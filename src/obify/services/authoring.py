@@ -155,7 +155,7 @@ def create_channel(
             "opening": {
                 "channel_announcement": {
                     "enabled": False,
-                    "intent_image_path": "",
+                    "ident_image_path": "",
                 },
             },
             "defaults": {

@@ -23,7 +23,7 @@ name: The Footnoted
 opening:
   channel_announcement:
     enabled: true
-    intent_image_path: assets/brand/intent.png
+    ident_image_path: assets/brand/intent.png
 defaults:
   output:
     resolution: 1920x1080

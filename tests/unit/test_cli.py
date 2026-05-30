@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import shutil
 import yaml
 import pytest
@@ -978,6 +979,125 @@ def test_build_command_with_fake_renderer(tmp_path: Path, stub_duration):
     assert summary["output_path"] == "output/v.mp4"
 
 
+def test_timeline_inspect_and_export_commands(tmp_path: Path, stub_duration):
+    v = _make_video(tmp_path)
+    runner = CliRunner()
+
+    inspect_result = runner.invoke(cli, ["timeline", "inspect", str(v)])
+    assert inspect_result.exit_code == 0, inspect_result.output
+    assert "Timeline: v" in inspect_result.output
+    assert "duration: 2s" in inspect_result.output
+    assert "audio_voiceover" in inspect_result.output
+
+    export_result = runner.invoke(cli, ["timeline", "export", str(v)])
+    assert export_result.exit_code == 0, export_result.output
+    timeline_json = v / "cache" / "timeline" / "timeline.json"
+    timeline_md = v / "cache" / "timeline" / "timeline.md"
+    assert timeline_json.exists()
+    assert timeline_md.exists()
+    data = json.loads(timeline_json.read_text(encoding="utf-8"))
+    assert data["slug"] == "v"
+    assert data["duration_sec"] == 2.0
+    assert "# v" in timeline_md.read_text(encoding="utf-8")
+
+
+def test_timeline_qa_command_writes_report(tmp_path: Path, stub_duration):
+    v = _make_video(tmp_path)
+    runner = CliRunner()
+
+    result = runner.invoke(cli, ["timeline", "qa", str(v)])
+
+    assert result.exit_code == 0, result.output
+    assert "Timeline QA: v" in result.output
+    assert "OK: timeline is ready" in result.output
+    qa_json = v / "cache" / "timeline" / "qa.json"
+    qa_md = v / "cache" / "timeline" / "qa.md"
+    assert qa_json.exists()
+    assert qa_md.exists()
+    data = json.loads(qa_json.read_text(encoding="utf-8"))
+    assert data["ok"] is True
+    assert "# Timeline QA: v" in qa_md.read_text(encoding="utf-8")
+
+
+def test_timeline_qa_command_fails_for_empty_timeline_source(tmp_path: Path, stub_duration):
+    v = _make_video(tmp_path)
+    (v / "assets" / "stills" / "img.png").write_bytes(b"")
+    runner = CliRunner()
+
+    result = runner.invoke(cli, ["timeline", "qa", str(v), "--format", "json"])
+
+    assert result.exit_code == 1
+    assert "source file is empty" in result.output
+    data = json.loads((v / "cache" / "timeline" / "qa.json").read_text(encoding="utf-8"))
+    assert data["ok"] is False
+
+
+def test_preview_scene_command_renders_single_scene_chunk(
+    tmp_path: Path,
+    stub_duration,
+    monkeypatch,
+):
+    v = _make_video(tmp_path)
+    rendered = []
+
+    def fake_render_command(self, cmd, output_path, **kwargs):
+        rendered.append((cmd, output_path, kwargs))
+        output_path.write_bytes(b"preview")
+        return output_path
+
+    monkeypatch.setattr(
+        "obify.cli.timeline_commands.FFmpegRenderer._render_command",
+        fake_render_command,
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["preview", "scene", str(v), "s1"])
+
+    assert result.exit_code == 0, result.output
+    preview = v / "cache" / "previews" / "s1.mp4"
+    assert preview.exists()
+    assert rendered[0][1] == preview
+    assert rendered[0][2]["total_duration_sec"] == 2.0
+    assert rendered[0][2]["progress_cb"] is not None
+    assert "preview:" in result.output
+
+
+def test_preview_range_command_trims_rendered_master(
+    tmp_path: Path,
+    stub_duration,
+    monkeypatch,
+):
+    v = _make_video(tmp_path)
+    master = v / "output" / "v.mp4"
+    master.parent.mkdir(parents=True)
+    master.write_bytes(b"master")
+    calls = []
+
+    def fake_run(cmd, capture_output, text):
+        calls.append(cmd)
+        Path(cmd[-1]).write_bytes(b"range")
+
+        class Result:
+            returncode = 0
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr("obify.cli.timeline_commands.subprocess.run", fake_run)
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        ["preview", "range", str(v), "--start", "1.5", "--duration", "3"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls[0][0] == "ffmpeg"
+    assert calls[0][calls[0].index("-ss") + 1] == "1.5"
+    assert calls[0][calls[0].index("-t") + 1] == "3"
+    assert Path(calls[0][-1]).exists()
+
+
 def test_build_renders_manifest_without_plan_provenance(tmp_path: Path, stub_duration):
     v = _make_video(tmp_path)
     runner = CliRunner()
@@ -1000,8 +1120,10 @@ def test_build_allows_manifest_with_current_plan(tmp_path: Path, stub_duration):
     assert runner.invoke(cli, ["manifest", "compile", str(video), "--force"]).exit_code == 0
     (video / "assets" / "voiceover").mkdir(parents=True, exist_ok=True)
     (video / "assets" / "stills").mkdir(parents=True, exist_ok=True)
+    (video / "assets" / "sfx").mkdir(parents=True, exist_ok=True)
     (video / "assets" / "voiceover" / "scene_01.mp3").write_bytes(b"x")
     (video / "assets" / "stills" / "scene_01.png").write_bytes(b"x")
+    (video / "assets" / "sfx" / "scene_01_ambience.mp3").write_bytes(b"x")
 
     result = runner.invoke(cli, ["build", str(video), "--renderer", "fake"])
 

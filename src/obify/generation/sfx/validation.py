@@ -16,6 +16,12 @@ def validate_sfx_job(job: GenerationJob) -> None:
         raise SoundEffectsValidationError(
             f"sound effect job {job.scene_id!r} requires generation.prompt"
         )
+    if job.params.get("audio_layer") == "ambience":
+        if not job.params.get("start_scene_id"):
+            raise SoundEffectsValidationError(
+                f"ambience job {job.scene_id!r} requires start_scene_id"
+            )
+        return
     if not job.params.get("start_clip_id"):
         raise SoundEffectsValidationError(
             f"sound effect job {job.scene_id!r} requires start_clip_id"

@@ -139,7 +139,7 @@ def create_channel(
     *,
     settings: Settings,
     name: str | None = None,
-    ken_burns_quality: str = "standard",
+    ken_burns_quality: str = "premium",
 ) -> ChannelCreateResult:
     channel_slug = ensure_slug(channel_slug, label="channel slug")
     channel_dir = settings.content_root / "channels" / channel_slug
@@ -152,10 +152,16 @@ def create_channel(
         channel_config_path,
         {
             "name": name or title_from_slug(channel_slug),
+            "opening": {
+                "channel_announcement": {
+                    "enabled": False,
+                    "intent_image_path": "",
+                },
+            },
             "defaults": {
                 "output": {
                     "resolution": "1920x1080",
-                    "framerate": 30,
+                    "framerate": 60,
                     "format": "mp4",
                     "codec": "h264",
                     "style": "cinematic",

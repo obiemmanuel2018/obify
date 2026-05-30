@@ -6,6 +6,7 @@ from typing import Any
 from obify.core.models import KEN_BURNS_VARIANTS
 from obify.planning.development.models import (
     AudioMix,
+    AmbienceCue,
     CharacterDesign,
     DevelopedScene,
     DevelopedScript,
@@ -38,6 +39,7 @@ def assemble_developed_script(context: DevelopmentChainContext) -> DevelopedScri
     scene_rows = _list(artifact_data(context, "scene_writer").get("scenes"))
     visuals = _by_scene(_list(artifact_data(context, "visual_director").get("visuals")))
     sfx_items = _list(artifact_data(context, "sound_music_designer").get("sfx"))
+    ambience_items = _list(artifact_data(context, "sound_music_designer").get("ambience"))
     sfx = _by_sfx_scene(sfx_items)
     raw_characters = tuple(
         _character(item)
@@ -54,12 +56,19 @@ def assemble_developed_script(context: DevelopmentChainContext) -> DevelopedScri
         for index, item in enumerate(_list(artifact_data(context, "sound_music_designer").get("music_arcs")), start=1)
     )
     sfx_cues = tuple(_sfx_cue(index, item) for index, item in enumerate(sfx_items, start=1))
+    ambience_cues = tuple(
+        _ambience_cue(index, item)
+        for index, item in enumerate(ambience_items, start=1)
+    )
     frontmatter = {
         "title": title,
         "source": request.path.name,
         "development_stage": "assembled",
         "development_method": "role_agent_pipeline",
     }
+    channel_announcement = _channel_announcement(artifact_data(context, "scene_writer"))
+    if channel_announcement:
+        frontmatter["channel_announcement"] = channel_announcement
     for key, value in (
         ("target_duration", request.target_duration),
         ("tone", request.tone),
@@ -82,7 +91,18 @@ def assemble_developed_script(context: DevelopmentChainContext) -> DevelopedScri
         characters=characters,
         music_arcs=music_arcs,
         sfx_cues=sfx_cues,
+        ambience_cues=ambience_cues,
     )
+
+
+def _channel_announcement(scene_writer_data: dict[str, Any]) -> dict[str, str] | None:
+    raw = scene_writer_data.get("channel_announcement")
+    if not isinstance(raw, dict):
+        return None
+    voiceover = _clean(raw.get("voiceover"))
+    if not voiceover:
+        return None
+    return {"voiceover": voiceover}
 
 
 def _developed_scene(
@@ -159,6 +179,20 @@ def _sfx_cue(index: int, item: dict[str, Any]) -> SfxCue:
         prompt=_string(item.get("prompt")) or "Subtle cinematic sound effect.",
         start_clip_id=_canonical_clip_id(start_clip_id),
         end_clip_id=_canonical_clip_id(end_clip_id) if end_clip_id else None,
+        mix=_audio_mix(item.get("mix")),
+    )
+
+
+def _ambience_cue(index: int, item: dict[str, Any]) -> AmbienceCue:
+    start_scene_id = _string(item.get("start_scene_id")) or _string(item.get("scene_id"))
+    end_scene_id = _string(item.get("end_scene_id"))
+    return AmbienceCue(
+        id=_string(item.get("id")) or f"ambience-{index:02d}",
+        prompt=_string(item.get("prompt")) or "Restrained location ambience under narration.",
+        start_scene_id=_script_scene_ref(start_scene_id) if start_scene_id else f"scene_{index:02d}",
+        end_scene_id=_script_scene_ref(end_scene_id) if end_scene_id else None,
+        starts_before_scene_sec=max(0.0, _float(item.get("starts_before_scene_sec")) or 0.0),
+        ends_after_scene_sec=max(0.0, _float(item.get("ends_after_scene_sec")) or 0.0),
         mix=_audio_mix(item.get("mix")),
     )
 

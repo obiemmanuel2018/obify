@@ -8,6 +8,7 @@ from obify.cli import generation_commands as _generation_commands
 from obify.cli import plan_commands as _plan_commands
 from obify.cli import render_commands as _render_commands
 from obify.cli import script_commands as _script_commands
+from obify.cli import timeline_commands as _timeline_commands
 from obify.cli import workspace_commands as _workspace_commands
 
 

@@ -234,7 +234,16 @@ def _reject_removed_visual_fields(data: Any) -> Any:
 
 
 class AudioMixSpec(_Strict):
-    role: Literal["score", "music", "ambient", "foley", "foreground", "transition", "hit"] = "ambient"
+    role: Literal[
+        "score",
+        "music",
+        "ambience",
+        "ambient",
+        "foley",
+        "foreground",
+        "transition",
+        "hit",
+    ] = "ambient"
     base_gain_db: float
     duck_under_voiceover: bool = True
     ducked_gain_db: float | None = None
@@ -389,8 +398,44 @@ class SoundEffectSpec(_Strict):
         return self.mix.base_gain_db
 
 
+class AmbienceSpec(_Strict):
+    path: str
+    start_scene_id: str | None = None
+    end_scene_id: str | None = None
+    mix: AudioMixSpec
+    start_sec: float = Field(default=0.0, ge=0)
+    duration_sec: float | None = Field(default=None, gt=0)
+    starts_before_scene_sec: float = Field(default=0.0, ge=0)
+    ends_after_scene_sec: float = Field(default=0.0, ge=0)
+    loop: bool = True
+    generation: GenerationSpec = Field(default_factory=GenerationSpec)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalise_legacy_volume(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        volume_db = data.pop("volume_db", None)
+        if data.get("mix") is None:
+            data["mix"] = {
+                "role": "ambient",
+                "base_gain_db": -18.0 if volume_db is None else volume_db,
+                "duck_under_voiceover": True,
+                "ducked_gain_db": -28.0,
+                "fade_in_sec": 1.0,
+                "fade_out_sec": 1.5,
+                "priority": "background",
+            }
+        return data
+
+    @property
+    def volume_db(self) -> float:
+        return self.mix.base_gain_db
+
+
 # ---------------------------------------------------------------------------
-# Audio spec - music/sound_effects accept None | single dict | list.
+# Audio spec - music/sound_effects/ambience accept None | single dict | list.
 # ---------------------------------------------------------------------------
 
 class VoiceoverCleanupSpec(_Strict):
@@ -402,6 +447,7 @@ class VoiceoverCleanupSpec(_Strict):
 class AudioSpec(_Strict):
     music: list[MusicSpec] = Field(default_factory=list)
     sound_effects: list[SoundEffectSpec] = Field(default_factory=list)
+    ambience: list[AmbienceSpec] = Field(default_factory=list)
     voiceover_gain_db: float = 0.0
     voiceover_cleanup: VoiceoverCleanupSpec = Field(default_factory=VoiceoverCleanupSpec)
 
@@ -413,7 +459,7 @@ class AudioSpec(_Strict):
         data = dict(data)
         if "sfx" in data and "sound_effects" not in data:
             data["sound_effects"] = data.pop("sfx")
-        for key in ("music", "sound_effects"):
+        for key in ("music", "sound_effects", "ambience"):
             raw = data.get(key, None)
             if raw is None:
                 data[key] = []

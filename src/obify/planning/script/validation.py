@@ -24,6 +24,7 @@ def validate_script(
 
     seen_ids: set[str] = set()
     clip_ids: set[str] = set()
+    scene_ids: set[str] = set()
     for scene in document.scenes:
         if scene.id in seen_ids:
             issues.append(
@@ -34,6 +35,7 @@ def validate_script(
                 )
             )
         seen_ids.add(scene.id)
+        scene_ids.add(scene.id)
         scene_clip_ids = [
             clip.id or f"{scene.id}_clip_{index:02d}"
             for index, clip in enumerate(scene.visual_clips, start=1)
@@ -170,6 +172,23 @@ def validate_script(
                 ScriptIssue(
                     "error",
                     f"sfx cue {cue.id!r} references unknown end_clip_id {end_clip_id!r}",
+                )
+            )
+    for cue in document.ambience_cues:
+        start_scene_id = _canonical_scene_ref(cue.start_scene_id)
+        if start_scene_id not in scene_ids:
+            issues.append(
+                ScriptIssue(
+                    "error",
+                    f"ambience cue {cue.id!r} references unknown start_scene_id {cue.start_scene_id!r}",
+                )
+            )
+        end_scene_id = cue.end_scene_id or cue.start_scene_id
+        if _canonical_scene_ref(end_scene_id) not in scene_ids:
+            issues.append(
+                ScriptIssue(
+                    "error",
+                    f"ambience cue {cue.id!r} references unknown end_scene_id {end_scene_id!r}",
                 )
             )
     return tuple(issues)

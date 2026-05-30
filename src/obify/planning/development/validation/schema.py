@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from obify.planning.development.models import (
     AudioMix,
+    AmbienceCue,
     CharacterDesign,
     DevelopedScene,
     DevelopedScript,
@@ -119,6 +120,18 @@ class SfxCueOutput(BaseModel):
     mix: AudioMixOutput | None = None
 
 
+class AmbienceCueOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    prompt: str
+    start_scene_id: str
+    end_scene_id: str | None = None
+    starts_before_scene_sec: float = Field(default=0.0, ge=0)
+    ends_after_scene_sec: float = Field(default=0.0, ge=0)
+    mix: AudioMixOutput | None = None
+
+
 class DevelopedScriptOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -130,6 +143,7 @@ class DevelopedScriptOutput(BaseModel):
     characters: list[CharacterDesignOutput] = Field(default_factory=list)
     music_arcs: list[MusicArcOutput] = Field(default_factory=list)
     sfx_cues: list[SfxCueOutput] = Field(default_factory=list)
+    ambience_cues: list[AmbienceCueOutput] = Field(default_factory=list)
     quality_check: dict[str, Any] = Field(default_factory=dict)
     scenes: list[DevelopedSceneOutput]
 
@@ -250,6 +264,18 @@ def developed_script_from_output(
                 mix=_mix_from_output(cue.mix),
             )
             for cue in parsed.sfx_cues
+        ),
+        ambience_cues=tuple(
+            AmbienceCue(
+                id=cue.id,
+                prompt=cue.prompt,
+                start_scene_id=cue.start_scene_id,
+                end_scene_id=cue.end_scene_id,
+                starts_before_scene_sec=cue.starts_before_scene_sec,
+                ends_after_scene_sec=cue.ends_after_scene_sec,
+                mix=_mix_from_output(cue.mix),
+            )
+            for cue in parsed.ambience_cues
         ),
         quality_check=parsed.quality_check,
     )

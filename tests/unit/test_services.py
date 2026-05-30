@@ -343,3 +343,68 @@ def test_script_validation_plan_and_manifest_services(tmp_path: Path):
     assert manifest_result.wrote
     assert manifest_result.output_path.exists()
     assert manifest_result.manifest.title == "Episode 04"
+
+
+def test_channel_announcement_inserts_voiceover_scene_with_configured_still(tmp_path: Path):
+    content_root = tmp_path / "content"
+    channel = content_root / "channels" / "the-footnoted"
+    video = channel / "videos" / "episode-04"
+    intent_image = channel / "assets" / "brand" / "intent.png"
+    intent_image.parent.mkdir(parents=True, exist_ok=True)
+    intent_image.write_bytes(b"image")
+    video.mkdir(parents=True, exist_ok=True)
+    (channel / "channel.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "The Footnoted",
+                "opening": {
+                        "channel_announcement": {
+                            "enabled": True,
+                            "intent_image_path": "assets/brand/intent.png",
+                        }
+                    },
+                "defaults": {
+                    "generation": {
+                        "defaults": {
+                            "voiceover": {"provider": "fake"},
+                            "stills": {"provider": "fake"},
+                        }
+                    }
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    (video / "obify.yaml").write_text(
+        yaml.safe_dump({"title": "The Widow of Zarephath", "slug": "episode-04"}, sort_keys=False),
+        encoding="utf-8",
+    )
+    (video / "script.md").write_text(
+        """---
+title: The Widow of Zarephath
+channel_announcement:
+  voiceover: This is The Footnoted, tracing the widow who gave from almost nothing.
+---
+
+## Scene 01: Hook
+
+Voiceover:
+Before the miracle, there was almost nothing left to give.
+
+Visual:
+A dry ancient city gate at the edge of famine.
+""",
+        encoding="utf-8",
+    )
+
+    settings = Settings(content_root=content_root)
+    plan_result = build_plan(Path("episode-04"), settings=settings)
+    manifest_result = compile_manifest(Path("episode-04"), settings=settings, force=True)
+    manifest_data = yaml.safe_load(manifest_result.output_path.read_text(encoding="utf-8"))
+
+    assert [scene.id for scene in plan_result.plan.scenes] == ["scene_01", "channel_announcement"]
+    announcement = manifest_data["scenes"][1]
+    assert announcement["voiceover"]["generation"]["text"].startswith("This is The Footnoted")
+    assert announcement["visuals"][0]["type"] == "still"
+    assert announcement["visuals"][0]["path"] == "../../assets/brand/intent.png"

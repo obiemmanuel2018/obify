@@ -164,3 +164,86 @@ def test_within_scene_xfade_end_to_end(tmp_path: Path):
     duration = float(probe.stdout.strip())
     # Expected total: 7.5 s (sum of logical durations); allow 0.1 s slop.
     assert abs(duration - 7.5) < 0.1, f"expected ~7.5s, got {duration}"
+
+
+def test_inter_scene_xfade_preserves_logical_duration(tmp_path: Path):
+    """Scene-to-scene dissolves must not shorten the master video timeline.
+
+    The voiceover timeline is the sum of scene durations, so a 0.5s dissolve
+    between two scenes should still render a 5.0s video, not 4.5s.
+    """
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not on PATH")
+    if shutil.which("ffprobe") is None:
+        pytest.skip("ffprobe not on PATH")
+
+    from obify.core.models import (
+        AudioSettings,
+        OutputSettings,
+        Scene,
+        SceneList,
+        StillVisual,
+        VisualClip,
+    )
+    from obify.renderers.ffmpeg.filtergraph import build_command
+
+    a = tmp_path / "scene_a.png"
+    _make_png(a, 320, 180, (220, 40, 40))
+    b = tmp_path / "scene_b.png"
+    _make_png(b, 320, 180, (40, 40, 220))
+    vo_a = tmp_path / "vo_a.mp3"
+    vo_b = tmp_path / "vo_b.mp3"
+    _make_silent_mp3(vo_a, 2.0)
+    _make_silent_mp3(vo_b, 3.0)
+
+    scenes = [
+        Scene(
+            id="s1",
+            start_sec=0.0,
+            duration_sec=2.0,
+            voiceover_path=vo_a,
+            visuals=[VisualClip(visual=StillVisual(path=a, ken_burns=None), duration_sec=2.0)],
+            transition_in=None,
+        ),
+        Scene(
+            id="s2",
+            start_sec=2.0,
+            duration_sec=3.0,
+            voiceover_path=vo_b,
+            visuals=[VisualClip(visual=StillVisual(path=b, ken_burns=None), duration_sec=3.0)],
+            transition_in="dissolve",
+        ),
+    ]
+    sl = SceneList(
+        title="T",
+        slug="t",
+        output=OutputSettings(
+            width=320,
+            height=180,
+            framerate=24,
+            codec="h264",
+            transition_dur_sec=0.5,
+        ),
+        scenes=scenes,
+        audio=AudioSettings(music=[], voiceover_gain_db=0.0),
+        intro=None,
+        outro=None,
+    )
+
+    out = tmp_path / "inter_scene.mp4"
+    subprocess.run(build_command(sl, out), check=True, capture_output=True)
+
+    probe = subprocess.run(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "stream=duration",
+            "-select_streams", "v:0",
+            "-of", "default=nw=1:nk=1",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    duration = float(probe.stdout.strip())
+    assert abs(duration - 5.0) < 0.1, f"expected ~5.0s, got {duration}"

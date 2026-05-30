@@ -385,6 +385,56 @@ def test_assemble_realigns_scene_anchored_sfx_to_measured_voiceover(tmp_path: Pa
     assert cue.duration_sec == pytest.approx(4.0)
 
 
+def test_assemble_resolves_scene_anchored_ambience_with_lead_and_tail(tmp_path: Path, monkeypatch):
+    base = _make_video(tmp_path)
+    (base / "assets" / "sfx").mkdir(parents=True)
+    (base / "assets" / "sfx" / "dry-wind.mp3").write_bytes(b"x")
+    _write_manifest(base, {
+        "version": 1,
+        "title": "T", "slug": "t",
+        "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+        "scenes": [
+            {"id": "scene-01",
+             "voiceover": "assets/voiceover/scene-01.mp3",
+             "visual": {"type": "still", "path": "assets/stills/scene-01.png"}},
+            {"id": "scene-02",
+             "voiceover": "assets/voiceover/scene-02.mp3",
+             "visual": {"type": "motion", "path": "assets/motion/scene-02.mp4", "fit": "loop"}},
+        ],
+        "audio": {
+            "ambience": {
+                "path": "assets/sfx/dry-wind.mp3",
+                "start_scene_id": "scene-02",
+                "end_scene_id": "scene-02",
+                "starts_before_scene_sec": 0.75,
+                "ends_after_scene_sec": 0.25,
+                "volume_db": -18,
+            },
+        },
+    })
+    durations = {
+        "assets/voiceover/scene-01.mp3": 3.0,
+        "assets/voiceover/scene-02.mp3": 4.0,
+    }
+    monkeypatch.setattr(
+        "obify.core.assembler.probe_duration_sec",
+        lambda p: durations[str(p.relative_to(base)).replace("\\", "/")],
+    )
+
+    sl = assemble(base / "manifest.yaml")
+
+    cue = sl.audio.ambience[0]
+    assert cue.path == (base / "assets" / "sfx" / "dry-wind.mp3").resolve()
+    assert cue.start_scene_id == "scene-02"
+    assert cue.end_scene_id == "scene-02"
+    assert cue.timing_source == "measured_voiceover"
+    assert cue.start_sec == pytest.approx(2.25)
+    assert cue.duration_sec == pytest.approx(4.75)
+    assert cue.starts_before_scene_sec == pytest.approx(0.75)
+    assert cue.ends_after_scene_sec == pytest.approx(0.25)
+    assert cue.loop is True
+
+
 def test_assemble_rejects_removed_music_alignment_fields(tmp_path: Path, monkeypatch):
     base = _make_video(tmp_path)
     (base / "assets" / "music").mkdir(parents=True)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ from obify.planning.context import PlannerMode, PlanningContext
 from obify.planning.director import enhance_directorial_quality
 from obify.planning.models import (
     AudioMixPlan,
+    AmbienceCuePlan,
     MusicArcPlan,
     PlannedAsset,
     PlannedVisualClip,
@@ -60,8 +62,10 @@ def plan_from_script(
     slug = _first_str(effective.get("slug"), video_dir.name)
     defaults = _defaults_from_config(effective)
     scenes = tuple(_scene_plan(scene, defaults) for scene in document.scenes)
+    scenes = _with_channel_announcement_scene(scenes, document, project_config, defaults)
     music_arcs = tuple(_music_arc_plan(arc, defaults) for arc in document.music_arcs)
     sfx_cues = tuple(_sfx_cue_plan(cue, defaults) for cue in document.sfx_cues)
+    ambience_cues = tuple(_ambience_cue_plan(cue, defaults) for cue in document.ambience_cues)
     source_script = (
         document.path.resolve().relative_to(video_dir).as_posix()
         if document.path is not None
@@ -76,12 +80,14 @@ def plan_from_script(
         scenes=scenes,
         music_arcs=music_arcs,
         sfx_cues=sfx_cues,
+        ambience_cues=ambience_cues,
         metadata={
             "planner": "obify script planner",
             "planner_mode": "script",
             "scene_count": len(scenes),
             "music_arc_count": len(music_arcs),
             "sfx_cue_count": len(sfx_cues),
+            "ambience_cue_count": len(ambience_cues),
         },
     )
     return enhance_directorial_quality(plan)
@@ -176,6 +182,112 @@ def _scene_plan(scene, defaults: dict[str, Any]) -> ScenePlan:
     )
 
 
+def _with_channel_announcement_scene(
+    scenes: tuple[ScenePlan, ...],
+    document: ScriptDocument,
+    project_config: ProjectConfig,
+    defaults: dict[str, Any],
+) -> tuple[ScenePlan, ...]:
+    if not scenes:
+        return scenes
+    announcement = _channel_announcement_config(project_config.effective_config)
+    if not announcement:
+        return scenes
+    image_path = _announcement_image_manifest_path(
+        announcement["intent_image_path"],
+        video_dir=project_config.video_dir,
+        channel_dir=project_config.channel_dir,
+    )
+    voiceover_text = _channel_announcement_voiceover(document, project_config)
+    scene = ScenePlan(
+        id="channel_announcement",
+        title="Channel Announcement",
+        duration=None,
+        voiceover=PlannedAsset(
+            kind="voiceover",
+            output="assets/voiceover/channel_announcement.mp3",
+            text=voiceover_text,
+            provider=_default_provider(defaults, "voiceover"),
+            model=_default_model(defaults, "voiceover"),
+        ),
+        still=PlannedAsset(
+            kind="still",
+            output=image_path,
+            prompt=None,
+            provider=None,
+            model=None,
+        ),
+        visual_ken_burns="hold",
+        visual_fit="cover",
+        transition_in="dissolve",
+    )
+    return (scenes[0], scene, *scenes[1:])
+
+
+def _channel_announcement_config(config: dict[str, Any]) -> dict[str, str] | None:
+    opening = config.get("opening")
+    if not isinstance(opening, dict):
+        return None
+    raw = opening.get("channel_announcement")
+    if not isinstance(raw, dict) or not bool(raw.get("enabled")):
+        return None
+    image_path = _optional_text(raw.get("intent_image_path"))
+    if not image_path:
+        raise PlanningError(
+            "opening.channel_announcement.enabled requires intent_image_path"
+        )
+    return {"intent_image_path": image_path}
+
+
+def _announcement_image_manifest_path(
+    value: str,
+    *,
+    video_dir: Path,
+    channel_dir: Path | None,
+) -> str:
+    path = Path(value.lstrip("/\\"))
+    if not Path(value).is_absolute():
+        candidates = [video_dir.resolve() / path]
+        if channel_dir is not None:
+            candidates.insert(0, channel_dir.resolve() / path)
+        existing = next((candidate for candidate in candidates if candidate.exists()), candidates[0])
+        return Path(os.path.relpath(existing.resolve(), video_dir.resolve())).as_posix()
+    path = Path(value)
+    resolved = path.resolve()
+    allowed_roots = [video_dir.resolve()]
+    if channel_dir is not None:
+        allowed_roots.append(channel_dir.resolve())
+    for root in allowed_roots:
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            continue
+        return Path(os.path.relpath(resolved, video_dir.resolve())).as_posix()
+    roots = ", ".join(str(root) for root in allowed_roots)
+    raise PlanningError(
+        "opening.channel_announcement.intent_image_path must point inside the "
+        f"video or channel directory so it can be written safely to the manifest: {roots}"
+    )
+
+
+def _channel_announcement_voiceover(
+    document: ScriptDocument,
+    project_config: ProjectConfig,
+) -> str:
+    frontmatter = document.frontmatter.get("channel_announcement")
+    if isinstance(frontmatter, dict):
+        voiceover = _optional_text(frontmatter.get("voiceover"))
+        if voiceover:
+            return voiceover
+    channel_name = _optional_text(project_config.effective_config.get("name")) or "this channel"
+    title = _first_str(
+        project_config.effective_config.get("title"),
+        document.title,
+        project_config.video_dir.name,
+    )
+    return f"This is {channel_name}. Today: {title}."
+
+
 def _music_arc_plan(arc, defaults: dict[str, Any]) -> MusicArcPlan:
     return MusicArcPlan(
         id=arc.id,
@@ -199,6 +311,21 @@ def _sfx_cue_plan(cue, defaults: dict[str, Any]) -> SfxCuePlan:
         start_clip_id=_canonical_clip_id(cue.start_clip_id),
         end_clip_id=_canonical_clip_id(cue.end_clip_id) if cue.end_clip_id else None,
         prompt_influence=cue.prompt_influence,
+        provider=_default_provider(defaults, "sfx"),
+        model=_default_model(defaults, "sfx"),
+        mix=_copy_mix(cue.mix),
+    )
+
+
+def _ambience_cue_plan(cue, defaults: dict[str, Any]) -> AmbienceCuePlan:
+    return AmbienceCuePlan(
+        id=cue.id,
+        output=f"assets/sfx/{cue.id}.mp3",
+        prompt=cue.prompt,
+        start_scene_id=_canonical_scene_id(cue.start_scene_id),
+        end_scene_id=_canonical_scene_id(cue.end_scene_id) if cue.end_scene_id else None,
+        starts_before_scene_sec=cue.starts_before_scene_sec,
+        ends_after_scene_sec=cue.ends_after_scene_sec,
         provider=_default_provider(defaults, "sfx"),
         model=_default_model(defaults, "sfx"),
         mix=_copy_mix(cue.mix),
@@ -350,3 +477,7 @@ def _first_str(*values: object) -> str:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return "Untitled"
+
+
+def _optional_text(value: object) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None

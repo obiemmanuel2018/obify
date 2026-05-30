@@ -1,5 +1,6 @@
 from obify.core.manifest.model import (
     AudioSpec,
+    AmbienceSpec,
     CameraSpec,
     AudioMixSpec,
     EditSpec,
@@ -31,6 +32,7 @@ from obify.core.manifest.model import (
 
 __all__ = [
     "AudioSpec",
+    "AmbienceSpec",
     "CameraSpec",
     "AudioMixSpec",
     "EditSpec",

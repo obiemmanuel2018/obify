@@ -6,6 +6,7 @@ from obify.planning.development.service import (
 from obify.planning.development.models import (
     DevelopedScene,
     DevelopedScript,
+    AmbienceCue,
     MusicArc,
     ProductionPriority,
     StoryDevelopmentRequest,
@@ -17,6 +18,7 @@ from obify.planning.development.story import parse_story_file
 __all__ = [
     "DevelopedScene",
     "DevelopedScript",
+    "AmbienceCue",
     "MusicArc",
     "ProductionPriority",
     "StoryDevelopmentRequest",

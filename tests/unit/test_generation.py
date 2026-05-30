@@ -29,7 +29,11 @@ from obify.generation.providers.base import ProviderRegistry, ProviderResult
 from obify.generation.providers import fake_provider_registry
 from obify.generation.runner import RetryPolicy, run_generation_plan
 from obify.generation.motion.builder import _resolve_motion_job_timing
-from obify.generation.sfx.builder import build_sound_effects, _resolve_sfx_job_timing
+from obify.generation.sfx.builder import (
+    build_sound_effects,
+    _resolve_ambience_job_timing,
+    _resolve_sfx_job_timing,
+)
 from obify.generation.timing import (
     VoiceoverTimingEntry,
     reconcile_voiceover_timing,
@@ -311,6 +315,40 @@ def test_plan_generation_detects_generated_sound_effects(tmp_path: Path):
     assert sfx.params["prompt_influence"] == 0.4
 
 
+def test_plan_generation_detects_generated_ambience(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["sfx"] = {
+        "provider": "elevenlabs_sfx",
+        "model": "eleven_text_to_sound_v2",
+    }
+    data["audio"] = {
+        "ambience": [
+            {
+                "path": "assets/sfx/scene-01-ambience.mp3",
+                "start_scene_id": "scene-01",
+                "starts_before_scene_sec": 0.6,
+                "ends_after_scene_sec": 0.8,
+                "mix": {"role": "ambient", "base_gain_db": -18, "ducked_gain_db": -28},
+                "generation": {"prompt": "quiet room tone"},
+            }
+        ]
+    }
+    (tmp_path / "assets" / "sfx").mkdir(parents=True)
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    ambience = plan_generation(tmp_path).jobs_for(AssetType.SFX)[0]
+
+    assert ambience.scene_id == "ambience-01"
+    assert ambience.provider == "elevenlabs_sfx"
+    assert ambience.prompt == "quiet room tone"
+    assert ambience.params["audio_layer"] == "ambience"
+    assert ambience.params["start_scene_id"] == "scene-01"
+    assert ambience.params["starts_before_scene_sec"] == 0.6
+    assert ambience.params["ends_after_scene_sec"] == 0.8
+
+
 def test_resolve_sfx_job_timing_caps_elevenlabs_sound_effect_duration():
     job = GenerationJob(
         scene_id="sfx-01",
@@ -382,6 +420,35 @@ def test_resolve_sfx_job_timing_requires_start_clip_id():
 
     with pytest.raises(ValueError, match="requires start_clip_id"):
         _resolve_sfx_job_timing(job, {})
+
+
+def test_resolve_ambience_job_timing_uses_scene_range():
+    job = GenerationJob(
+        scene_id="ambience-01",
+        asset_type=AssetType.SFX,
+        output_path=Path("ambience.mp3"),
+        provider="elevenlabs_sfx",
+        params={
+            "audio_layer": "ambience",
+            "start_scene_id": "scene-02",
+            "end_scene_id": "scene-03",
+            "starts_before_scene_sec": 0.6,
+            "ends_after_scene_sec": 0.8,
+        },
+    )
+
+    resolved = _resolve_ambience_job_timing(
+        job,
+        {
+            "scene-01": (0.0, 2.0),
+            "scene-02": (2.0, 3.0),
+            "scene-03": (5.0, 4.0),
+        },
+    )
+
+    assert resolved.params["start_sec"] == 1.4
+    assert resolved.params["duration_sec"] == 8.4
+    assert resolved.params["timing_source"] == "measured_scene_range"
 
 
 def test_build_sound_effects_aligns_to_generated_visual_without_existing_still(tmp_path: Path):
@@ -461,6 +528,84 @@ def test_build_sound_effects_aligns_to_generated_visual_without_existing_still(t
     assert sfx.params["timing_source"] == "measured_visual_clip"
     assert (tmp_path / "assets" / "sfx" / "sticks.mp3").exists()
     assert not (tmp_path / "assets" / "stills" / "scene_01_clip_01.png").exists()
+
+
+def test_build_sound_effects_generates_scene_timed_ambience(tmp_path: Path):
+    (tmp_path / "assets" / "voiceover").mkdir(parents=True)
+    (tmp_path / "assets" / "sfx").mkdir(parents=True)
+    (tmp_path / "assets" / "voiceover" / "scene-01.mp3").write_bytes(
+        (
+            "obify fake generation\n"
+            + json.dumps(
+                {
+                    "asset_type": "voiceover",
+                    "prompt": "The room stayed quiet.",
+                }
+            )
+        ).encode("utf-8")
+    )
+    (tmp_path / "manifest.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "title": "Generated Ambience",
+                "slug": "generated-ambience",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
+                },
+                "generation": {
+                    "defaults": {
+                        "stills": {"provider": "fake"},
+                        "voiceover": {"provider": "fake"},
+                        "sfx": {"provider": "fake"},
+                    }
+                },
+                "scenes": [
+                    {
+                        "id": "scene_01",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/scene-01.mp3",
+                            "generation": {"text": "The room stayed quiet."},
+                        },
+                        "visual": {
+                            "type": "still",
+                            "path": "assets/stills/scene_01.png",
+                        },
+                    }
+                ],
+                "audio": {
+                    "ambience": [
+                        {
+                            "path": "assets/sfx/room-tone.mp3",
+                            "start_scene_id": "scene_01",
+                            "ends_after_scene_sec": 0.8,
+                            "mix": {"role": "ambience", "base_gain_db": -18},
+                            "generation": {"prompt": "Quiet room tone."},
+                        }
+                    ]
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    result = build_sound_effects(
+        tmp_path,
+        providers=fake_provider_registry(),
+        provider_override="fake",
+    )
+
+    ambience = result.plan.jobs[0]
+    assert ambience.params["audio_layer"] == "ambience"
+    assert ambience.params["start_sec"] == 0.0
+    assert ambience.params["duration_sec"] > 0
+    assert ambience.params["timing_source"] == "measured_scene_range"
+    assert (tmp_path / "assets" / "sfx" / "room-tone.mp3").exists()
 
 
 def test_plan_generation_ignores_sfx_duration_hint(tmp_path: Path):

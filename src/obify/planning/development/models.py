@@ -16,6 +16,8 @@ class StoryDevelopmentRequest:
     visual_style: str | None = None
     audience: str | None = None
     constraints: tuple[str, ...] = ()
+    channel_name: str | None = None
+    channel_opening: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,17 @@ class SfxCue:
     prompt: str
     start_clip_id: str
     end_clip_id: str | None = None
+    mix: AudioMix | None = None
+
+
+@dataclass(frozen=True)
+class AmbienceCue:
+    id: str
+    prompt: str
+    start_scene_id: str
+    end_scene_id: str | None = None
+    starts_before_scene_sec: float = 0.0
+    ends_after_scene_sec: float = 0.0
     mix: AudioMix | None = None
 
 
@@ -124,4 +137,5 @@ class DevelopedScript:
     characters: tuple[CharacterDesign, ...] = ()
     music_arcs: tuple[MusicArc, ...] = ()
     sfx_cues: tuple[SfxCue, ...] = ()
+    ambience_cues: tuple[AmbienceCue, ...] = ()
     quality_check: dict[str, Any] = field(default_factory=dict)

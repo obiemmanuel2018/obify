@@ -6,17 +6,37 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from obify.core.models import (
-    IntroOutro, MotionVisual, OutputSettings, Scene, SceneList, StillVisual,
+    AudioMixSettings, IntroOutro, MotionVisual, OutputSettings, Scene, SceneList, StillVisual,
     VisualClip, VoiceoverCleanupSettings,
+)
+from obify.core.timeline import EditTimeline, TimelineClip, TimelineTransition
+from obify.core.timeline_compiler import (
+    apply_boundary_transition_styles as _timeline_apply_boundary_transition_styles,
+    clamped_xfade_durations as _timeline_clamped_xfade_durations,
+    effective_input_durations as _timeline_effective_input_durations,
+    inter_scene_transition_decision as _timeline_inter_scene_transition_decision,
+    timeline_from_scene_list,
+    visual_boundary_transition as _timeline_visual_boundary_transition,
+    within_scene_boundary_transition_types as _timeline_within_scene_boundary_transition_types,
+    xfade_offsets as _timeline_xfade_offsets,
 )
 from obify.renderers.ffmpeg.audio import music_chunk, voiceover_cleanup_filter
 
 PIX_FMT = "yuv420p"
 CODEC_MAP = {"h264": "libx264"}
 CHUNKED_RENDER_VISUAL_INPUTS = 40
-PREMIUM_CHUNKED_RENDER_VISUAL_INPUTS = 8
+PREMIUM_CHUNKED_RENDER_VISUAL_INPUTS = 6
 
 _SILENT_AUDIO_PATH: Path | None = None
+
+
+@dataclass(frozen=True)
+class _TimelineAudioCue:
+    path: Path
+    mix: AudioMixSettings
+    start_sec: float
+    duration_sec: float
+    loop: bool = False
 
 
 def _silent_audio() -> Path:
@@ -108,8 +128,8 @@ def _fmt(x: float) -> str:
 
 def _ken_burns_scale(output: OutputSettings) -> float:
     if output.ken_burns_quality == "premium":
-        return 2.0
-    return 1.5
+        return 2.5
+    return 1.75
 
 
 def _clip_ken_burns(clip: VisualClip, *, scene_idx: int = 0, clip_idx: int = 0) -> str | None:
@@ -209,18 +229,17 @@ def _per_input_video_filter_flat(
     # If you ever want letterbox-with-black-bars instead, swap `increase`→`decrease`
     # and replace the `crop` filter with the equivalent `pad` filter.
     if isinstance(visual, StillVisual) and ken_burns is not None:
-        # Smooth Ken Burns chain at 1.5x working resolution:
-        #   1. lanczos scale to fit inside 1.5x output canvas, pad with black.
-        #   2. zoompan operates on the 2880x1620 canvas — each integer-pixel
-        #      rounding step represents 2/3 of an output pixel, giving sub-
+        # Smooth Ken Burns chain at an oversized working resolution:
+        #   1. lanczos scale to fit inside the larger output canvas.
+        #   2. zoompan operates on that larger canvas, so each integer-pixel
+        #      rounding step maps to less than one output pixel, giving sub-
         #      pixel smoothness without zoompan needing real sub-pixel logic.
         #   3. Final lanczos scale to output. Masks zoompan's internal bilinear
         #      scaling, which is the worst quality option ffmpeg has and is
         #      otherwise responsible for the soft, jittery feel of stock
         #      zoompan output.
-        # 1.5x is the memory/quality sweet spot. 2x produced beautifully smooth
-        # motion but blew the filter graph budget on 60+ visual manifests.
-        # 1.5x = 2.25x pixel count vs 2x's 4x, ~half the memory cost.
+        # Premium renders chunk earlier, allowing a larger working canvas while
+        # keeping long Windows ffmpeg graphs within a safer memory budget.
         from obify.renderers.ffmpeg.kenburns import kenburns_filter
         frames = max(1, int(round(duration * output.framerate)))
         scale = _ken_burns_scale(output)
@@ -281,19 +300,7 @@ def _clamped_xfade_durations(logical_durs: list[float], *, xfade_dur: float) -> 
     below `_XFADE_MIN_DUR_SEC`, the boundary uses concat instead — represented
     as 0.0 in the returned list.
     """
-    n = len(logical_durs)
-    if n < 2:
-        return []
-    out: list[float] = []
-    for k in range(n - 1):
-        left = logical_durs[k]
-        right = logical_durs[k + 1]
-        d = min(xfade_dur, left / 2.0, right / 2.0)
-        if d < _XFADE_MIN_DUR_SEC:
-            out.append(0.0)
-        else:
-            out.append(d)
-    return out
+    return _timeline_clamped_xfade_durations(logical_durs, xfade_dur=xfade_dur)
 
 
 def _effective_input_durations(
@@ -305,64 +312,21 @@ def _effective_input_durations(
     has. First clip has no left neighbor; last clip has no right neighbor;
     single-clip scene returns logical durations unchanged.
     """
-    n = len(logical_durs)
-    if n != len(boundary_durs) + 1:
-        raise ValueError(
-            f"boundary_durs length must be len(logical_durs) - 1; "
-            f"got {len(boundary_durs)} for {n} clips"
-        )
-    out: list[float] = []
-    for i in range(n):
-        left_ext = boundary_durs[i - 1] / 2.0 if i > 0 else 0.0
-        right_ext = boundary_durs[i] / 2.0 if i < n - 1 else 0.0
-        out.append(logical_durs[i] + left_ext + right_ext)
-    return out
+    return _timeline_effective_input_durations(logical_durs, boundary_durs=boundary_durs)
 
 
 def _within_scene_boundary_transitions(clips: list[VisualClip]) -> list[str]:
-    if len(clips) < 2:
-        return []
-    transitions: list[str] = []
-    for left, right in zip(clips, clips[1:]):
-        transitions.append(_visual_boundary_transition(left, right))
-    return transitions
+    return _timeline_within_scene_boundary_transition_types(clips)
 
 
 def _visual_boundary_transition(left: VisualClip, right: VisualClip) -> str:
-    left_style = left.edit.cut_style if left.edit is not None else "normal"
-    right_style = right.edit.cut_style if right.edit is not None else "normal"
-    left_emphasis = left.edit.emphasis if left.edit is not None else "medium"
-    right_emphasis = right.edit.emphasis if right.edit is not None else "medium"
-
-    if "hard" in {left_style, right_style}:
-        return "cut"
-    if right_style == "picture_first":
-        return "wipe_left"
-    if right_style == "audio_first":
-        return "fade"
-    if left_style == "delayed" or left_emphasis == "high":
-        return "fade"
-    if right.shot_type == "establishing" and left.shot_type in {"detail", "closeup", "reaction"}:
-        return "slide_right"
-    if right.shot_type in {"detail", "insert"}:
-        return "wipe_left"
-    if right_emphasis == "high":
-        return "fade"
-    return "dissolve"
+    return _timeline_visual_boundary_transition(left, right)
 
 
 def _apply_boundary_transition_styles(
     boundary_durs: list[float], boundary_transitions: list[str],
 ) -> list[float]:
-    if len(boundary_durs) != len(boundary_transitions):
-        raise ValueError(
-            f"boundary_durs/boundary_transitions length mismatch: "
-            f"{len(boundary_durs)} != {len(boundary_transitions)}"
-        )
-    return [
-        0.0 if transition == "cut" else duration
-        for duration, transition in zip(boundary_durs, boundary_transitions)
-    ]
+    return _timeline_apply_boundary_transition_styles(boundary_durs, boundary_transitions)
 
 
 def _xfade_offsets(
@@ -373,18 +337,7 @@ def _xfade_offsets(
     Returns one offset per boundary. Offset k = (sum of d_0..d_k) - D_k / 2.
     Concat boundaries (D_k == 0.0) still get an offset entry but it's unused.
     """
-    n = len(logical_durs)
-    if n != len(boundary_durs) + 1:
-        raise ValueError(
-            f"boundary_durs length must be len(logical_durs) - 1; "
-            f"got {len(boundary_durs)} for {n} clips"
-        )
-    out: list[float] = []
-    cumulative = 0.0
-    for k in range(len(boundary_durs)):
-        cumulative += logical_durs[k]
-        out.append(cumulative - boundary_durs[k] / 2.0)
-    return out
+    return _timeline_xfade_offsets(logical_durs, boundary_durs=boundary_durs)
 
 
 def _within_scene_xfade_chain(
@@ -472,6 +425,7 @@ def _video_chain(
     *,
     transition_dur_sec: float,
     scene_labels: list[str] | None = None,
+    inter_scene_transitions: dict[str, TimelineTransition] | None = None,
 ) -> tuple[list[str], str]:
     """Build a left-to-right video chain over [v_scene_*] labels.
 
@@ -499,31 +453,54 @@ def _video_chain(
         scene = scenes[i]
         next_input = labels[i]
         out_label = "[vout]" if i == len(scenes) - 1 else f"[vstep{i}]"
-        if scene.transition_in in (None, "cut"):
+        timeline_transition = (
+            inter_scene_transitions.get(scene.id)
+            if inter_scene_transitions is not None else None
+        )
+        if timeline_transition is not None:
+            transition_type = timeline_transition.type
+            tdur = timeline_transition.duration_sec
+        elif scene.transition_in in (None, "cut"):
             chunks.append(
                 f"{prev_label}{next_input}concat=n=2:v=1:a=0,{norm}{out_label}"
             )
             accumulator_dur += scene.duration_sec
+            prev_label = out_label
+            continue
         else:
-            tdur = min(transition_dur_sec, accumulator_dur / 2.0, scene.duration_sec / 2.0)
-            if tdur < _XFADE_MIN_DUR_SEC:
-                chunks.append(
-                    f"{prev_label}{next_input}concat=n=2:v=1:a=0,{norm}{out_label}"
-                )
-                accumulator_dur += scene.duration_sec
-                prev_label = out_label
-                continue
-            # xfade_chunk produces "[a][b]xfade=...[label]". We need to insert
-            # the normalisation between the xfade and the label, so emit into a
-            # temporary label and then normalise to the real out_label.
-            tmp = f"[xf_{i}]"
-            chunks.append(xfade_chunk(
-                prev_label=prev_label, next_input_label=next_input,
-                out_label=tmp, transition=scene.transition_in,
-                accumulator_dur=accumulator_dur, transition_dur=tdur,
-            ))
-            chunks.append(f"{tmp}{norm}{out_label}")
-            accumulator_dur += scene.duration_sec - tdur
+            transition_type, tdur, _ = _timeline_inter_scene_transition_decision(
+                scene.transition_in,
+                previous_duration_sec=accumulator_dur,
+                scene_duration_sec=scene.duration_sec,
+                default_duration_sec=transition_dur_sec,
+            )
+        if transition_type == "cut" or tdur <= 0.0:
+            chunks.append(
+                f"{prev_label}{next_input}concat=n=2:v=1:a=0,{norm}{out_label}"
+            )
+            accumulator_dur += scene.duration_sec
+            prev_label = out_label
+            continue
+        # Preserve the logical scene timeline. A plain xfade shortens the
+        # output by the transition duration; pad the accumulated stream with
+        # its final frame, then start the transition at the original scene
+        # boundary so video length still matches the voiceover timeline.
+        padded_prev = f"[vpad_{i}]"
+        chunks.append(
+            f"{prev_label}tpad=stop_mode=clone:stop_duration={tdur:g}"
+            f"{padded_prev}"
+        )
+        # xfade_chunk produces "[a][b]xfade=...[label]". We need to insert
+        # the normalisation between the xfade and the label, so emit into a
+        # temporary label and then normalise to the real out_label.
+        tmp = f"[xf_{i}]"
+        chunks.append(xfade_chunk(
+            prev_label=padded_prev, next_input_label=next_input,
+            out_label=tmp, transition=transition_type,
+            accumulator_dur=accumulator_dur + tdur, transition_dur=tdur,
+        ))
+        chunks.append(f"{tmp}{norm}{out_label}")
+        accumulator_dur += scene.duration_sec
         prev_label = out_label
 
     return chunks, "[vout]"
@@ -579,6 +556,41 @@ def _voiceover_windows(scenes: list[Scene]) -> list[tuple[float, float]]:
             continue
         windows.append((scene.start_sec, scene.start_sec + scene.duration_sec))
     return windows
+
+
+def _timeline_music_cues(timeline: EditTimeline) -> list[_TimelineAudioCue]:
+    cues: list[_TimelineAudioCue] = []
+    for track in timeline.audio_tracks:
+        for clip in track.clips:
+            if clip.kind not in {"music", "sfx", "ambience"} or clip.source_path is None:
+                continue
+            cues.append(_timeline_audio_cue_from_clip(clip))
+    return sorted(cues, key=lambda cue: (cue.start_sec, cue.path.as_posix()))
+
+
+def _timeline_audio_cue_from_clip(clip: TimelineClip) -> _TimelineAudioCue:
+    mix_payload = clip.metadata.get("mix")
+    if isinstance(mix_payload, dict):
+        mix = AudioMixSettings(**mix_payload)
+    else:
+        mix = AudioMixSettings(role=clip.role or clip.kind, base_gain_db=0.0)
+    return _TimelineAudioCue(
+        path=clip.source_path,
+        mix=mix,
+        start_sec=clip.start_sec,
+        duration_sec=clip.duration_sec,
+        loop=bool(clip.metadata.get("loop", False)),
+    )
+
+
+def _timeline_inter_scene_transitions(
+    timeline: EditTimeline,
+) -> dict[str, TimelineTransition]:
+    return {
+        transition.scene_id: transition
+        for transition in timeline.transitions
+        if transition.scene_id is not None and transition.id.endswith("_transition_in")
+    }
 
 
 def should_render_chunked(scene_list: SceneList) -> bool:
@@ -785,7 +797,7 @@ def build_scene_video_command(scene: Scene, output: OutputSettings, output_path:
     """Render one scene's video only.
 
     Chunked rendering uses this to keep each Ken Burns/xfade graph small while
-    preserving the original 1.5x Ken Burns path. Audio and global music are
+    preserving the same high-quality Ken Burns path. Audio and global music are
     assembled in the final stitch command.
     """
     cmd: list[str] = ["ffmpeg", "-y"]
@@ -877,8 +889,14 @@ def _render_profile(output: OutputSettings) -> _RenderProfile:
     return _RENDER_PROFILES.get(output.render_quality, _RENDER_PROFILES["premium"])
 
 
-def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
+def build_command(
+    scene_list: SceneList,
+    output_path: Path,
+    *,
+    timeline: EditTimeline | None = None,
+) -> list[str]:
     cmd: list[str] = ["ffmpeg", "-y"]
+    timeline = timeline or timeline_from_scene_list(scene_list)
     all_scenes = _all_scenes(scene_list)
     n = len(all_scenes)
 
@@ -908,7 +926,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     for scene in all_scenes:
         cmd.extend(_audio_input_args(scene))
 
-    music_cues = [*scene_list.audio.music, *scene_list.audio.sound_effects]
+    music_cues = _timeline_music_cues(timeline)
     n_music = len(music_cues)
     voiceover_windows = _voiceover_windows(all_scenes)
     music_input_indices: list[int] = []
@@ -952,6 +970,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
         scene_list.output.framerate,
         transition_dur_sec=scene_list.output.transition_dur_sec,
         scene_labels=scene_video_labels,
+        inter_scene_transitions=_timeline_inter_scene_transitions(timeline),
     )
     chunks.extend(v_chunks)
 
@@ -999,7 +1018,7 @@ def build_command(scene_list: SceneList, output_path: Path) -> list[str]:
     # Master polish before mapping:
     #   • final style pass, subtle sharpening, and clean video edge fades
     #   • final audio fades, voice-safe filtering, compression, loudness, limiting
-    total = scene_list.total_duration_sec
+    total = timeline.duration_sec
     chunks.append(
         f"{v_label}{_master_video_filter(scene_list.output.style, total_duration_sec=total)}"
         "[vout_master]"
@@ -1028,6 +1047,8 @@ def build_chunked_stitch_command(
     scene_list: SceneList,
     scene_video_paths: list[Path],
     output_path: Path,
+    *,
+    timeline: EditTimeline | None = None,
 ) -> list[str]:
     """Build the final command for pre-rendered scene video chunks.
 
@@ -1036,6 +1057,7 @@ def build_chunked_stitch_command(
     one-shot command.
     """
     cmd: list[str] = ["ffmpeg", "-y"]
+    timeline = timeline or timeline_from_scene_list(scene_list)
     all_scenes = _all_scenes(scene_list)
     if len(scene_video_paths) != len(all_scenes):
         raise ValueError(
@@ -1049,7 +1071,7 @@ def build_chunked_stitch_command(
     for scene in all_scenes:
         cmd.extend(_audio_input_args(scene))
 
-    music_cues = [*scene_list.audio.music, *scene_list.audio.sound_effects]
+    music_cues = _timeline_music_cues(timeline)
     n_music = len(music_cues)
     voiceover_windows = _voiceover_windows(all_scenes)
     music_input_indices: list[int] = []
@@ -1073,6 +1095,7 @@ def build_chunked_stitch_command(
         scene_list.output.framerate,
         transition_dur_sec=scene_list.output.transition_dur_sec,
         scene_labels=scene_labels,
+        inter_scene_transitions=_timeline_inter_scene_transitions(timeline),
     )
     chunks.extend(v_chunks)
 
@@ -1114,7 +1137,7 @@ def build_chunked_stitch_command(
             "normalize=0[aout]"
         )
 
-    total = scene_list.total_duration_sec
+    total = timeline.duration_sec
     chunks.append(
         f"{v_label}{_master_video_filter(scene_list.output.style, total_duration_sec=total)}"
         "[vout_master]"

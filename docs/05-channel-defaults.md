@@ -20,6 +20,10 @@ content/
 
 ```yaml
 name: The Footnoted
+opening:
+  channel_announcement:
+    enabled: true
+    intent_image_path: assets/brand/intent.png
 defaults:
   output:
     resolution: 1920x1080
@@ -152,6 +156,17 @@ generation:
       provider: elevenlabs_sfx
       model: eleven_text_to_sound_v2
 ```
+
+`opening.channel_announcement`
+
+When enabled, Obify inserts a short channel announcement after the first hook
+scene. The story-development agent writes the announcement voiceover; the
+configured image is held on screen while that voiceover plays.
+
+Keep the configured image under the channel or video directory. In
+`channel.yaml`, use an Obify asset path such as `assets/brand/intent.png`.
+During planning, Obify resolves it from the channel directory first, then writes
+a safe manifest-relative path.
 
 ## Episode Manifests Can Override Defaults
 

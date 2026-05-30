@@ -59,6 +59,7 @@ def manifest_dict_from_plan(
     scenes: list[dict[str, Any]] = []
     music: list[dict[str, Any]] = []
     sound_effects: list[dict[str, Any]] = []
+    ambience: list[dict[str, Any]] = []
     reusable_audio: dict[tuple[Any, ...], str] = {}
     cursor_sec = 0.0
     scene_windows: dict[str, tuple[float, float | None]] = {}
@@ -101,6 +102,14 @@ def manifest_dict_from_plan(
                 asset_type="sfx",
             )
         )
+    for cue in plan.ambience_cues:
+        ambience.append(
+            _reuse_audio_path(
+                _ambience_cue_manifest(cue, scene_windows),
+                reusable_audio,
+                asset_type="ambience",
+            )
+        )
 
     data: dict[str, Any] = {
         "version": 1,
@@ -113,12 +122,14 @@ def manifest_dict_from_plan(
         data["provenance"] = provenance
     if generation:
         data["generation"] = generation
-    if music or sound_effects:
+    if music or sound_effects or ambience:
         data["audio"] = {}
         if music:
             data["audio"]["music"] = music
         if sound_effects:
             data["audio"]["sound_effects"] = sound_effects
+        if ambience:
+            data["audio"]["ambience"] = ambience
     return data
 
 
@@ -181,7 +192,7 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
             for clip in scene.visual_clips
         ]
         return data
-    if scene.still:
+    if scene.still and scene.still.prompt:
         data["still"] = {
             "type": "generated",
             "output": scene.still.output,
@@ -317,6 +328,38 @@ def _sfx_cue_manifest(cue) -> dict[str, Any]:
             "end_clip_id": end_clip_id if end_clip_id != cue.start_clip_id else None,
             "prompt_influence": cue.prompt_influence,
             "mix": _mix_manifest(cue.mix or _default_sfx_mix(None)),
+            "generation": {
+                "provider": cue.provider,
+                "model": cue.model,
+                "prompt": cue.prompt,
+            },
+        }
+    )
+
+
+def _ambience_cue_manifest(
+    cue,
+    scene_windows: dict[str, tuple[float, float | None]],
+) -> dict[str, Any]:
+    start_scene_id = _resolve_scene_reference(cue.start_scene_id, scene_windows)
+    end_scene_id = _resolve_scene_reference(cue.end_scene_id or cue.start_scene_id, scene_windows)
+    if start_scene_id is None:
+        raise ManifestCompileError(
+            f"ambience cue {cue.id!r} references unknown start scene {cue.start_scene_id!r}"
+        )
+    if end_scene_id is None:
+        raise ManifestCompileError(
+            f"ambience cue {cue.id!r} references unknown end scene {cue.end_scene_id!r}"
+        )
+    return _drop_none(
+        {
+            "path": cue.output,
+            "start_scene_id": start_scene_id,
+            "end_scene_id": end_scene_id if end_scene_id != start_scene_id else None,
+            "starts_before_scene_sec": cue.starts_before_scene_sec,
+            "ends_after_scene_sec": cue.ends_after_scene_sec,
+            "loop": True,
+            "mix": _mix_manifest(cue.mix or _default_ambience_mix()),
             "generation": {
                 "provider": cue.provider,
                 "model": cue.model,
@@ -521,6 +564,20 @@ def _default_sfx_mix(audio_intent: str | None):
         ducked_gain_db=-26.0,
         fade_in_sec=0.5,
         fade_out_sec=1.0,
+        priority="background",
+    )
+
+
+def _default_ambience_mix():
+    from obify.planning.models import AudioMixPlan
+
+    return AudioMixPlan(
+        role="ambient",
+        base_gain_db=-18.0,
+        duck_under_voiceover=True,
+        ducked_gain_db=-28.0,
+        fade_in_sec=1.0,
+        fade_out_sec=1.5,
         priority="background",
     )
 

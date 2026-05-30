@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+from obify.core.manifest import load_manifest
 from obify.generation.models import AssetType, GenerationPlan, JobStatus
 from obify.generation.planner import plan_generation
 from obify.generation.providers import ProviderRegistry
@@ -78,12 +79,19 @@ def _resolve_sfx_timing(
 ) -> list:
     if not jobs:
         return jobs
-    windows = visual_clip_windows(
+    clip_windows = visual_clip_windows(
         video_dir,
         voiceover_durations,
         purpose="sound effect",
     )
-    return [_resolve_sfx_job_timing(job, windows) for job in jobs]
+    manifest = load_manifest(video_dir / "manifest.yaml")
+    scene_windows = _scene_windows(manifest, voiceover_durations)
+    return [
+        _resolve_ambience_job_timing(job, scene_windows)
+        if job.params.get("audio_layer") == "ambience"
+        else _resolve_sfx_job_timing(job, clip_windows)
+        for job in jobs
+    ]
 
 
 def _resolve_sfx_job_timing(
@@ -120,6 +128,54 @@ def _resolve_sfx_job_timing(
         "timing_source": "measured_visual_clip",
     }
     return replace(job, params=params)
+
+
+def _resolve_ambience_job_timing(
+    job,
+    scene_windows: dict[str, tuple[float, float]],
+):
+    start_scene_id = job.params.get("start_scene_id")
+    if not start_scene_id:
+        raise ValueError(f"ambience job {job.scene_id!r} requires start_scene_id")
+
+    end_scene_id = job.params.get("end_scene_id") or start_scene_id
+    start_window = scene_windows.get(start_scene_id)
+    end_window = scene_windows.get(end_scene_id)
+    if start_window is None:
+        raise ValueError(
+            f"ambience job {job.scene_id!r} references unknown start_scene_id {start_scene_id!r}"
+        )
+    if end_window is None:
+        raise ValueError(
+            f"ambience job {job.scene_id!r} references unknown end_scene_id {end_scene_id!r}"
+        )
+    if end_window[0] < start_window[0]:
+        raise ValueError(
+            f"ambience job {job.scene_id!r} ends before it starts: "
+            f"{start_scene_id!r} -> {end_scene_id!r}"
+        )
+    starts_before = float(job.params.get("starts_before_scene_sec") or 0.0)
+    ends_after = float(job.params.get("ends_after_scene_sec") or 0.0)
+    start_sec = max(0.0, round(start_window[0] - starts_before, 2))
+    natural_end_sec = end_window[0] + end_window[1] + ends_after
+    duration_sec = max(0.01, round(natural_end_sec - start_sec, 2))
+    params = {
+        **job.params,
+        "start_sec": start_sec,
+        "duration_sec": _provider_sfx_generation_duration(job.provider, duration_sec),
+        "timing_source": "measured_scene_range",
+    }
+    return replace(job, params=params)
+
+
+def _scene_windows(manifest, voiceover_durations: dict[str, float]) -> dict[str, tuple[float, float]]:
+    windows: dict[str, tuple[float, float]] = {}
+    cursor = 0.0
+    for scene in manifest.scenes:
+        duration = float(voiceover_durations.get(scene.id) or 0.0)
+        windows[scene.id] = (round(cursor, 2), round(duration, 2))
+        cursor += duration
+    return windows
 
 
 def _provider_sfx_generation_duration(

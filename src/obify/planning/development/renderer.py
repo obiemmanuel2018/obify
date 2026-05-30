@@ -32,6 +32,19 @@ def render_developed_script(script: DevelopedScript) -> str:
             }
             for cue in script.sfx_cues
         ]
+    if script.ambience_cues:
+        frontmatter["ambience_cues"] = [
+            {
+                "id": cue.id,
+                "prompt": cue.prompt,
+                "start_scene_id": cue.start_scene_id,
+                **({"end_scene_id": cue.end_scene_id} if cue.end_scene_id else {}),
+                "starts_before_scene_sec": cue.starts_before_scene_sec,
+                "ends_after_scene_sec": cue.ends_after_scene_sec,
+                **({"mix": _mix_payload(cue.mix)} if cue.mix else {}),
+            }
+            for cue in script.ambience_cues
+        ]
     if frontmatter:
         lines.append("---")
         lines.extend(
@@ -66,6 +79,7 @@ def render_developed_script(script: DevelopedScript) -> str:
                     "type": clip.type,
                     "prompt": clip.prompt,
                     **({"motion": clip.motion} if clip.motion else {}),
+                    **({"duration": clip.duration} if clip.duration else {}),
                     **({"anchor": clip.anchor} if clip.anchor else {}),
                     **({"ken_burns": clip.ken_burns} if clip.ken_burns else {}),
                     **({"fit": clip.fit} if clip.fit else {}),

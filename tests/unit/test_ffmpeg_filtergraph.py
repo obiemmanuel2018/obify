@@ -25,6 +25,19 @@ def _scene(idx: int, duration: float) -> Scene:
     )
 
 
+def _scene_at(idx: int, start: float, duration: float) -> Scene:
+    scene = _scene(idx, duration)
+    return Scene(
+        id=scene.id,
+        start_sec=start,
+        duration_sec=scene.duration_sec,
+        voiceover_path=scene.voiceover_path,
+        visuals=scene.visuals,
+        transition_in=scene.transition_in,
+        text_overlays=scene.text_overlays,
+    )
+
+
 def _scene_list(scenes):
     return SceneList(
         title="T", slug="t",
@@ -187,9 +200,9 @@ def test_still_with_ken_burns_inserts_zoompan():
     cmd = build_command(sl, Path("/out/v.mp4"))
     fc = cmd[cmd.index("-filter_complex") + 1]
     assert "zoompan=" in fc
-    # 2.0s @ 30fps = 60 frames; cosine ease-in-out drives the zoom curve
-    # over <frames>, with d=<frames> for a single-cycle animation.
-    assert "cos(PI*on/60)" in fc
+    # 2.0s @ 30fps = 60 frames; denominator is last output frame index
+    # so the movement reaches the intended endpoint.
+    assert "cos(PI*on/59)" in fc
     assert "d=60:" in fc
 
 
@@ -377,7 +390,7 @@ def test_render_quality_draft_uses_fast_preview_profile():
     assert cmd[cmd.index("-b:a") + 1] == "160k"
 
 
-def test_scene_video_chunk_keeps_15x_ken_burns_canvas():
+def test_scene_video_chunk_keeps_standard_ken_burns_canvas():
     scene = Scene(
         id="s0", start_sec=0.0, duration_sec=2.0,
         voiceover_path=Path("/abs/vo.mp3"),
@@ -397,7 +410,7 @@ def test_scene_video_chunk_keeps_15x_ken_burns_canvas():
     )
     fc = cmd[cmd.index("-filter_complex") + 1]
 
-    assert "scale=2880:1620:force_original_aspect_ratio=increase" in fc
+    assert "scale=3360:1890:force_original_aspect_ratio=increase" in fc
     assert "-an" in cmd
 
 
@@ -417,7 +430,7 @@ def test_scene_video_chunk_uses_low_memory_encoder_settings():
     assert "-x264-params" not in cmd
 
 
-def test_scene_video_chunk_uses_2x_canvas_for_premium_ken_burns():
+def test_scene_video_chunk_uses_larger_canvas_for_premium_ken_burns():
     scene = Scene(
         id="s0", start_sec=0.0, duration_sec=2.0,
         voiceover_path=Path("/abs/vo.mp3"),
@@ -443,11 +456,11 @@ def test_scene_video_chunk_uses_2x_canvas_for_premium_ken_burns():
     )
     fc = cmd[cmd.index("-filter_complex") + 1]
 
-    assert "scale=3840:2160:force_original_aspect_ratio=increase" in fc
+    assert "scale=4800:2700:force_original_aspect_ratio=increase" in fc
 
 
 def test_premium_ken_burns_quality_chunks_earlier():
-    scenes = [_scene(i, 1.0) for i in range(8)]
+    scenes = [_scene(i, 1.0) for i in range(6)]
     sl = SceneList(
         title="T", slug="t",
         output=OutputSettings(
@@ -466,7 +479,7 @@ def test_premium_ken_burns_quality_chunks_earlier():
 
 
 def test_chunked_stitch_command_uses_scene_videos_and_original_audio():
-    sl = _scene_list([_scene(0, 2.0), _scene(1, 3.0)])
+    sl = _scene_list([_scene(0, 2.0), _scene_at(1, 2.0, 3.0)])
     cmd = build_chunked_stitch_command(
         sl,
         [Path("/tmp/scene0.mp4"), Path("/tmp/scene1.mp4")],
@@ -534,7 +547,7 @@ def test_inter_scene_transition_uses_manifest_duration():
     )
     cmd = build_command(sl, Path("/out/v.mp4"))
     fc = cmd[cmd.index("-filter_complex") + 1]
-    assert "transition=fade:duration=0.5:offset=1.5" in fc
+    assert "transition=fade:duration=0.5:offset=2" in fc
 
 
 def test_richer_transition_names_map_to_ffmpeg_xfade():
@@ -589,7 +602,7 @@ def test_master_audio_filter_adds_loudness_and_dynamics_polish():
 
 
 def test_chunked_stitch_uses_same_master_polish():
-    sl = _scene_list([_scene(0, 2.0), _scene(1, 3.0)])
+    sl = _scene_list([_scene(0, 2.0), _scene_at(1, 2.0, 3.0)])
     cmd = build_chunked_stitch_command(
         sl,
         [Path("/tmp/scene0.mp4"), Path("/tmp/scene1.mp4")],
@@ -902,7 +915,7 @@ def test_ken_burns_uses_clip_duration_not_scene_duration():
     # Logical=4.0s, D=0.3 → effective=4.15s @ 30fps = round(124.5000...01) = 125 frames.
     # (Not 120 from logical, not 300 from scene duration.)
     assert "zoompan=" in fc
-    assert "cos(PI*on/125)" in fc
+    assert "cos(PI*on/124)" in fc
     assert "cos(PI*on/300)" not in fc
     assert "d=125:" in fc
 
@@ -996,6 +1009,52 @@ def test_single_music_cue_still_works_via_list_path():
     fc = cmd[cmd.index("-filter_complex") + 1]
     assert "amix=inputs=2:duration=first:dropout_transition=0:normalize=0" in fc
     assert "amix=inputs=2:duration=longest" not in fc  # no music_mix needed for single cue
+
+
+def test_build_command_renders_timeline_j_cut_music_timing():
+    scenes = [
+        _scene(0, 2.0),
+        Scene(
+            id="scene-01",
+            start_sec=2.0,
+            duration_sec=2.0,
+            voiceover_path=Path("/abs/vo-1.mp3"),
+            visuals=[
+                VisualClip(
+                    visual=StillVisual(path=Path("/abs/img-1.png"), ken_burns=None),
+                    duration_sec=None,
+                    edit=EditSettings(cut_style="audio_first"),
+                )
+            ],
+            transition_in="cut",
+        ),
+    ]
+    sl = SceneList(
+        title="T",
+        slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=scenes,
+        audio=AudioSettings(
+            voiceover_gain_db=0.0,
+            music=[
+                MusicSettings(
+                    path=Path("/abs/bed.mp3"),
+                    volume_db=-12,
+                    start_sec=2.0,
+                    duration_sec=2.0,
+                    start_scene_id="scene-01",
+                )
+            ],
+        ),
+        intro=None,
+        outro=None,
+    )
+
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    assert "adelay=1500|1500" in fc
+    assert "adelay=2000|2000" not in fc
 
 
 def test_music_cue_can_loop():

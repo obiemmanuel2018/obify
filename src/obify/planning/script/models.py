@@ -38,6 +38,17 @@ class ScriptSfxCue:
 
 
 @dataclass(frozen=True)
+class ScriptAmbienceCue:
+    id: str
+    prompt: str
+    start_scene_id: str
+    end_scene_id: str | None = None
+    starts_before_scene_sec: float = 0.0
+    ends_after_scene_sec: float = 0.0
+    mix: ScriptAudioMix | None = None
+
+
+@dataclass(frozen=True)
 class ScriptVisualClip:
     type: str
     prompt: str
@@ -87,6 +98,7 @@ class ScriptDocument:
     scenes: tuple[ScriptScene, ...]
     music_arcs: tuple[ScriptMusicArc, ...] = ()
     sfx_cues: tuple[ScriptSfxCue, ...] = ()
+    ambience_cues: tuple[ScriptAmbienceCue, ...] = ()
 
 
 @dataclass(frozen=True)

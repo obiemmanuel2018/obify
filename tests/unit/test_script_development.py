@@ -42,7 +42,7 @@ from obify.planning.development.providers.openai import (
     _openai_output_type,
 )
 from obify.planning.development.validation.validator import validate_developed_script
-from obify.planning.development.models import DevelopedScene, DevelopedScript, SfxCue, VisualClip
+from obify.planning.development.models import AmbienceCue, DevelopedScene, DevelopedScript, SfxCue, VisualClip
 from obify.planning.script import parse_script, validate_script
 from obify.core.settings import (
     DevelopmentBudgetSettings,
@@ -188,6 +188,15 @@ def _default_stage_payload(stage):
             "stage": "sound_music_designer",
             "summary": "Sound assigned.",
             "data": {
+                "ambience": [
+                    {
+                        "id": "ambience-01",
+                        "scene_id": "scene-01",
+                        "prompt": "Soft room tone under narration.",
+                        "starts_before_scene_sec": 0.0,
+                        "ends_after_scene_sec": 0.8,
+                    }
+                ],
                 "sfx": [{"scene_id": "scene-01", "prompt": "Soft room tone under narration.", "anchor": "The lamp was lit"}],
                 "music_arcs": [],
             },
@@ -352,6 +361,22 @@ class _AgenticAssemblyStageProvider:
                 "stage": "sound_music_designer",
                 "summary": "Sound and music assigned.",
                 "data": {
+                    "ambience": [
+                        {
+                            "id": "gate-bed",
+                            "start_scene_id": "S01",
+                            "end_scene_id": "S02",
+                            "prompt": "Dry city-gate air and restrained room tone under narration.",
+                            "starts_before_scene_sec": 0.4,
+                            "ends_after_scene_sec": 0.9,
+                            "mix": {
+                                "role": "ambience",
+                                "base_gain_db": -19.0,
+                                "duck_under_voiceover": True,
+                                "ducked_gain_db": -29.0,
+                            },
+                        }
+                    ],
                     "sfx": [
                         {"scene_id": "S01", "prompt": "Dry wind over quiet dust."},
                         {"scene_id": "S02", "prompt": "Soft gate ambience under narration."}
@@ -644,7 +669,7 @@ Then a prophet asked for bread before her last meal. Her quiet choice became the
     assert not [issue for issue in issues if issue.level == "error"]
 
 
-def test_producer_fallback_writes_conservative_production_brief(tmp_path: Path):
+def test_producer_fallback_does_not_generate_production_brief(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text(
         """---
@@ -660,23 +685,12 @@ Jesus remembered her story in Nazareth.
     request = parse_story_file(story)
 
     artifact = run_producer(DevelopmentChainContext(request=request), PlanningSettings())
-    data = artifact.data
 
-    assert data["source_type"] == "biblical_story"
-    assert data["content_type"] == "faith_education"
-    assert data["route"] == "enhance_then_script"
-    assert data["target_duration"] == "60-90s"
-    assert data["target_word_count"] == 160
-    assert "faith-interested viewers" in data["audience"]
-    assert "source-faithful" in data["tone"]
-    assert data["truth_sensitivity"] == "high"
-    assert "visual_director" in data["development_strategy"]
-    assert any("faith narrative" in item.lower() for item in data["source_strengths"])
-    assert any("reverent cinematic realism" in item.lower() for item in data["visual_constraints"])
-    assert any("memorable but restrained" in item.lower() for item in data["audio_constraints"])
+    assert artifact.summary == "No local producer brief generated; external producer agent is expected."
+    assert artifact.data == {}
 
 
-def test_story_editor_outputs_locked_narrative_map(tmp_path: Path):
+def test_story_editor_fallback_does_not_generate_narrative_map(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text(
         """---
@@ -712,16 +726,8 @@ Jesus remembered her story in Nazareth.
     )
     data = artifact.data
 
-    assert data["narrative_beats"]
-    assert data["narrative_beats"][0]["id"] == "beat_01"
-    assert data["narrative_beats"][0]["source_anchor"]
-    assert data["emotional_arc"][0]["beat_id"] == "beat_01"
-    assert data["truth_review"]["verified_source_claims"]
-    assert data["truth_review"]["unsupported_or_risky_claims"]
-    assert data["scene_writing_guidance"]["recommended_scene_count"] == len(data["narrative_beats"])
-    assert data["scene_writing_guidance"]["avoid"] == [
-        "Preserve Elijah, Zarephath, the widow, the provision, the restoration, and Jesus' Nazareth reference."
-    ]
+    assert artifact.summary == "No local story edit generated; external story editor agent is expected."
+    assert data == {}
 
 
 def test_non_visual_agents_use_story_editor_narrative_map(tmp_path: Path):
@@ -787,12 +793,8 @@ The child later drew breath again.
     context = context.add(scene_writer)
     sound_music = run_sound_music_designer(context, PlanningSettings())
 
-    scenes = scene_writer.data["scenes"]
-    assert [scene["source_beat_id"] for scene in scenes] == ["beat_01", "beat_02"]
-    assert scenes[0]["source_anchor"] == "Elijah asked the widow for water."
-    assert "emotional state: tension" in scenes[0]["voiceover_direction"]
-    assert sound_music.data["sfx"][0]["anchor"] == "Elijah asked the widow for water."
-    assert "tension, desperation" in sound_music.data["music_arcs"][0]["prompt"]
+    assert scene_writer.data == {"scenes": []}
+    assert sound_music.data == {"ambience": [], "sfx": [], "music_arcs": []}
 
 
 def test_develop_story_respects_motion_music_sfx_budgets(tmp_path: Path):
@@ -1201,6 +1203,25 @@ def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_typ
     ]
 
 
+def test_sound_music_designer_agent_input_includes_ambience_contract(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Sound Contract\n---\n\nA small source idea.", encoding="utf-8")
+    request = parse_story_file(story)
+
+    agent_input = build_stage_agent_input(
+        "sound_music_designer",
+        context=DevelopmentChainContext(request=request),
+        settings=PlanningSettings(),
+    )
+    payload = json.loads(agent_input["input"])
+    audio_constraints = payload["production_constraints"]["audio"]
+
+    assert audio_constraints["cue_layers"]["ambience"].startswith("Continuous")
+    assert audio_constraints["cue_layers"]["sfx"].startswith("Discrete")
+    assert "ambience" in audio_constraints["supported_mix_roles"]
+    assert any("Ambience cues must use scene IDs" in rule for rule in audio_constraints["rules"])
+
+
 def test_visual_director_agent_input_allows_motion_when_budget_allows(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Visual Budget\n---\n\nA small source idea.", encoding="utf-8")
@@ -1254,7 +1275,7 @@ def test_role_response_size_validation_rejects_oversized_stage_output():
         validate_role_response_size("producer", artifact, settings)
 
 
-def test_visual_director_fallback_writes_generation_ready_still_prompts(tmp_path: Path):
+def test_visual_director_fallback_does_not_generate_visuals(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Visual Fallback\n---\n\nA small source idea.", encoding="utf-8")
     request = parse_story_file(story)
@@ -1294,31 +1315,12 @@ def test_visual_director_fallback_writes_generation_ready_still_prompts(tmp_path
     )
 
     result = run_visual_director(context, settings)
-    clips = [visual["clips"][0] for visual in result.data["visuals"]]
 
-    first_clip = clips[0]
-    still_clip = clips[1]
-    assert first_clip["id"] == "scene_01_clip_01"
-    assert first_clip["type"] == "still"
-    assert "cinematic still image" in first_clip["prompt"]
-    assert "no readable text" in first_clip["prompt"]
-    assert "provider-safe neutral depiction" in first_clip["prompt"]
-    assert "motion" not in first_clip
-    assert first_clip["anchor_text"] == "The light opened over the quiet room."
-    assert first_clip["fit"] == "cover"
-    assert first_clip["ken_burns"] == "slow_zoom_in"
-    assert "shot_type" not in first_clip
-    assert "camera" not in first_clip
-    assert "grade" not in first_clip
-    assert "edit" not in first_clip
-    assert still_clip["id"] == "scene_02_clip_01"
-    assert still_clip["type"] == "still"
-    assert "cinematic still image" in still_clip["prompt"]
-    assert still_clip["fit"] == "cover"
-    assert still_clip["ken_burns"] == "hold"
+    assert result.summary == "No local visuals generated; external visual director agent is expected."
+    assert result.data == {"visuals": [], "characters": []}
 
 
-def test_visual_director_fallback_names_scene_characters_in_prompts(tmp_path: Path):
+def test_visual_director_fallback_does_not_generate_character_prompts(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Character Prompt\n---\n\nElijah met the widow.", encoding="utf-8")
     request = parse_story_file(story)
@@ -1345,13 +1347,8 @@ def test_visual_director_fallback_names_scene_characters_in_prompts(tmp_path: Pa
     )
 
     result = run_visual_director(context, PlanningSettings())
-    prompt = result.data["visuals"][0]["clips"][0]["prompt"]
-    character_ids = [character["id"] for character in result.data["characters"]]
 
-    assert "visible named characters are Elijah, The Widow" in prompt
-    assert "Elijah has consistent face, age, wardrobe" in prompt
-    assert "The Widow has consistent face, age, wardrobe" in prompt
-    assert character_ids == ["Elijah", "The Widow"]
+    assert result.data == {"visuals": [], "characters": []}
 
 
 def test_visual_director_fallback_does_not_choose_visual_density(tmp_path: Path):
@@ -1399,16 +1396,11 @@ def test_visual_director_fallback_does_not_choose_visual_density(tmp_path: Path)
     )
 
     result = run_visual_director(context, settings)
-    clips = result.data["visuals"][0]["clips"]
 
-    assert len(clips) == 1
-    assert clips[0]["id"] == "scene_01_clip_01"
-    assert clips[0]["type"] == "still"
-    assert clips[0]["anchor_text"] == "The widow reaches the gate before the sun"
-    assert "Visual beat" not in clips[0]["prompt"]
+    assert result.data == {"visuals": [], "characters": []}
 
 
-def test_sound_music_designer_fallback_writes_classic_score_and_sfx_prompts(tmp_path: Path):
+def test_sound_music_designer_fallback_does_not_invent_audio_prompts(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Sound Fallback\n---\n\nA small source idea.", encoding="utf-8")
     request = parse_story_file(story)
@@ -1443,18 +1435,12 @@ def test_sound_music_designer_fallback_writes_classic_score_and_sfx_prompts(tmp_
     )
 
     result = run_sound_music_designer(context, PlanningSettings())
-    sfx_prompt = result.data["sfx"][0]["prompt"]
-    music_prompt = result.data["music_arcs"][0]["prompt"]
 
-    assert "restrained under voiceover" in sfx_prompt
-    assert "Classic cinematic underscore" in music_prompt
-    assert "slow memorable motif" in music_prompt
-    assert "no trailer hits" in music_prompt
-    assert "tension, wonder" in music_prompt
-    assert "memorable classic motif" in result.data["music_arcs"][0]["purpose"]
+    assert result.summary == "No local sound design generated; external sound agent is expected."
+    assert result.data == {"ambience": [], "sfx": [], "music_arcs": []}
 
 
-def test_story_editor_fallback_writes_scene_ready_editorial_map(tmp_path: Path):
+def test_story_editor_fallback_does_not_write_scene_ready_editorial_map(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text(
         """---
@@ -1486,20 +1472,12 @@ The provision did not fail, and the house moved from fear into wonder.
 
     result = run_story_editor(context, PlanningSettings())
     data = result.data
-    first_beat = data["narrative_beats"][0]
-    first_arc = data["emotional_arc"][0]
 
-    assert data["core_promise"] == "Create a faithful cinematic story about provision."
-    assert first_beat["emotional_state"] != "agent_interpretation_required"
-    assert first_beat["visual_potential"] != "agent_visual_interpretation_required"
-    assert "oil" in first_beat["visual_potential"]
-    assert isinstance(first_arc["intensity"], int)
-    assert "Open the viewer's question" in first_arc["purpose"]
-    assert data["truth_review"]["interpretive_framing"]
-    assert any("grounded" in item for item in data["story_contract"]["must_not_invent"])
+    assert result.summary == "No local story edit generated; external story editor agent is expected."
+    assert data == {}
 
 
-def test_scene_writer_fallback_writes_grounded_cinematic_scenes(tmp_path: Path):
+def test_scene_writer_fallback_does_not_write_grounded_cinematic_scenes(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Scene Writer\n---\n\nA small source idea.", encoding="utf-8")
     request = parse_story_file(story)
@@ -1540,15 +1518,8 @@ def test_scene_writer_fallback_writes_grounded_cinematic_scenes(tmp_path: Path):
     result = run_scene_writer(context, PlanningSettings())
     scenes = result.data["scenes"]
 
-    assert scenes[0]["source_beat_id"] == "beat_01"
-    assert scenes[0]["word_count_target"] == 80
-    assert scenes[0]["duration_target"] == "33s"
-    assert "threshold imagery" in scenes[0]["purpose"]
-    assert "Hold the narration in anticipation" in scenes[0]["voiceover"]
-    assert "clear breath points" in scenes[0]["voiceover_direction"]
-    assert "The question is immediate" in scenes[0]["voiceover"]
-    assert "resolve with restraint" in scenes[1]["voiceover"]
-    assert "closing image" in scenes[1]["voiceover_direction"]
+    assert result.summary == "No local scenes generated; external scene writer agent is expected."
+    assert scenes == []
 
 
 def test_anthropic_stage_provider_requests_structured_output():
@@ -1708,20 +1679,23 @@ Light helps people understand what they can and cannot see.
         encoding="utf-8",
     )
     request = parse_story_file(story)
-    provider = _FakeStageProvider()
+    provider = _GenericStageProvider()
 
     developed = run_development_chain(
         request,
         settings=PlanningSettings(development=DevelopmentSettings(allow_deterministic_fallback=True)),
         stage_provider=provider,
-        agentic_stages={"producer", "story_editor"},
+        agentic_stages={"producer", "story_editor", "scene_writer", "visual_director", "sound_music_designer"},
     )
 
     assert [item["stage"] for item in provider.inputs] == [
         "producer",
         "story_editor",
+        "scene_writer",
+        "visual_director",
+        "sound_music_designer",
     ]
-    assert developed.development_brief["producer"]["source_type"] == "education brief"
+    assert developed.development_brief["producer"]["source_type"] == "story"
     assert developed.frontmatter["development_method"] == "role_agent_pipeline"
     assert (tmp_path / "cache" / "development" / "01-producer.json").exists()
 
@@ -1742,26 +1716,31 @@ Light helps people understand what they can and cannot see.
         encoding="utf-8",
     )
     request = parse_story_file(story)
-    first_provider = _FakeStageProvider()
+    first_provider = _GenericStageProvider()
 
     run_development_chain(
         request,
         settings=PlanningSettings(development=DevelopmentSettings(allow_deterministic_fallback=True)),
         stage_provider=first_provider,
-        agentic_stages={"producer", "story_editor"},
+        agentic_stages={"producer", "story_editor", "scene_writer", "visual_director", "sound_music_designer"},
     )
     (tmp_path / "cache" / "development" / "02-story-editor.json").unlink()
-    second_provider = _FakeStageProvider()
+    second_provider = _GenericStageProvider()
 
     developed = run_development_chain(
         request,
         settings=PlanningSettings(development=DevelopmentSettings(allow_deterministic_fallback=True)),
         stage_provider=second_provider,
-        agentic_stages={"producer", "story_editor"},
+        agentic_stages={"producer", "story_editor", "scene_writer", "visual_director", "sound_music_designer"},
     )
 
-    assert [item["stage"] for item in second_provider.inputs] == ["story_editor"]
-    assert developed.development_brief["producer"]["source_type"] == "education brief"
+    assert [item["stage"] for item in second_provider.inputs] == [
+        "story_editor",
+        "scene_writer",
+        "visual_director",
+        "sound_music_designer",
+    ]
+    assert developed.development_brief["producer"]["source_type"] == "story"
 
 
 def test_agentic_script_assembly_preserves_staged_scene_count_and_characters(tmp_path: Path):
@@ -1832,14 +1811,21 @@ def test_agentic_script_assembly_preserves_multi_visual_clips(tmp_path: Path):
     assert scene.visual_clips[1].ken_burns == "hold"
     assert scene.visual_clips[1].fit == "contain"
     assert scene.transition_in == "dissolve"
+    assert developed.ambience_cues[0].id == "gate-bed"
+    assert developed.ambience_cues[0].start_scene_id == "scene_01"
+    assert developed.ambience_cues[0].end_scene_id == "scene_02"
+    assert developed.ambience_cues[0].mix.role == "ambience"
 
     rendered = render_developed_script(developed)
     assert "Visual Clips:" in rendered
+    assert "ambience_cues:" in rendered
     document = parse_script(rendered, path=tmp_path / "script.md")
     assert len(document.scenes[1].visual_clips) == 2
     assert document.scenes[1].visual_clips[0].shot_type == "establishing"
     assert document.scenes[1].visual_clips[0].camera["anchor"] == "horizon"
     assert document.scenes[1].visual_clips[0].grade["grain"] == "fine"
+    assert document.ambience_cues[0].id == "gate-bed"
+    assert document.ambience_cues[0].starts_before_scene_sec == 0.4
     assert not [issue for issue in validate_script(document) if issue.level == "error"]
 
 
@@ -2063,6 +2049,31 @@ def test_validate_developed_script_accepts_underscore_sfx_clip_refs():
     errors = validate_developed_script(script)
 
     assert not [error for error in errors if "sfx cue" in error]
+
+
+def test_validate_developed_script_rejects_unknown_ambience_scene():
+    script = DevelopedScript(
+        title="Widow",
+        scenes=(
+            DevelopedScene(
+                id="scene_01",
+                title="Gate",
+                voiceover="She gathered sticks.",
+                visual="Widow gathering sticks near the gate.",
+            ),
+        ),
+        ambience_cues=(
+            AmbienceCue(
+                id="missing-bed",
+                prompt="Distant wind.",
+                start_scene_id="scene_02",
+            ),
+        ),
+    )
+
+    errors = validate_developed_script(script)
+
+    assert "ambience cue 'missing-bed' references unknown start scene 'scene_02'" in errors
 
 
 def test_agentic_script_assembly_renders_sfx_clip_refs_with_underscores(tmp_path: Path):

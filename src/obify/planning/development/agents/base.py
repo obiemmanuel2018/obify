@@ -113,6 +113,10 @@ def build_role_agent_input(
             "constraints": list(context.request.constraints),
             "body": context.request.body,
         },
+        "channel": {
+            "name": context.request.channel_name,
+            "opening": context.request.channel_opening,
+        },
         "settings": {
             "provider": settings.provider,
             "model": settings.model,
@@ -311,6 +315,43 @@ def _production_constraints(settings: PlanningSettings, role: str) -> dict[str, 
                 "When motion is not allowed, express camera movement through ken_burns on still clips.",
                 "Do not exceed max_visual_clips_per_scene.",
                 "Choose directorial metadata only from directorial_metadata.",
+            ],
+        }
+    if role == "scene_writer":
+        constraints["opening"] = {
+            "rules": [
+                "The first scene must be a concise hook that creates immediate curiosity or stakes before any channel announcement.",
+                "If channel.opening.channel_announcement.enabled is true, return data.channel_announcement.voiceover as one natural sentence after the hook.",
+                "The channel announcement voiceover must mention the channel name and frame what this episode is about.",
+                "Do not add a channel announcement scene to data.scenes; Obify inserts it with the configured intent image.",
+            ],
+            "expected_channel_announcement": {
+                "voiceover": "string or null",
+            },
+        }
+    if role == "sound_music_designer":
+        constraints["audio"] = {
+            "cue_layers": {
+                "ambience": "Continuous location beds keyed by scene ids",
+                "sfx": "Discrete motivated actions keyed by visual clip ids",
+                "music_arcs": "Score or music beds keyed by scene ids",
+            },
+            "supported_mix_roles": [
+                "score",
+                "music",
+                "ambience",
+                "ambient",
+                "foley",
+                "foreground",
+                "transition",
+                "hit",
+            ],
+            "rules": [
+                "Put continuous room tone, wind, crowd beds, night tone, water beds, or location texture in ambience.",
+                "Put one-shot actions, handling, impacts, doors, footsteps, or object sounds in sfx.",
+                "Ambience cues must use scene IDs through start_scene_id/end_scene_id, not clip ids.",
+                "SFX must use start_clip_id/end_clip_id, not bare scene ids.",
+                "Use starts_before_scene_sec and ends_after_scene_sec for J-cut/L-cut ambience when motivated.",
             ],
         }
     return constraints

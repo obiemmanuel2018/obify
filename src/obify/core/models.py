@@ -223,6 +223,59 @@ class SoundEffectSettings:
         return self.mix.base_gain_db
 
 
+@dataclass(frozen=True, init=False)
+class AmbienceSettings:
+    path: Path
+    mix: AudioMixSettings
+    start_scene_id: str | None = None
+    end_scene_id: str | None = None
+    timing_source: str | None = None
+    loop: bool = True
+    start_sec: float = 0.0
+    duration_sec: float = 0.01
+    starts_before_scene_sec: float = 0.0
+    ends_after_scene_sec: float = 0.0
+
+    def __init__(
+        self,
+        path: Path,
+        mix: AudioMixSettings | None = None,
+        start_scene_id: str | None = None,
+        end_scene_id: str | None = None,
+        timing_source: str | None = None,
+        loop: bool = True,
+        start_sec: float = 0.0,
+        duration_sec: float = 0.01,
+        starts_before_scene_sec: float = 0.0,
+        ends_after_scene_sec: float = 0.0,
+        volume_db: float | None = None,
+    ):
+        if mix is None:
+            mix = AudioMixSettings(
+                role="ambient",
+                base_gain_db=-18.0 if volume_db is None else float(volume_db),
+                duck_under_voiceover=True,
+                ducked_gain_db=-28.0,
+                fade_in_sec=1.0,
+                fade_out_sec=1.5,
+                priority="background",
+            )
+        object.__setattr__(self, "path", path)
+        object.__setattr__(self, "mix", mix)
+        object.__setattr__(self, "start_scene_id", start_scene_id)
+        object.__setattr__(self, "end_scene_id", end_scene_id)
+        object.__setattr__(self, "timing_source", timing_source)
+        object.__setattr__(self, "loop", loop)
+        object.__setattr__(self, "start_sec", start_sec)
+        object.__setattr__(self, "duration_sec", duration_sec)
+        object.__setattr__(self, "starts_before_scene_sec", starts_before_scene_sec)
+        object.__setattr__(self, "ends_after_scene_sec", ends_after_scene_sec)
+
+    @property
+    def volume_db(self) -> float:
+        return self.mix.base_gain_db
+
+
 @dataclass(frozen=True)
 class VoiceoverCleanupSettings:
     enabled: bool = False
@@ -234,6 +287,7 @@ class VoiceoverCleanupSettings:
 class AudioSettings:
     music: list[MusicSettings] = field(default_factory=list)
     sound_effects: list[SoundEffectSettings] = field(default_factory=list)
+    ambience: list[AmbienceSettings] = field(default_factory=list)
     voiceover_gain_db: float = 0.0
     voiceover_cleanup: VoiceoverCleanupSettings = field(default_factory=VoiceoverCleanupSettings)
 

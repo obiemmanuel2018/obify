@@ -2,7 +2,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from obify.planning.models import PlannedVisualClip, ProductionPlan, ScenePlan
+from obify.planning.models import (
+    AmbienceCuePlan,
+    AudioMixPlan,
+    PlannedVisualClip,
+    ProductionPlan,
+    ScenePlan,
+)
 
 
 def enhance_directorial_quality(plan: ProductionPlan) -> ProductionPlan:
@@ -11,11 +17,16 @@ def enhance_directorial_quality(plan: ProductionPlan) -> ProductionPlan:
         _enhance_scene(scene, index=index, scene_count=len(plan.scenes))
         for index, scene in enumerate(plan.scenes)
     )
+    ambience_cues = plan.ambience_cues or _default_ambience_cues(
+        scenes,
+        defaults=plan.defaults,
+    )
     metadata = {
         **plan.metadata,
-        "directorial_quality_pass": "phase_1",
+        "directorial_quality_pass": "phase_2_timeline_intent",
+        "ambience_cue_count": len(ambience_cues),
     }
-    return replace(plan, scenes=scenes, metadata=metadata)
+    return replace(plan, scenes=scenes, ambience_cues=ambience_cues, metadata=metadata)
 
 
 def _enhance_scene(scene: ScenePlan, *, index: int, scene_count: int) -> ScenePlan:
@@ -63,7 +74,12 @@ def _enhance_clip(
     shot_type = clip.shot_type or _shot_type(scene, clip, index=index, clip_count=clip_count, is_final_scene=is_final_scene)
     camera = clip.camera or _camera_for_shot(shot_type, clip)
     grade = clip.grade or _grade_for_scene(scene, clip)
-    edit = clip.edit or _edit_for_clip(scene, shot_type)
+    edit = clip.edit or _edit_for_clip(
+        scene,
+        shot_type,
+        index=index,
+        clip_count=clip_count,
+    )
     fit = clip.fit or ("cover" if clip.type == "still" else "trim")
     ken_burns = clip.ken_burns
     if clip.type == "still" and ken_burns is None:
@@ -152,17 +168,42 @@ def _grade_for_scene(scene: ScenePlan, clip: PlannedVisualClip) -> dict[str, str
     }
 
 
-def _edit_for_clip(scene: ScenePlan, shot_type: str) -> dict[str, object]:
+def _edit_for_clip(
+    scene: ScenePlan,
+    shot_type: str,
+    *,
+    index: int,
+    clip_count: int,
+) -> dict[str, object]:
     text = _scene_text(scene)
     emphasis = "high" if shot_type == "final_hold" or _has_any(text, "never", "death", "fear", "king", "final") else "medium"
-    cut_style = "delayed" if shot_type == "final_hold" else "soft"
-    hold_after_sec = 0.6 if shot_type == "final_hold" else 0.0
+    cut_style = _cut_style_for_clip(text, shot_type, index=index, clip_count=clip_count)
+    hold_after_sec = 0.8 if shot_type == "final_hold" else (0.3 if emphasis == "high" else 0.0)
+    silence_after_sec = 0.25 if shot_type == "final_hold" else (0.1 if emphasis == "high" else 0.0)
     return {
         "emphasis": emphasis,
         "hold_after_sec": hold_after_sec,
-        "silence_after_sec": 0.0,
+        "silence_after_sec": silence_after_sec,
         "cut_style": cut_style,
     }
+
+
+def _cut_style_for_clip(
+    text: str,
+    shot_type: str,
+    *,
+    index: int,
+    clip_count: int,
+) -> str:
+    if shot_type == "final_hold":
+        return "delayed"
+    if index == 0 and _has_any(text, "meanwhile", "elsewhere", "dawn", "quiet", "memory", "hope", "prayer"):
+        return "audio_first"
+    if index == clip_count - 1 and _has_any(text, "revealed", "appears", "door", "opens", "truth"):
+        return "picture_first"
+    if _has_any(text, "sudden", "shouted", "rush", "urgent"):
+        return "hard"
+    return "soft"
 
 
 def _transition_for_scene(scene: ScenePlan) -> str:
@@ -189,6 +230,86 @@ def _single_still_motion(scene: ScenePlan, *, is_final_scene: bool) -> str:
     if _has_any(text, "hand", "hands", "object", "detail"):
         return "subtle_pan_right"
     return "subtle_zoom_in"
+
+
+def _default_ambience_cues(
+    scenes: tuple[ScenePlan, ...],
+    *,
+    defaults: dict[str, object],
+) -> tuple[AmbienceCuePlan, ...]:
+    cues: list[AmbienceCuePlan] = []
+    provider = _default_provider(defaults, "sfx")
+    model = _default_model(defaults, "sfx")
+    for index, scene in enumerate(scenes):
+        if _should_skip_ambience(scene):
+            continue
+        prompt = _ambience_prompt(scene)
+        cues.append(
+            AmbienceCuePlan(
+                id=f"{scene.id}_ambience",
+                output=f"assets/sfx/{scene.id}_ambience.mp3",
+                prompt=prompt,
+                start_scene_id=scene.id,
+                end_scene_id=scene.id,
+                starts_before_scene_sec=0.6 if index > 0 else 0.0,
+                ends_after_scene_sec=0.8,
+                provider=provider,
+                model=model,
+                mix=AudioMixPlan(
+                    role="ambient",
+                    base_gain_db=-18.0,
+                    duck_under_voiceover=True,
+                    ducked_gain_db=-28.0,
+                    fade_in_sec=1.0,
+                    fade_out_sec=1.5,
+                    priority="background",
+                ),
+            )
+        )
+    return tuple(cues)
+
+
+def _should_skip_ambience(scene: ScenePlan) -> bool:
+    intent = (scene.audio_intent or "").strip().lower()
+    return intent == "silence"
+
+
+def _ambience_prompt(scene: ScenePlan) -> str:
+    text = _scene_text(scene)
+    if _has_any(text, "night", "dark", "fear", "threat", "king", "tense"):
+        return "Sparse night room tone with low air, distant foot movement, and restrained tension under narration."
+    if _has_any(text, "dawn", "light", "hope", "home", "warm", "mercy"):
+        return "Warm dawn ambience with soft air, distant life, and gentle natural room tone under narration."
+    if _has_any(text, "road", "journey", "village", "street", "city"):
+        return "Distant village road ambience, light wind, soft footsteps, and restrained outdoor texture under narration."
+    if _has_any(text, "water", "jar", "cup", "well", "brook"):
+        return "Subtle water and clay vessel ambience with small natural movement, clean and quiet beneath narration."
+    if _has_any(text, "room", "court", "courtyard", "door"):
+        return "Quiet interior ambience with soft air, faint distant movement, and cinematic restraint under narration."
+    return "Restrained location ambience, soft air tone, and subtle natural texture under narration."
+
+
+def _default_provider(defaults: dict[str, object], asset_key: str) -> str | None:
+    spec = _generation_default(defaults, asset_key)
+    value = spec.get("provider")
+    return value if isinstance(value, str) and value else None
+
+
+def _default_model(defaults: dict[str, object], asset_key: str) -> str | None:
+    spec = _generation_default(defaults, asset_key)
+    value = spec.get("model")
+    return value if isinstance(value, str) and value else None
+
+
+def _generation_default(defaults: dict[str, object], asset_key: str) -> dict[str, object]:
+    generation = defaults.get("generation") if isinstance(defaults, dict) else {}
+    if not isinstance(generation, dict):
+        return {}
+    generation_defaults = generation.get("defaults") or {}
+    if not isinstance(generation_defaults, dict):
+        return {}
+    spec = generation_defaults.get(asset_key) or {}
+    return spec if isinstance(spec, dict) else {}
 
 
 def _ken_burns_for_camera(camera: dict[str, object]) -> str:

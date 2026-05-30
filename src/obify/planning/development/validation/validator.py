@@ -55,6 +55,7 @@ def validate_developed_script(
     errors.extend(_character_reference_errors(script))
     errors.extend(_music_arc_errors(script))
     errors.extend(_sfx_cue_errors(script))
+    errors.extend(_ambience_cue_errors(script))
     errors.extend(_budget_errors(script, settings or PlanningSettings()))
     return errors
 
@@ -176,6 +177,25 @@ def _sfx_cue_errors(script: DevelopedScript) -> list[str]:
         end_clip_id = _canonical_clip_id(raw_end_clip_id)
         if end_clip_id not in clip_ids:
             errors.append(f"sfx cue {cue.id!r} references unknown end clip {raw_end_clip_id!r}")
+    return errors
+
+
+def _ambience_cue_errors(script: DevelopedScript) -> list[str]:
+    scene_ids = {scene.id for scene in script.scenes}
+    errors: list[str] = []
+    seen_cue_ids: set[str] = set()
+    for cue in script.ambience_cues:
+        if cue.id in seen_cue_ids:
+            errors.append(f"duplicate ambience cue id {cue.id!r}")
+        seen_cue_ids.add(cue.id)
+        if cue.start_scene_id not in scene_ids:
+            errors.append(
+                f"ambience cue {cue.id!r} references unknown start scene {cue.start_scene_id!r}"
+            )
+        if cue.end_scene_id is not None and cue.end_scene_id not in scene_ids:
+            errors.append(
+                f"ambience cue {cue.id!r} references unknown end scene {cue.end_scene_id!r}"
+            )
     return errors
 
 

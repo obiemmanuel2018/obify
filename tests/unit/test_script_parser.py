@@ -125,6 +125,40 @@ Visual Clips:
     assert not [issue for issue in validate_script(document) if issue.level == "error"]
 
 
+def test_parse_script_reads_top_level_ambience_cues():
+    document = parse_script(
+        """---
+title: Ambience
+ambience_cues:
+  - id: gate-bed
+    prompt: Soft gate ambience under narration.
+    start_scene_id: scene_01
+    starts_before_scene_sec: 0.6
+    ends_after_scene_sec: 0.8
+    mix:
+      role: ambient
+      base_gain_db: -18
+      ducked_gain_db: -28
+---
+
+## Scene 01: Gate
+
+Voiceover:
+She waited at the gate.
+
+Visual:
+A quiet gate at dusk.
+"""
+    )
+
+    assert len(document.ambience_cues) == 1
+    assert document.ambience_cues[0].id == "gate-bed"
+    assert document.ambience_cues[0].start_scene_id == "scene_01"
+    assert document.ambience_cues[0].starts_before_scene_sec == 0.6
+    assert document.ambience_cues[0].mix.base_gain_db == -18
+    assert not [issue for issue in validate_script(document) if issue.level == "error"]
+
+
 def test_validate_script_accepts_underscore_clip_refs():
     document = parse_script(
         """---

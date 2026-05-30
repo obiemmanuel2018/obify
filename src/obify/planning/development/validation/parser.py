@@ -6,6 +6,7 @@ from typing import Any
 from obify.core.settings import PlanningSettings
 from obify.planning.development.models import (
     AudioMix,
+    AmbienceCue,
     CharacterDesign,
     DevelopedScene,
     DevelopedScript,
@@ -118,6 +119,7 @@ def developed_script_from_json(
         characters=character_designs(data.get("characters")),
         music_arcs=music_arcs(data.get("music_arcs")),
         sfx_cues=sfx_cues(data.get("sfx_cues")),
+        ambience_cues=ambience_cues(data.get("ambience_cues") or data.get("ambience")),
         quality_check=mapping(data.get("quality_check")),
     )
 
@@ -287,6 +289,34 @@ def sfx_cues(value: Any) -> tuple[SfxCue, ...]:
     return tuple(cues)
 
 
+def ambience_cues(value: Any) -> tuple[AmbienceCue, ...]:
+    if not isinstance(value, list):
+        return ()
+    cues: list[AmbienceCue] = []
+    for index, item in enumerate(value, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"ambience cue {index} must be an object")
+        cue_id = string(item.get("id")) or f"ambience-{index:02d}"
+        prompt = string(item.get("prompt"))
+        start_scene_id = string(item.get("start_scene_id")) or string(item.get("scene_id"))
+        if not prompt:
+            raise ValueError(f"ambience cue {cue_id!r} missing prompt")
+        if not start_scene_id:
+            raise ValueError(f"ambience cue {cue_id!r} missing start_scene_id")
+        cues.append(
+            AmbienceCue(
+                id=cue_id,
+                prompt=prompt,
+                start_scene_id=start_scene_id,
+                end_scene_id=string(item.get("end_scene_id")) or string(item.get("end_scene")),
+                starts_before_scene_sec=max(0.0, float_or_zero(item.get("starts_before_scene_sec"))),
+                ends_after_scene_sec=max(0.0, float_or_zero(item.get("ends_after_scene_sec"))),
+                mix=audio_mix(item.get("mix")),
+            )
+        )
+    return tuple(cues)
+
+
 def visual_clips(value: Any) -> tuple[VisualClip, ...]:
     if isinstance(value, list):
         clips: list[VisualClip] = []
@@ -360,6 +390,10 @@ def optional_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def float_or_zero(value: Any) -> float:
+    return optional_float(value) or 0.0
 
 
 def int_between(value: Any, *, minimum: int, maximum: int) -> int:

@@ -9,6 +9,7 @@ import yaml
 from obify.planning.script.models import (
     ScriptDocument,
     ScriptAudioMix,
+    ScriptAmbienceCue,
     ScriptMusicArc,
     ScriptScene,
     ScriptSfxCue,
@@ -49,6 +50,7 @@ def parse_script(text: str, *, path: Path | None = None) -> ScriptDocument:
         scenes=tuple(scenes),
         music_arcs=_parse_music_arcs(frontmatter),
         sfx_cues=_parse_sfx_cues(frontmatter),
+        ambience_cues=_parse_ambience_cues(frontmatter),
     )
 
 
@@ -332,6 +334,39 @@ def _parse_sfx_cues(frontmatter: dict[str, Any]) -> tuple[ScriptSfxCue, ...]:
                 start_clip_id=start_clip_id.strip(),
                 end_clip_id=end_clip_id.strip() if isinstance(end_clip_id, str) and end_clip_id.strip() else None,
                 prompt_influence=prompt_influence,
+                mix=_parse_audio_mix(item.get("mix")),
+            )
+        )
+    return tuple(cues)
+
+
+def _parse_ambience_cues(frontmatter: dict[str, Any]) -> tuple[ScriptAmbienceCue, ...]:
+    raw = frontmatter.get("ambience_cues") or frontmatter.get("ambience")
+    if not isinstance(raw, list):
+        return ()
+    cues: list[ScriptAmbienceCue] = []
+    for index, item in enumerate(raw, start=1):
+        if not isinstance(item, dict):
+            continue
+        prompt = item.get("prompt")
+        start_scene_id = item.get("start_scene_id") or item.get("scene_id")
+        if not (
+            isinstance(prompt, str)
+            and prompt.strip()
+            and isinstance(start_scene_id, str)
+            and start_scene_id.strip()
+        ):
+            continue
+        cue_id = item.get("id")
+        end_scene_id = item.get("end_scene_id")
+        cues.append(
+            ScriptAmbienceCue(
+                id=cue_id.strip() if isinstance(cue_id, str) and cue_id.strip() else f"ambience-{index:02d}",
+                prompt=prompt.strip(),
+                start_scene_id=start_scene_id.strip(),
+                end_scene_id=end_scene_id.strip() if isinstance(end_scene_id, str) and end_scene_id.strip() else None,
+                starts_before_scene_sec=max(0.0, _optional_float(item.get("starts_before_scene_sec")) or 0.0),
+                ends_after_scene_sec=max(0.0, _optional_float(item.get("ends_after_scene_sec")) or 0.0),
                 mix=_parse_audio_mix(item.get("mix")),
             )
         )

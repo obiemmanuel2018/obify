@@ -10,6 +10,7 @@ from obify.core.manifest import (
     GeneratedStillVisualClipSpec,
     GeneratedVoiceoverSpec,
     GenerationSpec,
+    AmbienceSpec,
     ManifestModel,
     MusicSpec,
     SoundEffectSpec,
@@ -127,6 +128,18 @@ def plan_generation(
                 manifest,
                 index,
                 effect,
+                include_existing,
+            )
+            reusable = _audio_reuse_job(job, reusable_audio)
+            if reusable is not None:
+                jobs.append(reusable)
+    for index, bed in enumerate(manifest.audio.ambience):
+        if _is_generated_ambience(bed):
+            job = _ambience_job(
+                video_dir,
+                manifest,
+                index,
+                bed,
                 include_existing,
             )
             reusable = _audio_reuse_job(job, reusable_audio)
@@ -366,6 +379,49 @@ def _sfx_job(
     )
 
 
+def _ambience_job(
+    video_dir: Path,
+    manifest: ManifestModel,
+    index: int,
+    spec: AmbienceSpec,
+    include_existing: bool,
+) -> GenerationJob:
+    output = _resolve(video_dir, spec.path)
+    generation = spec.generation
+    defaults = manifest.generation.defaults.sfx
+    provider = generation.provider or defaults.provider
+    params = _params(generation, defaults)
+    params.pop("duration_sec", None)
+    return GenerationJob(
+        scene_id=f"ambience-{index + 1:02d}",
+        asset_type=AssetType.SFX,
+        output_path=output,
+        provider=provider,
+        model=generation.model or defaults.model,
+        preset=generation.preset or defaults.preset,
+        prompt=generation.prompt or generation.text,
+        status=_status(output, include_existing),
+        reason=_reason(output, include_existing),
+        params={
+            **params,
+            **{
+                key: value
+                for key, value in {
+                    "mix": spec.mix.model_dump(mode="json"),
+                    "loop": spec.loop,
+                    "start_sec": spec.start_sec,
+                    "audio_layer": "ambience",
+                    "start_scene_id": spec.start_scene_id,
+                    "end_scene_id": spec.end_scene_id or spec.start_scene_id,
+                    "starts_before_scene_sec": spec.starts_before_scene_sec,
+                    "ends_after_scene_sec": spec.ends_after_scene_sec,
+                }.items()
+                if value is not None
+            },
+        },
+    )
+
+
 def _first_visual_clip_id(manifest: ManifestModel) -> str | None:
     for scene in manifest.scenes:
         if not scene.visuals:
@@ -593,5 +649,21 @@ def _is_generated_sfx(spec: SoundEffectSpec) -> bool:
             generation.duration_sec,
             generation.seed,
             spec.prompt_influence,
+        )
+    )
+
+
+def _is_generated_ambience(spec: AmbienceSpec) -> bool:
+    generation = spec.generation
+    return any(
+        value is not None
+        for value in (
+            generation.provider,
+            generation.model,
+            generation.preset,
+            generation.prompt,
+            generation.text,
+            generation.duration_sec,
+            generation.seed,
         )
     )

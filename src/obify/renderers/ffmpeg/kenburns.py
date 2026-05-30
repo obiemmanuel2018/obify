@@ -47,6 +47,15 @@ def _common(frames: int, width: int, height: int, fps: int) -> str:
     return f"d={frames}:s={width}x{height}:fps={fps}"
 
 
+def _motion_span(frames: int) -> int:
+    """Last output frame index used by zoompan's `on` counter."""
+    return max(1, frames - 1)
+
+
+def _settle_frame(frames: int) -> int:
+    return max(1, int(HOLD_RATIO * _motion_span(frames)))
+
+
 def kenburns_filter(variant: str, *, frames: int, width: int, height: int, fps: int) -> str:
     """Return a `zoompan=...` filter expression for the given Ken Burns variant.
 
@@ -68,6 +77,12 @@ def kenburns_filter(variant: str, *, frames: int, width: int, height: int, fps: 
     Hold/settle variants run the same motion but only over the first
     HOLD_RATIO * N frames; after that, the value is held at the end state.
     """
+    if frames <= 0:
+        raise ValueError(f"frames must be positive, got {frames!r}")
+    if width <= 0 or height <= 0:
+        raise ValueError(f"width/height must be positive, got {width!r}x{height!r}")
+    if fps <= 0:
+        raise ValueError(f"fps must be positive, got {fps!r}")
     if variant not in _VARIANTS:
         raise ValueError(f"unknown ken_burns variant: {variant!r}")
     return _VARIANTS[variant](frames, width, height, fps)
@@ -78,8 +93,9 @@ def kenburns_filter(variant: str, *, frames: int, width: int, height: int, fps: 
 # ---------------------------------------------------------------------------
 
 def _zoom_in(frames: int, width: int, height: int, fps: int, end_zoom: float) -> str:
+    span = _motion_span(frames)
     half = (end_zoom - 1.0) / 2
-    z = f"1+{half:.4f}*(1-cos(PI*on/{frames}))"
+    z = f"1+{half:.4f}*(1-cos(PI*on/{span}))"
     return (
         f"zoompan=z='{z}':"
         f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
@@ -88,8 +104,9 @@ def _zoom_in(frames: int, width: int, height: int, fps: int, end_zoom: float) ->
 
 
 def _zoom_out(frames: int, width: int, height: int, fps: int, start_zoom: float) -> str:
+    span = _motion_span(frames)
     half = (start_zoom - 1.0) / 2
-    z = f"{start_zoom}-{half:.4f}*(1-cos(PI*on/{frames}))"
+    z = f"{start_zoom}-{half:.4f}*(1-cos(PI*on/{span}))"
     return (
         f"zoompan=z='{z}':"
         f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
@@ -141,9 +158,10 @@ def _pan_horizontal(
     divisor: int,
     sign: str,  # "+" for pan_left (drifts right→left visually), "-" for pan_right
 ) -> str:
+    span = _motion_span(frames)
     return (
         f"zoompan=z='{zoom}':"
-        f"x='iw/2-(iw/zoom/2){sign}(iw/zoom/{divisor})*cos(PI*on/{frames})':"
+        f"x='iw/2-(iw/zoom/2){sign}(iw/zoom/{divisor})*cos(PI*on/{span})':"
         f"y='ih/2-(ih/zoom/2)':"
         f"{_common(frames, width, height, fps)}"
     )
@@ -211,10 +229,11 @@ def _pan_vertical(
     divisor: int,
     sign: str,
 ) -> str:
+    span = _motion_span(frames)
     return (
         f"zoompan=z='{zoom}':"
         f"x='iw/2-(iw/zoom/2)':"
-        f"y='ih/2-(ih/zoom/2){sign}(ih/zoom/{divisor})*cos(PI*on/{frames})':"
+        f"y='ih/2-(ih/zoom/2){sign}(ih/zoom/{divisor})*cos(PI*on/{span})':"
         f"{_common(frames, width, height, fps)}"
     )
 
@@ -242,7 +261,7 @@ def _pan_down(frames: int, width: int, height: int, fps: int) -> str:
 
 @_register("zoom_in_hold")
 def _zoom_in_hold(frames: int, width: int, height: int, fps: int) -> str:
-    motion_frames = int(HOLD_RATIO * frames)
+    motion_frames = _settle_frame(frames)
     half = (ZOOM_DEFAULT - 1.0) / 2  # 0.1
     # Before the cutoff, ease 1 → ZOOM_DEFAULT; after, hold at ZOOM_DEFAULT.
     z = (
@@ -259,7 +278,7 @@ def _zoom_in_hold(frames: int, width: int, height: int, fps: int) -> str:
 
 @_register("zoom_out_hold")
 def _zoom_out_hold(frames: int, width: int, height: int, fps: int) -> str:
-    motion_frames = int(HOLD_RATIO * frames)
+    motion_frames = _settle_frame(frames)
     half = (ZOOM_DEFAULT - 1.0) / 2  # 0.1
     # Before the cutoff, ease ZOOM_DEFAULT → 1; after, hold at 1.
     z = (
@@ -276,7 +295,7 @@ def _zoom_out_hold(frames: int, width: int, height: int, fps: int) -> str:
 
 @_register("pan_left_settle")
 def _pan_left_settle(frames: int, width: int, height: int, fps: int) -> str:
-    motion_frames = int(HOLD_RATIO * frames)
+    motion_frames = _settle_frame(frames)
     # cos(PI*on/motion_frames) runs 1 → -1 over [0, motion_frames]; hold at -1.
     x_offset = (
         f"if(gt(on,{motion_frames}),-1,cos(PI*on/{motion_frames}))"
@@ -291,7 +310,7 @@ def _pan_left_settle(frames: int, width: int, height: int, fps: int) -> str:
 
 @_register("pan_right_settle")
 def _pan_right_settle(frames: int, width: int, height: int, fps: int) -> str:
-    motion_frames = int(HOLD_RATIO * frames)
+    motion_frames = _settle_frame(frames)
     x_offset = (
         f"if(gt(on,{motion_frames}),-1,cos(PI*on/{motion_frames}))"
     )

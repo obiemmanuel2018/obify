@@ -2,6 +2,7 @@ from dataclasses import field
 from pathlib import Path
 import pytest
 from obify.core.models import (
+    AmbienceSettings,
     OutputSettings,
     StillVisual,
     MotionVisual,
@@ -144,6 +145,13 @@ class TestAudioSettings:
         # The field default_factory should produce []
         a = AudioSettings(music=[], voiceover_gain_db=0.0)
         assert a.music == []
+
+    def test_ambience_defaults_to_background_bed(self):
+        bed = AmbienceSettings(path=Path("/ambience/wind.mp3"))
+        a = AudioSettings(ambience=[bed], voiceover_gain_db=0.0)
+        assert a.ambience[0].loop is True
+        assert a.ambience[0].mix.role == "ambient"
+        assert a.ambience[0].volume_db == pytest.approx(-18.0)
 
 
 # ---------------------------------------------------------------------------

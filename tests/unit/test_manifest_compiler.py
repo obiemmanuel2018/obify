@@ -143,6 +143,10 @@ def test_manifest_dict_from_plan_compiles_generated_assets(tmp_path: Path):
     assert data["audio"]["sound_effects"][0]["mix"]["base_gain_db"] == -12.0
     assert data["audio"]["sound_effects"][0]["mix"]["ducked_gain_db"] == -26.0
     assert "scene_id" not in data["audio"]["sound_effects"][0]
+    assert data["audio"]["ambience"][0]["path"] == "assets/sfx/scene_01_ambience.mp3"
+    assert data["audio"]["ambience"][0]["start_scene_id"] == "scene_01"
+    assert data["audio"]["ambience"][0]["ends_after_scene_sec"] == 0.8
+    assert data["audio"]["ambience"][0]["generation"]["provider"] == "elevenlabs_sfx"
 
 
 def test_manifest_dict_from_plan_resolves_music_arc_scene_id_separator(tmp_path: Path):
@@ -228,6 +232,49 @@ Visual Clips:
     assert "scene_id" not in cue
     assert cue["generation"]["provider"] == "elevenlabs_sfx"
     assert cue["generation"]["prompt"] == "Brittle sticks lifted from dust."
+
+
+def test_manifest_dict_from_plan_compiles_ambience_cues(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Ambience Episode
+---
+
+## Scene 01: Night Room
+duration: 5s
+
+Voiceover:
+The dark room held its breath.
+
+Visual:
+A dark room at night.
+
+## Scene 02: Dawn Door
+duration: 5s
+
+Voiceover:
+Dawn light warmed the doorway.
+
+Visual:
+Warm dawn at the doorway.
+""",
+        encoding="utf-8",
+    )
+    plan = build_production_plan(video, planner="deterministic")
+
+    data = manifest_dict_from_plan(plan)
+
+    ambience = data["audio"]["ambience"]
+    assert len(ambience) == 2
+    assert ambience[0]["path"] == "assets/sfx/scene_01_ambience.mp3"
+    assert ambience[0]["start_scene_id"] == "scene_01"
+    assert ambience[0]["ends_after_scene_sec"] == 0.8
+    assert ambience[1]["start_scene_id"] == "scene_02"
+    assert ambience[1]["starts_before_scene_sec"] == 0.6
+    assert ambience[1]["mix"]["ducked_gain_db"] == -28.0
+    assert "Warm dawn ambience" in ambience[1]["generation"]["prompt"]
 
 
 def test_manifest_dict_from_plan_reuses_identical_scene_audio(tmp_path: Path):

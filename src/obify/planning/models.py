@@ -61,6 +61,20 @@ class SfxCuePlan:
 
 
 @dataclass(frozen=True)
+class AmbienceCuePlan:
+    id: str
+    output: str
+    prompt: str
+    start_scene_id: str
+    end_scene_id: str | None = None
+    starts_before_scene_sec: float = 0.0
+    ends_after_scene_sec: float = 0.0
+    provider: str | None = None
+    model: str | None = None
+    mix: AudioMixPlan | None = None
+
+
+@dataclass(frozen=True)
 class PlannedVisualClip:
     id: str
     type: str
@@ -106,6 +120,7 @@ class ProductionPlan:
     scenes: tuple[ScenePlan, ...]
     music_arcs: tuple[MusicArcPlan, ...] = ()
     sfx_cues: tuple[SfxCuePlan, ...] = ()
+    ambience_cues: tuple[AmbienceCuePlan, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -144,6 +159,7 @@ def plan_from_dict(data: dict[str, Any]) -> ProductionPlan:
         scenes=tuple(_scene_from_dict(scene) for scene in scenes_raw),
         music_arcs=tuple(_music_arc_from_dict(item) for item in _list_of_dicts(data.get("music_arcs"))),
         sfx_cues=tuple(_sfx_cue_from_dict(item) for item in _list_of_dicts(data.get("sfx_cues"))),
+        ambience_cues=tuple(_ambience_cue_from_dict(item) for item in _list_of_dicts(data.get("ambience_cues"))),
         metadata=_mapping(data.get("metadata")),
     )
 
@@ -199,6 +215,23 @@ def _sfx_cue_from_dict(data: Any) -> SfxCuePlan:
         start_clip_id=_required_str(data, "start_clip_id"),
         end_clip_id=_optional_str(data.get("end_clip_id")),
         prompt_influence=_optional_float(data.get("prompt_influence")),
+        provider=_optional_str(data.get("provider")),
+        model=_optional_str(data.get("model")),
+        mix=_optional_mix_from_dict(data.get("mix")),
+    )
+
+
+def _ambience_cue_from_dict(data: Any) -> AmbienceCuePlan:
+    if not isinstance(data, dict):
+        raise ValueError("each ambience cue must be an object")
+    return AmbienceCuePlan(
+        id=_required_str(data, "id"),
+        output=_required_str(data, "output"),
+        prompt=_required_str(data, "prompt"),
+        start_scene_id=_required_str(data, "start_scene_id"),
+        end_scene_id=_optional_str(data.get("end_scene_id")),
+        starts_before_scene_sec=max(0.0, _optional_float(data.get("starts_before_scene_sec")) or 0.0),
+        ends_after_scene_sec=max(0.0, _optional_float(data.get("ends_after_scene_sec")) or 0.0),
         provider=_optional_str(data.get("provider")),
         model=_optional_str(data.get("model")),
         mix=_optional_mix_from_dict(data.get("mix")),

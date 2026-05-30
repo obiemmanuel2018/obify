@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
+from obify.core.timeline_compiler import timeline_from_scene_list
 from obify.renderers.base import RenderRequest
 from obify.renderers.ffmpeg.filtergraph import (
     _all_scenes,
@@ -37,7 +38,8 @@ class FFmpegRenderer:
         if should_render_chunked(request.scene_list):
             return self._render_chunked(request, progress_cb=progress_cb)
 
-        cmd = build_command(request.scene_list, request.output_path)
+        timeline = timeline_from_scene_list(request.scene_list)
+        cmd = build_command(request.scene_list, request.output_path, timeline=timeline)
         if self.ffmpeg_exe:
             cmd[0] = self.ffmpeg_exe
 
@@ -98,6 +100,7 @@ class FFmpegRenderer:
         *,
         progress_cb: ProgressCallback | None,
     ) -> Path:
+        timeline = timeline_from_scene_list(request.scene_list)
         all_scenes = _all_scenes(request.scene_list)
         # Chunk outputs live in a temp dir that vanishes on exit; preserve
         # any failed filter graphs in the stable final-output directory so
@@ -159,6 +162,7 @@ class FFmpegRenderer:
                 request.scene_list,
                 chunk_paths,
                 request.output_path,
+                timeline=timeline,
             )
             if self.ffmpeg_exe:
                 final_cmd[0] = self.ffmpeg_exe

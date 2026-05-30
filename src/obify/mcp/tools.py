@@ -180,7 +180,7 @@ def create_channel(
     channel_slug: str,
     *,
     name: str | None = None,
-    ken_burns_quality: str = "standard",
+    ken_burns_quality: str = "premium",
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:

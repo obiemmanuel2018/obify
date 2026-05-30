@@ -107,7 +107,7 @@ def create() -> None:
 @click.option(
     "--ken-burns-quality",
     type=_KEN_BURNS_QUALITY_CHOICE,
-    default="standard",
+    default="premium",
     show_default=True,
     help="Ken Burns render quality for this channel.",
 )
@@ -131,7 +131,7 @@ def create_channel(
         "defaults": {
             "output": {
                 "resolution": "1920x1080",
-                "framerate": 30,
+                "framerate": 60,
                 "format": "mp4",
                 "codec": "h264",
                 "style": "cinematic",

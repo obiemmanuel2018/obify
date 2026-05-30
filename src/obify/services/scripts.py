@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from inspect import signature
 from pathlib import Path
 
 from obify.core.characters import write_developed_character_registry
+from obify.core.project import load_project_config
 from obify.core.settings import PlanningSettings, Settings
 from obify.planning.development import (
     StoryDevelopmentService,
@@ -81,7 +82,7 @@ def develop_script(
     if not target.is_absolute():
         target = story_path.parent / target
 
-    request = parse_story_file(story_path)
+    request = _with_channel_context(parse_story_file(story_path))
     developed = _develop_story(request, settings.planning, mode=mode)
     developed = stamp_script_generator(developed, settings.planning)
     development_errors = validate_developed_script(developed, settings=settings.planning)
@@ -129,6 +130,24 @@ def _story_development_service(settings: PlanningSettings):
         return StoryDevelopmentService(settings)
     provider = build_story_development_provider(settings)
     return StoryDevelopmentService(settings, provider=provider)
+
+
+def _with_channel_context(request):
+    try:
+        project_config = load_project_config(request.path.parent)
+    except (OSError, ValueError):
+        return request
+    channel_name = _optional_str(project_config.channel_config.get("name"))
+    opening = project_config.effective_config.get("opening")
+    return replace(
+        request,
+        channel_name=channel_name,
+        channel_opening=opening if isinstance(opening, dict) else {},
+    )
+
+
+def _optional_str(value) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 def stamp_script_generator(script: DevelopedScript, settings: PlanningSettings) -> DevelopedScript:

@@ -244,7 +244,7 @@ Visual Clips:
     plan = build_production_plan(video)
 
     first_scene = plan.scenes[0]
-    assert plan.metadata["directorial_quality_pass"] == "phase_1"
+    assert plan.metadata["directorial_quality_pass"] == "phase_2_timeline_intent"
     assert first_scene.visual_clips[0].shot_type == "establishing"
     assert first_scene.visual_clips[0].camera == {
         "move": "slow_push",
@@ -256,6 +256,61 @@ Visual Clips:
     assert first_scene.visual_clips[1].ken_burns == "subtle_pan_right"
     assert plan.scenes[1].transition_in == "fade"
     assert plan.scenes[1].visual_clips[0].grade["temperature"] == "warm"
+    assert plan.ambience_cues[0].start_scene_id == "scene_01"
+    assert plan.ambience_cues[0].output == "assets/sfx/scene_01_ambience.mp3"
+    assert plan.ambience_cues[1].starts_before_scene_sec == 0.6
+
+
+def test_build_production_plan_preserves_script_authored_ambience_cues(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Agentic Ambience Episode
+ambience_cues:
+  - id: gate-bed
+    prompt: Dry city-gate air under the whole choice.
+    start_scene_id: scene_01
+    end_scene_id: scene_02
+    starts_before_scene_sec: 0.4
+    ends_after_scene_sec: 0.9
+    mix:
+      role: ambience
+      base_gain_db: -19
+      duck_under_voiceover: true
+      ducked_gain_db: -29
+---
+
+## Scene 01: Gate
+duration: 5s
+
+Voiceover:
+She waited at the gate.
+
+Visual:
+A quiet city gate.
+
+## Scene 02: Door
+duration: 5s
+
+Voiceover:
+The door opened.
+
+Visual:
+A doorway in warm light.
+""",
+        encoding="utf-8",
+    )
+
+    plan = build_production_plan(video)
+
+    assert len(plan.ambience_cues) == 1
+    assert plan.ambience_cues[0].id == "gate-bed"
+    assert plan.ambience_cues[0].output == "assets/sfx/gate-bed.mp3"
+    assert plan.ambience_cues[0].start_scene_id == "scene_01"
+    assert plan.ambience_cues[0].end_scene_id == "scene_02"
+    assert plan.ambience_cues[0].starts_before_scene_sec == 0.4
+    assert plan.ambience_cues[0].mix.ducked_gain_db == -29
 
 
 def test_build_production_plan_adds_richer_transition_defaults(tmp_path: Path):
@@ -300,6 +355,54 @@ A doorway opening into warm light.
 
     assert plan.scenes[1].transition_in == "slide_right"
     assert plan.scenes[2].transition_in == "wipe_left"
+
+
+def test_build_production_plan_adds_timeline_edit_intent(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Timeline Intent Episode
+---
+
+## Scene 01: Memory
+duration: 8s
+
+Voiceover:
+In quiet memory, the door opened and the truth was revealed.
+
+Visual Clips:
+  - type: still
+    prompt: Quiet room before dawn.
+    duration: 4s
+  - type: still
+    prompt: Door opening into warm light.
+    duration: 4s
+
+## Scene 02: Final
+duration: 5s
+
+Voiceover:
+The final silence stayed.
+
+Visual Clips:
+  - type: still
+    prompt: Wide final image in stillness.
+    duration: 5s
+""",
+        encoding="utf-8",
+    )
+
+    plan = build_production_plan(video)
+
+    first = plan.scenes[0].visual_clips[0]
+    second = plan.scenes[0].visual_clips[1]
+    final = plan.scenes[1].visual_clips[0]
+    assert first.edit["cut_style"] == "audio_first"
+    assert second.edit["cut_style"] == "picture_first"
+    assert final.shot_type == "final_hold"
+    assert final.edit["hold_after_sec"] == 0.8
+    assert final.edit["silence_after_sec"] == 0.25
 
 
 def test_build_production_plan_preserves_visual_grammar(tmp_path: Path):

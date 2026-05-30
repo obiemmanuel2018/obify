@@ -16,6 +16,7 @@ from obify.core.manifest import (
     load_manifest,
 )
 from obify.core.models import (
+    AmbienceSettings,
     AudioMixSettings,
     AudioSettings,
     CameraSettings,
@@ -426,6 +427,55 @@ def _audio(
             start_sec=start_sec,
             duration_sec=duration_sec,
         ))
+    ambience: list[AmbienceSettings] = []
+    for bed in spec.ambience:
+        path = _resolve_asset(bed.path, base=base, asset_root=asset_root)
+        start_sec = bed.start_sec
+        duration_sec = bed.duration_sec
+        timing_source = None
+        start_scene_id = bed.start_scene_id
+        end_scene_id = bed.end_scene_id or start_scene_id
+        if start_scene_id:
+            start_scene = scene_map.get(start_scene_id)
+            end_scene = scene_map.get(end_scene_id)
+            if start_scene is None:
+                raise ValueError(
+                    f"ambience cue {bed.path!r} references unknown start_scene_id {start_scene_id!r}"
+                )
+            if end_scene is None:
+                raise ValueError(
+                    f"ambience cue {bed.path!r} references unknown end_scene_id {end_scene_id!r}"
+                )
+            start_index = scenes.index(start_scene)
+            end_index = scenes.index(end_scene)
+            if end_index < start_index:
+                raise ValueError(
+                    f"ambience cue {bed.path!r} ends before it starts: "
+                    f"{start_scene_id!r} -> {end_scene_id!r}"
+                )
+            start_sec = max(0.0, start_scene.start_sec - bed.starts_before_scene_sec)
+            end_sec = min(
+                total_duration_sec,
+                end_scene.start_sec + end_scene.duration_sec + bed.ends_after_scene_sec,
+            )
+            duration_sec = round(end_sec - start_sec, 2)
+            timing_source = "measured_voiceover"
+        if duration_sec is None:
+            raise ValueError(
+                f"ambience cue {bed.path!r} did not resolve duration_sec"
+            )
+        ambience.append(AmbienceSettings(
+            path=path,
+            mix=_mix_settings(bed.mix),
+            start_scene_id=start_scene_id,
+            end_scene_id=end_scene_id,
+            timing_source=timing_source,
+            loop=bed.loop,
+            start_sec=start_sec,
+            duration_sec=duration_sec,
+            starts_before_scene_sec=bed.starts_before_scene_sec,
+            ends_after_scene_sec=bed.ends_after_scene_sec,
+        ))
     cleanup = VoiceoverCleanupSettings(
         enabled=spec.voiceover_cleanup.enabled,
         highpass_hz=spec.voiceover_cleanup.highpass_hz,
@@ -434,6 +484,7 @@ def _audio(
     return AudioSettings(
         music=music,
         sound_effects=sound_effects,
+        ambience=ambience,
         voiceover_gain_db=spec.voiceover_gain_db,
         voiceover_cleanup=cleanup,
     )

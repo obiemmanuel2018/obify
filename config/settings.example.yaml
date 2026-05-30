@@ -76,6 +76,13 @@ planning:
         # one of: story_beats_only, highest_impact, scene_specific, none
         strategy: story_beats_only
 
+# Channel-level opening policy lives in each channel.yaml, not global settings:
+#
+# opening:
+#   channel_announcement:
+#     enabled: true
+#     intent_image_path: assets/brand/intent.png
+
 generation:
   # `obify generate readiness` checks these provider settings and verifies
   # required API key environment variables before paid generation calls.

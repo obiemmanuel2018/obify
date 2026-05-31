@@ -95,5 +95,8 @@ def _select_renderer(name: str, *, settings: Settings):
     if normalized == "ffmpeg":
         from obify.renderers.ffmpeg.renderer import FFmpegRenderer
 
-        return FFmpegRenderer(ffmpeg_exe=settings.ffmpeg.exe)
+        return FFmpegRenderer(
+            ffmpeg_exe=settings.ffmpeg.exe,
+            temp_dir=settings.ffmpeg.temp_dir,
+        )
     raise ValueError(f"unknown renderer: {name!r}")

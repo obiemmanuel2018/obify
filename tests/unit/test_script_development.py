@@ -1201,6 +1201,9 @@ def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_typ
         "warm",
         "cool",
     ]
+    assert "Motion is disabled. Do not create motion clips" in payload["task"]["instructions"]
+    assert "Create up to 4 visual clip(s) per scene" in payload["task"]["instructions"]
+    assert "balanced strategy" in payload["task"]["instructions"]
 
 
 def test_sound_music_designer_agent_input_includes_ambience_contract(tmp_path: Path):
@@ -1243,6 +1246,35 @@ def test_visual_director_agent_input_allows_motion_when_budget_allows(tmp_path: 
 
     assert payload["production_constraints"]["visuals"]["allowed_clip_types"] == ["still", "motion"]
     assert payload["production_constraints"]["visuals"]["max_motion_clips"] == 2
+    assert "Motion is capped at 2 clip(s) across the full script" in payload["task"]["instructions"]
+
+
+def test_visual_director_agent_input_explains_unlimited_still_density(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Visual Budget\n---\n\nA small source idea.", encoding="utf-8")
+    request = parse_story_file(story)
+    settings = PlanningSettings(
+        development=DevelopmentSettings(
+            budgets=DevelopmentBudgetsSettings(
+                still_clips_per_scene=DevelopmentBudgetSettings(
+                    mode="max",
+                    count=-1,
+                    strategy="dense_anchors",
+                ),
+            )
+        )
+    )
+
+    agent_input = build_stage_agent_input(
+        "visual_director",
+        context=DevelopmentChainContext(request=request),
+        settings=settings,
+    )
+    payload = json.loads(agent_input["input"])
+
+    assert payload["production_constraints"]["visuals"]["max_visual_clips_per_scene"] is None
+    assert "Still clip density is unlimited per scene" in payload["task"]["instructions"]
+    assert "There is no max_visual_clips_per_scene cap in this mode" in payload["task"]["instructions"]
 
 
 def test_visual_director_agent_input_includes_provider_policy_guidelines(tmp_path: Path):
@@ -1661,6 +1693,60 @@ def test_openai_stage_provider_invokes_agents_sdk(monkeypatch, tmp_path: Path):
     assert response["structured_response"]["summary"] == "OpenAI stage complete."
     assert captured["agent_kwargs"]["model"] == "gpt-5.5"
     assert captured["input"] == '{"stage": "producer"}'
+
+
+def test_openai_stage_provider_retries_raw_output_after_json_parse_failure(
+    monkeypatch, tmp_path: Path
+):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: OpenAI\n---\n\nSource.", encoding="utf-8")
+    request = parse_story_file(story)
+    captured = {"agents": []}
+
+    class Agent:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            captured["agents"].append(kwargs)
+
+    class Result:
+        final_output = """
+{
+  "stage": "visual_director",
+  "summary": "Visual pass complete.",
+  "data": {"visuals": [], "characters": []}
+}
+"""
+
+    class Runner:
+        calls = 0
+
+        @classmethod
+        def run_sync(cls, agent, input):
+            del agent, input
+            cls.calls += 1
+            if cls.calls == 1:
+                raise ValueError('Invalid JSON when parsing {"stage":"visual_director","data":{"defaults"')
+            return Result()
+
+    monkeypatch.setitem(sys.modules, "agents", types.SimpleNamespace(Agent=Agent, Runner=Runner))
+    provider = OpenAIStoryDevelopmentProvider(
+        PlanningSettings(provider="openai", model="gpt-5.5", api_key_env="OPENAI_API_KEY")
+    )
+
+    response = provider.invoke_stage(
+        {
+            "stage": "visual_director",
+            "system": "System prompt.",
+            "input": '{"stage": "visual_director"}',
+        },
+        DevelopmentChainContext(request=request),
+    )
+
+    assert response["output"].strip().startswith("{")
+    assert Runner.calls == 2
+    assert "output_type" in captured["agents"][0]
+    assert "output_type" not in captured["agents"][1]
+    assert "could not be parsed as JSON" in captured["agents"][1]["instructions"]
 
 
 def test_development_chain_can_use_agentic_stages(tmp_path: Path):

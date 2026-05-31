@@ -7,6 +7,7 @@ from obify.core.settings import (
     DevelopmentBudgetSettings,
     DevelopmentBudgetsSettings,
     DevelopmentSettings,
+    DepthFlowProviderSettings,
     ElevenLabsProviderSettings,
     FalProviderSettings,
     FFmpegSettings,
@@ -44,6 +45,20 @@ def test_full_yaml_parsed(tmp_path: Path):
     assert s.content_root == Path("C:/content")
     assert s.renderer == RendererSettings(default="fake")
     assert s.ffmpeg == FFmpegSettings(exe=r"C:\bin\ffmpeg.exe")
+
+
+def test_ffmpeg_temp_dir_parsed(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    render_tmp = tmp_path / "render-tmp"
+    p.write_text(
+        "ffmpeg:\n"
+        f"  temp_dir: {render_tmp.as_posix()}\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.ffmpeg == FFmpegSettings(temp_dir=render_tmp)
 
 
 def test_generation_provider_settings_parsed(tmp_path: Path):
@@ -131,6 +146,65 @@ def test_fal_motion_generation_provider_settings_parsed(tmp_path: Path):
     )
     assert s.generation.providers.fal.motion_aspect_ratio == "9:16"
     assert s.generation.providers.fal.motion_cfg_scale == 0.6
+
+
+def test_depthflow_generation_provider_settings_parsed(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "generation:\n"
+        "  providers:\n"
+        "    depthflow:\n"
+        "      exe: C:/tools/depthflow/depthflow.exe\n"
+        "      default_model: story-parallax\n"
+        "      fallback: fail\n"
+        "      depth_estimator: anything2\n"
+        "      depth_model: base\n"
+        "      depth_dtype: uint8\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.generation.providers.depthflow == DepthFlowProviderSettings(
+        exe="C:/tools/depthflow/depthflow.exe",
+        default_model="story-parallax",
+        fallback="fail",
+        depth_estimator="anything2",
+        depth_model="base",
+        depth_dtype="uint8",
+    )
+
+
+def test_depthflow_generation_provider_command_template_parsed(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "generation:\n"
+        "  providers:\n"
+        "    depthflow:\n"
+        "      command_template:\n"
+        "        - '{exe}'\n"
+        "        - input\n"
+        "        - -i\n"
+        "        - '{input}'\n"
+        "        - '{animation_args}'\n"
+        "        - main\n"
+        "        - -o\n"
+        "        - '{output}'\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.generation.providers.depthflow.command_template == (
+        "{exe}",
+        "input",
+        "-i",
+        "{input}",
+        "{animation_args}",
+        "main",
+        "-o",
+        "{output}",
+    )
 
 
 def test_generation_retry_settings_parsed(tmp_path: Path):

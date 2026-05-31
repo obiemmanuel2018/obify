@@ -18,6 +18,7 @@ from obify.core.manifest import (
 )
 from obify.core.characters import character_lock_context, load_character_registry
 from obify.generation.models import AssetType, GenerationJob, GenerationPlan, JobStatus
+from obify.generation.motion_intent import depthflow_motion_intent
 from obify.generation.timing import load_voiceover_timing_cache
 from obify.voiceover.direction import compile_voiceover
 
@@ -83,6 +84,18 @@ def plan_generation(
                         character_registry=character_registry,
                     )
                 )
+                depthflow_job = _depthflow_motion_job_from_still(
+                    video_dir,
+                    manifest,
+                    scene.id,
+                    visual,
+                    include_existing,
+                    clip_id=visual.id or f"{scene.id}_clip_{visual_index:02d}",
+                    voiceover_durations=voiceover_durations,
+                    include_timing_hints=include_timing_hints,
+                )
+                if depthflow_job is not None:
+                    jobs.append(depthflow_job)
             if isinstance(visual, GeneratedMotionVisualClipSpec):
                 source_still_job = _motion_source_still_job(
                     video_dir,
@@ -232,6 +245,8 @@ def _motion_job(
 ) -> GenerationJob:
     defaults = manifest.generation.defaults.motion
     output = _resolve(video_dir, spec.output)
+    provider = spec.generation.provider or defaults.provider
+    preset = spec.generation.preset or defaults.preset
     params = _params(spec.generation, defaults)
     duration_sec = voiceover_durations.get(scene_id)
     if duration_sec is not None:
@@ -242,19 +257,83 @@ def _motion_job(
         if include_timing_hints:
             params["timing_source"] = TIMING_SOURCE_HINT
     params["clip_id"] = clip_id
+    if provider == "depthflow":
+        params["motion_intent"] = depthflow_motion_intent(
+            camera=spec.camera,
+            preset=preset,
+        ).to_params()
     return GenerationJob(
         scene_id=scene_id,
         asset_type=AssetType.MOTION,
         output_path=output,
-        provider=spec.generation.provider or defaults.provider,
+        provider=provider,
         model=spec.generation.model or defaults.model,
-        preset=spec.generation.preset or defaults.preset,
+        preset=preset,
         source_path=_resolve(video_dir, spec.source),
         prompt=spec.generation.prompt,
         status=_status(output, include_existing),
         reason=_reason(output, include_existing),
         params=params,
     )
+
+
+def _depthflow_motion_job_from_still(
+    video_dir: Path,
+    manifest: ManifestModel,
+    scene_id: str,
+    spec: GeneratedStillVisualClipSpec,
+    include_existing: bool,
+    *,
+    clip_id: str,
+    voiceover_durations: dict[str, float],
+    include_timing_hints: bool,
+) -> GenerationJob | None:
+    defaults = manifest.generation.defaults.motion
+    if defaults.provider != "depthflow":
+        return None
+    if not _still_has_depthflow_motion(spec):
+        return None
+
+    output = _resolve(video_dir, _depthflow_motion_output(clip_id))
+    params = _params(GenerationSpec(), defaults)
+    duration_sec = voiceover_durations.get(scene_id)
+    if duration_sec is not None:
+        params["duration_sec"] = duration_sec
+        params["timing_source"] = TIMING_SOURCE_MEASURED_VOICEOVER
+    elif params.get("duration_sec") is not None:
+        params.pop("duration_sec", None)
+        if include_timing_hints:
+            params["timing_source"] = TIMING_SOURCE_HINT
+    params["clip_id"] = clip_id
+    params["source_visual_type"] = "generated_still"
+    params["motion_intent"] = depthflow_motion_intent(
+        camera=spec.camera,
+        preset=spec.ken_burns or defaults.preset,
+    ).to_params()
+
+    return GenerationJob(
+        scene_id=scene_id,
+        asset_type=AssetType.MOTION,
+        output_path=output,
+        provider="depthflow",
+        model=defaults.model,
+        preset=spec.ken_burns or defaults.preset,
+        source_path=_resolve(video_dir, spec.output),
+        prompt=spec.generation.prompt,
+        status=_status(output, include_existing),
+        reason=_reason(output, include_existing),
+        params=params,
+    )
+
+
+def _still_has_depthflow_motion(spec: GeneratedStillVisualClipSpec) -> bool:
+    if spec.camera is not None:
+        return True
+    return spec.ken_burns is not None and spec.ken_burns != "hold"
+
+
+def _depthflow_motion_output(clip_id: str) -> str:
+    return f"assets/motion/{clip_id}.mp4"
 
 
 def _motion_source_still_job(

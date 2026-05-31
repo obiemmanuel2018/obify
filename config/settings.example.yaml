@@ -12,6 +12,8 @@ renderer:
 ffmpeg:
   # Optional: path to ffmpeg binary if not on PATH.
   # exe: 'C:\ffmpeg\bin\ffmpeg.exe'
+  # Optional: put large render chunks on a drive with more free space.
+  # temp_dir: D:/obify-temp
 
 planning:
   # Planning itself is local and always compiles script.md into
@@ -32,7 +34,7 @@ planning:
   api_key_env: ANTHROPIC_API_KEY
   temperature: 0.2
   # Story development can need enough room for visual/audio direction.
-  max_tokens: 8000
+  max_tokens: 20000
   # Repair attempts are used by script development when the agent returns
   # invalid JSON or invalid script output. Keep low to control LLM spend.
   max_repair_attempts: 1
@@ -43,12 +45,6 @@ planning:
     allow_deterministic_fallback: false
     # Optional per-agent output caps. Stages not listed fall back to
     # planning.max_tokens.
-    token_budgets:
-      producer: 1800
-      story_editor: 3500
-      scene_writer: 7000
-      visual_director: 5500
-      sound_music_designer: 4000
     # These budgets control how many generated-cost cues the story-development
     # agent is allowed to place in script.md. count: 0 disables a cue type.
     # With mode: max, count: -1 means unlimited useful cues with no clamping.
@@ -124,6 +120,54 @@ generation:
       motion_cfg_scale: 0.5
       # Optional provider-specific defaults can be added here as the fal
       # integration grows, but keep API keys in .env or the shell.
+    depthflow:
+      # Optional local motion provider for image-to-parallax video. Obify calls
+      # this as an external executable; it does not vendor DepthFlow itself.
+      exe: depthflow
+      default_model: cinematic-parallax
+      # Default adapter follows the documented DepthFlow CLI:
+      #   depthflow input -i image.png [animation] main --render --no-turbo -o output.mp4 --time 5
+      # --no-turbo is intentional on Windows: the faster export path can
+      # produce an empty MP4 on some OpenGL/FFmpeg combinations.
+      # Keep fallback as fail unless Obify later wires DepthFlow failure back
+      # into the full FFmpeg render path with timeline context.
+      fallback: fail            # one of: fail, ffmpeg
+      # Depth maps are generated before parallax videos and cached under each
+      # video's cache/depthflow/depthmaps directory. Obify disables DepthFlow's
+      # broken non-interactive Torch auto-install and calls this estimator
+      # explicitly when a cached depth map is missing.
+      depth_estimator: anything2 # one of: anything2, anything1, depthpro, zoedepth, marigold
+      depth_model: small
+      depth_dtype: uint16
+      # Optional escape hatch if your DepthFlow install exposes different args.
+      # Tokens {animation_args} and {resolution_args} expand to multiple args.
+      # command_template:
+      #   - "{exe}"
+      #   - input
+      #   - -i
+      #   - "{input}"
+      #   - "{animation_args}"
+      #   - main
+      #   - --render
+      #   - --no-turbo
+      #   - -o
+      #   - "{output}"
+      #   - --time
+      #   - "{duration}"
+      #   - "{resolution_args}"
+      # Optional template for depth map generation.
+      # depth_command_template:
+      #   - "{exe}"
+      #   - estimator
+      #   - "{depth_estimator}"
+      #   - -i
+      #   - "{input}"
+      #   - -o
+      #   - "{output}"
+      #   - --dtype
+      #   - "{depth_dtype}"
+      #   - --model
+      #   - "{depth_model}"
   retry:
     max_attempts: 3
     initial_delay_sec: 1.0

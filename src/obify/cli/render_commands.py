@@ -61,7 +61,11 @@ def build(
         click.secho(f"error: no manifest.yaml at {video_path / 'manifest.yaml'}", fg="red")
         raise SystemExit(2)
     name = renderer or settings.renderer.default
-    r = _select_renderer(name, ffmpeg_exe=settings.ffmpeg.exe)
+    r = _select_renderer(
+        name,
+        ffmpeg_exe=settings.ffmpeg.exe,
+        ffmpeg_temp_dir=settings.ffmpeg.temp_dir,
+    )
 
     bp = BuildProgress(video_name=video_path.name)
     with bp as rp:
@@ -238,7 +242,11 @@ def batch(ctx: click.Context, channel_path: Path, force: bool,
         return
 
     name = renderer or settings.renderer.default
-    r = _select_renderer(name, ffmpeg_exe=settings.ffmpeg.exe)
+    r = _select_renderer(
+        name,
+        ffmpeg_exe=settings.ffmpeg.exe,
+        ffmpeg_temp_dir=settings.ffmpeg.temp_dir,
+    )
 
     with BatchProgress(total_videos=len(video_dirs)) as bp:
         results = run_videos(

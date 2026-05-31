@@ -4,7 +4,7 @@ from dataclasses import replace
 from typing import Any
 
 from obify.core.settings import PlanningSettings
-from obify.planning.development.agents import RoleAgentProvider, run_role_agent
+from obify.planning.development.agents import RoleAgentProvider, resolve_stage_prompt, run_role_agent
 from obify.planning.development.agents.producer import run as producer
 from obify.planning.development.agents.scene_writer import run as scene_writer
 from obify.planning.development.agents.sound_music_designer import run as sound_music_designer
@@ -81,6 +81,7 @@ class DevelopmentPipelineRunner:
                 self._emit_stage("development_role_cached", filename, artifact.stage)
             else:
                 cache_prefix_is_valid = False
+                spec = resolve_stage_prompt(role_name, self.settings)
                 artifact = run_role_agent(
                     spec,
                     context,

@@ -75,7 +75,11 @@ def validate_rendered_script(
         script_issue_message(issue)
         for issue in validate_script(
             document,
-            max_visual_clips_per_scene=(settings or PlanningSettings()).development.budgets.still_clips_per_scene.count,
+            max_visual_clips_per_scene=(
+                None
+                if (settings or PlanningSettings()).development.budgets.still_clips_per_scene.count < 0
+                else (settings or PlanningSettings()).development.budgets.still_clips_per_scene.count
+            ),
         )
         if issue.level == "error"
     ]

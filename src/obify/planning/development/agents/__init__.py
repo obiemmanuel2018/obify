@@ -26,12 +26,16 @@ STAGE_PROMPTS = {
 StageAgentProvider = RoleAgentProvider
 
 
+def resolve_stage_prompt(stage, settings):
+    return STAGE_PROMPTS[stage]
+
+
 def build_stage_agent_input(stage, context, settings):
-    return build_role_agent_input(STAGE_PROMPTS[stage], context, settings)
+    return build_role_agent_input(resolve_stage_prompt(stage, settings), context, settings)
 
 
 def run_agentic_stage(stage, context, settings, provider, fallback, stream_callback=None, allow_fallback=False):
-    spec = STAGE_PROMPTS[stage]
+    spec = resolve_stage_prompt(stage, settings)
     return run_role_agent(
         spec,
         context,
@@ -51,6 +55,7 @@ __all__ = [
     "build_role_agent_input",
     "build_stage_agent_input",
     "parse_role_response",
+    "resolve_stage_prompt",
     "run_agentic_stage",
     "run_role_agent",
 ]

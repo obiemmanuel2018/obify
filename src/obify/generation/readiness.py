@@ -86,6 +86,11 @@ def _check_job_shape(
     if not job.output_path.name:
         _issue(issues, "error", "output path is required", job)
     provider_name = (provider_override or job.provider or "").strip().lower()
+    if (
+        job.asset_type == AssetType.MOTION
+        and provider_name == "depthflow"
+    ):
+        return
     if job.asset_type in {
         AssetType.STILL,
         AssetType.MOTION,

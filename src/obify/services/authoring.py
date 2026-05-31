@@ -7,7 +7,12 @@ from typing import Any
 
 import yaml
 
-from obify.core.project import create_channel_layout, create_video_layout, default_video_config
+from obify.core.project import (
+    create_channel_layout,
+    create_video_layout,
+    default_story_template,
+    default_video_config,
+)
 from obify.core.settings import Settings
 
 
@@ -269,7 +274,7 @@ def create_episode(
     config_path = video_dir / "obify.yaml"
     story_path = video_dir / "story.md"
     _write_yaml_new(config_path, default_video_config(title, resolved_slug))
-    _write_text_new(story_path, story if story is not None else _default_story_template(title))
+    _write_text_new(story_path, story if story is not None else default_story_template(title))
     return EpisodeCreateResult(
         video_dir=video_dir,
         story_path=story_path,
@@ -349,17 +354,6 @@ def write_story(
         raise FileExistsError(f"story already exists: {story_path}; pass force=True to replace it")
     story_path.write_text(content, encoding="utf-8")
     return StoryWriteResult(video_dir=video_dir, story_path=story_path, wrote=True, existed=existed)
-
-
-def _default_story_template(title: str) -> str:
-    return (
-        "---\n"
-        f"title: {title}\n"
-        "---\n"
-        "\n"
-        "Write the story here in natural prose. Focus on the audience, the emotional arc, "
-        "the key moments, and the ending Obify should develop into production-ready scenes.\n"
-    )
 
 
 def _read_yaml_mapping(path: Path) -> dict[str, Any]:

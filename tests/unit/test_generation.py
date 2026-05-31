@@ -119,6 +119,82 @@ def test_plan_generation_detects_generated_assets(tmp_path: Path):
     assert motion.params["resolution"] == "720p"
 
 
+def test_plan_generation_adds_depthflow_motion_intent(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["motion"]["provider"] = "depthflow"
+    data["generation"]["defaults"]["motion"]["model"] = "cinematic-parallax"
+    data["scenes"][0]["visual"]["generation"]["preset"] = "pan_right"
+    data["scenes"][0]["visual"]["camera"] = {
+        "move": "slow_push",
+        "intensity": "dramatic",
+        "anchor": "face_left_third",
+    }
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    motion = plan_generation(tmp_path).jobs_for(AssetType.MOTION)[0]
+
+    assert motion.provider == "depthflow"
+    assert motion.model == "cinematic-parallax"
+    assert motion.params["motion_intent"] == {
+        "source": "camera",
+        "move": "push",
+        "direction": "in",
+        "intensity": "dramatic",
+        "anchor": "face_left_third",
+        "settle_last_sec": 0.0,
+        "zoom_scale": 1.35,
+        "parallax_strength": 0.75,
+    }
+
+
+def test_plan_generation_maps_depthflow_preset_to_ken_burns_intent(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["motion"]["provider"] = "depthflow"
+    data["generation"]["defaults"]["motion"]["model"] = "cinematic-parallax"
+    data["scenes"][0]["visual"]["generation"]["preset"] = "zoom_out_hold"
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    motion = plan_generation(tmp_path).jobs_for(AssetType.MOTION)[0]
+
+    assert motion.params["motion_intent"]["source"] == "ken_burns"
+    assert motion.params["motion_intent"]["move"] == "pull"
+    assert motion.params["motion_intent"]["direction"] == "out"
+    assert motion.params["motion_intent"]["settle_last_sec"] == 1.0
+
+
+def test_plan_generation_adds_depthflow_motion_for_generated_still_ken_burns(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["motion"]["provider"] = "depthflow"
+    data["generation"]["defaults"]["motion"]["model"] = "cinematic-parallax"
+    data["scenes"][0]["visual"] = {
+        "id": "scene-01-main",
+        "type": "generated_still",
+        "output": "assets/stills/scene-01-main.png",
+        "ken_burns": "subtle_pan_right",
+        "generation": {"prompt": "premium sneaker detail"},
+    }
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    plan = plan_generation(tmp_path)
+    motion = plan.jobs_for(AssetType.MOTION)[0]
+
+    assert motion.provider == "depthflow"
+    assert motion.model == "cinematic-parallax"
+    assert motion.source_path == tmp_path / "assets" / "stills" / "scene-01-main.png"
+    assert motion.output_path == tmp_path / "assets" / "motion" / "scene-01-main.mp4"
+    assert motion.preset == "subtle_pan_right"
+    assert motion.params["clip_id"] == "scene-01-main"
+    assert motion.params["source_visual_type"] == "generated_still"
+    assert motion.params["motion_intent"]["source"] == "ken_burns"
+    assert motion.params["motion_intent"]["direction"] == "right"
+
+
 def test_resolve_motion_job_timing_uses_visual_clip_window():
     job = GenerationJob(
         scene_id="scene-01",
@@ -831,6 +907,32 @@ def test_generation_readiness_allows_motion_source_planned_by_still(
     assert report.ok
     assert report.asset_counts == {"motion": 1, "still": 1, "voiceover": 1}
     assert report.status_counts == {"pending": 3}
+
+
+def test_generation_readiness_allows_depthflow_motion_without_prompt(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["motion"] = {
+        "provider": "depthflow",
+        "model": "cinematic-parallax",
+        "resolution": "720p",
+    }
+    data["scenes"][0]["visual"]["generation"] = {}
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    (tmp_path / "assets" / "stills" / "scene-01.png").write_bytes(b"still")
+    (tmp_path / "assets" / "voiceover" / "scene-01.mp3").write_bytes(b"voice")
+
+    providers = ProviderRegistry()
+    providers.register_video("depthflow", object())
+
+    report = check_generation_readiness(
+        tmp_path,
+        settings=Settings(),
+        providers=providers,
+    )
+
+    assert report.ok
 
 
 def test_generation_readiness_reports_missing_api_key(tmp_path: Path, monkeypatch):

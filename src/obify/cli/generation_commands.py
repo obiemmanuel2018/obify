@@ -124,7 +124,7 @@ def generate_cmd() -> None:
 
 
 _GEN_PROVIDER_CHOICE = click.Choice(
-    ["fake", "elevenlabs", "elevenlabs_music", "elevenlabs_sfx", "fal"],
+    ["fake", "elevenlabs", "elevenlabs_music", "elevenlabs_sfx", "fal", "depthflow"],
     case_sensitive=False,
 )
 _RENDERER_CHOICE = click.Choice(["fake", "ffmpeg"], case_sensitive=False)
@@ -144,6 +144,7 @@ def _generation_provider_registry(
         include_elevenlabs_music=provider_override in {None, "elevenlabs_music"},
         include_elevenlabs_sfx=provider_override in {None, "elevenlabs_sfx"},
         include_fal=provider_override in {None, "fal"},
+        include_depthflow=provider_override in {None, "depthflow"},
     )
 
 
@@ -848,7 +849,11 @@ def smoke_run_cmd(
             raise RuntimeError("smoke render readiness failed")
 
         renderer_name = renderer or settings.renderer.default
-        selected_renderer = _select_renderer(renderer_name, ffmpeg_exe=settings.ffmpeg.exe)
+        selected_renderer = _select_renderer(
+            renderer_name,
+            ffmpeg_exe=settings.ffmpeg.exe,
+            ffmpeg_temp_dir=settings.ffmpeg.temp_dir,
+        )
         result = run_videos(
             [video_path],
             renderer=selected_renderer,
@@ -1383,12 +1388,17 @@ def _print_render_readiness(report, video_dir: Path) -> None:
         click.secho("OK: render is ready", fg="green")
 
 
-def _select_renderer(name: str, *, ffmpeg_exe: str | None = None):
+def _select_renderer(
+    name: str,
+    *,
+    ffmpeg_exe: str | None = None,
+    ffmpeg_temp_dir: Path | None = None,
+):
     if name == "fake":
         return FakeRenderer()
     if name == "ffmpeg":
         from obify.renderers.ffmpeg.renderer import FFmpegRenderer
-        return FFmpegRenderer(ffmpeg_exe=ffmpeg_exe)
+        return FFmpegRenderer(ffmpeg_exe=ffmpeg_exe, temp_dir=ffmpeg_temp_dir)
     raise click.UsageError(f"unknown renderer: {name!r}")
 
 

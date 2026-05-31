@@ -32,8 +32,8 @@ obify create video the-footnoted episode-01-shiphrah-puah --title "Episode 01"
 ```
 
 That creates `obify.settings.yaml`, `content/channels/`, a channel folder, and
-an episode folder with the expected `script.md`, `obify.yaml`,
-`manifest.yaml`, `inputs/`, `assets/`, `output/`, and `cache/` files.
+an episode folder with the expected `story.md`, `script.md`, `obify.yaml`,
+`inputs/`, `assets/`, `output/`, and `cache/` files.
 
 Most days, the work looks like this:
 
@@ -103,9 +103,6 @@ Automation/
           sfx/
         videos/
           episode-01-shiphrah-puah/
-            script.md
-            obify.yaml
-            manifest.yaml
             inputs/
               references/
               brand/
@@ -120,6 +117,9 @@ Automation/
               thumbnails/
             output/
             cache/
+            story.md
+            script.md
+            obify.yaml
 ```
 
 The simple rule:
@@ -129,7 +129,8 @@ The simple rule:
 - `obify.settings.yaml` tells obify where the content lives.
 - `channel.yaml` stores shared channel defaults.
 - Channel-level `assets/` stores reusable brand, still, motion, and music files.
-- Each episode starts with `script.md` and compiles to `manifest.yaml`.
+- Each episode starts with `story.md` and `script.md`, then compiles to
+  `manifest.yaml`.
 
 ## What To Read Later
 

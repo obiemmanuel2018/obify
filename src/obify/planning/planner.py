@@ -198,6 +198,7 @@ def _with_channel_announcement_scene(
         video_dir=project_config.video_dir,
         channel_dir=project_config.channel_dir,
     )
+
     voiceover_text = _channel_announcement_voiceover(document, project_config)
     scene = ScenePlan(
         id="channel_announcement",
@@ -225,7 +226,7 @@ def _with_channel_announcement_scene(
 
 
 def _channel_announcement_config(config: dict[str, Any]) -> dict[str, str] | None:
-    opening = config.get("opening")
+    opening = config.get("opening") or _defaults_from_config(config).get("opening")
     if not isinstance(opening, dict):
         return None
     raw = opening.get("channel_announcement")

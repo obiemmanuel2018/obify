@@ -4,21 +4,15 @@ from obify.core.settings import PlanningSettings
 from obify.planning.development.agents.base import RoleSpec
 from obify.planning.development.pipeline.context import DevelopmentChainContext, StageResult
 
-PROVIDER_POLICY_GUIDELINES = (
-    "For death, famine, grief, illness, or distressing depictions of children, prefer restrained, non-exploitative "
-    "visual language, symbolic or environmental shots, obscured faces where appropriate, and no gore or sensationalized "
-    "suffering."
-)
 
 SPEC = RoleSpec(
     role="visual_director",
     title="Visual Director",
     instructions=(
         "Create generation-ready visual clips for each locked scene. "
-        f"{PROVIDER_POLICY_GUIDELINES} "
         "Follow production_constraints.visuals exactly for clip types, counts, transitions, Ken Burns values, "
-        "fits, and motion limits. Use multiple anchored clips when narration contains distinct actions, objects, "
-        "settings, emotional turns, or reveals, so no single still carries too much voiceover. "
+        "fits, and motion limits. Ensure to use multiple anchored clips when narration contains distinct actions, objects, "
+        "settings, emotional turns, or reveals, so we avoid showng thesame clip across a very long voiceover naration. "
         "For each clip, also choose directorial metadata using only production_constraints.visuals.directorial_metadata. "
         "Each prompt must be self-contained and name the visible subject, action, environment, period, lighting, "
         "mood, composition, and negative constraints: no readable text, captions, title cards, or watermarks. "

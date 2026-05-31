@@ -10,6 +10,7 @@ import yaml
 @dataclass(frozen=True)
 class FFmpegSettings:
     exe: str | None = None  # None means use "ffmpeg" from PATH
+    temp_dir: Path | None = None  # None means use the OS temp directory
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,18 @@ class FalProviderSettings:
 
 
 @dataclass(frozen=True)
+class DepthFlowProviderSettings:
+    exe: str = "depthflow"
+    default_model: str = "cinematic-parallax"
+    fallback: str = "fail"
+    command_template: tuple[str, ...] | None = None
+    depth_estimator: str = "anything2"
+    depth_model: str = "small"
+    depth_dtype: str = "uint16"
+    depth_command_template: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True)
 class GenerationProviderSettings:
     elevenlabs: ElevenLabsProviderSettings = field(default_factory=ElevenLabsProviderSettings)
     elevenlabs_music: ElevenLabsMusicProviderSettings = field(
@@ -66,6 +79,7 @@ class GenerationProviderSettings:
         default_factory=ElevenLabsSoundEffectsProviderSettings
     )
     fal: FalProviderSettings = field(default_factory=FalProviderSettings)
+    depthflow: DepthFlowProviderSettings = field(default_factory=DepthFlowProviderSettings)
 
 
 @dataclass(frozen=True)
@@ -127,7 +141,7 @@ class PlanningSettings:
     model: str = "sonnet"
     api_key_env: str = "ANTHROPIC_API_KEY"
     temperature: float = 0.2
-    max_tokens: int | None = 8000
+    max_tokens: int | None = None
     max_repair_attempts: int = 1
     development: DevelopmentSettings = field(default_factory=DevelopmentSettings)
 
@@ -194,10 +208,15 @@ def load_settings(path: Path | None = None) -> Settings:
     planning = _planning_settings(pl)
     generation = _generation_settings(gn)
 
+    ffmpeg_temp_dir = fm.get("temp_dir")
+
     return Settings(
         content_root=Path(cr).expanduser() if cr else _default_content_root(),
         renderer=RendererSettings(default=rd.get("default", "ffmpeg")),
-        ffmpeg=FFmpegSettings(exe=fm.get("exe")),
+        ffmpeg=FFmpegSettings(
+            exe=fm.get("exe"),
+            temp_dir=Path(ffmpeg_temp_dir).expanduser() if ffmpeg_temp_dir else None,
+        ),
         planning=planning,
         generation=generation,
     )
@@ -435,7 +454,13 @@ def _generation_settings(value) -> GenerationSettings:
     providers = value.get("providers", {}) or {}
     if not isinstance(providers, dict):
         raise SettingsError("generation.providers must be a mapping")
-    allowed_providers = {"elevenlabs", "elevenlabs_music", "elevenlabs_sfx", "fal"}
+    allowed_providers = {
+        "elevenlabs",
+        "elevenlabs_music",
+        "elevenlabs_sfx",
+        "fal",
+        "depthflow",
+    }
     unknown_providers = sorted(set(providers) - allowed_providers)
     if unknown_providers:
         raise SettingsError(
@@ -452,6 +477,7 @@ def _generation_settings(value) -> GenerationSettings:
                 providers.get("elevenlabs_sfx", {}) or {}
             ),
             fal=_fal_provider_settings(providers.get("fal", {}) or {}),
+            depthflow=_depthflow_provider_settings(providers.get("depthflow", {}) or {}),
         ),
         retry=_generation_retry_settings(value.get("retry", {}) or {}),
     )
@@ -665,6 +691,70 @@ def _fal_provider_settings(value) -> FalProviderSettings:
     )
 
 
+def _depthflow_provider_settings(value) -> DepthFlowProviderSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("generation.providers.depthflow must be a mapping")
+    allowed = {
+        "exe",
+        "default_model",
+        "fallback",
+        "command_template",
+        "depth_estimator",
+        "depth_model",
+        "depth_dtype",
+        "depth_command_template",
+    }
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "generation.providers.depthflow contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    return DepthFlowProviderSettings(
+        exe=_non_empty_string(
+            value.get("exe"),
+            default="depthflow",
+            label="generation.providers.depthflow.exe",
+        ),
+        default_model=_non_empty_string(
+            value.get("default_model"),
+            default="cinematic-parallax",
+            label="generation.providers.depthflow.default_model",
+        ),
+        fallback=_choice(
+            value.get("fallback"),
+            default="fail",
+            label="generation.providers.depthflow.fallback",
+            choices={"ffmpeg", "fail"},
+        ),
+        command_template=_optional_string_tuple(
+            value.get("command_template"),
+            label="generation.providers.depthflow.command_template",
+        ),
+        depth_estimator=_choice(
+            value.get("depth_estimator"),
+            default="anything2",
+            label="generation.providers.depthflow.depth_estimator",
+            choices={"anything2", "anything1", "depthpro", "zoedepth", "marigold"},
+        ),
+        depth_model=_non_empty_string(
+            value.get("depth_model"),
+            default="small",
+            label="generation.providers.depthflow.depth_model",
+        ),
+        depth_dtype=_choice(
+            value.get("depth_dtype"),
+            default="uint16",
+            label="generation.providers.depthflow.depth_dtype",
+            choices={"float64", "float32", "float16", "uint16", "uint8"},
+        ),
+        depth_command_template=_optional_string_tuple(
+            value.get("depth_command_template"),
+            label="generation.providers.depthflow.depth_command_template",
+        ),
+    )
+
+
 def _float_between(
     value,
     *,
@@ -726,6 +816,21 @@ def _optional_non_empty_string(value, *, default: str | None, label: str) -> str
     if not isinstance(value, str) or not value.strip():
         raise SettingsError(f"{label} must be a non-empty string when set")
     return value.strip()
+
+
+def _optional_string_tuple(value, *, label: str) -> tuple[str, ...] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise SettingsError(f"{label} must be a list of strings when set")
+    parsed: list[str] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip():
+            raise SettingsError(f"{label}[{index}] must be a non-empty string")
+        parsed.append(item.strip())
+    if not parsed:
+        raise SettingsError(f"{label} must contain at least one argument")
+    return tuple(parsed)
 
 
 def _bool(value, *, default: bool, label: str) -> bool:

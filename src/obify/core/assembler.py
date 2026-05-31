@@ -94,12 +94,23 @@ def _visual(
     base: Path,
     asset_root: Path,
     default_ken_burns=None,
+    clip_id: str | None = None,
+    prefer_depthflow_motion: bool = False,
 ) -> Visual:
     if isinstance(spec, (StillVisualSpec, StillVisualClipSpec)):
         abs_path = _resolve_asset(spec.path, base=base, asset_root=asset_root)
         kb = spec.ken_burns if spec.ken_burns is not None else default_ken_burns
         return StillVisual(path=abs_path, ken_burns=kb, fit=spec.fit)
     if isinstance(spec, GeneratedStillVisualClipSpec):
+        motion_path = _generated_still_motion_path(
+            clip_id,
+            spec,
+            base=base,
+            asset_root=asset_root,
+            prefer_depthflow_motion=prefer_depthflow_motion,
+        )
+        if motion_path is not None:
+            return MotionVisual(path=motion_path, fit="trim")
         abs_path = _resolve_asset(spec.output, base=base, asset_root=asset_root)
         kb = spec.ken_burns if spec.ken_burns is not None else default_ken_burns
         return StillVisual(path=abs_path, ken_burns=kb, fit=spec.fit)
@@ -110,6 +121,22 @@ def _visual(
         abs_path = _resolve_asset(spec.output, base=base, asset_root=asset_root)
         return MotionVisual(path=abs_path, fit=spec.fit)
     raise TypeError(f"unknown visual spec: {spec!r}")
+
+
+def _generated_still_motion_path(
+    clip_id: str | None,
+    spec: GeneratedStillVisualClipSpec,
+    *,
+    base: Path,
+    asset_root: Path,
+    prefer_depthflow_motion: bool,
+) -> Path | None:
+    if not prefer_depthflow_motion or clip_id is None:
+        return None
+    if spec.camera is None and (spec.ken_burns is None or spec.ken_burns == "hold"):
+        return None
+    path = _resolve_asset(f"assets/motion/{clip_id}.mp4", base=base, asset_root=asset_root)
+    return path if path.exists() else None
 
 
 def _voiceover_path(spec, *, base: Path, asset_root: Path) -> Path:
@@ -211,6 +238,7 @@ def _visual_clips(
     voiceover_alignment=None,
     settings: Settings | None = None,
     default_ken_burns=None,
+    prefer_depthflow_motion: bool = False,
     status_cb=None,
 ) -> list[VisualClip]:
     """Convert normalised manifest visuals into timeline clips.
@@ -233,6 +261,8 @@ def _visual_clips(
                         base=base,
                         asset_root=asset_root,
                         default_ken_burns=default_ken_burns,
+                        clip_id=_visual_clip_id(scene_spec.id, index, vc),
+                        prefer_depthflow_motion=prefer_depthflow_motion,
                     ),
                     duration_sec=round(float(duration) * scale, 6),
                     **_visual_clip_metadata(vc),
@@ -259,6 +289,8 @@ def _visual_clips(
                         base=base,
                         asset_root=asset_root,
                         default_ken_burns=default_ken_burns,
+                        clip_id=_visual_clip_id(scene_spec.id, index, vc),
+                        prefer_depthflow_motion=prefer_depthflow_motion,
                     ),
                     duration_sec=d,
                     **_visual_clip_metadata(vc),
@@ -299,6 +331,8 @@ def _visual_clips(
                     base=base,
                     asset_root=asset_root,
                     default_ken_burns=default_ken_burns,
+                    clip_id=_visual_clip_id(scene_spec.id, index, vc),
+                    prefer_depthflow_motion=prefer_depthflow_motion,
                 ),
                 duration_sec=d,
                 **_visual_clip_metadata(vc),
@@ -318,6 +352,8 @@ def _visual_clips(
                 base=base,
                 asset_root=asset_root,
                 default_ken_burns=default_ken_burns,
+                clip_id=_visual_clip_id(scene_spec.id, index, vc),
+                prefer_depthflow_motion=prefer_depthflow_motion,
             ),
             duration_sec=d,
             **_visual_clip_metadata(vc),
@@ -740,6 +776,7 @@ def assemble_visual_timeline(
             voiceover_alignment=voiceover_alignments.get(scene_spec.id),
             settings=settings,
             default_ken_burns=output.default_ken_burns,
+            prefer_depthflow_motion=manifest.generation.defaults.motion.provider == "depthflow",
             status_cb=status_cb,
         )
         scenes.append(Scene(

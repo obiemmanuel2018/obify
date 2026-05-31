@@ -101,6 +101,37 @@ def test_renderer_uses_chunked_mode_for_large_scene_lists(tmp_path: Path):
     assert out.exists()
 
 
+def test_renderer_uses_configured_temp_dir_for_chunks_and_filter_scripts(tmp_path: Path):
+    out = tmp_path / "out" / "v.mp4"
+    render_tmp = tmp_path / "render-tmp"
+    sl = _large_scene_list(tmp_path)
+    req = RenderRequest(scene_list=sl, output_path=out)
+    seen_outputs: list[Path] = []
+    seen_scripts: list[Path] = []
+
+    with patch("obify.renderers.ffmpeg.renderer.subprocess.run") as run:
+        def fake_run(cmd, *a, **kw):
+            output = Path(cmd[-1])
+            seen_outputs.append(output)
+            if "-/filter_complex" in cmd:
+                script = Path(cmd[cmd.index("-/filter_complex") + 1])
+                seen_scripts.append(script)
+                assert script.exists()
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(b"\x00" * 2048)
+            return MagicMock(returncode=0, stderr="")
+        run.side_effect = fake_run
+
+        FFmpegRenderer(temp_dir=render_tmp).render(req)
+
+    chunk_outputs = seen_outputs[:-1]
+    assert chunk_outputs
+    assert all(render_tmp in path.parents for path in chunk_outputs)
+    assert seen_scripts
+    assert all(render_tmp in path.parents for path in seen_scripts)
+    assert out.exists()
+
+
 def test_renderer_retries_chunked_after_ffmpeg_memory_failure(tmp_path: Path):
     out = tmp_path / "out" / "v.mp4"
     sl = _scene_list(tmp_path)

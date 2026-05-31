@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from obify.core.settings import Settings
 from obify.generation.providers.base import ProviderRegistry
+from obify.generation.providers.depthflow import DepthFlowMotionProvider
 from obify.generation.providers.elevenlabs import (
     ElevenLabsMusicProvider,
     ElevenLabsSoundEffectsProvider,
@@ -19,6 +20,7 @@ def build_provider_registry(
     include_elevenlabs_music: bool = False,
     include_elevenlabs_sfx: bool = False,
     include_fal: bool = False,
+    include_depthflow: bool = False,
 ) -> ProviderRegistry:
     registry = ProviderRegistry()
     if include_fake:
@@ -52,5 +54,10 @@ def build_provider_registry(
         registry.register_video(
             "fal",
             fal,
+        )
+    if include_depthflow:
+        registry.register_video(
+            "depthflow",
+            DepthFlowMotionProvider(settings.generation.providers.depthflow),
         )
     return registry

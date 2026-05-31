@@ -105,6 +105,47 @@ def test_assemble_resolves_generated_voiceover_and_motion_outputs(tmp_path: Path
     assert visual.path == (base / "assets" / "motion" / "scene-01.mp4").resolve()
 
 
+def test_assemble_prefers_depthflow_motion_for_generated_still_when_available(tmp_path: Path, monkeypatch):
+    base = tmp_path / "video"
+    (base / "assets" / "voiceover").mkdir(parents=True)
+    (base / "assets" / "stills").mkdir(parents=True)
+    (base / "assets" / "motion").mkdir(parents=True)
+    (base / "assets" / "voiceover" / "scene-01.mp3").write_bytes(b"x")
+    (base / "assets" / "stills" / "scene-01.png").write_bytes(b"x")
+    (base / "assets" / "motion" / "scene-01-main.mp4").write_bytes(b"x")
+    _write_manifest(base, {
+        "version": 1,
+        "title": "Generated",
+        "slug": "generated",
+        "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+        "generation": {
+            "defaults": {
+                "motion": {"provider": "depthflow", "model": "cinematic-parallax"},
+            }
+        },
+        "scenes": [
+            {
+                "id": "scene-01",
+                "voiceover": "assets/voiceover/scene-01.mp3",
+                "visual": {
+                    "id": "scene-01-main",
+                    "type": "generated_still",
+                    "output": "assets/stills/scene-01.png",
+                    "ken_burns": "slow_zoom_in",
+                    "generation": {"prompt": "A cinematic still."},
+                },
+            },
+        ],
+    })
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 3.0)
+
+    sl = assemble(base / "manifest.yaml")
+
+    visual = sl.scenes[0].visuals[0].visual
+    assert isinstance(visual, MotionVisual)
+    assert visual.path == (base / "assets" / "motion" / "scene-01-main.mp4").resolve()
+
+
 def test_assemble_channel_video_allows_shared_brand_asset(tmp_path: Path, monkeypatch):
     channel = tmp_path / "channels" / "the-footnoted"
     base = channel / "videos" / "episode-02"

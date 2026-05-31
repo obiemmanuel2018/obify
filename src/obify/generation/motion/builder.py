@@ -9,6 +9,7 @@ from obify.generation.providers import ProviderRegistry
 from obify.generation.providers.base import ProgressCallback
 from obify.generation.qa import inspect_generated_output
 from obify.generation.runner import RetryPolicy, run_generation_plan
+from obify.generation.depthflow_cache import with_depthflow_depth_path
 from obify.generation.timing import refresh_voiceover_timing_cache
 from obify.generation.motion.models import MotionBuildResult
 from obify.generation.motion.validation import validate_motion_job, validate_motion_output
@@ -41,6 +42,7 @@ def build_motion(
             motion_jobs,
             voiceover_durations=voiceover_durations or {},
         )
+        motion_jobs = [with_depthflow_depth_path(video_dir, job) for job in motion_jobs]
         for job in motion_jobs:
             validate_motion_job(job)
 

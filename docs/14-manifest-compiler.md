@@ -34,7 +34,8 @@ manifest.yaml
 ```
 
 `--force` is required when `manifest.yaml` already exists. This protects
-manual manifests and starter manifests created by `obify create video`.
+manual manifests and keeps generated manifests from being overwritten
+accidentally.
 
 Preview without writing:
 

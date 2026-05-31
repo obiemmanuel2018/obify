@@ -100,9 +100,9 @@ Creates:
 
 ```text
 content/channels/the-footnoted/videos/episode-01-shiphrah-puah/
+  story.md
   script.md
   obify.yaml
-  manifest.yaml
   inputs/
     references/
     brand/

@@ -15,6 +15,7 @@ from obify.core.project import (
     create_channel_layout,
     create_video_layout,
     default_script_template,
+    default_story_template,
     default_video_config,
 )
 from obify.core.settings import Settings, load_settings, SettingsError
@@ -172,23 +173,8 @@ def create_video(
 
     create_video_layout(video_dir)
     resolved_title = title or _title_from_slug(video_slug)
+    _write_text_new(video_dir / "story.md", default_story_template(resolved_title))
     _write_text_new(video_dir / "script.md", default_script_template(resolved_title))
     _write_yaml_new(video_dir / "obify.yaml", default_video_config(resolved_title, video_slug))
-    _write_yaml_new(video_dir / "manifest.yaml", {
-        "version": 1,
-        "title": resolved_title,
-        "slug": video_slug,
-        "scenes": [
-            {
-                "id": "scene-01",
-                "voiceover": "assets/voiceover/01-scene.mp3",
-                "visual": {
-                    "type": "still",
-                    "path": "assets/stills/shot-01.png",
-                    "fit": "cover",
-                },
-            },
-        ],
-    })
     click.secho(f"created video: {video_dir}", fg="green")
 

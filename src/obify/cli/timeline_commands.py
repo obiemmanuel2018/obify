@@ -230,7 +230,10 @@ def preview_scene_cmd(
     scene = _scene_by_id(scene_list.scenes, scene_id)
     output_path = output_path or _preview_dir(video_path) / f"{scene_id}.mp4"
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    renderer = FFmpegRenderer(ffmpeg_exe=settings.ffmpeg.exe)
+    renderer = FFmpegRenderer(
+        ffmpeg_exe=settings.ffmpeg.exe,
+        temp_dir=settings.ffmpeg.temp_dir,
+    )
     cmd = build_scene_video_command(scene, scene_list.output, output_path)
     if settings.ffmpeg.exe:
         cmd[0] = settings.ffmpeg.exe

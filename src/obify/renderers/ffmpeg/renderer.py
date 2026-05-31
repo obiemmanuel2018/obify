@@ -25,8 +25,9 @@ ProgressCallback = Callable[[float], None]
 class FFmpegRenderer:
     """Renderer that drives the ffmpeg CLI to produce an MP4 from a SceneList."""
 
-    def __init__(self, ffmpeg_exe: str | None = None):
+    def __init__(self, ffmpeg_exe: str | None = None, temp_dir: Path | None = None):
         self.ffmpeg_exe = ffmpeg_exe
+        self.temp_dir = temp_dir
 
     def render(
         self,
@@ -65,7 +66,7 @@ class FFmpegRenderer:
         preservation_dir: Path | None = None,
         preservation_label: str | None = None,
     ) -> Path:
-        cmd, script_path = _externalize_filter_complex(cmd)
+        cmd, script_path = _externalize_filter_complex(cmd, temp_dir=self.temp_dir)
         try:
             if progress_cb is None:
                 return self._render_buffered(cmd, output_path)
@@ -107,7 +108,9 @@ class FFmpegRenderer:
         # the user can inspect them after a mid-render failure.
         preservation_dir = request.output_path.parent
         final_stem = request.output_path.stem
-        with tempfile.TemporaryDirectory(prefix="obify_chunks_") as tmp:
+        if self.temp_dir is not None:
+            self.temp_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="obify_chunks_", dir=self.temp_dir) as tmp:
             tmp_dir = Path(tmp)
             chunk_paths: list[Path] = []
             chunk_weight = 0.85
@@ -277,7 +280,11 @@ def _looks_like_ffmpeg_memory_error(message: str) -> bool:
     )
 
 
-def _externalize_filter_complex(cmd: list[str]) -> tuple[list[str], Path | None]:
+def _externalize_filter_complex(
+    cmd: list[str],
+    *,
+    temp_dir: Path | None = None,
+) -> tuple[list[str], Path | None]:
     """Move a large filtergraph into a script file.
 
     Windows has a much lower process command-line length limit than Linux/macOS.
@@ -297,11 +304,14 @@ def _externalize_filter_complex(cmd: list[str]) -> tuple[list[str], Path | None]
         return cmd, None
 
     graph = cmd[idx + 1]
+    if temp_dir is not None:
+        temp_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         "w",
         suffix=".ffgraph",
         prefix="obify_",
         encoding="utf-8",
+        dir=temp_dir,
         delete=False,
     ) as fh:
         fh.write(graph)

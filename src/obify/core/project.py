@@ -101,6 +101,17 @@ def default_script_template(title: str) -> str:
     )
 
 
+def default_story_template(title: str) -> str:
+    return (
+        "---\n"
+        f"title: {title}\n"
+        "---\n"
+        "\n"
+        "Write the story here in natural prose. Focus on the audience, the emotional arc, "
+        "the key moments, and the ending Obify should develop into production-ready scenes.\n"
+    )
+
+
 def default_video_config(title: str, slug: str) -> dict[str, Any]:
     return {
         "title": title,

@@ -255,6 +255,124 @@ def _pan_down(frames: int, width: int, height: int, fps: int) -> str:
     )
 
 
+@_register("subtle_pan_up")
+def _subtle_pan_up(frames: int, width: int, height: int, fps: int) -> str:
+    return _pan_vertical(
+        frames, width, height, fps,
+        zoom=PAN_ZOOM_DEFAULT, divisor=PAN_DIVISOR_SUBTLE, sign="+",
+    )
+
+
+@_register("dramatic_pan_up")
+def _dramatic_pan_up(frames: int, width: int, height: int, fps: int) -> str:
+    return _pan_vertical(
+        frames, width, height, fps,
+        zoom=PAN_ZOOM_DRAMATIC, divisor=PAN_DIVISOR_DRAMATIC, sign="+",
+    )
+
+
+@_register("subtle_pan_down")
+def _subtle_pan_down(frames: int, width: int, height: int, fps: int) -> str:
+    return _pan_vertical(
+        frames, width, height, fps,
+        zoom=PAN_ZOOM_DEFAULT, divisor=PAN_DIVISOR_SUBTLE, sign="-",
+    )
+
+
+@_register("dramatic_pan_down")
+def _dramatic_pan_down(frames: int, width: int, height: int, fps: int) -> str:
+    return _pan_vertical(
+        frames, width, height, fps,
+        zoom=PAN_ZOOM_DRAMATIC, divisor=PAN_DIVISOR_DRAMATIC, sign="-",
+    )
+
+
+def _pan_diagonal(
+    frames: int,
+    width: int,
+    height: int,
+    fps: int,
+    *,
+    x_sign: str,
+    y_sign: str,
+) -> str:
+    span = _motion_span(frames)
+    return (
+        f"zoompan=z='{PAN_ZOOM_DRAMATIC}':"
+        f"x='iw/2-(iw/zoom/2){x_sign}(iw/zoom/{PAN_DIVISOR_DEFAULT})*cos(PI*on/{span})':"
+        f"y='ih/2-(ih/zoom/2){y_sign}(ih/zoom/{PAN_DIVISOR_DEFAULT})*cos(PI*on/{span})':"
+        f"{_common(frames, width, height, fps)}"
+    )
+
+
+@_register("pan_up_left")
+def _pan_up_left(frames: int, width: int, height: int, fps: int) -> str:
+    return _pan_diagonal(frames, width, height, fps, x_sign="+", y_sign="+")
+
+
+@_register("pan_up_right")
+def _pan_up_right(frames: int, width: int, height: int, fps: int) -> str:
+    return _pan_diagonal(frames, width, height, fps, x_sign="-", y_sign="+")
+
+
+@_register("pan_down_left")
+def _pan_down_left(frames: int, width: int, height: int, fps: int) -> str:
+    return _pan_diagonal(frames, width, height, fps, x_sign="+", y_sign="-")
+
+
+@_register("pan_down_right")
+def _pan_down_right(frames: int, width: int, height: int, fps: int) -> str:
+    return _pan_diagonal(frames, width, height, fps, x_sign="-", y_sign="-")
+
+
+def _push_pan(
+    frames: int,
+    width: int,
+    height: int,
+    fps: int,
+    *,
+    x_sign: str = "",
+    y_sign: str = "",
+) -> str:
+    span = _motion_span(frames)
+    half = (ZOOM_SUBTLE - 1.0) / 2
+    z = f"1+{half:.4f}*(1-cos(PI*on/{span}))"
+    x_offset = (
+        f"{x_sign}(iw/zoom/{PAN_DIVISOR_SUBTLE})*cos(PI*on/{span})"
+        if x_sign else ""
+    )
+    y_offset = (
+        f"{y_sign}(ih/zoom/{PAN_DIVISOR_SUBTLE})*cos(PI*on/{span})"
+        if y_sign else ""
+    )
+    return (
+        f"zoompan=z='{z}':"
+        f"x='iw/2-(iw/zoom/2){x_offset}':"
+        f"y='ih/2-(ih/zoom/2){y_offset}':"
+        f"{_common(frames, width, height, fps)}"
+    )
+
+
+@_register("push_pan_left")
+def _push_pan_left(frames: int, width: int, height: int, fps: int) -> str:
+    return _push_pan(frames, width, height, fps, x_sign="+")
+
+
+@_register("push_pan_right")
+def _push_pan_right(frames: int, width: int, height: int, fps: int) -> str:
+    return _push_pan(frames, width, height, fps, x_sign="-")
+
+
+@_register("push_pan_up")
+def _push_pan_up(frames: int, width: int, height: int, fps: int) -> str:
+    return _push_pan(frames, width, height, fps, y_sign="+")
+
+
+@_register("push_pan_down")
+def _push_pan_down(frames: int, width: int, height: int, fps: int) -> str:
+    return _push_pan(frames, width, height, fps, y_sign="-")
+
+
 # ---------------------------------------------------------------------------
 # Hold / settle variants — motion completes in HOLD_RATIO * N, then freezes
 # ---------------------------------------------------------------------------

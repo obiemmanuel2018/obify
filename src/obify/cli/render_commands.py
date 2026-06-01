@@ -61,11 +61,17 @@ def build(
         click.secho(f"error: no manifest.yaml at {video_path / 'manifest.yaml'}", fg="red")
         raise SystemExit(2)
     name = renderer or settings.renderer.default
-    r = _select_renderer(
-        name,
-        ffmpeg_exe=settings.ffmpeg.exe,
-        ffmpeg_temp_dir=settings.ffmpeg.temp_dir,
-    )
+    renderer_kwargs = {
+        "ffmpeg_exe": settings.ffmpeg.exe,
+        "ffmpeg_temp_dir": settings.ffmpeg.temp_dir,
+    }
+    if name.lower() == "hybrid":
+        renderer_kwargs.update(
+            remotion_workspace=settings.remotion.workspace,
+            remotion_composition=settings.remotion.composition,
+            remotion_concurrency=settings.remotion.concurrency,
+        )
+    r = _select_renderer(name, **renderer_kwargs)
 
     bp = BuildProgress(video_name=video_path.name)
     with bp as rp:
@@ -242,11 +248,17 @@ def batch(ctx: click.Context, channel_path: Path, force: bool,
         return
 
     name = renderer or settings.renderer.default
-    r = _select_renderer(
-        name,
-        ffmpeg_exe=settings.ffmpeg.exe,
-        ffmpeg_temp_dir=settings.ffmpeg.temp_dir,
-    )
+    renderer_kwargs = {
+        "ffmpeg_exe": settings.ffmpeg.exe,
+        "ffmpeg_temp_dir": settings.ffmpeg.temp_dir,
+    }
+    if name.lower() == "hybrid":
+        renderer_kwargs.update(
+            remotion_workspace=settings.remotion.workspace,
+            remotion_composition=settings.remotion.composition,
+            remotion_concurrency=settings.remotion.concurrency,
+        )
+    r = _select_renderer(name, **renderer_kwargs)
 
     with BatchProgress(total_videos=len(video_dirs)) as bp:
         results = run_videos(

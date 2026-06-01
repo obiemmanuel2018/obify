@@ -320,9 +320,17 @@ def _ken_burns_for_camera(camera: dict[str, object]) -> str:
     if move == "pull_back":
         return "dramatic_zoom_out" if intensity == "dramatic" else "subtle_zoom_out"
     if move in {"pan", "drift"}:
+        if camera.get("anchor") == "horizon":
+            return "dramatic_pan_down" if intensity == "dramatic" else "subtle_pan_down"
         return "dramatic_pan_right" if intensity == "dramatic" else "subtle_pan_right"
     if move == "settle":
         return "zoom_in_hold"
+    if move == "orbit":
+        return "pan_up_left"
+    if move == "dolly_zoom":
+        return "zoom_in_hold"
+    if move == "rack_focus":
+        return "hold"
     return "dramatic_zoom_in" if intensity == "dramatic" else "subtle_zoom_in"
 
 

@@ -20,6 +20,7 @@ def test_depthflow_depthmap_path_uses_clip_id_and_source_hash(tmp_path: Path):
 
     assert path.parent == tmp_path / "cache" / "depthflow" / "depthmaps"
     assert path.name.startswith("scene-01-clip-01-")
+    assert path.name.endswith("-v2-uint8.png")
     assert path.suffix == ".png"
 
 

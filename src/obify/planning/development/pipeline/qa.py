@@ -336,6 +336,7 @@ def _missing_required_artifacts(context: DevelopmentChainContext) -> list[str]:
         "producer",
         "story_editor",
         "scene_writer",
+        "presentation_director",
         "visual_director",
         "sound_music_designer",
         "script_assembly",

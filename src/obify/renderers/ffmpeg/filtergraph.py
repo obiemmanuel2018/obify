@@ -152,6 +152,12 @@ def _clip_ken_burns(clip: VisualClip, *, scene_idx: int = 0, clip_idx: int = 0) 
             "dramatic": "dramatic_zoom_out",
         }[camera.intensity]
     if camera.move == "pan":
+        if camera.anchor == "horizon":
+            return {
+                "subtle": "subtle_pan_down",
+                "normal": "pan_down",
+                "dramatic": "dramatic_pan_down",
+            }[camera.intensity]
         if camera.anchor == "face_left_third":
             return "subtle_pan_left" if camera.intensity == "subtle" else "pan_left"
         if camera.anchor == "object_right":
@@ -165,7 +171,11 @@ def _clip_ken_burns(clip: VisualClip, *, scene_idx: int = 0, clip_idx: int = 0) 
         }[camera.intensity]
     if camera.move == "drift":
         if camera.anchor == "horizon":
-            return "pan_down"
+            return {
+                "subtle": "subtle_pan_down",
+                "normal": "pan_down",
+                "dramatic": "dramatic_pan_down",
+            }[camera.intensity]
         if camera.anchor == "object_right":
             return "subtle_pan_right" if camera.intensity == "subtle" else "pan_right"
         if (scene_idx + clip_idx) % 2:
@@ -173,6 +183,12 @@ def _clip_ken_burns(clip: VisualClip, *, scene_idx: int = 0, clip_idx: int = 0) 
         return "subtle_pan_left" if camera.intensity == "subtle" else "pan_left"
     if camera.move == "settle":
         return "pan_left_settle" if camera.anchor == "horizon" else "zoom_in_hold"
+    if camera.move == "orbit":
+        return "pan_up_left" if (scene_idx + clip_idx) % 2 else "pan_down_right"
+    if camera.move == "dolly_zoom":
+        return "zoom_in_hold"
+    if camera.move == "rack_focus":
+        return "hold"
     return {
         "subtle": "subtle_zoom_in",
         "normal": "slow_zoom_in",
@@ -222,6 +238,14 @@ def _per_input_video_filter_flat(
     visual = clip.visual
     ken_burns = _clip_ken_burns(clip, scene_idx=scene_idx, clip_idx=clip_idx)
     grade_filter = _grade_video_filter(clip.grade)
+    motion_duration_filter = ""
+    if isinstance(visual, MotionVisual) and visual.fit == "trim":
+        # A finite motion source may be shorter than its effective crossfade
+        # window. Hold its final frame so anchor-timed transitions do not drift.
+        motion_duration_filter = (
+            f"tpad=stop_mode=clone:stop_duration={_fmt(duration)},"
+            f"trim=duration={_fmt(duration)},"
+        )
     # Scale-and-crop ("cover") — fills the output frame with no letterbox/pillarbox.
     # Sources whose aspect ratio doesn't match output are scaled so the smaller
     # dimension matches, then the overflow is cropped from the center. AI-generated
@@ -278,7 +302,8 @@ def _per_input_video_filter_flat(
         )
     else:
         base = (
-            f"[{flat_idx}:v]scale={output.width}:{output.height}:force_original_aspect_ratio=decrease,"
+            f"[{flat_idx}:v]{motion_duration_filter}"
+            f"scale={output.width}:{output.height}:force_original_aspect_ratio=decrease,"
             f"pad={output.width}:{output.height}:(ow-iw)/2:(oh-ih)/2:color=black,"
             f"setsar=1,fps={output.framerate}"
         )
@@ -649,7 +674,9 @@ def _x264_output_args(
         args.extend(["-c:a", "aac", "-b:a", audio_bitrate])
     else:
         args.append("-an")
-    args.extend(["-movflags", "+faststart", "-t", _fmt(duration_sec), output_path.as_posix()])
+    if output_path.suffix.lower() in {".mp4", ".m4v", ".mov"}:
+        args.extend(["-movflags", "+faststart"])
+    args.extend(["-t", _fmt(duration_sec), output_path.as_posix()])
     return args
 
 
@@ -1151,6 +1178,89 @@ def build_chunked_stitch_command(
     cmd.extend(_x264_output_args(
         scene_list.output, output_path, duration_sec=total, audio=True,
     ))
+    return cmd
+
+
+def build_visual_master_finalize_command(
+    scene_list: SceneList,
+    visual_master_path: Path,
+    output_path: Path,
+    *,
+    timeline: EditTimeline | None = None,
+) -> list[str]:
+    """Mux a designed visual master with the existing SceneList audio contract."""
+
+    cmd: list[str] = ["ffmpeg", "-y", "-i", visual_master_path.as_posix()]
+    timeline = timeline or timeline_from_scene_list(scene_list)
+    all_scenes = _all_scenes(scene_list)
+    if not all_scenes:
+        raise ValueError("visual-master finalization requires at least one scene")
+
+    vo_offset = 1
+    for scene in all_scenes:
+        cmd.extend(_audio_input_args(scene))
+
+    music_cues = _timeline_music_cues(timeline)
+    music_input_indices: list[int] = []
+    for cue in music_cues:
+        music_input_indices.append(vo_offset + len(all_scenes) + len(music_input_indices))
+        cmd.extend(_music_input_args(cue))
+
+    total = timeline.duration_sec
+    norm = (
+        f"scale={scene_list.output.width}:{scene_list.output.height}:"
+        "force_original_aspect_ratio=increase,"
+        f"crop={scene_list.output.width}:{scene_list.output.height},"
+        f"fps={scene_list.output.framerate},format={PIX_FMT},setsar=1,setpts=PTS-STARTPTS"
+    )
+    chunks = [f"[0:v]{norm}[v_master_input]"]
+    vo_label = "[vo_only]" if music_cues else "[aout]"
+    audio_chunks, _ = _audio_chain(
+        len(all_scenes),
+        vo_offset,
+        scene_list.audio.voiceover_gain_db,
+        scene_list.audio.voiceover_cleanup,
+        final_label=vo_label,
+    )
+    chunks.extend(audio_chunks)
+
+    if music_cues:
+        voiceover_windows = _voiceover_windows(all_scenes)
+        music_labels: list[str] = []
+        for index, cue in enumerate(music_cues):
+            label = f"[m_{index}]"
+            chunks.append(
+                music_chunk(
+                    input_label=f"[{music_input_indices[index]}:a]",
+                    out_label=label,
+                    mix=cue.mix,
+                    total_duration_sec=_music_playback_duration(cue, total),
+                    start_sec=cue.start_sec,
+                    voiceover_windows=voiceover_windows,
+                )
+            )
+            music_labels.append(label)
+        music_bus = music_labels[0]
+        if len(music_labels) > 1:
+            chunks.append(
+                f"{''.join(music_labels)}amix=inputs={len(music_labels)}:"
+                "duration=longest:dropout_transition=0:normalize=0[music_pre_duck]"
+            )
+            music_bus = "[music_pre_duck]"
+        chunks.append(
+            f"[vo_only]{music_bus}amix=inputs=2:duration=first:"
+            "dropout_transition=0:normalize=0[aout]"
+        )
+
+    chunks.append(
+        f"[v_master_input]{_master_video_filter(scene_list.output.style, total_duration_sec=total)},"
+        f"scale=iw:ih:out_range=tv,format={PIX_FMT},setparams=range=tv"
+        "[vout_master]"
+    )
+    chunks.append(f"[aout]{_master_audio_filter(total_duration_sec=total)}[aout_master]")
+    cmd.extend(["-filter_complex_threads", "1", "-filter_complex", ";".join(chunks)])
+    cmd.extend(["-map", "[vout_master]", "-map", "[aout_master]"])
+    cmd.extend(_x264_output_args(scene_list.output, output_path, duration_sec=total, audio=True))
     return cmd
 
 

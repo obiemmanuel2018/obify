@@ -93,12 +93,35 @@
   ],
   "music_arcs": [],
   "sfx_cues": [],
+  "ambience_cues": [
+    {
+      "id": "scene_01_ambience",
+      "output": "assets/sfx/scene_01_ambience.mp3",
+      "prompt": "Warm dawn ambience with soft air, distant life, and gentle natural room tone under narration.",
+      "start_scene_id": "scene_01",
+      "end_scene_id": "scene_01",
+      "starts_before_scene_sec": 0.0,
+      "ends_after_scene_sec": 0.8,
+      "provider": "elevenlabs_sfx",
+      "model": "eleven_text_to_sound_v2",
+      "mix": {
+        "role": "ambient",
+        "base_gain_db": -18.0,
+        "duck_under_voiceover": true,
+        "ducked_gain_db": -28.0,
+        "fade_in_sec": 1.0,
+        "fade_out_sec": 1.5,
+        "priority": "background"
+      }
+    }
+  ],
   "metadata": {
     "planner": "obify script planner",
     "planner_mode": "script",
     "scene_count": 1,
     "music_arc_count": 0,
     "sfx_cue_count": 0,
-    "directorial_quality_pass": "phase_1"
+    "ambience_cue_count": 1,
+    "directorial_quality_pass": "phase_2_timeline_intent"
   }
 }

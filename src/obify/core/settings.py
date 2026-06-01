@@ -19,6 +19,13 @@ class RendererSettings:
 
 
 @dataclass(frozen=True)
+class RemotionSettings:
+    workspace: Path = Path("remotion")
+    composition: str = "DocumentaryEpisode"
+    concurrency: int = 2
+
+
+@dataclass(frozen=True)
 class ElevenLabsProviderSettings:
     api_key_env: str = "ELEVENLABS_API_KEY"
     base_url: str = "https://api.elevenlabs.io"
@@ -61,11 +68,10 @@ class FalProviderSettings:
 class DepthFlowProviderSettings:
     exe: str = "depthflow"
     default_model: str = "cinematic-parallax"
-    fallback: str = "fail"
     command_template: tuple[str, ...] | None = None
     depth_estimator: str = "anything2"
     depth_model: str = "small"
-    depth_dtype: str = "uint16"
+    depth_dtype: str = "uint8"
     depth_command_template: tuple[str, ...] | None = None
 
 
@@ -90,9 +96,34 @@ class GenerationRetrySettings:
 
 
 @dataclass(frozen=True)
+class AudioMixFloorSettings:
+    base_gain_db: float
+    ducked_gain_db: float
+
+
+@dataclass(frozen=True)
+class AudioMixLoudnessFloorSettings:
+    music: AudioMixFloorSettings = field(
+        default_factory=lambda: AudioMixFloorSettings(base_gain_db=-16.0, ducked_gain_db=-22.0)
+    )
+    ambience: AudioMixFloorSettings = field(
+        default_factory=lambda: AudioMixFloorSettings(base_gain_db=-14.0, ducked_gain_db=-20.0)
+    )
+    sfx_background: AudioMixFloorSettings = field(
+        default_factory=lambda: AudioMixFloorSettings(base_gain_db=-20.0, ducked_gain_db=-26.0)
+    )
+    sfx_foreground: AudioMixFloorSettings = field(
+        default_factory=lambda: AudioMixFloorSettings(base_gain_db=-16.0, ducked_gain_db=-22.0)
+    )
+
+
+@dataclass(frozen=True)
 class GenerationSettings:
     providers: GenerationProviderSettings = field(default_factory=GenerationProviderSettings)
     retry: GenerationRetrySettings = field(default_factory=GenerationRetrySettings)
+    audio_mix_floors: AudioMixLoudnessFloorSettings = field(
+        default_factory=AudioMixLoudnessFloorSettings
+    )
 
 
 @dataclass(frozen=True)
@@ -158,6 +189,7 @@ class Settings:
     content_root: Path = field(default_factory=_default_content_root)
     renderer: RendererSettings = field(default_factory=RendererSettings)
     ffmpeg: FFmpegSettings = field(default_factory=FFmpegSettings)
+    remotion: RemotionSettings = field(default_factory=RemotionSettings)
     planning: PlanningSettings = field(default_factory=PlanningSettings)
     generation: GenerationSettings = field(default_factory=GenerationSettings)
     whisper_cache_dir: Path | None = None
@@ -203,6 +235,7 @@ def load_settings(path: Path | None = None) -> Settings:
     cr = raw.get("content_root")
     rd = raw.get("renderer", {}) or {}
     fm = raw.get("ffmpeg", {}) or {}
+    rm = raw.get("remotion", {}) or {}
     pl = raw.get("planning", {}) or {}
     gn = raw.get("generation", {}) or {}
     planning = _planning_settings(pl)
@@ -217,6 +250,7 @@ def load_settings(path: Path | None = None) -> Settings:
             exe=fm.get("exe"),
             temp_dir=Path(ffmpeg_temp_dir).expanduser() if ffmpeg_temp_dir else None,
         ),
+        remotion=_remotion_settings(rm),
         planning=planning,
         generation=generation,
     )
@@ -324,6 +358,7 @@ def _token_budget_settings(value) -> dict[str, int]:
         "producer",
         "story_editor",
         "scene_writer",
+        "presentation_director",
         "visual_director",
         "sound_music_designer",
     }
@@ -444,7 +479,7 @@ def _development_budget_settings(
 def _generation_settings(value) -> GenerationSettings:
     if not isinstance(value, dict):
         raise SettingsError("generation must be a mapping")
-    allowed = {"providers", "defaults", "retry"}
+    allowed = {"providers", "defaults", "retry", "audio_mix_floors"}
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise SettingsError(
@@ -480,6 +515,94 @@ def _generation_settings(value) -> GenerationSettings:
             depthflow=_depthflow_provider_settings(providers.get("depthflow", {}) or {}),
         ),
         retry=_generation_retry_settings(value.get("retry", {}) or {}),
+        audio_mix_floors=_audio_mix_loudness_floor_settings(
+            value.get("audio_mix_floors", {}) or {}
+        ),
+    )
+
+
+def _remotion_settings(value) -> RemotionSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("remotion must be a mapping")
+    allowed = {"workspace", "composition", "concurrency"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError("remotion contains unsupported key(s): " + ", ".join(unknown))
+    workspace = value.get("workspace")
+    return RemotionSettings(
+        workspace=Path(workspace).expanduser() if workspace else Path("remotion"),
+        composition=_non_empty_string(
+            value.get("composition"),
+            default="DocumentaryEpisode",
+            label="remotion.composition",
+        ),
+        concurrency=_int_at_least(
+            value.get("concurrency"),
+            default=2,
+            label="remotion.concurrency",
+            minimum=1,
+        ),
+    )
+
+
+def _audio_mix_loudness_floor_settings(value) -> AudioMixLoudnessFloorSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("generation.audio_mix_floors must be a mapping")
+    allowed = {"music", "ambience", "sfx_background", "sfx_foreground"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "generation.audio_mix_floors contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    defaults = AudioMixLoudnessFloorSettings()
+    return AudioMixLoudnessFloorSettings(
+        music=_audio_mix_floor_settings(
+            value.get("music", {}) or {},
+            default=defaults.music,
+            label="generation.audio_mix_floors.music",
+        ),
+        ambience=_audio_mix_floor_settings(
+            value.get("ambience", {}) or {},
+            default=defaults.ambience,
+            label="generation.audio_mix_floors.ambience",
+        ),
+        sfx_background=_audio_mix_floor_settings(
+            value.get("sfx_background", {}) or {},
+            default=defaults.sfx_background,
+            label="generation.audio_mix_floors.sfx_background",
+        ),
+        sfx_foreground=_audio_mix_floor_settings(
+            value.get("sfx_foreground", {}) or {},
+            default=defaults.sfx_foreground,
+            label="generation.audio_mix_floors.sfx_foreground",
+        ),
+    )
+
+
+def _audio_mix_floor_settings(
+    value,
+    *,
+    default: AudioMixFloorSettings,
+    label: str,
+) -> AudioMixFloorSettings:
+    if not isinstance(value, dict):
+        raise SettingsError(f"{label} must be a mapping")
+    allowed = {"base_gain_db", "ducked_gain_db"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(f"{label} contains unsupported key(s): " + ", ".join(unknown))
+    return AudioMixFloorSettings(
+        base_gain_db=_db_value(
+            value.get("base_gain_db"),
+            default=default.base_gain_db,
+            label=f"{label}.base_gain_db",
+        ),
+        ducked_gain_db=_db_value(
+            value.get("ducked_gain_db"),
+            default=default.ducked_gain_db,
+            label=f"{label}.ducked_gain_db",
+        ),
     )
 
 
@@ -697,7 +820,6 @@ def _depthflow_provider_settings(value) -> DepthFlowProviderSettings:
     allowed = {
         "exe",
         "default_model",
-        "fallback",
         "command_template",
         "depth_estimator",
         "depth_model",
@@ -721,12 +843,6 @@ def _depthflow_provider_settings(value) -> DepthFlowProviderSettings:
             default="cinematic-parallax",
             label="generation.providers.depthflow.default_model",
         ),
-        fallback=_choice(
-            value.get("fallback"),
-            default="fail",
-            label="generation.providers.depthflow.fallback",
-            choices={"ffmpeg", "fail"},
-        ),
         command_template=_optional_string_tuple(
             value.get("command_template"),
             label="generation.providers.depthflow.command_template",
@@ -744,7 +860,7 @@ def _depthflow_provider_settings(value) -> DepthFlowProviderSettings:
         ),
         depth_dtype=_choice(
             value.get("depth_dtype"),
-            default="uint16",
+            default="uint8",
             label="generation.providers.depthflow.depth_dtype",
             choices={"float64", "float32", "float16", "uint16", "uint8"},
         ),
@@ -800,6 +916,17 @@ def _float_at_least(value, *, default: float, label: str, minimum: float) -> flo
     if parsed < minimum:
         raise SettingsError(f"{label} must be greater than or equal to {minimum}")
     return parsed
+
+
+def _db_value(value, *, default: float, label: str) -> float:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        raise SettingsError(f"{label} must be a number")
+    try:
+        return float(value)
+    except (TypeError, ValueError) as exc:
+        raise SettingsError(f"{label} must be a number") from exc
 
 
 def _non_empty_string(value, *, default: str, label: str) -> str:

@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from obify.core.settings import AudioMixFloorSettings, AudioMixLoudnessFloorSettings
 from obify.core.manifest import ManifestModel, load_manifest
 from obify.planning import (
     ManifestCompileError,
@@ -273,8 +274,111 @@ Warm dawn at the doorway.
     assert ambience[0]["ends_after_scene_sec"] == 0.8
     assert ambience[1]["start_scene_id"] == "scene_02"
     assert ambience[1]["starts_before_scene_sec"] == 0.6
-    assert ambience[1]["mix"]["ducked_gain_db"] == -28.0
+    assert ambience[1]["mix"]["ducked_gain_db"] == -20.0
     assert "Warm dawn ambience" in ambience[1]["generation"]["prompt"]
+
+
+def test_manifest_dict_from_plan_compensates_too_quiet_sound_design(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Loudness Floor Episode
+music_arcs:
+  - id: low-score
+    prompt: Low strings under narration.
+    start_scene_id: scene_01
+    end_scene_id: scene_01
+    mix:
+      role: score
+      base_gain_db: -30
+      duck_under_voiceover: true
+      ducked_gain_db: -36
+sfx_cues:
+  - id: low-foley
+    prompt: Soft sandals in dust.
+    start_clip_id: scene_01_clip_01
+    mix:
+      role: foley
+      base_gain_db: -30
+      duck_under_voiceover: true
+      ducked_gain_db: -36
+      priority: background
+ambience_cues:
+  - id: low-air
+    prompt: Sparse room tone.
+    start_scene_id: scene_01
+    mix:
+      role: ambience
+      base_gain_db: -30
+      duck_under_voiceover: true
+      ducked_gain_db: -36
+---
+
+## Scene 01: Room
+duration: 5s
+
+Voiceover:
+The room held its breath.
+
+Visual Clips:
+  - id: scene_01_clip_01
+    type: still
+    prompt: A quiet room in shadow.
+    duration: 5s
+""",
+        encoding="utf-8",
+    )
+    plan = build_production_plan(video, planner="deterministic")
+
+    data = manifest_dict_from_plan(plan)
+
+    assert data["audio"]["music"][0]["mix"]["base_gain_db"] == -16.0
+    assert data["audio"]["music"][0]["mix"]["ducked_gain_db"] == -22.0
+    assert data["audio"]["sound_effects"][0]["mix"]["base_gain_db"] == -20.0
+    assert data["audio"]["sound_effects"][0]["mix"]["ducked_gain_db"] == -26.0
+    assert data["audio"]["ambience"][0]["mix"]["base_gain_db"] == -14.0
+    assert data["audio"]["ambience"][0]["mix"]["ducked_gain_db"] == -20.0
+
+
+def test_manifest_dict_from_plan_uses_configured_mix_floors(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Configured Floors Episode
+music_arcs:
+  - id: low-score
+    prompt: Low strings under narration.
+    start_scene_id: scene_01
+    end_scene_id: scene_01
+    mix:
+      role: score
+      base_gain_db: -30
+      duck_under_voiceover: true
+      ducked_gain_db: -36
+---
+
+## Scene 01: Room
+duration: 5s
+
+Voiceover:
+The room held its breath.
+
+Visual:
+A quiet room in shadow.
+""",
+        encoding="utf-8",
+    )
+    plan = build_production_plan(video, planner="deterministic")
+    floors = AudioMixLoudnessFloorSettings(
+        music=AudioMixFloorSettings(base_gain_db=-12.0, ducked_gain_db=-18.0)
+    )
+
+    data = manifest_dict_from_plan(plan, audio_mix_floors=floors)
+
+    assert data["audio"]["music"][0]["mix"]["base_gain_db"] == -12.0
+    assert data["audio"]["music"][0]["mix"]["ducked_gain_db"] == -18.0
 
 
 def test_manifest_dict_from_plan_reuses_identical_scene_audio(tmp_path: Path):

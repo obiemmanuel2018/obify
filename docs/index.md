@@ -36,6 +36,9 @@ This documentation is organized for two audiences:
 23. [MCP server](24-mcp-server.md)
 24. [MCP client setup](25-mcp-client-setup.md)
 25. [Configuration setup](26-configuration-setup.md)
+26. [Presentation architecture](27-presentation-architecture.md)
+27. [Remotion renderer](28-remotion-renderer.md)
+28. [Dynamic video workflow](29-dynamic-video-workflow.md)
 
 ## The Big Picture
 

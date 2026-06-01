@@ -230,6 +230,24 @@ def test_resolve_motion_job_timing_requires_clip_id():
         _resolve_motion_job_timing(job, {})
 
 
+def test_generation_cache_keys_include_clip_id_for_multi_clip_motion(tmp_path: Path):
+    first = GenerationJob(
+        scene_id="scene-01",
+        asset_type=AssetType.MOTION,
+        output_path=tmp_path / "assets" / "motion" / "scene-01-a.mp4",
+        params={"clip_id": "scene-01-clip-01"},
+    )
+    second = GenerationJob(
+        scene_id="scene-01",
+        asset_type=AssetType.MOTION,
+        output_path=tmp_path / "assets" / "motion" / "scene-01-b.mp4",
+        params={"clip_id": "scene-01-clip-02"},
+    )
+
+    assert request_path(tmp_path, first) != request_path(tmp_path, second)
+    assert result_path(tmp_path, first) != result_path(tmp_path, second)
+
+
 def test_plan_generation_detects_generated_music(tmp_path: Path):
     _write_generated_manifest(tmp_path)
     manifest_path = tmp_path / "manifest.yaml"

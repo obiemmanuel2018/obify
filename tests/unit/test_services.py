@@ -11,6 +11,7 @@ from obify.services import (
     build_plan,
     compile_manifest,
     develop_script,
+    inspect_render_readiness,
     resolve_story_path,
     resolve_video_path,
     validate_project_script,
@@ -114,6 +115,24 @@ class _GenericStageProvider:
                             "word_count_target": 90,
                         }
                     ]
+                },
+            },
+            "presentation_director": {
+                "stage": "presentation_director",
+                "summary": "Presentation selected.",
+                "data": {
+                    "version": 1,
+                    "treatment": {
+                        "template_family": "documentary",
+                        "style_pack": "documentary_editorial",
+                    },
+                    "scenes": [
+                        {
+                            "scene_id": "scene-01",
+                            "pattern": "full_frame_visual",
+                            "intensity": "medium",
+                        }
+                    ],
                 },
             },
             "visual_director": {
@@ -230,6 +249,48 @@ def test_services_resolve_episode_slug_from_content_root(tmp_path: Path):
     assert resolve_story_path(Path("episode-04"), settings) == video / "story.md"
 
 
+def test_hybrid_render_readiness_reports_missing_presentation_approval(
+    tmp_path: Path,
+    monkeypatch,
+):
+    video = tmp_path / "video"
+    video.mkdir()
+    (video / "assets" / "voiceover").mkdir(parents=True)
+    (video / "assets" / "stills").mkdir(parents=True)
+    (video / "assets" / "voiceover" / "vo.mp3").write_bytes(b"voice")
+    (video / "assets" / "stills" / "img.png").write_bytes(b"image")
+    (video / "manifest.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "title": "Renderable",
+                "slug": "renderable",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
+                },
+                "scenes": [
+                    {
+                        "id": "scene-01",
+                        "voiceover": "assets/voiceover/vo.mp3",
+                        "visual": {"type": "still", "path": "assets/stills/img.png"},
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda path: 2.0)
+
+    result = inspect_render_readiness(video, settings=Settings(), renderer="hybrid")
+
+    assert not result.report.ok
+    assert any("hybrid renderer requires approved presentation" in issue.message for issue in result.report.errors)
+
+
 def test_script_development_service_writes_script(tmp_path: Path, monkeypatch):
     from obify.planning.development import develop_story
 
@@ -300,7 +361,7 @@ A woman stood at the gate with two sticks and one final decision.
     assert result.document.scenes
     assert not result.errors
     assert result.output_path.exists()
-    assert (artifact_dir / "06-script-assembly.json").exists()
+    assert (artifact_dir / "07-script-assembly.json").exists()
 
 
 def test_script_development_service_does_not_fallback_to_deterministic(tmp_path: Path, monkeypatch):

@@ -6,6 +6,7 @@ from typing import Any
 
 import yaml
 
+from obify.core.settings import AudioMixLoudnessFloorSettings
 from obify.core.manifest import ManifestModel
 from obify.planning.models import PlannedAsset, ProductionPlan, load_plan_json
 
@@ -14,9 +15,18 @@ class ManifestCompileError(ValueError):
     pass
 
 
-def compile_plan_file(plan_path: Path, output_path: Path) -> ManifestModel:
+def compile_plan_file(
+    plan_path: Path,
+    output_path: Path,
+    *,
+    audio_mix_floors: AudioMixLoudnessFloorSettings | None = None,
+) -> ManifestModel:
     plan = load_plan_json(plan_path)
-    return write_manifest_from_plan(plan, output_path)
+    return write_manifest_from_plan(
+        plan,
+        output_path,
+        audio_mix_floors=audio_mix_floors,
+    )
 
 
 def write_manifest_from_plan(
@@ -24,8 +34,13 @@ def write_manifest_from_plan(
     output_path: Path,
     *,
     provenance: dict[str, Any] | None = None,
+    audio_mix_floors: AudioMixLoudnessFloorSettings | None = None,
 ) -> ManifestModel:
-    manifest = manifest_from_plan(plan, provenance=provenance)
+    manifest = manifest_from_plan(
+        plan,
+        provenance=provenance,
+        audio_mix_floors=audio_mix_floors,
+    )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
         yaml.safe_dump(
@@ -43,8 +58,13 @@ def manifest_from_plan(
     plan: ProductionPlan,
     *,
     provenance: dict[str, Any] | None = None,
+    audio_mix_floors: AudioMixLoudnessFloorSettings | None = None,
 ) -> ManifestModel:
-    data = manifest_dict_from_plan(plan, provenance=provenance)
+    data = manifest_dict_from_plan(
+        plan,
+        provenance=provenance,
+        audio_mix_floors=audio_mix_floors,
+    )
     return ManifestModel.model_validate(data)
 
 
@@ -52,7 +72,9 @@ def manifest_dict_from_plan(
     plan: ProductionPlan,
     *,
     provenance: dict[str, Any] | None = None,
+    audio_mix_floors: AudioMixLoudnessFloorSettings | None = None,
 ) -> dict[str, Any]:
+    audio_mix_floors = audio_mix_floors or AudioMixLoudnessFloorSettings()
     defaults = plan.defaults
     output = _output_defaults(defaults)
     generation = _generation_defaults(defaults)
@@ -71,7 +93,11 @@ def manifest_dict_from_plan(
         if scene.music:
             music.append(
                 _reuse_audio_path(
-                    _music_manifest(scene, scene.music),
+                    _music_manifest(
+                        scene,
+                        scene.music,
+                        audio_mix_floors=audio_mix_floors,
+                    ),
                     reusable_audio,
                     asset_type="music",
                 )
@@ -79,7 +105,11 @@ def manifest_dict_from_plan(
         if scene.sfx:
             sound_effects.append(
                 _reuse_audio_path(
-                    _sfx_manifest(scene, scene.sfx),
+                    _sfx_manifest(
+                        scene,
+                        scene.sfx,
+                        audio_mix_floors=audio_mix_floors,
+                    ),
                     reusable_audio,
                     asset_type="sfx",
                 )
@@ -89,7 +119,11 @@ def manifest_dict_from_plan(
     for arc in plan.music_arcs:
         music.append(
             _reuse_audio_path(
-                _music_arc_manifest(arc, scene_windows),
+                _music_arc_manifest(
+                    arc,
+                    scene_windows,
+                    audio_mix_floors=audio_mix_floors,
+                ),
                 reusable_audio,
                 asset_type="music",
             )
@@ -97,7 +131,7 @@ def manifest_dict_from_plan(
     for cue in plan.sfx_cues:
         sound_effects.append(
             _reuse_audio_path(
-                _sfx_cue_manifest(cue),
+                _sfx_cue_manifest(cue, audio_mix_floors=audio_mix_floors),
                 reusable_audio,
                 asset_type="sfx",
             )
@@ -105,7 +139,11 @@ def manifest_dict_from_plan(
     for cue in plan.ambience_cues:
         ambience.append(
             _reuse_audio_path(
-                _ambience_cue_manifest(cue, scene_windows),
+                _ambience_cue_manifest(
+                    cue,
+                    scene_windows,
+                    audio_mix_floors=audio_mix_floors,
+                ),
                 reusable_audio,
                 asset_type="ambience",
             )
@@ -237,13 +275,19 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
 def _music_manifest(
     scene,
     asset: PlannedAsset,
+    *,
+    audio_mix_floors: AudioMixLoudnessFloorSettings,
 ) -> dict[str, Any]:
     return {
         "path": asset.output,
         "role": "bed",
         "start_scene_id": scene.id,
         "loop": True,
-        "mix": _mix_manifest(asset.mix or _default_music_mix(scene.audio_intent)),
+        "mix": _mix_manifest(
+            asset.mix or _default_music_mix(scene.audio_intent),
+            asset_type="music",
+            audio_mix_floors=audio_mix_floors,
+        ),
         "generation": _generation_spec(asset, prompt=asset.prompt),
     }
 
@@ -307,6 +351,8 @@ def _visual_clip_manifest(scene, clip) -> dict[str, Any]:
 def _sfx_manifest(
     scene,
     asset: PlannedAsset,
+    *,
+    audio_mix_floors: AudioMixLoudnessFloorSettings,
 ) -> dict[str, Any]:
     start_clip_id = scene.sfx_start_clip_id or _scene_first_clip_id(scene)
     end_clip_id = scene.sfx_end_clip_id or start_clip_id
@@ -314,12 +360,20 @@ def _sfx_manifest(
         "path": asset.output,
         "start_clip_id": start_clip_id,
         **({"end_clip_id": end_clip_id} if end_clip_id != start_clip_id else {}),
-        "mix": _mix_manifest(asset.mix or _default_sfx_mix(scene.audio_intent)),
+        "mix": _mix_manifest(
+            asset.mix or _default_sfx_mix(scene.audio_intent),
+            asset_type="sfx",
+            audio_mix_floors=audio_mix_floors,
+        ),
         "generation": _generation_spec(asset, prompt=asset.prompt),
     }
 
 
-def _sfx_cue_manifest(cue) -> dict[str, Any]:
+def _sfx_cue_manifest(
+    cue,
+    *,
+    audio_mix_floors: AudioMixLoudnessFloorSettings,
+) -> dict[str, Any]:
     end_clip_id = cue.end_clip_id or cue.start_clip_id
     return _drop_none(
         {
@@ -327,7 +381,11 @@ def _sfx_cue_manifest(cue) -> dict[str, Any]:
             "start_clip_id": cue.start_clip_id,
             "end_clip_id": end_clip_id if end_clip_id != cue.start_clip_id else None,
             "prompt_influence": cue.prompt_influence,
-            "mix": _mix_manifest(cue.mix or _default_sfx_mix(None)),
+            "mix": _mix_manifest(
+                cue.mix or _default_sfx_mix(None),
+                asset_type="sfx",
+                audio_mix_floors=audio_mix_floors,
+            ),
             "generation": {
                 "provider": cue.provider,
                 "model": cue.model,
@@ -340,6 +398,8 @@ def _sfx_cue_manifest(cue) -> dict[str, Any]:
 def _ambience_cue_manifest(
     cue,
     scene_windows: dict[str, tuple[float, float | None]],
+    *,
+    audio_mix_floors: AudioMixLoudnessFloorSettings,
 ) -> dict[str, Any]:
     start_scene_id = _resolve_scene_reference(cue.start_scene_id, scene_windows)
     end_scene_id = _resolve_scene_reference(cue.end_scene_id or cue.start_scene_id, scene_windows)
@@ -359,7 +419,11 @@ def _ambience_cue_manifest(
             "starts_before_scene_sec": cue.starts_before_scene_sec,
             "ends_after_scene_sec": cue.ends_after_scene_sec,
             "loop": True,
-            "mix": _mix_manifest(cue.mix or _default_ambience_mix()),
+            "mix": _mix_manifest(
+                cue.mix or _default_ambience_mix(),
+                asset_type="ambience",
+                audio_mix_floors=audio_mix_floors,
+            ),
             "generation": {
                 "provider": cue.provider,
                 "model": cue.model,
@@ -382,6 +446,8 @@ def _default_clip_id(scene_id: str) -> str:
 def _music_arc_manifest(
     arc,
     scene_windows: dict[str, tuple[float, float | None]],
+    *,
+    audio_mix_floors: AudioMixLoudnessFloorSettings,
 ) -> dict[str, Any]:
     start_scene_id = _resolve_scene_reference(arc.start_scene_id, scene_windows)
     end_scene_id = _resolve_scene_reference(arc.end_scene_id, scene_windows)
@@ -406,7 +472,11 @@ def _music_arc_manifest(
         "start_scene_id": start_scene_id,
         **({"end_scene_id": end_scene_id} if end_scene_id != start_scene_id else {}),
         "loop": True,
-        "mix": _mix_manifest(arc.mix or _default_music_mix(None, duck_under_voiceover=arc.duck_under_voiceover)),
+        "mix": _mix_manifest(
+            arc.mix or _default_music_mix(None, duck_under_voiceover=arc.duck_under_voiceover),
+            asset_type="music",
+            audio_mix_floors=audio_mix_floors,
+        ),
         "generation": _drop_none(
             {
                 "provider": arc.provider,
@@ -489,18 +559,67 @@ def _generation_spec(
     })
 
 
-def _mix_manifest(mix) -> dict[str, Any]:
+def _mix_manifest(
+    mix,
+    *,
+    asset_type: str,
+    audio_mix_floors: AudioMixLoudnessFloorSettings,
+) -> dict[str, Any]:
+    base_gain_db, ducked_gain_db = _compensated_mix_levels(
+        mix,
+        asset_type=asset_type,
+        audio_mix_floors=audio_mix_floors,
+    )
     return _drop_none(
         {
             "role": mix.role,
-            "base_gain_db": mix.base_gain_db,
+            "base_gain_db": base_gain_db,
             "duck_under_voiceover": mix.duck_under_voiceover,
-            "ducked_gain_db": mix.ducked_gain_db,
+            "ducked_gain_db": ducked_gain_db,
             "fade_in_sec": mix.fade_in_sec,
             "fade_out_sec": mix.fade_out_sec,
             "priority": mix.priority,
         }
     )
+
+
+def _compensated_mix_levels(
+    mix,
+    *,
+    asset_type: str,
+    audio_mix_floors: AudioMixLoudnessFloorSettings,
+) -> tuple[float, float | None]:
+    base_floor, duck_floor = _mix_loudness_floor(
+        mix,
+        asset_type=asset_type,
+        audio_mix_floors=audio_mix_floors,
+    )
+    base_gain_db = max(float(mix.base_gain_db), base_floor)
+    ducked_gain_db = mix.ducked_gain_db
+    if mix.duck_under_voiceover and ducked_gain_db is not None:
+        ducked_gain_db = max(float(ducked_gain_db), duck_floor)
+    return base_gain_db, ducked_gain_db
+
+
+def _mix_loudness_floor(
+    mix,
+    *,
+    asset_type: str,
+    audio_mix_floors: AudioMixLoudnessFloorSettings,
+) -> tuple[float, float]:
+    if asset_type == "music":
+        floor = audio_mix_floors.music
+        return floor.base_gain_db, floor.ducked_gain_db
+    if asset_type == "ambience":
+        floor = audio_mix_floors.ambience
+        return floor.base_gain_db, floor.ducked_gain_db
+    role = str(getattr(mix, "role", "") or "").strip().lower()
+    priority = str(getattr(mix, "priority", "") or "").strip().lower()
+    if priority == "foreground" or role in {"foreground", "transition", "hit"}:
+        floor = audio_mix_floors.sfx_foreground
+        return floor.base_gain_db, floor.ducked_gain_db
+    floor = audio_mix_floors.sfx_background
+    return floor.base_gain_db, floor.ducked_gain_db
 
 
 def _default_music_mix(audio_intent: str | None, *, duck_under_voiceover: bool | None = None):

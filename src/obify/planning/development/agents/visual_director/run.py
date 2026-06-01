@@ -9,7 +9,8 @@ SPEC = RoleSpec(
     role="visual_director",
     title="Visual Director",
     instructions=(
-        "Create generation-ready visual clips for each locked scene. "
+        "Create generation-ready visual clips for each locked scene. Use the validated Presentation Director "
+        "artifact as semantic layout guidance so generated assets suit the selected registered patterns. "
         "Follow production_constraints.visuals exactly for clip types, counts, transitions, Ken Burns values, "
         "fits, and motion limits. Ensure to use multiple anchored clips when narration contains distinct actions, objects, "
         "settings, emotional turns, or reveals, so we avoid showng thesame clip across a very long voiceover naration. "
@@ -20,7 +21,8 @@ SPEC = RoleSpec(
         "traits; if a listed character is not visible, say so in the prompt. "
         "For motion clips, keep prompt as the source frame and put camera path, subject movement, pacing, and "
         "continuity requirements in motion. Do not add cuts, subtitles, new story events, or renderer instructions. "
-        "Use anchor_text for exact voiceover phrases and visual_intent only to explain why the clip exists."
+        "Use anchor_text for exact voiceover phrases and visual_intent only to explain why the clip exists. "
+        "Do not change the Presentation Director's template family, style pack, patterns, or intensities."
     ),
     expected_data={
         "visuals": [

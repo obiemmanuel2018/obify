@@ -176,11 +176,13 @@ def test_motion_trim_input_just_uses_t():
     sl = _scene_list([_motion_scene(0, 4.0, fit="trim")])
     cmd = build_command(sl, Path("/out/v.mp4"))
     i = cmd.index("/abs/clip-0.mp4")
+    fc = cmd[cmd.index("-filter_complex") + 1]
     assert cmd[i - 1] == "-i"
     assert cmd[i - 2] == "4"
     assert cmd[i - 3] == "-t"
     # No -stream_loop for trim
     assert "-stream_loop" not in cmd[: i - 1]
+    assert "tpad=stop_mode=clone:stop_duration=4,trim=duration=4" in fc
 
 
 def test_motion_stretch_raises():
@@ -428,6 +430,18 @@ def test_scene_video_chunk_uses_low_memory_encoder_settings():
     assert "-preset" not in cmd
     assert "-crf" not in cmd
     assert "-x264-params" not in cmd
+
+
+def test_scene_video_chunk_skips_faststart_for_non_mp4_container():
+    scene = _scene(0, 2.0)
+
+    cmd = build_scene_video_command(
+        scene,
+        OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        Path("/out/chunk.mkv"),
+    )
+
+    assert "-movflags" not in cmd
 
 
 def test_scene_video_chunk_uses_larger_canvas_for_premium_ken_burns():
@@ -1396,6 +1410,26 @@ def test_kenburns_uses_effective_duration_under_xfade():
     expected_frames = int(round(4.15 * 30))  # 125
     assert "zoompan=" in fc
     assert f"d={expected_frames}:" in fc
+
+
+def test_motion_trim_uses_effective_duration_under_xfade():
+    """Finite motion holds its final frame through the xfade overlap."""
+    from obify.renderers.ffmpeg.filtergraph import build_command
+    visuals = [
+        VisualClip(
+            visual=MotionVisual(path=Path("/abs/m1.mp4"), fit="trim"),
+            duration_sec=4.0,
+        ),
+        VisualClip(
+            visual=MotionVisual(path=Path("/abs/m2.mp4"), fit="trim"),
+            duration_sec=4.0,
+        ),
+    ]
+    sl = _scene_list([_scene_with_visuals(0, 8.0, visuals)])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    assert fc.count("tpad=stop_mode=clone:stop_duration=4.15,trim=duration=4.15") == 2
 
 
 def test_within_scene_sub_threshold_boundary_uses_concat():

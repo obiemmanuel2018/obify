@@ -54,9 +54,8 @@ class DepthFlowMotionProvider:
                 env=_depthflow_env(),
             )
         except FileNotFoundError as exc:
-            raise _execution_error(
-                f"DepthFlow executable not found: {self.settings.exe!r}",
-                fallback=self.settings.fallback,
+            raise NonRetryableProviderError(
+                f"DepthFlow executable not found: {self.settings.exe!r}"
             ) from exc
         except OSError as exc:
             raise RetryableProviderError(f"DepthFlow execution failed: {exc}") from exc
@@ -264,21 +263,78 @@ def _depthflow_animation_args(intent: dict[str, object]) -> list[str]:
     move = str(intent["move"])
     direction = str(intent["direction"])
     strength = _number(intent["parallax_strength"], default=0.45)
+    zoom_target = _depthflow_zoom_target(intent.get("zoom_scale"))
     if move == "locked":
         return []
     if move == "pan":
         command = "vertical" if direction in {"up", "down"} else "horizontal"
-        args = [command, "--intensity", strength]
+        args = [command, "--intensity", strength, "--no-loop"]
         if direction in {"left", "down"}:
             args.append("--reverse")
         return args
+    if move == "diagonal_pan":
+        horizontal = ["horizontal", "--intensity", strength, "--no-loop"]
+        vertical = ["vertical", "--intensity", strength, "--no-loop"]
+        if "left" in direction:
+            horizontal.append("--reverse")
+        if "down" in direction:
+            vertical.append("--reverse")
+        return horizontal + vertical
+    if move == "push_pan":
+        command = "vertical" if direction in {"up", "down"} else "horizontal"
+        args = [command, "--intensity", strength, "--no-loop"]
+        if direction in {"left", "down"}:
+            args.append("--reverse")
+        args.extend([
+            "linear",
+            "--target",
+            "zoom",
+            "--low",
+            "1",
+            "--high",
+            zoom_target,
+            "zoom",
+            "--intensity",
+            strength,
+        ])
+        return args
     if move == "pull":
-        return ["zoom", "--intensity", strength, "--reverse"]
+        return [
+            "linear",
+            "--target",
+            "zoom",
+            "--low",
+            zoom_target,
+            "--high",
+            "1",
+            "zoom",
+            "--intensity",
+            strength,
+            "--reverse",
+        ]
     if move == "drift":
         return ["circle", "--intensity", strength]
     if move == "settle":
         return ["dolly", "--intensity", strength]
-    return ["zoom", "--intensity", strength]
+    if move == "orbit":
+        return ["orbital", "--intensity", strength]
+    if move == "dolly_zoom":
+        return ["dolly", "--intensity", strength, "--no-loop"]
+    if move == "rack_focus":
+        blur_strength = _number(max(_float(intent.get("parallax_strength"), default=0.45), 0.35), default=0.45)
+        return ["blur", "--intensity", blur_strength, "--start", "0.35", "--end", "1", "--quality", "6"]
+    return [
+        "linear",
+        "--target",
+        "zoom",
+        "--low",
+        "1",
+        "--high",
+        zoom_target,
+        "zoom",
+        "--intensity",
+        strength,
+    ]
 
 
 def _resolution_args(resolution: Any) -> list[str]:
@@ -345,11 +401,20 @@ def _motion_intent(raw: Any) -> dict[str, object]:
 
 
 def _number(value: Any, *, default: float) -> str:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        number = default
+    number = _float(value, default=default)
     return f"{number:g}"
+
+
+def _float(value: Any, *, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _depthflow_zoom_target(value: Any) -> str:
+    zoom_scale = max(_float(value, default=1.08), 1.001)
+    return _number(1 / zoom_scale, default=0.92)
 
 
 def _redacted_command(command: list[str]) -> list[str]:
@@ -362,12 +427,3 @@ def _depthflow_env() -> dict[str, str]:
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env.setdefault("BROKEN_TORCH", "0")
     return env
-
-
-def _execution_error(message: str, *, fallback: str) -> NonRetryableProviderError:
-    if fallback == "ffmpeg":
-        return NonRetryableProviderError(
-            f"{message}. DepthFlow fallback is configured as 'ffmpeg', but automatic "
-            "FFmpeg fallback is not wired into the DepthFlow provider yet."
-        )
-    return NonRetryableProviderError(message)

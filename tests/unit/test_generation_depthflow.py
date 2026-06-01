@@ -70,6 +70,7 @@ def test_depthflow_command_maps_motion_intent(tmp_path: Path):
         "horizontal",
         "--intensity",
         "0.75",
+        "--no-loop",
         "main",
         "--render",
         "--no-turbo",
@@ -80,6 +81,67 @@ def test_depthflow_command_maps_motion_intent(tmp_path: Path):
         "-h",
         "720",
     ]
+
+
+def test_depthflow_command_maps_compound_motion_intent(tmp_path: Path):
+    source = tmp_path / "still.png"
+    output = tmp_path / "motion.mp4"
+    job = GenerationJob(
+        scene_id="s1",
+        asset_type=AssetType.MOTION,
+        output_path=output,
+        source_path=source,
+        provider="depthflow",
+        params={
+            "motion_intent": {
+                "move": "push_pan",
+                "direction": "left",
+                "zoom_scale": 1.08,
+                "parallax_strength": 0.35,
+            },
+        },
+    )
+
+    command = depthflow_command(job, DepthFlowProviderSettings(exe="depthflow"))
+
+    assert command[:16] == [
+        "depthflow",
+        "input",
+        "-i",
+        str(source),
+        "horizontal",
+        "--intensity",
+        "0.35",
+        "--no-loop",
+        "--reverse",
+        "linear",
+        "--target",
+        "zoom",
+        "--low",
+        "1",
+        "--high",
+        "0.925926",
+    ]
+
+
+def test_depthflow_command_maps_native_depthflow_camera_intents(tmp_path: Path):
+    source = tmp_path / "still.png"
+    output = tmp_path / "motion.mp4"
+
+    def command_for(move: str) -> list[str]:
+        job = GenerationJob(
+            scene_id="s1",
+            asset_type=AssetType.MOTION,
+            output_path=output,
+            source_path=source,
+            provider="depthflow",
+            params={"motion_intent": {"move": move, "direction": "center"}},
+        )
+        return depthflow_command(job, DepthFlowProviderSettings(exe="depthflow"))
+
+    assert "orbital" in command_for("orbit")
+    assert "dolly" in command_for("dolly_zoom")
+    assert "blur" in command_for("rack_focus")
 
 
 def test_depthflow_command_can_use_custom_template(tmp_path: Path):
@@ -127,6 +189,13 @@ def test_depthflow_command_can_use_custom_template(tmp_path: Path):
         "input",
         "-i",
         str(source),
+        "linear",
+        "--target",
+        "zoom",
+        "--low",
+        "0.925926",
+        "--high",
+        "1",
         "zoom",
         "--intensity",
         "0.5",

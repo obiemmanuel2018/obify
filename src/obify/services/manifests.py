@@ -55,11 +55,20 @@ def compile_manifest(
             source_plan=_relative_to_video(plan_file, video_dir),
         )
     plan = load_plan_json(plan_file)
-    manifest = manifest_from_plan(plan, provenance=provenance)
+    manifest = manifest_from_plan(
+        plan,
+        provenance=provenance,
+        audio_mix_floors=settings.generation.audio_mix_floors,
+    )
 
     wrote = False
     if not dry_run:
-        write_manifest_from_plan(plan, manifest_file, provenance=provenance)
+        write_manifest_from_plan(
+            plan,
+            manifest_file,
+            provenance=provenance,
+            audio_mix_floors=settings.generation.audio_mix_floors,
+        )
         wrote = True
 
     return ManifestCompileResult(

@@ -540,3 +540,69 @@ def test_mcp_render_tools_check_readiness_and_build_with_fake_renderer(
     report = tools.production_report(str(video))
     assert report["ok"], report
     assert (video / "cache" / "production" / "report.json").exists()
+
+
+def test_mcp_presentation_tools_prepare_preview_approve_and_status(
+    tmp_path: Path,
+    monkeypatch,
+):
+    video = tmp_path / "video"
+    _write_project(video)
+    (video / "assets" / "stills").mkdir(parents=True, exist_ok=True)
+    (video / "assets" / "stills" / "img.png").write_bytes(b"image")
+    (video / "manifest.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "title": "Renderable",
+                "slug": "renderable",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
+                },
+                "scenes": [
+                    {
+                        "id": "scene-01",
+                        "duration_sec": 2,
+                        "visual": {"type": "still", "path": "assets/stills/img.png"},
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    def fake_still(self, props_path, output_path, *, public_dir, frame):
+        del self, props_path, public_dir, frame
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"preview")
+        return output_path
+
+    monkeypatch.setattr(
+        "obify.services.presentation.RemotionRenderer.render_preview_still",
+        fake_still,
+    )
+
+    prepared = tools.prepare_project_presentation(str(video))
+    assert prepared["ok"], prepared
+    assert prepared["qa"]["ok"] is True
+    assert (video / "cache" / "presentation" / "review.html").exists()
+
+    preview = tools.preview_project_presentation(str(video), frame=3)
+    assert preview["ok"], preview
+    assert Path(preview["preview_path"]).exists()
+
+    status = tools.presentation_status(str(video))
+    assert status["ok"], status
+    assert status["approved"] is False
+
+    approved = tools.approve_project_presentation(str(video), reviewer="Editor")
+    assert approved["ok"], approved
+    assert approved["approved"] is True
+
+    ready = tools.render_readiness(str(video), renderer="hybrid")
+    assert ready["ok"], ready
+    assert ready["ready"] is True

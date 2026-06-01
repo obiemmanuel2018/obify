@@ -1,0 +1,66 @@
+{
+  "timeline": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationInFrames": 180,
+    "scenes": [
+      {
+        "sceneId": "scene-01",
+        "from": 0,
+        "durationInFrames": 90
+      },
+      {
+        "sceneId": "scene-02",
+        "from": 90,
+        "durationInFrames": 90
+      }
+    ]
+  },
+  "presentation": {
+    "version": 1,
+    "templateFamily": "documentary",
+    "stylePack": "documentary_editorial",
+    "seed": "phase10-pattern-preview",
+    "scenes": [
+      {
+        "sceneId": "scene-01",
+        "pattern": "evidence_split",
+        "variant": "source_and_context",
+        "intensity": "medium",
+        "props": {
+          "caption": "A record beside the room where it was found"
+        }
+      },
+      {
+        "sceneId": "scene-02",
+        "pattern": "chapter_card",
+        "variant": "quiet_intertitle",
+        "intensity": "medium",
+        "props": {
+          "title": "The Second Witness",
+          "caption": "A new chapter in the evidence"
+        }
+      }
+    ]
+  },
+  "stylePack": {
+    "id": "documentary_editorial",
+    "fonts": {
+      "display": "Georgia",
+      "body": "Arial",
+      "mono": "Courier New"
+    },
+    "colors": {
+      "ink": "#17191c",
+      "paper": "#f1eee7",
+      "accent": "#b4493d",
+      "signal": "#d8a94a",
+      "cool": "#54717a"
+    }
+  },
+  "assets": {
+    "scene-01": [],
+    "scene-02": []
+  }
+}

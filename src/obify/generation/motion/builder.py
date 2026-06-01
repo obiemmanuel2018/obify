@@ -10,7 +10,7 @@ from obify.generation.providers.base import ProgressCallback
 from obify.generation.qa import inspect_generated_output
 from obify.generation.runner import RetryPolicy, run_generation_plan
 from obify.generation.depthflow_cache import with_depthflow_depth_path
-from obify.generation.timing import refresh_voiceover_timing_cache
+from obify.generation.timing import load_voiceover_timing_cache, refresh_voiceover_timing_cache
 from obify.generation.motion.models import MotionBuildResult
 from obify.generation.motion.validation import validate_motion_job, validate_motion_output
 from obify.generation.visual_timing import visual_clip_windows
@@ -30,12 +30,23 @@ def build_motion(
     voiceover_durations = None
     if not dry_run:
         voiceover_durations = refresh_voiceover_timing_cache(video_dir, require_complete=True)
+    else:
+        voiceover_durations = load_voiceover_timing_cache(video_dir)
     full_plan = plan_generation(
         video_dir,
         include_existing=not force,
         voiceover_durations=voiceover_durations,
     )
     motion_jobs = full_plan.jobs_for(AssetType.MOTION)
+    if dry_run and voiceover_durations:
+        try:
+            motion_jobs = _resolve_motion_timing(
+                video_dir,
+                motion_jobs,
+                voiceover_durations=voiceover_durations,
+            )
+        except Exception:
+            pass
     if not dry_run:
         motion_jobs = _resolve_motion_timing(
             video_dir,

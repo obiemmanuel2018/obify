@@ -166,7 +166,20 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
 
 def _job_key(job: GenerationJob) -> str:
     safe_scene = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in job.scene_id)
-    return safe_scene or "scene"
+    parts = [safe_scene or "scene"]
+    clip_id = job.params.get("clip_id")
+    if isinstance(clip_id, str) and clip_id.strip():
+        safe_clip = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in clip_id.strip())
+        if safe_clip and safe_clip != parts[0]:
+            parts.append(safe_clip)
+    elif job.output_path.name:
+        safe_output = "".join(
+            ch if ch.isalnum() or ch in {"-", "_", "."} else "-"
+            for ch in job.output_path.name
+        )
+        if safe_output:
+            parts.append(safe_output)
+    return "__".join(parts)
 
 
 def _relative(path: Path | None, video_dir: Path) -> str | None:

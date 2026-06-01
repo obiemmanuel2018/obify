@@ -1,0 +1,53 @@
+import {AbsoluteFill} from "remotion";
+import {SceneMedia} from "../../components/SceneMedia";
+import type {SceneAsset, ResolvedScene, StylePack} from "../../schema";
+import {EditorialFrame, firstText, useEditorialEntrance} from "./shared";
+
+export const KineticQuote = ({
+  scene,
+  assets,
+  stylePack,
+}: {
+  scene: ResolvedScene;
+  assets: SceneAsset[];
+  stylePack: StylePack;
+}) => {
+  const enter = useEditorialEntrance();
+  const quoteAsset = assets.find((asset) => asset.kind === "quote");
+  const hasMedia = assets.some((asset) => asset.src);
+  const quote = quoteAsset?.text ?? firstText(scene.props, ["quote"], "A decisive line belongs here.");
+  const attribution = quoteAsset?.attribution ?? firstText(scene.props, ["attribution"], "DOCUMENTARY SOURCE");
+  return (
+    <EditorialFrame stylePack={stylePack}>
+      {hasMedia ? (
+        <AbsoluteFill style={{opacity: 0.22}}>
+          <SceneMedia assets={assets} stylePack={stylePack} />
+        </AbsoluteFill>
+      ) : null}
+      <AbsoluteFill style={{padding: "150px 190px", justifyContent: "center"}}>
+        <div
+          style={{
+            color: stylePack.colors.paper,
+            fontFamily: stylePack.fonts.display,
+            fontSize: 82,
+            lineHeight: 1.12,
+            opacity: enter,
+            transform: `translateY(${34 - enter * 34}px)`,
+          }}
+        >
+          {quote}
+        </div>
+        <div
+          style={{
+            marginTop: 42,
+            color: stylePack.colors.signal,
+            fontFamily: stylePack.fonts.mono,
+            fontSize: 22,
+          }}
+        >
+          {attribution}
+        </div>
+      </AbsoluteFill>
+    </EditorialFrame>
+  );
+};

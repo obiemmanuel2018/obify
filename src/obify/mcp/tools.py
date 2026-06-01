@@ -24,11 +24,14 @@ from obify.services import (
     inspect_characters,
     inspect_final_production_status,
     inspect_generation_readiness,
+    inspect_presentation_status,
     inspect_render_readiness,
     list_character_references as list_character_references_service,
     list_channels as list_channels_service,
     list_episodes as list_episodes_service,
     plan_generation_assets as plan_generation_assets_service,
+    prepare_presentation,
+    render_presentation_preview,
     rename_channel as rename_channel_service,
     rename_episode as rename_episode_service,
     resolve_story_path,
@@ -41,6 +44,7 @@ from obify.services import (
     validate_project_script,
     write_story as write_story_service,
     write_final_production_report,
+    approve_presentation as approve_presentation_service,
 )
 
 
@@ -616,6 +620,125 @@ def compile_project_manifest(
         return error(exc)
 
 
+def prepare_project_presentation(
+    project: str,
+    *,
+    settings_path: str | None = None,
+    content_root: str | None = None,
+) -> dict[str, Any]:
+    """Compile presentation plan, variation report, and review sheet.
+
+    Use after manifest compilation and before Remotion preview or hybrid
+    rendering. This is deterministic and writes inspectable artifacts under
+    cache/presentation without calling paid providers.
+    """
+    try:
+        settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
+        result = prepare_presentation(Path(project), settings=settings)
+        return ok(
+            video_dir=result.video_dir,
+            artifact_paths=result.artifact_paths,
+            template_family=result.plan.template_family,
+            style_pack=result.plan.style_pack,
+            scene_count=len(result.plan.scenes),
+            qa=result.qa.to_dict(),
+            variation=result.variation.to_dict(),
+            next_tools=["preview_project_presentation", "approve_project_presentation"],
+        )
+    except Exception as exc:
+        return error(exc)
+
+
+def preview_project_presentation(
+    project: str,
+    *,
+    frame: int = 0,
+    output_path: str | None = None,
+    settings_path: str | None = None,
+    content_root: str | None = None,
+) -> dict[str, Any]:
+    """Render one Remotion still for presentation review.
+
+    Use after prepare_project_presentation and generated visual assets exist.
+    This writes props under cache/render/remotion and a PNG preview under
+    cache/presentation/previews by default.
+    """
+    try:
+        settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
+        result = render_presentation_preview(
+            Path(project),
+            settings=settings,
+            frame=frame,
+            output_path=Path(output_path) if output_path else None,
+        )
+        return ok(
+            video_dir=result.video_dir,
+            props_path=result.props_path,
+            preview_path=result.preview_path,
+            frame=result.frame,
+            next_tools=["approve_project_presentation", "render_readiness"],
+        )
+    except Exception as exc:
+        return error(exc)
+
+
+def approve_project_presentation(
+    project: str,
+    *,
+    reviewer: str | None = None,
+    settings_path: str | None = None,
+    content_root: str | None = None,
+) -> dict[str, Any]:
+    """Approve the current presentation plan hash for hybrid rendering.
+
+    Use only after the user has reviewed cache/presentation/review.html or a
+    preview still. Approval is invalidated automatically when the plan changes.
+    """
+    try:
+        settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
+        status = approve_presentation_service(
+            Path(project),
+            settings=settings,
+            reviewer=reviewer,
+        )
+        return ok(
+            video_dir=status.video_dir,
+            approved=status.approved,
+            plan_hash=status.plan_hash,
+            approval_path=status.approval_path,
+            approved_at=status.approved_at,
+            reviewer=status.reviewer,
+            next_tools=["render_readiness", "build_video"],
+        )
+    except Exception as exc:
+        return error(exc)
+
+
+def presentation_status(
+    project: str,
+    *,
+    settings_path: str | None = None,
+    content_root: str | None = None,
+) -> dict[str, Any]:
+    """Inspect whether the current presentation plan is approved."""
+    try:
+        settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
+        status = inspect_presentation_status(Path(project), settings=settings)
+        return ok(
+            video_dir=status.video_dir,
+            approved=status.approved,
+            plan_exists=status.plan_exists,
+            approval_exists=status.approval_exists,
+            plan_hash=status.plan_hash,
+            approved_plan_hash=status.approved_plan_hash,
+            approved_at=status.approved_at,
+            reviewer=status.reviewer,
+            issues=status.issues,
+        )
+    except Exception as exc:
+        return error(exc)
+
+
 def character_status(
     project: str,
     *,
@@ -905,6 +1028,7 @@ def generate_assets(
 def render_readiness(
     project: str,
     *,
+    renderer: str | None = None,
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
@@ -916,7 +1040,11 @@ def render_readiness(
     """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
-        result = inspect_render_readiness(Path(project), settings=settings)
+        result = inspect_render_readiness(
+            Path(project),
+            settings=settings,
+            renderer=renderer,  # type: ignore[arg-type]
+        )
         return ok(
             video_dir=result.video_dir,
             **render_readiness_summary(result.report),

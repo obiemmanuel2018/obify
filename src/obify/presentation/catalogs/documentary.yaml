@@ -1,0 +1,159 @@
+version: 1
+patterns:
+  - id: full_frame_visual
+    variants:
+      - slow_push
+      - lateral_drift
+      - restrained_hold
+    supported_asset_kinds:
+      - still
+      - motion
+      - video
+    metadata:
+      purpose: Default immersive visual treatment.
+      expressiveness: restrained
+      max_uses_per_episode: 8
+
+  - id: archive_focus
+    variants:
+      - framed_document
+      - captioned_photo
+      - detail_push
+    supported_asset_kinds:
+      - still
+      - motion
+      - video
+      - caption
+    required_asset_kinds:
+      - still
+    fallback_pattern: full_frame_visual
+    metadata:
+      purpose: Present archival evidence with contextual framing.
+      expressiveness: medium
+      max_uses_per_episode: 4
+
+  - id: kinetic_quote
+    variants:
+      - centered_statement
+      - attributed_pull_quote
+      - line_by_line_reveal
+    supported_asset_kinds:
+      - quote
+      - attribution
+      - still
+      - motion
+      - video
+    required_asset_kinds:
+      - quote
+    fallback_pattern: full_frame_visual
+    metadata:
+      purpose: Emphasize a decisive line without overusing text animation.
+      expressiveness: high
+      max_uses_per_episode: 3
+
+  - id: map_focus
+    variants:
+      - location_reveal
+      - route_trace
+      - region_context
+    supported_asset_kinds:
+      - map
+      - caption
+      - still
+      - motion
+      - video
+    required_asset_kinds:
+      - map
+    fallback_pattern: full_frame_visual
+    metadata:
+      purpose: Establish geographic context or movement.
+      expressiveness: medium
+      max_uses_per_episode: 3
+
+  - id: timeline_beat
+    variants:
+      - date_marker
+      - chapter_shift
+      - before_after
+    supported_asset_kinds:
+      - date
+      - title
+      - still
+      - motion
+      - video
+    required_asset_kinds:
+      - date
+    fallback_pattern: full_frame_visual
+    metadata:
+      purpose: Clarify chronology and major historical turns.
+      expressiveness: medium
+      max_uses_per_episode: 4
+
+  - id: evidence_split
+    variants:
+      - two_panel_compare
+      - source_and_context
+      - before_after_evidence
+    supported_asset_kinds:
+      - still
+      - motion
+      - video
+      - caption
+    required_asset_kinds:
+      - still
+    fallback_pattern: archive_focus
+    metadata:
+      purpose: Compare evidence or contrast two visual states without leaving the documentary frame.
+      expressiveness: medium
+      max_uses_per_episode: 3
+
+  - id: chapter_card
+    variants:
+      - centered_chapter
+      - editorial_marker
+      - quiet_intertitle
+    supported_asset_kinds:
+      - title
+      - caption
+      - still
+      - motion
+      - video
+    fallback_pattern: full_frame_visual
+    metadata:
+      purpose: Create chapter breaks and topic resets with restrained typography.
+      expressiveness: medium
+      max_uses_per_episode: 4
+
+template_families:
+  - id: documentary
+    patterns:
+      - full_frame_visual
+      - archive_focus
+      - kinetic_quote
+      - map_focus
+      - timeline_beat
+      - evidence_split
+      - chapter_card
+    metadata:
+      purpose: Restrained editorial grammar for long-form documentary videos.
+      default_pattern: full_frame_visual
+      avoid_immediate_pattern_repeats: true
+
+style_packs:
+  - id: documentary_editorial
+    template_families:
+      - documentary
+    metadata:
+      fonts:
+        display: Libre Baskerville
+        body: Inter
+        mono: IBM Plex Mono
+      colors:
+        ink: "#17191c"
+        paper: "#f1eee7"
+        accent: "#b4493d"
+        signal: "#d8a94a"
+        cool: "#54717a"
+      caption_treatment: compact_lower_third
+      frame_treatment: restrained_editorial
+      motion_restraint: medium

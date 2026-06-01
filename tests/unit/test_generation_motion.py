@@ -3,6 +3,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from obify.generation import AssetType
+from obify.generation.timing import VoiceoverTimingEntry, write_voiceover_timing_cache
 from obify.generation import JobStatus
 from obify.generation.motion import build_motion
 from obify.generation.motion.validation import MotionValidationError
@@ -60,6 +62,27 @@ def test_build_motion_dry_run_only_plans_motion_jobs(tmp_path: Path):
     assert len(result.plan.jobs) == 1
     assert result.run.results[0].status == JobStatus.PENDING
     assert not (tmp_path / "cache" / "generation").exists()
+
+
+def test_build_motion_dry_run_uses_cached_visual_clip_timing(tmp_path: Path):
+    _write_motion_manifest(tmp_path)
+    write_voiceover_timing_cache(
+        tmp_path,
+        [
+            VoiceoverTimingEntry(
+                scene_id="scene-01",
+                voiceover="assets/voiceover/scene-01.mp3",
+                duration_sec=7.25,
+            )
+        ],
+    )
+
+    result = build_motion(tmp_path, dry_run=True)
+
+    motion = result.plan.jobs_for(AssetType.MOTION)[0]
+    assert motion.params["duration_sec"] == pytest.approx(7.25)
+    assert motion.params["start_sec"] == pytest.approx(0.0)
+    assert motion.params["timing_source"] == "measured_visual_clip"
 
 
 def test_build_motion_with_fake_provider_writes_output(tmp_path: Path):

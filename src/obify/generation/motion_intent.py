@@ -70,6 +70,42 @@ _KEN_BURNS_INTENT: dict[str, MotionIntent] = {
     "dramatic_pan_right": MotionIntent(
         "ken_burns", "pan", "right", "dramatic", zoom_scale=1.20, parallax_strength=0.75
     ),
+    "subtle_pan_up": MotionIntent(
+        "ken_burns", "pan", "up", "subtle", zoom_scale=1.10, parallax_strength=0.35
+    ),
+    "dramatic_pan_up": MotionIntent(
+        "ken_burns", "pan", "up", "dramatic", zoom_scale=1.20, parallax_strength=0.75
+    ),
+    "subtle_pan_down": MotionIntent(
+        "ken_burns", "pan", "down", "subtle", zoom_scale=1.10, parallax_strength=0.35
+    ),
+    "dramatic_pan_down": MotionIntent(
+        "ken_burns", "pan", "down", "dramatic", zoom_scale=1.20, parallax_strength=0.75
+    ),
+    "pan_up_left": MotionIntent(
+        "ken_burns", "diagonal_pan", "up_left", "normal", zoom_scale=1.20, parallax_strength=0.55
+    ),
+    "pan_up_right": MotionIntent(
+        "ken_burns", "diagonal_pan", "up_right", "normal", zoom_scale=1.20, parallax_strength=0.55
+    ),
+    "pan_down_left": MotionIntent(
+        "ken_burns", "diagonal_pan", "down_left", "normal", zoom_scale=1.20, parallax_strength=0.55
+    ),
+    "pan_down_right": MotionIntent(
+        "ken_burns", "diagonal_pan", "down_right", "normal", zoom_scale=1.20, parallax_strength=0.55
+    ),
+    "push_pan_left": MotionIntent(
+        "ken_burns", "push_pan", "left", "subtle", zoom_scale=1.08, parallax_strength=0.35
+    ),
+    "push_pan_right": MotionIntent(
+        "ken_burns", "push_pan", "right", "subtle", zoom_scale=1.08, parallax_strength=0.35
+    ),
+    "push_pan_up": MotionIntent(
+        "ken_burns", "push_pan", "up", "subtle", zoom_scale=1.08, parallax_strength=0.35
+    ),
+    "push_pan_down": MotionIntent(
+        "ken_burns", "push_pan", "down", "subtle", zoom_scale=1.08, parallax_strength=0.35
+    ),
     "zoom_in_hold": MotionIntent(
         "ken_burns",
         "push",
@@ -172,10 +208,12 @@ def _camera_direction(move: str, anchor: str) -> str:
         return "in"
     if move == "pull_back":
         return "out"
-    if move in {"locked", "settle"}:
+    if move in {"locked", "settle", "orbit", "dolly_zoom", "rack_focus"}:
         return "center"
     if move == "drift":
         return "right" if anchor in {"object_right", "horizon"} else "left"
     if move == "pan":
+        if anchor == "horizon":
+            return "down"
         return "right" if anchor == "object_right" else "left"
     return "center"

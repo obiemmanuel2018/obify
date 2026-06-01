@@ -4,6 +4,8 @@ import os
 import pytest
 
 from obify.core.settings import (
+    AudioMixFloorSettings,
+    AudioMixLoudnessFloorSettings,
     DevelopmentBudgetSettings,
     DevelopmentBudgetsSettings,
     DevelopmentSettings,
@@ -13,6 +15,7 @@ from obify.core.settings import (
     FFmpegSettings,
     GenerationRetrySettings,
     PlanningSettings,
+    RemotionSettings,
     RendererSettings,
     Settings,
     SettingsError,
@@ -59,6 +62,25 @@ def test_ffmpeg_temp_dir_parsed(tmp_path: Path):
     s = load_settings(p)
 
     assert s.ffmpeg == FFmpegSettings(temp_dir=render_tmp)
+
+
+def test_remotion_settings_parsed(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "remotion:\n"
+        "  workspace: C:/obify-remotion\n"
+        "  composition: DocumentaryEpisode\n"
+        "  concurrency: 4\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.remotion == RemotionSettings(
+        workspace=Path("C:/obify-remotion"),
+        composition="DocumentaryEpisode",
+        concurrency=4,
+    )
 
 
 def test_generation_provider_settings_parsed(tmp_path: Path):
@@ -156,7 +178,6 @@ def test_depthflow_generation_provider_settings_parsed(tmp_path: Path):
         "    depthflow:\n"
         "      exe: C:/tools/depthflow/depthflow.exe\n"
         "      default_model: story-parallax\n"
-        "      fallback: fail\n"
         "      depth_estimator: anything2\n"
         "      depth_model: base\n"
         "      depth_dtype: uint8\n",
@@ -168,11 +189,24 @@ def test_depthflow_generation_provider_settings_parsed(tmp_path: Path):
     assert s.generation.providers.depthflow == DepthFlowProviderSettings(
         exe="C:/tools/depthflow/depthflow.exe",
         default_model="story-parallax",
-        fallback="fail",
         depth_estimator="anything2",
         depth_model="base",
         depth_dtype="uint8",
     )
+
+
+def test_depthflow_generation_provider_rejects_removed_fallback_setting(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "generation:\n"
+        "  providers:\n"
+        "    depthflow:\n"
+        "      fallback: fail\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SettingsError, match="fallback"):
+        load_settings(p)
 
 
 def test_depthflow_generation_provider_command_template_parsed(tmp_path: Path):
@@ -224,6 +258,36 @@ def test_generation_retry_settings_parsed(tmp_path: Path):
         max_attempts=5,
         initial_delay_sec=0.25,
         backoff_factor=1.5,
+    )
+
+
+def test_generation_audio_mix_floors_parsed(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "generation:\n"
+        "  audio_mix_floors:\n"
+        "    music:\n"
+        "      base_gain_db: -15\n"
+        "      ducked_gain_db: -21\n"
+        "    ambience:\n"
+        "      base_gain_db: -13\n"
+        "      ducked_gain_db: -19\n"
+        "    sfx_background:\n"
+        "      base_gain_db: -19\n"
+        "      ducked_gain_db: -25\n"
+        "    sfx_foreground:\n"
+        "      base_gain_db: -14\n"
+        "      ducked_gain_db: -20\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.generation.audio_mix_floors == AudioMixLoudnessFloorSettings(
+        music=AudioMixFloorSettings(base_gain_db=-15.0, ducked_gain_db=-21.0),
+        ambience=AudioMixFloorSettings(base_gain_db=-13.0, ducked_gain_db=-19.0),
+        sfx_background=AudioMixFloorSettings(base_gain_db=-19.0, ducked_gain_db=-25.0),
+        sfx_foreground=AudioMixFloorSettings(base_gain_db=-14.0, ducked_gain_db=-20.0),
     )
 
 

@@ -15,6 +15,7 @@ from obify.renderers.ffmpeg.filtergraph import (
     build_chunked_stitch_command,
     build_command,
     build_scene_video_command,
+    build_visual_master_finalize_command,
     should_render_chunked,
 )
 
@@ -55,6 +56,32 @@ class FFmpegRenderer:
             if not _looks_like_ffmpeg_memory_error(str(exc)):
                 raise
             return self._render_chunked(request, progress_cb=progress_cb)
+
+    def finalize_visual_master(
+        self,
+        request: RenderRequest,
+        visual_master_path: Path,
+        *,
+        progress_cb: ProgressCallback | None = None,
+    ) -> Path:
+        """Finalize Remotion picture with the established FFmpeg audio path."""
+
+        request.output_path.parent.mkdir(parents=True, exist_ok=True)
+        timeline = timeline_from_scene_list(request.scene_list)
+        cmd = build_visual_master_finalize_command(
+            request.scene_list,
+            visual_master_path,
+            request.output_path,
+            timeline=timeline,
+        )
+        if self.ffmpeg_exe:
+            cmd[0] = self.ffmpeg_exe
+        return self._render_command(
+            cmd,
+            request.output_path,
+            total_duration_sec=request.scene_list.total_duration_sec,
+            progress_cb=progress_cb,
+        )
 
     def _render_command(
         self,
@@ -117,7 +144,7 @@ class FFmpegRenderer:
             per_chunk = chunk_weight / max(1, len(all_scenes))
 
             for idx, scene in enumerate(all_scenes):
-                chunk_path = tmp_dir / f"scene_{idx:03d}.mp4"
+                chunk_path = tmp_dir / f"scene_{idx:03d}.mkv"
                 cmd = build_scene_video_command(scene, request.scene_list.output, chunk_path)
                 if self.ffmpeg_exe:
                     cmd[0] = self.ffmpeg_exe

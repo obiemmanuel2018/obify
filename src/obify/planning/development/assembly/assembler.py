@@ -22,7 +22,10 @@ _MOTION_FITS = {"loop", "trim", "stretch"}
 _SHOT_TYPES = {"establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"}
 _EDIT_EMPHASIS = {"low", "medium", "high"}
 _CUT_STYLES = {"normal", "hard", "soft", "delayed", "audio_first", "picture_first"}
-_CAMERA_MOVES = {"slow_push", "pull_back", "pan", "drift", "locked", "settle"}
+_CAMERA_MOVES = {
+    "slow_push", "pull_back", "pan", "drift", "locked", "settle",
+    "orbit", "dolly_zoom", "rack_focus",
+}
 _CAMERA_INTENSITIES = {"subtle", "normal", "dramatic"}
 _CAMERA_ANCHORS = {"center", "face_left_third", "object_right", "horizon"}
 _GRADE_TEMPERATURES = {"neutral", "warm", "cool"}

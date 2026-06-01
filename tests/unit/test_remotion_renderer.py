@@ -1,0 +1,233 @@
+import json
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import pytest
+
+from obify.core.models import (
+    AudioSettings,
+    MotionVisual,
+    OutputSettings,
+    Scene,
+    SceneList,
+    StillVisual,
+    VisualClip,
+)
+from obify.core.settings import RemotionSettings, Settings
+from obify.renderers.base import RenderRequest
+from obify.renderers.ffmpeg.filtergraph import build_visual_master_finalize_command
+from obify.renderers.hybrid.renderer import HybridRenderer
+from obify.presentation.review import approve_presentation_plan
+from obify.renderers.remotion.exporter import RemotionExportError, export_remotion_props
+from obify.renderers.remotion.renderer import RemotionRenderer
+from obify.services.rendering import _select_renderer
+
+
+def _scene_list(tmp_path: Path) -> SceneList:
+    assets = tmp_path / "video" / "assets"
+    return SceneList(
+        title="Documentary",
+        slug="documentary",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=[
+            Scene(
+                id="scene-01",
+                start_sec=0.0,
+                duration_sec=3.0,
+                voiceover_path=tmp_path / "voiceover.mp3",
+                visuals=[
+                    VisualClip(
+                        visual=StillVisual(path=assets / "image.png"),
+                        id="clip-01",
+                    ),
+                    VisualClip(
+                        visual=MotionVisual(path=assets / "depthflow.mp4"),
+                        id="clip-02",
+                    ),
+                ],
+                transition_in=None,
+            )
+        ],
+        audio=AudioSettings(),
+        intro=None,
+        outro=None,
+    )
+
+
+def _write_plan(video_dir: Path) -> None:
+    path = video_dir / "cache" / "presentation" / "plan.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "template_family": "documentary",
+                "style_pack": "documentary_editorial",
+                "seed": "episode-01",
+                "scenes": [
+                    {
+                        "scene_id": "scene-01",
+                        "pattern": "full_frame_visual",
+                        "variant": "slow_push",
+                        "intensity": "medium",
+                        "props": {},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_export_remotion_props_normalizes_timeline_style_and_assets(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    _write_plan(video_dir)
+
+    path = export_remotion_props(video_dir, _scene_list(tmp_path))
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["timeline"]["durationInFrames"] == 90
+    assert payload["timeline"]["scenes"][0]["from"] == 0
+    assert payload["presentation"]["templateFamily"] == "documentary"
+    assert payload["stylePack"]["colors"]["accent"] == "#b4493d"
+    assert [asset["kind"] for asset in payload["assets"]["scene-01"]] == [
+        "still",
+        "motion",
+    ]
+    assert payload["assets"]["scene-01"][1]["src"] == "public:assets/depthflow.mp4"
+
+
+def test_export_remotion_props_requires_matching_plan_scenes(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    _write_plan(video_dir)
+    plan = video_dir / "cache" / "presentation" / "plan.json"
+    payload = json.loads(plan.read_text(encoding="utf-8"))
+    payload["scenes"][0]["scene_id"] = "other-scene"
+    plan.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(RemotionExportError, match="scene ids must match"):
+        export_remotion_props(video_dir, _scene_list(tmp_path))
+
+
+def test_remotion_renderer_invokes_pinned_workspace_cli(tmp_path: Path):
+    workspace = tmp_path / "remotion"
+    workspace.mkdir()
+    (workspace / "package.json").write_text("{}", encoding="utf-8")
+    props = tmp_path / "props.json"
+    props.write_text("{}", encoding="utf-8")
+    output = tmp_path / "visual-master.mp4"
+
+    def fake_run(cmd, **kwargs):
+        output.write_bytes(b"video")
+        assert kwargs["cwd"] == workspace
+        assert "DocumentaryEpisode" in cmd
+        assert "--concurrency=3" in cmd
+        assert f"--public-dir={tmp_path.resolve()}" in cmd
+        return Mock(returncode=0, stderr="")
+
+    with patch("obify.renderers.remotion.renderer.shutil.which", return_value="npm.cmd"):
+        with patch("obify.renderers.remotion.renderer.subprocess.run", side_effect=fake_run):
+            result = RemotionRenderer(
+                workspace=workspace,
+                concurrency=3,
+            ).render_visual_master(props, output, public_dir=tmp_path)
+
+    assert result == output
+
+
+def test_remotion_renderer_invokes_preview_still(tmp_path: Path):
+    workspace = tmp_path / "remotion"
+    workspace.mkdir()
+    (workspace / "package.json").write_text("{}", encoding="utf-8")
+    props = tmp_path / "props.json"
+    props.write_text("{}", encoding="utf-8")
+    output = tmp_path / "preview.png"
+
+    def fake_run(cmd, **kwargs):
+        output.write_bytes(b"image")
+        assert kwargs["cwd"] == workspace
+        assert "still" in cmd
+        assert "--frame=42" in cmd
+        assert f"--public-dir={tmp_path.resolve()}" in cmd
+        return Mock(returncode=0, stderr="")
+
+    with patch("obify.renderers.remotion.renderer.shutil.which", return_value="npm.cmd"):
+        with patch("obify.renderers.remotion.renderer.subprocess.run", side_effect=fake_run):
+            result = RemotionRenderer(workspace=workspace).render_preview_still(
+                props,
+                output,
+                public_dir=tmp_path,
+                frame=42,
+            )
+
+    assert result == output
+
+
+def test_ffmpeg_visual_master_finalize_command_reuses_audio_path(tmp_path: Path):
+    cmd = build_visual_master_finalize_command(
+        _scene_list(tmp_path),
+        tmp_path / "visual-master.mp4",
+        tmp_path / "final.mp4",
+    )
+    graph = cmd[cmd.index("-filter_complex") + 1]
+
+    assert cmd[:4] == ["ffmpeg", "-y", "-i", (tmp_path / "visual-master.mp4").as_posix()]
+    assert (tmp_path / "voiceover.mp3").as_posix() in cmd
+    assert "[0:v]scale=1920:1080" in graph
+    assert "scale=iw:ih:out_range=tv,format=yuv420p,setparams=range=tv[vout_master]" in graph
+    assert "loudnorm=I=-16:TP=-1.5:LRA=11" in graph
+
+
+def test_hybrid_renderer_exports_renders_and_finalizes(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    output = video_dir / "output" / "documentary.mp4"
+    _write_plan(video_dir)
+    approve_presentation_plan(video_dir)
+    remotion = Mock()
+    ffmpeg = Mock()
+    ffmpeg.finalize_visual_master.return_value = output
+    renderer = HybridRenderer(remotion=remotion, ffmpeg=ffmpeg)
+    request = RenderRequest(scene_list=_scene_list(tmp_path), output_path=output)
+
+    result = renderer.render(request)
+
+    props = video_dir / "cache" / "render" / "remotion" / "props.json"
+    visual_master = video_dir / "cache" / "render" / "remotion" / "visual-master.mp4"
+    remotion.render_visual_master.assert_called_once_with(
+        props,
+        visual_master,
+        public_dir=video_dir,
+    )
+    ffmpeg.finalize_visual_master.assert_called_once_with(
+        request,
+        visual_master,
+        progress_cb=None,
+    )
+    assert result == output
+
+
+def test_hybrid_renderer_rejects_unapproved_presentation(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    output = video_dir / "output" / "documentary.mp4"
+    _write_plan(video_dir)
+    renderer = HybridRenderer(remotion=Mock(), ffmpeg=Mock())
+
+    with pytest.raises(ValueError, match="presentation is not approved"):
+        renderer.render(RenderRequest(scene_list=_scene_list(tmp_path), output_path=output))
+
+
+def test_service_selector_builds_hybrid_renderer_from_settings(tmp_path: Path):
+    renderer = _select_renderer(
+        "hybrid",
+        settings=Settings(
+            remotion=RemotionSettings(
+                workspace=tmp_path / "remotion",
+                composition="DocumentaryEpisode",
+                concurrency=5,
+            )
+        ),
+    )
+
+    assert isinstance(renderer, HybridRenderer)
+    assert renderer.remotion.workspace == tmp_path / "remotion"
+    assert renderer.remotion.concurrency == 5

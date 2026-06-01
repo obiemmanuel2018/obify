@@ -5,16 +5,16 @@ from pathlib import Path
 from typing import Literal
 
 from obify.core.render_readiness import (
+    RenderReadinessIssue,
     RenderReadinessReport,
     check_render_readiness,
-    render_readiness_error_summary,
 )
 from obify.core.settings import Settings
 from obify.orchestration.queue import JobOutcome, JobResult, run_videos
 from obify.renderers.base import FakeRenderer
 from obify.services.projects import resolve_video_path
 
-RendererName = Literal["fake", "ffmpeg"]
+RendererName = Literal["fake", "ffmpeg", "hybrid"]
 
 
 @dataclass(frozen=True)
@@ -34,9 +34,23 @@ def inspect_render_readiness(
     project: Path,
     *,
     settings: Settings,
+    renderer: RendererName | None = None,
 ) -> RenderReadinessResult:
     video_dir = _resolve_render_project(project, settings=settings)
     report = check_render_readiness(video_dir, settings=settings)
+    renderer_name = renderer or settings.renderer.default
+    if renderer_name == "hybrid":
+        from obify.presentation.review import inspect_presentation_review
+
+        presentation = inspect_presentation_review(video_dir)
+        if not presentation.approved:
+            report.issues.append(
+                RenderReadinessIssue(
+                    "error",
+                    "hybrid renderer requires approved presentation: "
+                    + "; ".join(presentation.issues),
+                )
+            )
     return RenderReadinessResult(video_dir=video_dir, report=report)
 
 
@@ -98,5 +112,21 @@ def _select_renderer(name: str, *, settings: Settings):
         return FFmpegRenderer(
             ffmpeg_exe=settings.ffmpeg.exe,
             temp_dir=settings.ffmpeg.temp_dir,
+        )
+    if normalized == "hybrid":
+        from obify.renderers.ffmpeg.renderer import FFmpegRenderer
+        from obify.renderers.hybrid.renderer import HybridRenderer
+        from obify.renderers.remotion.renderer import RemotionRenderer
+
+        return HybridRenderer(
+            remotion=RemotionRenderer(
+                workspace=settings.remotion.workspace,
+                composition=settings.remotion.composition,
+                concurrency=settings.remotion.concurrency,
+            ),
+            ffmpeg=FFmpegRenderer(
+                ffmpeg_exe=settings.ffmpeg.exe,
+                temp_dir=settings.ffmpeg.temp_dir,
+            ),
         )
     raise ValueError(f"unknown renderer: {name!r}")

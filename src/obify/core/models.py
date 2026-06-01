@@ -7,6 +7,9 @@ KEN_BURNS_VARIANTS = (
     "slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right",
     "subtle_zoom_in", "dramatic_zoom_in", "subtle_zoom_out", "dramatic_zoom_out",
     "subtle_pan_left", "dramatic_pan_left", "subtle_pan_right", "dramatic_pan_right",
+    "subtle_pan_up", "dramatic_pan_up", "subtle_pan_down", "dramatic_pan_down",
+    "pan_up_left", "pan_up_right", "pan_down_left", "pan_down_right",
+    "push_pan_left", "push_pan_right", "push_pan_up", "push_pan_down",
     "zoom_in_hold", "zoom_out_hold", "pan_left_settle", "pan_right_settle",
     "pan_up", "pan_down", "hold",
 )
@@ -14,6 +17,9 @@ KenBurns = Literal[
     "slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right",
     "subtle_zoom_in", "dramatic_zoom_in", "subtle_zoom_out", "dramatic_zoom_out",
     "subtle_pan_left", "dramatic_pan_left", "subtle_pan_right", "dramatic_pan_right",
+    "subtle_pan_up", "dramatic_pan_up", "subtle_pan_down", "dramatic_pan_down",
+    "pan_up_left", "pan_up_right", "pan_down_left", "pan_down_right",
+    "push_pan_left", "push_pan_right", "push_pan_up", "push_pan_down",
     "zoom_in_hold", "zoom_out_hold", "pan_left_settle", "pan_right_settle",
     "pan_up", "pan_down", "hold",
 ]
@@ -31,7 +37,10 @@ TextPosition = Literal["center", "lower", "upper"]
 ShotType = Literal["establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"]
 EditEmphasis = Literal["low", "medium", "high"]
 EditCutStyle = Literal["normal", "hard", "soft", "delayed", "audio_first", "picture_first"]
-CameraMove = Literal["slow_push", "pull_back", "pan", "drift", "locked", "settle"]
+CameraMove = Literal[
+    "slow_push", "pull_back", "pan", "drift", "locked", "settle",
+    "orbit", "dolly_zoom", "rack_focus",
+]
 CameraIntensity = Literal["subtle", "normal", "dramatic"]
 CameraAnchor = Literal["center", "face_left_third", "object_right", "horizon"]
 GradeTemperature = Literal["neutral", "warm", "cool"]

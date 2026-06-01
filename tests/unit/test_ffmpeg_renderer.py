@@ -97,6 +97,7 @@ def test_renderer_uses_chunked_mode_for_large_scene_lists(tmp_path: Path):
     first_cmd = run.call_args_list[0].args[0]
     final_cmd = run.call_args_list[-1].args[0]
     assert "-an" in first_cmd
+    assert Path(first_cmd[-1]).suffix == ".mkv"
     assert "-/filter_complex" in final_cmd
     assert out.exists()
 
@@ -126,6 +127,7 @@ def test_renderer_uses_configured_temp_dir_for_chunks_and_filter_scripts(tmp_pat
 
     chunk_outputs = seen_outputs[:-1]
     assert chunk_outputs
+    assert all(path.suffix == ".mkv" for path in chunk_outputs)
     assert all(render_tmp in path.parents for path in chunk_outputs)
     assert seen_scripts
     assert all(render_tmp in path.parents for path in seen_scripts)

@@ -5,6 +5,8 @@ from typing import Annotated, Any, Literal, Union
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from obify.core.models import CameraMove, KenBurns
+
 
 _RESOLUTION_RE = re.compile(r"^\d{3,5}x\d{3,5}$")
 
@@ -21,7 +23,7 @@ class EditSpec(_Strict):
 
 
 class CameraSpec(_Strict):
-    move: Literal["slow_push", "pull_back", "pan", "drift", "locked", "settle"] = "slow_push"
+    move: CameraMove = "slow_push"
     intensity: Literal["subtle", "normal", "dramatic"] = "subtle"
     anchor: Literal["center", "face_left_third", "object_right", "horizon"] = "center"
     settle_last_sec: float = Field(default=0.0, ge=0)
@@ -44,13 +46,7 @@ class StillVisualSpec(_Strict):
     path: str
     fit: Literal["cover", "contain"] = "cover"
     duration_sec: float | None = Field(default=None, gt=0)
-    ken_burns: Literal[
-        "slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right",
-        "subtle_zoom_in", "dramatic_zoom_in", "subtle_zoom_out", "dramatic_zoom_out",
-        "subtle_pan_left", "dramatic_pan_left", "subtle_pan_right", "dramatic_pan_right",
-        "zoom_in_hold", "zoom_out_hold", "pan_left_settle", "pan_right_settle",
-        "pan_up", "pan_down", "hold",
-    ] | None = None
+    ken_burns: KenBurns | None = None
 
 
 class MotionVisualSpec(_Strict):
@@ -131,13 +127,7 @@ class StillVisualClipSpec(_Strict):
     type: Literal["still"]
     path: str
     fit: Literal["cover", "contain"] = "cover"
-    ken_burns: Literal[
-        "slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right",
-        "subtle_zoom_in", "dramatic_zoom_in", "subtle_zoom_out", "dramatic_zoom_out",
-        "subtle_pan_left", "dramatic_pan_left", "subtle_pan_right", "dramatic_pan_right",
-        "zoom_in_hold", "zoom_out_hold", "pan_left_settle", "pan_right_settle",
-        "pan_up", "pan_down", "hold",
-    ] | None = None
+    ken_burns: KenBurns | None = None
     anchor: str | None = None
     duration_sec: float | None = Field(default=None, gt=0)
     shot_type: Literal["establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"] | None = None
@@ -196,13 +186,7 @@ class GeneratedStillVisualClipSpec(_Strict):
     type: Literal["generated_still"]
     output: str
     fit: Literal["cover", "contain"] = "cover"
-    ken_burns: Literal[
-        "slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right",
-        "subtle_zoom_in", "dramatic_zoom_in", "subtle_zoom_out", "dramatic_zoom_out",
-        "subtle_pan_left", "dramatic_pan_left", "subtle_pan_right", "dramatic_pan_right",
-        "zoom_in_hold", "zoom_out_hold", "pan_left_settle", "pan_right_settle",
-        "pan_up", "pan_down", "hold",
-    ] | None = None
+    ken_burns: KenBurns | None = None
     characters: list[str] = Field(default_factory=list)
     generation: GenerationSpec = Field(default_factory=GenerationSpec)
     anchor: str | None = None
@@ -487,13 +471,7 @@ class OutputSpec(_Strict):
     style: Literal["standard", "cinematic", "documentary", "shorts"] = "standard"
     ken_burns_quality: Literal["standard", "premium"] = "standard"
     render_quality: Literal["draft", "balanced", "premium", "master"] = "premium"
-    default_ken_burns: Literal[
-        "slow_zoom_in", "slow_zoom_out", "pan_left", "pan_right",
-        "subtle_zoom_in", "dramatic_zoom_in", "subtle_zoom_out", "dramatic_zoom_out",
-        "subtle_pan_left", "dramatic_pan_left", "subtle_pan_right", "dramatic_pan_right",
-        "zoom_in_hold", "zoom_out_hold", "pan_left_settle", "pan_right_settle",
-        "pan_up", "pan_down", "hold",
-    ] | None = None
+    default_ken_burns: KenBurns | None = None
 
     @field_validator("resolution")
     @classmethod

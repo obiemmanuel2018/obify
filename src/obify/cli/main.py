@@ -3,13 +3,14 @@ from __future__ import annotations
 from obify.cli.root import cli
 
 # Import command modules for Click registration side effects.
-from obify.cli import base_commands as _base_commands
-from obify.cli import generation_commands as _generation_commands
-from obify.cli import plan_commands as _plan_commands
-from obify.cli import render_commands as _render_commands
-from obify.cli import script_commands as _script_commands
-from obify.cli import timeline_commands as _timeline_commands
-from obify.cli import workspace_commands as _workspace_commands
+from obify.cli import base_commands as _base_commands  # noqa: F401
+from obify.cli import generation_commands as _generation_commands  # noqa: F401
+from obify.cli import plan_commands as _plan_commands  # noqa: F401
+from obify.cli import presentation_commands as _presentation_commands  # noqa: F401
+from obify.cli import render_commands as _render_commands  # noqa: F401
+from obify.cli import script_commands as _script_commands  # noqa: F401
+from obify.cli import timeline_commands as _timeline_commands  # noqa: F401
+from obify.cli import workspace_commands as _workspace_commands  # noqa: F401
 
 
 if __name__ == "__main__":

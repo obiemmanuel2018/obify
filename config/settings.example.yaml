@@ -15,6 +15,13 @@ ffmpeg:
   # Optional: put large render chunks on a drive with more free space.
   # temp_dir: D:/obify-temp
 
+# Optional visual-composition workspace used by the hybrid renderer.
+# FFmpeg still performs final audio mixing, muxing, encoding, probing, and QA.
+remotion:
+  workspace: ./remotion
+  composition: DocumentaryEpisode
+  concurrency: 2
+
 planning:
   # Planning itself is local and always compiles script.md into
   # cache/planning/plan.json. The provider/model settings below are only used
@@ -85,6 +92,22 @@ generation:
   # Generation order is: voiceover -> stills -> music -> sfx -> motion.
   # Each provider block below matches the built-in defaults unless you override
   # them for your environment.
+  # Minimum mix levels applied during `obify manifest compile`. If the sound
+  # designer makes a cue quieter than these floors, Obify raises it to the floor.
+  # Less negative is louder.
+  audio_mix_floors:
+    music:
+      base_gain_db: -16.0
+      ducked_gain_db: -22.0
+    ambience:
+      base_gain_db: -14.0
+      ducked_gain_db: -20.0
+    sfx_background:
+      base_gain_db: -20.0
+      ducked_gain_db: -26.0
+    sfx_foreground:
+      base_gain_db: -16.0
+      ducked_gain_db: -22.0
   providers:
     elevenlabs:
       api_key_env: ELEVENLABS_API_KEY
@@ -129,16 +152,15 @@ generation:
       #   depthflow input -i image.png [animation] main --render --no-turbo -o output.mp4 --time 5
       # --no-turbo is intentional on Windows: the faster export path can
       # produce an empty MP4 on some OpenGL/FFmpeg combinations.
-      # Keep fallback as fail unless Obify later wires DepthFlow failure back
-      # into the full FFmpeg render path with timeline context.
-      fallback: fail            # one of: fail, ffmpeg
       # Depth maps are generated before parallax videos and cached under each
       # video's cache/depthflow/depthmaps directory. Obify disables DepthFlow's
       # broken non-interactive Torch auto-install and calls this estimator
       # explicitly when a cached depth map is missing.
       depth_estimator: anything2 # one of: anything2, anything1, depthpro, zoedepth, marigold
       depth_model: small
-      depth_dtype: uint16
+      # DepthFlow's renderer expects an 8-bit depth image. Higher precision
+      # estimator output can render as an effectively static clip.
+      depth_dtype: uint8
       # Optional escape hatch if your DepthFlow install exposes different args.
       # Tokens {animation_args} and {resolution_args} expand to multiple args.
       # command_template:

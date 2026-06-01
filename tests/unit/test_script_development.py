@@ -1195,6 +1195,9 @@ def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_typ
         "drift",
         "locked",
         "settle",
+        "orbit",
+        "dolly_zoom",
+        "rack_focus",
     ]
     assert visual_constraints["directorial_metadata"]["grade"]["temperature"] == [
         "neutral",

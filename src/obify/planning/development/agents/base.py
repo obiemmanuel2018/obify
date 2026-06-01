@@ -317,6 +317,12 @@ def _production_constraints(settings: PlanningSettings, role: str) -> dict[str, 
                 "Choose directorial metadata only from directorial_metadata.",
             ],
         }
+    if role == "presentation_director":
+        from obify.planning.development.agents.presentation_director.run import (
+            presentation_constraints,
+        )
+
+        constraints["presentation"] = presentation_constraints()
     if role == "scene_writer":
         constraints["opening"] = {
             "rules": [

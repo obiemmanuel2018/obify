@@ -100,7 +100,11 @@ def manifest_compile_cmd(
 
     try:
         plan = load_plan_json(plan_file)
-        manifest = manifest_from_plan(plan, provenance=provenance)
+        manifest = manifest_from_plan(
+            plan,
+            provenance=provenance,
+            audio_mix_floors=settings.generation.audio_mix_floors,
+        )
     except (ManifestCompileError, ValueError) as exc:
         click.secho(f"manifest compile error: {exc}", fg="red")
         raise SystemExit(1)
@@ -114,7 +118,12 @@ def manifest_compile_cmd(
         click.secho("no file written; remove --dry-run to save the manifest", fg="yellow")
         return
 
-    write_manifest_from_plan(plan, manifest_file, provenance=provenance)
+    write_manifest_from_plan(
+        plan,
+        manifest_file,
+        provenance=provenance,
+        audio_mix_floors=settings.generation.audio_mix_floors,
+    )
     click.secho(f"wrote: {manifest_file}", fg="green")
 
 
@@ -127,7 +136,7 @@ _GEN_PROVIDER_CHOICE = click.Choice(
     ["fake", "elevenlabs", "elevenlabs_music", "elevenlabs_sfx", "fal", "depthflow"],
     case_sensitive=False,
 )
-_RENDERER_CHOICE = click.Choice(["fake", "ffmpeg"], case_sensitive=False)
+_RENDERER_CHOICE = click.Choice(["fake", "ffmpeg", "hybrid"], case_sensitive=False)
 
 
 def _generation_provider_registry(
@@ -849,11 +858,17 @@ def smoke_run_cmd(
             raise RuntimeError("smoke render readiness failed")
 
         renderer_name = renderer or settings.renderer.default
-        selected_renderer = _select_renderer(
-            renderer_name,
-            ffmpeg_exe=settings.ffmpeg.exe,
-            ffmpeg_temp_dir=settings.ffmpeg.temp_dir,
-        )
+        renderer_kwargs = {
+            "ffmpeg_exe": settings.ffmpeg.exe,
+            "ffmpeg_temp_dir": settings.ffmpeg.temp_dir,
+        }
+        if renderer_name.lower() == "hybrid":
+            renderer_kwargs.update(
+                remotion_workspace=settings.remotion.workspace,
+                remotion_composition=settings.remotion.composition,
+                remotion_concurrency=settings.remotion.concurrency,
+            )
+        selected_renderer = _select_renderer(renderer_name, **renderer_kwargs)
         result = run_videos(
             [video_path],
             renderer=selected_renderer,
@@ -877,14 +892,21 @@ def render_cmd() -> None:
 
 @render_cmd.command(name="readiness")
 @click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option(
+    "--renderer",
+    type=_RENDERER_CHOICE,
+    default=None,
+    help="Include renderer-specific readiness checks.",
+)
 @click.pass_context
-def render_readiness_cmd(ctx: click.Context, video_path: Path) -> None:
+def render_readiness_cmd(ctx: click.Context, video_path: Path, renderer: str | None) -> None:
     """Check whether a video can be rendered safely."""
-    from obify.core.render_readiness import check_render_readiness
+    from obify.services.rendering import inspect_render_readiness
 
     settings: Settings = ctx.obj["settings"]
     video_path = _resolve_video_path(video_path, settings)
-    report = check_render_readiness(video_path, settings=settings)
+    result = inspect_render_readiness(video_path, settings=settings, renderer=renderer)
+    report = result.report
     _print_render_readiness(report, video_path)
     if not report.ok:
         raise SystemExit(1)
@@ -1393,12 +1415,27 @@ def _select_renderer(
     *,
     ffmpeg_exe: str | None = None,
     ffmpeg_temp_dir: Path | None = None,
+    remotion_workspace: Path = Path("remotion"),
+    remotion_composition: str = "DocumentaryEpisode",
+    remotion_concurrency: int = 2,
 ):
     if name == "fake":
         return FakeRenderer()
     if name == "ffmpeg":
         from obify.renderers.ffmpeg.renderer import FFmpegRenderer
         return FFmpegRenderer(ffmpeg_exe=ffmpeg_exe, temp_dir=ffmpeg_temp_dir)
+    if name == "hybrid":
+        from obify.renderers.ffmpeg.renderer import FFmpegRenderer
+        from obify.renderers.hybrid.renderer import HybridRenderer
+        from obify.renderers.remotion.renderer import RemotionRenderer
+        return HybridRenderer(
+            remotion=RemotionRenderer(
+                workspace=remotion_workspace,
+                composition=remotion_composition,
+                concurrency=remotion_concurrency,
+            ),
+            ffmpeg=FFmpegRenderer(ffmpeg_exe=ffmpeg_exe, temp_dir=ffmpeg_temp_dir),
+        )
     raise click.UsageError(f"unknown renderer: {name!r}")
 
 

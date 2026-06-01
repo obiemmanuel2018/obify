@@ -195,10 +195,9 @@ generation:
     depthflow:
       exe: depthflow
       default_model: cinematic-parallax
-      fallback: fail
       depth_estimator: anything2
       depth_model: small
-      depth_dtype: uint16
+      depth_dtype: uint8
 ```
 
 Then set motion generation to DepthFlow in a video manifest or channel defaults:

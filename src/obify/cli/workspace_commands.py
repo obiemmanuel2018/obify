@@ -56,7 +56,7 @@ def init_workspace(workspace: Path) -> None:
     (content_dir / "channels").mkdir(parents=True, exist_ok=True)
     _write_yaml_new(settings_path, {
         "content_root": "./content",
-        "renderer": {"default": "ffmpeg"},
+        "renderer": {"default": "hybrid"},
     })
     click.secho(f"created workspace: {workspace.resolve()}", fg="green")
     click.echo(f"settings: {settings_path}")

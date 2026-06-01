@@ -3,6 +3,10 @@
 This isolated workspace renders validated documentary presentation plans.
 Python remains the source of truth for pattern selection, timing, and asset
 paths. Remotion only translates registered patterns into a visual master.
+Remotion Bits is used inside Obify's own documentary components, so presentation
+plans should keep using semantic patterns such as `kinetic_quote`,
+`montage_grid`, and `typewritten_record` instead of naming third-party
+libraries.
 
 ```powershell
 npm install

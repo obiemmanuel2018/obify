@@ -1,0 +1,27 @@
+title: Obify Remotion Documentary Demo
+slug: obify-remotion-documentary-demo
+defaults:
+  output:
+    resolution: 1920x1080
+    framerate: 30
+    format: mp4
+    codec: h264
+    style: documentary
+    default_ken_burns: subtle_zoom_in
+    transition_dur_sec: 0
+  audio:
+    voiceover_gain_db: 0
+  generation:
+    defaults:
+      voiceover:
+        provider: elevenlabs
+        model: eleven_multilingual_v2
+      stills:
+        provider: local
+      motion:
+        provider: depthflow
+        duration_sec: 5
+      music:
+        provider: local
+      sfx:
+        provider: local

@@ -46,7 +46,7 @@ def init_user_config(
 
     settings_data = {
         "content_root": content_root.as_posix(),
-        "renderer": {"default": "ffmpeg"},
+        "renderer": {"default": "hybrid"},
         "planning": {
             "provider": "anthropic",
             "model": "sonnet",

@@ -43,11 +43,11 @@ def inspect_render_readiness(
         from obify.presentation.review import inspect_presentation_review
 
         presentation = inspect_presentation_review(video_dir)
-        if not presentation.approved:
+        if not presentation.ready:
             report.issues.append(
                 RenderReadinessIssue(
                     "error",
-                    "hybrid renderer requires approved presentation: "
+                    "hybrid renderer requires prepared presentation: "
                     + "; ".join(presentation.issues),
                 )
             )

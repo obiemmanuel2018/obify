@@ -158,7 +158,7 @@ Put `obify.settings.yaml` in the `Automation/` folder:
 ```yaml
 content_root: C:/Users/YourName/Desktop/Automation/content
 renderer:
-  default: ffmpeg
+  default: hybrid
 generation:
   providers:
     elevenlabs:

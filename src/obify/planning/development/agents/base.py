@@ -322,7 +322,7 @@ def _production_constraints(settings: PlanningSettings, role: str) -> dict[str, 
             presentation_constraints,
         )
 
-        constraints["presentation"] = presentation_constraints()
+        constraints["presentation"] = presentation_constraints(settings)
     if role == "scene_writer":
         constraints["opening"] = {
             "rules": [

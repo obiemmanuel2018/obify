@@ -37,6 +37,7 @@ class ScenePresentationIntent:
 
     scene_id: str
     pattern: str | None = None
+    implementation: str | None = None
     intensity: PresentationIntensity = "medium"
     purpose: str | None = None
     props: dict[str, Any] = field(default_factory=dict)
@@ -45,6 +46,8 @@ class ScenePresentationIntent:
         _require_text(self.scene_id, "scene presentation intent scene_id")
         if self.pattern is not None:
             _require_text(self.pattern, "scene presentation intent pattern")
+        if self.implementation is not None:
+            _require_text(self.implementation, "scene presentation intent implementation")
         _require_intensity(self.intensity)
 
     def to_dict(self) -> dict[str, Any]:
@@ -75,6 +78,7 @@ class ResolvedScenePresentation:
     scene_id: str
     pattern: str
     variant: str
+    implementation: str = "custom"
     intensity: PresentationIntensity = "medium"
     props: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -82,6 +86,7 @@ class ResolvedScenePresentation:
     def __post_init__(self) -> None:
         _require_text(self.scene_id, "resolved scene presentation scene_id")
         _require_text(self.pattern, "resolved scene presentation pattern")
+        _require_text(self.implementation, "resolved scene presentation implementation")
         _require_text(self.variant, "resolved scene presentation variant")
         _require_intensity(self.intensity)
 

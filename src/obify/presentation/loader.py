@@ -9,6 +9,9 @@ import yaml
 from obify.presentation.catalog import (
     PresentationCatalog,
     PresentationCatalogError,
+    PatternImplementation,
+    PatternProp,
+    PatternProps,
     ScenePattern,
     StylePack,
     TemplateFamily,
@@ -74,6 +77,14 @@ def _pattern_from_dict(data: dict[str, Any], *, source: str) -> ScenePattern:
     return ScenePattern(
         id=_required_text(data, "id", source=source),
         variants=_string_tuple(data.get("variants"), "variants", source=source),
+        implementations=tuple(
+            _implementation_from_dict(item, source=source)
+            for item in _list_of_mappings(
+                data.get("implementations", []),
+                "implementations",
+                source=source,
+            )
+        ),
         supported_asset_kinds=_string_tuple(
             data.get("supported_asset_kinds", []),
             "supported_asset_kinds",
@@ -89,6 +100,46 @@ def _pattern_from_dict(data: dict[str, Any], *, source: str) -> ScenePattern:
             "fallback_pattern",
             source=source,
         ),
+        props=_pattern_props_from_dict(
+            _mapping(data.get("props", {}), "props", source=source),
+            source=source,
+        ),
+        metadata=_mapping(data.get("metadata", {}), "metadata", source=source),
+    )
+
+
+def _pattern_props_from_dict(data: dict[str, Any], *, source: str) -> PatternProps:
+    fields = _mapping(data.get("fields", {}), "props.fields", source=source)
+    return PatternProps(
+        fields={
+            name: _pattern_prop_from_dict(
+                _mapping(value, f"props.fields.{name}", source=source),
+                source=source,
+            )
+            for name, value in fields.items()
+        },
+        additional_properties=_boolean(
+            data.get("additional_properties", False),
+            "props.additional_properties",
+            source=source,
+        ),
+    )
+
+
+def _pattern_prop_from_dict(data: dict[str, Any], *, source: str) -> PatternProp:
+    return PatternProp(
+        type=_required_text(data, "type", source=source),
+        required=_boolean(data.get("required", False), "required", source=source),
+        description=_optional_text(data.get("description"), "description", source=source),
+    )
+
+
+def _implementation_from_dict(data: dict[str, Any], *, source: str) -> PatternImplementation:
+    return PatternImplementation(
+        id=_required_text(data, "id", source=source),
+        component=_required_text(data, "component", source=source),
+        variants=_string_tuple(data.get("variants"), "variants", source=source),
+        default=bool(data.get("default", False)),
         metadata=_mapping(data.get("metadata", {}), "metadata", source=source),
     )
 
@@ -139,6 +190,12 @@ def _optional_text(value: Any, field_name: str, *, source: str) -> str | None:
         return None
     if not isinstance(value, str) or not value.strip():
         raise PresentationCatalogError(f"{source} {field_name} must be a non-empty string")
+    return value
+
+
+def _boolean(value: Any, field_name: str, *, source: str) -> bool:
+    if not isinstance(value, bool):
+        raise PresentationCatalogError(f"{source} {field_name} must be a boolean")
     return value
 
 

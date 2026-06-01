@@ -1,6 +1,6 @@
 import {Sequence, useVideoConfig} from "remotion";
 import type {EpisodeProps} from "../schema";
-import {DocumentaryPattern} from "../patterns/documentary";
+import {PresentationPattern} from "../patterns";
 
 export const SceneSequence = ({
   props,
@@ -24,7 +24,8 @@ export const SceneSequence = ({
       durationInFrames={durationInFrames}
       premountFor={fps}
     >
-      <DocumentaryPattern
+      <PresentationPattern
+        templateFamily={props.presentation.templateFamily}
         scene={scene}
         assets={props.assets[sceneId] ?? []}
         stylePack={props.stylePack}

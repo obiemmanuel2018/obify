@@ -38,7 +38,6 @@ def create_server():
     server.tool()(tools.compile_project_manifest)
     server.tool()(tools.prepare_project_presentation)
     server.tool()(tools.preview_project_presentation)
-    server.tool()(tools.approve_project_presentation)
     server.tool()(tools.presentation_status)
     server.tool()(tools.sync_characters)
     server.tool()(tools.character_status)

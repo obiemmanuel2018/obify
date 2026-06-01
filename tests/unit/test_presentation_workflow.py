@@ -2,16 +2,13 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 import yaml
 from click.testing import CliRunner
 
 from obify.cli.main import cli
 from obify.core.settings import Settings
-from obify.presentation.review import (
-    approve_presentation_plan,
-    assert_presentation_approved,
-    inspect_presentation_review,
-)
+from obify.presentation.review import assert_presentation_prepared, inspect_presentation_review
 from obify.services.presentation import (
     prepare_presentation,
     presentation_history_path,
@@ -109,30 +106,97 @@ def test_prepare_presentation_uses_development_director_artifact(tmp_path: Path)
     assert result.plan.scenes[0].pattern == "archive_focus"
 
 
-def test_presentation_approval_is_invalidated_when_plan_changes(tmp_path: Path):
+def test_prepare_presentation_uses_semantic_quote_props_for_pattern_compatibility(
+    tmp_path: Path,
+):
     video_dir = tmp_path / "video"
     _write_manifest(video_dir)
-    prepare_presentation(video_dir, settings=Settings())
+    artifact = video_dir / "cache" / "development" / "04-presentation-director.json"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text(
+        json.dumps(
+            {
+                "stage": "presentation_director",
+                "summary": "Quote emphasis.",
+                "data": {
+                    "version": 1,
+                    "treatment": {
+                        "template_family": "documentary",
+                        "style_pack": "documentary_editorial",
+                    },
+                    "scenes": [
+                        {
+                            "scene_id": "scene-01",
+                            "pattern": "kinetic_quote",
+                            "intensity": "medium",
+                            "props": {
+                                "quote": "The records disappeared before anyone asked why.",
+                                "attribution": "Archive interview, 1987",
+                            },
+                        }
+                    ],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
 
-    approved = approve_presentation_plan(video_dir, reviewer="Editor")
+    result = prepare_presentation(video_dir, settings=Settings())
 
-    assert approved.approved
-    assert approved.reviewer == "Editor"
-    plan_path = video_dir / "cache" / "presentation" / "plan.json"
-    plan_path.write_text(plan_path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert result.plan.scenes[0].pattern == "kinetic_quote"
+    assert result.plan.scenes[0].props["attribution"] == "Archive interview, 1987"
+
+
+def test_prepare_presentation_validates_cached_director_props(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    _write_manifest(video_dir)
+    artifact = video_dir / "cache" / "development" / "04-presentation-director.json"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text(
+        json.dumps(
+            {
+                "stage": "presentation_director",
+                "summary": "Invalid quote emphasis.",
+                "data": {
+                    "version": 1,
+                    "treatment": {
+                        "template_family": "documentary",
+                        "style_pack": "documentary_editorial",
+                    },
+                    "scenes": [
+                        {
+                            "scene_id": "scene-01",
+                            "pattern": "kinetic_quote",
+                            "props": {"css": "position: absolute"},
+                        }
+                    ],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="unsupported props: css"):
+        prepare_presentation(video_dir, settings=Settings())
+
+
+def test_presentation_status_requires_plan(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    _write_manifest(video_dir)
+
     status = inspect_presentation_review(video_dir)
-    assert not status.approved
-    assert "presentation approval is stale" in status.issues
+    assert not status.ready
+    assert "cache/presentation/plan.json is missing" in status.issues
 
-    try:
-        assert_presentation_approved(video_dir)
-    except ValueError as exc:
-        assert "presentation is not approved" in str(exc)
-    else:
-        raise AssertionError("stale presentation approval should fail")
+    prepare_presentation(video_dir, settings=Settings())
+    status = inspect_presentation_review(video_dir)
+    assert status.ready
+    assert status.plan_hash is not None
+
+    assert_presentation_prepared(video_dir)
 
 
-def test_presentation_cli_prepare_approve_and_status(tmp_path: Path):
+def test_presentation_cli_prepare_and_status(tmp_path: Path):
     video_dir = tmp_path / "video"
     _write_manifest(video_dir)
     runner = CliRunner()
@@ -141,28 +205,32 @@ def test_presentation_cli_prepare_approve_and_status(tmp_path: Path):
     assert prepared.exit_code == 0, prepared.output
     assert "Presentation: documentary / documentary_editorial" in prepared.output
 
-    approved = runner.invoke(
-        cli,
-        ["presentation", "approve", str(video_dir), "--reviewer", "Editor"],
-    )
-    assert approved.exit_code == 0, approved.output
-    assert "approved: sha256:" in approved.output
-
     status = runner.invoke(cli, ["presentation", "status", str(video_dir)])
     assert status.exit_code == 0, status.output
-    assert "Presentation status: approved" in status.output
+    assert "Presentation status: prepared" in status.output
 
 
-def test_approve_presentation_records_channel_history(tmp_path: Path):
+def test_review_presentation_records_channel_history(tmp_path: Path):
     channel = tmp_path / "channels" / "the-footnoted"
     video_dir = channel / "videos" / "episode-01"
     _write_manifest(video_dir)
-    prepare_presentation(video_dir, settings=Settings())
-    runner = CliRunner()
+    image = video_dir / "assets" / "stills" / "scene-01.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"image")
 
-    approved = runner.invoke(cli, ["presentation", "approve", str(video_dir)])
+    def fake_still(self, props_path, output_path, *, public_dir, frame):
+        del self, props_path, public_dir, frame
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"preview")
+        return output_path
 
-    assert approved.exit_code == 0, approved.output
+    with patch(
+        "obify.services.presentation.RemotionRenderer.render_preview_still",
+        new=fake_still,
+    ):
+        result = review_presentation(video_dir, settings=Settings(), frames=(0,))
+
+    assert result.review.ready
     history = json.loads(presentation_history_path(video_dir).read_text(encoding="utf-8"))
     assert history["episodes"][0]["episode_id"] == "episode-01"
     assert history["episodes"][0]["style_pack"] == "documentary_editorial"
@@ -223,10 +291,22 @@ def test_render_presentation_preview_exports_props_and_still(tmp_path: Path):
         "obify.services.presentation.RemotionRenderer.render_preview_still",
         new=fake_still,
     ):
-        result = render_presentation_preview(video_dir, settings=Settings(), frame=15)
+        events: list[str] = []
+        result = render_presentation_preview(
+            video_dir,
+            settings=Settings(),
+            frame=15,
+            status_cb=events.append,
+        )
 
     assert result.props_path.exists()
     assert result.preview_path.read_bytes() == b"preview"
+    assert events == [
+        "preparing presentation plan",
+        "assembling manifest timeline",
+        "exporting Remotion props",
+        "rendering preview frame 15",
+    ]
 
 
 def test_review_presentation_renders_multiple_frames_and_contact_sheet(tmp_path: Path):
@@ -248,12 +328,29 @@ def test_review_presentation_renders_multiple_frames_and_contact_sheet(tmp_path:
         "obify.services.presentation.RemotionRenderer.render_preview_still",
         new=fake_still,
     ):
-        result = review_presentation(video_dir, settings=Settings(), frames=(0, 15, 89))
+        events: list[str] = []
+        result = review_presentation(
+            video_dir,
+            settings=Settings(),
+            frames=(0, 15, 89),
+            status_cb=events.append,
+        )
 
     assert rendered == [0, 15, 89]
     assert len(result.preview_paths) == 3
     assert result.contact_sheet_path.exists()
     assert "frame-000015.png" in result.contact_sheet_path.read_text(encoding="utf-8")
+    assert events == [
+        "preparing presentation plan",
+        "assembling manifest timeline",
+        "exporting Remotion props",
+        "rendering 3 preview frame(s): 0, 15, 89",
+        "rendering preview frame 1/3 (frame 0)",
+        "rendering preview frame 2/3 (frame 15)",
+        "rendering preview frame 3/3 (frame 89)",
+        "writing presentation contact sheet",
+        "checking presentation plan status",
+    ]
 
 
 def test_presentation_review_cli_writes_contact_sheet(tmp_path: Path):
@@ -279,5 +376,8 @@ def test_presentation_review_cli_writes_contact_sheet(tmp_path: Path):
         )
 
     assert result.exit_code == 0, result.output
+    assert "[presentation] preparing presentation plan" in result.output
+    assert "[presentation] rendering preview frame 1/2 (frame 0)" in result.output
+    assert "[presentation] rendering preview frame 2/2 (frame 15)" in result.output
     assert "contact sheet:" in result.output
     assert (video_dir / "cache" / "presentation" / "contact-sheet.html").exists()

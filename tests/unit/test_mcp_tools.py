@@ -542,7 +542,7 @@ def test_mcp_render_tools_check_readiness_and_build_with_fake_renderer(
     assert (video / "cache" / "production" / "report.json").exists()
 
 
-def test_mcp_presentation_tools_prepare_preview_approve_and_status(
+def test_mcp_presentation_tools_prepare_preview_and_status(
     tmp_path: Path,
     monkeypatch,
 ):
@@ -597,11 +597,7 @@ def test_mcp_presentation_tools_prepare_preview_approve_and_status(
 
     status = tools.presentation_status(str(video))
     assert status["ok"], status
-    assert status["approved"] is False
-
-    approved = tools.approve_project_presentation(str(video), reviewer="Editor")
-    assert approved["ok"], approved
-    assert approved["approved"] is True
+    assert status["ready"] is True
 
     ready = tools.render_readiness(str(video), renderer="hybrid")
     assert ready["ok"], ready

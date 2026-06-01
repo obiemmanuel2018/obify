@@ -15,6 +15,7 @@ from obify.core.settings import (
     FFmpegSettings,
     GenerationRetrySettings,
     PlanningSettings,
+    PresentationPlanningSettings,
     RemotionSettings,
     RendererSettings,
     Settings,
@@ -27,7 +28,7 @@ from obify.core.settings import (
 def test_missing_file_returns_defaults(tmp_path: Path):
     s = load_settings(tmp_path / "nope.yaml")
     assert s == Settings()
-    assert s.renderer.default == "ffmpeg"
+    assert s.renderer.default == "hybrid"
     assert s.ffmpeg.exe is None
     assert s.content_root == Path.home() / "obify" / "content"
     assert s.planning.planner == "script"
@@ -334,6 +335,23 @@ def test_openai_planning_settings_defaults(tmp_path: Path):
     assert s.planning.provider == "openai"
     assert s.planning.model == "gpt-5.5"
     assert s.planning.api_key_env == "OPENAI_API_KEY"
+
+
+def test_planning_presentation_settings_parsed(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  presentation:\n"
+        "    template_family: news\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.planning.presentation == PresentationPlanningSettings(
+        template_family="news",
+        style_pack="news_editorial",
+    )
 
 
 def test_planning_development_budgets_parsed(tmp_path: Path):

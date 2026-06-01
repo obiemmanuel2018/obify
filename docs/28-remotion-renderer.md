@@ -56,6 +56,11 @@ obify/
     presentation/
       models.py
       catalog.py
+      constraints.py
+      validation.py
+      catalogs/
+        documentary.yaml
+        news.yaml
       compiler.py
       variation.py
       history.py
@@ -111,6 +116,33 @@ assets
 Every path must be resolved by Python before invoking Remotion. The Node side
 receives a complete props file and fails clearly if it is invalid.
 
+## Pattern Catalog Contract
+
+Catalog YAML is the source of truth for semantic pattern props. The
+Presentation Director receives an agent-friendly projection of the loaded
+catalog; it does not define a second pattern map.
+
+```yaml
+- id: kinetic_quote
+  variants:
+    - word_blur_reveal
+  props:
+    additional_properties: false
+    fields:
+      quote:
+        type: string
+        required: true
+        description: Exact quotation copied from locked material.
+      attribution:
+        type: string
+        description: Source attribution copied from locked material.
+```
+
+`additional_properties: false` rejects undocumented props. Shared Python
+validation applies the catalog contract to agent output and cached Presentation
+Director artifacts before compilation. Remotion pattern registries remain
+renderer-only mappings from semantic pattern ids to React components.
+
 ## DepthFlow Compatibility
 
 DepthFlow stays unchanged as an optional generation provider:
@@ -150,7 +182,7 @@ The planned configuration shape is:
 
 ```yaml
 renderer:
-  default: ffmpeg
+  default: hybrid
 
 remotion:
   workspace: ./remotion
@@ -166,10 +198,9 @@ obify build <video> --renderer remotion
 obify build <video> --renderer hybrid
 ```
 
-## Initial Scope
+## Registered Documentary Patterns
 
-The first Remotion milestone supports one documentary template family and five
-registered patterns:
+The documentary template family currently supports:
 
 ```text
 full_frame_visual
@@ -177,6 +208,15 @@ archive_focus
 kinetic_quote
 map_focus
 timeline_beat
+evidence_split
+chapter_card
+montage_grid
+source_lower_third
+data_moment
+transition_bridge
+ambient_particles
+typewritten_record
+cinematic_3d_board
 ```
 
 The first workspace milestone is successful when:
@@ -212,9 +252,8 @@ Presentation compilation and rendering are separate operations:
 obify presentation prepare <video>
 obify presentation preview <video> --frame 90
 obify presentation review <video>
-obify presentation approve <video> --reviewer editor
 obify presentation status <video>
-obify build <video> --renderer hybrid
+obify build <video>
 ```
 
 `prepare` compiles a deterministic presentation plan from the manifest and the
@@ -222,10 +261,9 @@ optional `cache/development/04-presentation-director.json` artifact. It can run
 before paid asset generation. `preview` exports timed Remotion props and renders
 an inspectable still after generated assets resolve.
 
-Approval is stored in `cache/presentation/approved.json` and bound to the SHA-256
-hash of `cache/presentation/plan.json`. Re-preparing or editing a changed plan
-invalidates the prior approval. The hybrid renderer checks this approval before
-starting Remotion or FFmpeg work.
+The hybrid renderer checks that `cache/presentation/plan.json` exists before
+starting Remotion or FFmpeg work. A separate presentation approval file is not
+required.
 
 Phase 8 also writes:
 
@@ -235,9 +273,9 @@ cache/presentation/review.html
 <channel>/cache/presentation/history.json
 ```
 
-`variation.json` scores repetition against recently approved episodes.
+`variation.json` scores repetition against recently reviewed episodes.
 `review.html` is the reviewer contact sheet for the current scene pattern plan.
 `presentation review` renders a multi-frame Remotion preview contact sheet at
 `cache/presentation/contact-sheet.html`.
-When a presentation is approved, Obify records the accepted pattern sequence in
+When a presentation is reviewed, Obify records the pattern sequence in
 channel history so future episodes can avoid repeating the same treatment.

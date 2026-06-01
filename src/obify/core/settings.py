@@ -15,7 +15,7 @@ class FFmpegSettings:
 
 @dataclass(frozen=True)
 class RendererSettings:
-    default: str = "ffmpeg"
+    default: str = "hybrid"
 
 
 @dataclass(frozen=True)
@@ -165,6 +165,12 @@ class DevelopmentSettings:
 
 
 @dataclass(frozen=True)
+class PresentationPlanningSettings:
+    template_family: str = "documentary"
+    style_pack: str = "documentary_editorial"
+
+
+@dataclass(frozen=True)
 class PlanningSettings:
     planner: str = "script"
     fallback: str = "fail"
@@ -175,6 +181,9 @@ class PlanningSettings:
     max_tokens: int | None = None
     max_repair_attempts: int = 1
     development: DevelopmentSettings = field(default_factory=DevelopmentSettings)
+    presentation: PresentationPlanningSettings = field(
+        default_factory=PresentationPlanningSettings
+    )
 
     def max_tokens_for_stage(self, stage: str) -> int | None:
         return self.development.token_budgets.get(stage, self.max_tokens)
@@ -245,7 +254,7 @@ def load_settings(path: Path | None = None) -> Settings:
 
     return Settings(
         content_root=Path(cr).expanduser() if cr else _default_content_root(),
-        renderer=RendererSettings(default=rd.get("default", "ffmpeg")),
+        renderer=RendererSettings(default=rd.get("default", "hybrid")),
         ffmpeg=FFmpegSettings(
             exe=fm.get("exe"),
             temp_dir=Path(ffmpeg_temp_dir).expanduser() if ffmpeg_temp_dir else None,
@@ -259,6 +268,8 @@ def load_settings(path: Path | None = None) -> Settings:
 def _planning_settings(value) -> PlanningSettings:
     if not isinstance(value, dict):
         raise SettingsError("planning must be a mapping")
+    if not value:
+        return PlanningSettings()
     allowed = {
         "planner",
         "fallback",
@@ -269,6 +280,7 @@ def _planning_settings(value) -> PlanningSettings:
         "max_tokens",
         "max_repair_attempts",
         "development",
+        "presentation",
     }
     unknown = sorted(set(value) - allowed)
     if unknown:
@@ -327,6 +339,35 @@ def _planning_settings(value) -> PlanningSettings:
             minimum=0,
         ),
         development=_development_settings(value.get("development", {}) or {}),
+        presentation=_presentation_planning_settings(value.get("presentation", {}) or {}),
+    )
+
+
+def _presentation_planning_settings(value) -> PresentationPlanningSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("planning.presentation must be a mapping")
+    allowed = {"template_family", "style_pack"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "planning.presentation contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    template_family = _non_empty_string(
+        value.get("template_family"),
+        default="documentary",
+        label="planning.presentation.template_family",
+    )
+    default_style_pack = (
+        "news_editorial" if template_family == "news" else "documentary_editorial"
+    )
+    return PresentationPlanningSettings(
+        template_family=template_family,
+        style_pack=_non_empty_string(
+            value.get("style_pack"),
+            default=default_style_pack,
+            label="planning.presentation.style_pack",
+        ),
     )
 
 

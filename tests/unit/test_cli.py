@@ -1328,13 +1328,22 @@ def test_doctor_fails_when_ffprobe_missing(monkeypatch):
     assert "ffprobe" in result.output.lower()
 
 
-def test_build_default_renderer_is_ffmpeg(tmp_path: Path, stub_duration):
+def test_build_default_renderer_is_hybrid(tmp_path: Path, stub_duration):
     v = _make_video(tmp_path)
+    settings_path = tmp_path / "settings.yaml"
+    settings_path.write_text("", encoding="utf-8")
     with patch("obify.cli.render_commands._select_renderer") as sel:
         sel.return_value = FakeRenderer()
         runner = CliRunner()
-        runner.invoke(cli, ["build", str(v)])
-        sel.assert_called_once_with("ffmpeg", ffmpeg_exe=None, ffmpeg_temp_dir=None)
+        runner.invoke(cli, ["--settings", str(settings_path), "build", str(v)])
+        sel.assert_called_once_with(
+            "hybrid",
+            ffmpeg_exe=None,
+            ffmpeg_temp_dir=None,
+            remotion_workspace=Path("remotion"),
+            remotion_composition="DocumentaryEpisode",
+            remotion_concurrency=2,
+        )
 
 
 def test_doctor_checks_ffmpeg_on_path():
@@ -1606,7 +1615,7 @@ def test_init_creates_workspace_skeleton(tmp_path: Path):
     assert (workspace / "content" / "channels").is_dir()
     data = yaml.safe_load((workspace / "obify.settings.yaml").read_text(encoding="utf-8"))
     assert data["content_root"] == "./content"
-    assert data["renderer"]["default"] == "ffmpeg"
+    assert data["renderer"]["default"] == "hybrid"
     env = (workspace / ".env").read_text(encoding="utf-8")
     assert "ANTHROPIC_API_KEY=" in env
     assert "ELEVENLABS_API_KEY=" in env

@@ -7,7 +7,7 @@
 # content_root: C:/Users/YourName/Desktop/Automation/content
 
 renderer:
-  default: ffmpeg          # one of: fake, ffmpeg
+  default: hybrid          # one of: fake, ffmpeg, hybrid
 
 ffmpeg:
   # Optional: path to ffmpeg binary if not on PATH.
@@ -45,6 +45,11 @@ planning:
   # Repair attempts are used by script development when the agent returns
   # invalid JSON or invalid script output. Keep low to control LLM spend.
   max_repair_attempts: 1
+  # Presentation catalog used by the Presentation Director. Use `news` /
+  # `news_editorial` for a reported-news channel.
+  presentation:
+    template_family: documentary
+    style_pack: documentary_editorial
   development:
     # True agentic development is the default. Leave this false so missing or
     # empty role-agent output fails instead of silently using deterministic

@@ -6,14 +6,17 @@
     "studio": "remotion studio src/index.ts",
     "typecheck": "tsc --noEmit",
     "still": "remotion still src/index.ts DocumentaryEpisode out/documentary-preview.png --props=sample/documentary-props.json --frame=90",
+    "still:news": "remotion still src/index.ts DocumentaryEpisode out/news-preview.png --props=sample/news-props.json --frame=90",
     "render": "remotion render src/index.ts DocumentaryEpisode out/documentary-visual-master.mp4 --props=sample/documentary-props.json"
   },
   "dependencies": {
     "@remotion/cli": "4.0.470",
     "@remotion/media": "4.0.470",
+    "culori": "^4.0.2",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "remotion": "4.0.470",
+    "remotion-bits": "^0.2.0",
     "zod": "4.3.6"
   },
   "devDependencies": {

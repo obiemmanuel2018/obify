@@ -14,9 +14,8 @@ story.md
   -> presentation prepare
   -> generate assets
   -> presentation preview
-  -> presentation approve
-  -> render readiness --renderer hybrid
-  -> build --renderer hybrid
+  -> render readiness
+  -> build
   -> qa
 ```
 
@@ -36,10 +35,9 @@ obify generate all <video> --max-cost <approved-budget>
 
 obify presentation preview <video> --frame 90
 obify presentation review <video>
-obify presentation approve <video> --reviewer <name>
 
-obify render readiness <video> --renderer hybrid
-obify build <video> --renderer hybrid --force
+obify render readiness <video>
+obify build <video> --force
 obify qa <video>
 obify production status <video>
 ```
@@ -63,15 +61,8 @@ actual Remotion layout after generated assets exist. Use
 prepares the plan, exports props, renders several preview frames, and writes
 `cache/presentation/contact-sheet.html`.
 
-Approval is stored in:
-
-```text
-cache/presentation/approved.json
-```
-
-The approval is tied to the current `cache/presentation/plan.json` hash. If the
-plan changes, hybrid render readiness fails until the new plan is reviewed and
-approved.
+Hybrid rendering requires `cache/presentation/plan.json`, which is created by
+`obify presentation prepare` or refreshed by `obify presentation review`.
 
 ## Agent Boundary
 
@@ -80,16 +71,18 @@ Agents may choose semantic presentation intent through the Presentation Director
 ```text
 template_family
 style_pack
-scene_id -> pattern, intensity, purpose
+scene_id -> pattern, intensity, purpose, props
 ```
 
 Agents must not emit React components, JSX, CSS, file paths, animation code, or
 renderer-specific timing. The deterministic compiler handles pattern selection,
-history penalties, QA, and renderer props.
+history penalties, QA, and renderer props. Pattern props are bounded by the
+selected YAML catalog. Text, dates, locations, and statistics must be copied
+from locked upstream story material.
 
 ## Variation Memory
 
-When a presentation is approved, Obify records the accepted pattern sequence in:
+When a presentation is reviewed, Obify records the pattern sequence in:
 
 ```text
 <channel>/cache/presentation/history.json
@@ -105,14 +98,13 @@ The MCP server exposes the same workflow:
 ```text
 prepare_project_presentation
 preview_project_presentation
-approve_project_presentation
 presentation_status
-render_readiness(renderer="hybrid")
-build_video(renderer="hybrid")
+render_readiness()
+build_video()
 ```
 
-Use `render_readiness(renderer="hybrid")` before hybrid rendering. It reports
-missing or stale presentation approval before Remotion or FFmpeg work begins.
+Use `render_readiness()` before rendering. It reports
+missing presentation plans before Remotion or FFmpeg work begins.
 
 ## FFmpeg-Only vs Hybrid
 

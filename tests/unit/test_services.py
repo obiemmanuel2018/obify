@@ -249,7 +249,7 @@ def test_services_resolve_episode_slug_from_content_root(tmp_path: Path):
     assert resolve_story_path(Path("episode-04"), settings) == video / "story.md"
 
 
-def test_hybrid_render_readiness_reports_missing_presentation_approval(
+def test_hybrid_render_readiness_reports_missing_presentation_plan(
     tmp_path: Path,
     monkeypatch,
 ):
@@ -288,7 +288,7 @@ def test_hybrid_render_readiness_reports_missing_presentation_approval(
     result = inspect_render_readiness(video, settings=Settings(), renderer="hybrid")
 
     assert not result.report.ok
-    assert any("hybrid renderer requires approved presentation" in issue.message for issue in result.report.errors)
+    assert any("hybrid renderer requires prepared presentation" in issue.message for issue in result.report.errors)
 
 
 def test_script_development_service_writes_script(tmp_path: Path, monkeypatch):

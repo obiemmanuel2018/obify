@@ -1,5 +1,7 @@
 import {z} from "zod";
 
+export const templateFamilySchema = z.enum(["documentary", "news"]);
+
 export const presentationIntensitySchema = z.enum([
   "restrained",
   "low",
@@ -32,7 +34,7 @@ export const episodePropsSchema = z.object({
   }),
   presentation: z.object({
     version: z.number().int().positive(),
-    templateFamily: z.literal("documentary"),
+    templateFamily: templateFamilySchema,
     stylePack: z.string().min(1),
     seed: z.string().min(1),
     scenes: z.array(
@@ -46,6 +48,13 @@ export const episodePropsSchema = z.object({
           "timeline_beat",
           "evidence_split",
           "chapter_card",
+          "montage_grid",
+          "source_lower_third",
+          "data_moment",
+          "transition_bridge",
+          "ambient_particles",
+          "typewritten_record",
+          "cinematic_3d_board",
         ]),
         variant: z.string().min(1),
         intensity: presentationIntensitySchema,
@@ -72,6 +81,7 @@ export const episodePropsSchema = z.object({
 });
 
 export type EpisodeProps = z.infer<typeof episodePropsSchema>;
+export type TemplateFamily = z.infer<typeof templateFamilySchema>;
 export type SceneAsset = z.infer<typeof sceneAssetSchema>;
 export type ResolvedScene = EpisodeProps["presentation"]["scenes"][number];
 export type StylePack = EpisodeProps["stylePack"];

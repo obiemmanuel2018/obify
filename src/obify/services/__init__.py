@@ -43,7 +43,6 @@ from obify.services.planning import PlanBuildResult, build_plan
 from obify.services.presentation import (
     PresentationPreparationResult,
     PresentationPreviewResult,
-    approve_presentation,
     inspect_presentation_status,
     prepare_presentation,
     presentation_history_path,
@@ -103,7 +102,6 @@ __all__ = [
     "StoryWriteResult",
     "VideoBuildResult",
     "approve_character_reference",
-    "approve_presentation",
     "build_plan",
     "build_video",
     "character_registry_path",

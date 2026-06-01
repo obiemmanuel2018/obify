@@ -46,7 +46,7 @@ from obify.cli.generation_commands import (
 @click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option("--force", is_flag=True, help="Re-render even if state says done.")
 @click.option("--renderer", type=_RENDERER_CHOICE, default=None,
-              show_default=True, help="Renderer to use (default from settings or 'ffmpeg').")
+              show_default=True, help="Renderer to use (default from settings or 'hybrid').")
 @click.pass_context
 def build(
     ctx: click.Context,

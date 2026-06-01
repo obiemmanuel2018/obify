@@ -66,16 +66,25 @@ def compile_presentation_plan(
             recent_usage=recent_usage,
             seed=seed,
         )
-        variant = _stable_choice(pattern.variants, seed, scene.scene_id, pattern.id)
+        implementation = _resolve_implementation(pattern, scene.implementation)
+        variant = _stable_choice(
+            implementation.variants,
+            seed,
+            scene.scene_id,
+            pattern.id,
+            implementation.id,
+        )
         resolved.append(
             ResolvedScenePresentation(
                 scene_id=scene.scene_id,
                 pattern=pattern.id,
+                implementation=implementation.id,
                 variant=variant,
                 intensity=scene.intensity,
                 props=scene.props,
                 metadata={
                     "requested_pattern": scene.pattern,
+                    "requested_implementation": scene.implementation,
                     "resolution": resolution,
                     "available_asset_kinds": sorted(assets),
                 },
@@ -241,6 +250,14 @@ def _within_episode_limit(
 ) -> bool:
     limit = pattern.metadata.get("max_uses_per_episode")
     return not isinstance(limit, int) or episode_usage.get(pattern.id, 0) < limit
+
+
+def _resolve_implementation(pattern: ScenePattern, requested: str | None):
+    if requested is not None:
+        match = next((item for item in pattern.implementations if item.id == requested), None)
+        if match is not None:
+            return match
+    return pattern.default_implementation()
 
 
 def _overused_by_recent_history(

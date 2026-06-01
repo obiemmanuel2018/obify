@@ -9,6 +9,7 @@ from obify.planning.development.pipeline.context import (
     StageResult,
     artifact_data,
 )
+from obify.presentation.constraints import presentation_constraints_from_catalog
 from obify.presentation.loader import load_builtin_catalog
 from obify.presentation.models import (
     EpisodeTreatment,
@@ -16,6 +17,7 @@ from obify.presentation.models import (
     PresentationIntent,
     ScenePresentationIntent,
 )
+from obify.presentation.validation import validate_intent_against_catalog
 
 
 SPEC = RoleSpec(
@@ -27,7 +29,10 @@ SPEC = RoleSpec(
         "values listed in production_constraints.presentation. Match each scene_id exactly once. "
         "Choose a pattern based on the scene's narrative job: use expressive patterns selectively "
         "for hooks, evidence, quotes, locations, and chronology. Keep the episode "
-        "treatment concise. "
+        "treatment concise. Bind only the registered semantic props required by the selected "
+        "pattern. Copy factual text, quotations, names, dates, locations, and statistics only "
+        "from the locked story and artifacts; never invent presentation content. If the locked "
+        "material does not support a text-driven pattern, choose a compatible visual pattern. "
         "Do not return JSX, CSS, React component names, asset paths, renderer instructions, "
         "animation code, transitions, timing values, or visual-generation prompts."
     ),
@@ -46,14 +51,14 @@ SPEC = RoleSpec(
                 "pattern": "registered scene pattern id",
                 "intensity": "restrained|low|medium|high",
                 "purpose": "short semantic reason for this presentation choice or null",
+                "props": "registered semantic props for the selected pattern, or {}",
             }
         ],
     },
 )
 
-
 def run(context: DevelopmentChainContext, settings: PlanningSettings) -> StageResult:
-    del settings
+    presentation = settings.presentation
     scenes = artifact_data(context, "scene_writer").get("scenes", [])
     scene_ids = [
         item.get("id")
@@ -62,13 +67,13 @@ def run(context: DevelopmentChainContext, settings: PlanningSettings) -> StageRe
     ]
     artifact = StageResult(
         stage="presentation_director",
-        summary="Applied the default documentary presentation treatment.",
+        summary=f"Applied the default {presentation.template_family} presentation treatment.",
         data={
             "version": 1,
             "treatment": {
-                "template_family": "documentary",
-                "style_pack": "documentary_editorial",
-                "mood": "restrained editorial",
+                "template_family": presentation.template_family,
+                "style_pack": presentation.style_pack,
+                "mood": _default_mood(presentation.template_family),
                 "visual_rhythm": "measured build",
             },
             "scenes": [
@@ -107,26 +112,13 @@ def normalize_artifact(
     )
 
 
-def presentation_constraints() -> dict[str, Any]:
-    catalog = load_builtin_catalog()
-    return {
-        "template_families": {
-            family.id: list(family.patterns)
-            for family in catalog.template_families
-        },
-        "style_packs": {
-            style_pack.id: list(style_pack.template_families)
-            for style_pack in catalog.style_packs
-        },
-        "scene_patterns": [pattern.id for pattern in catalog.patterns],
-        "intensities": ["restrained", "low", "medium", "high"],
-        "rules": [
-            "Assign every locked Scene Writer scene_id exactly once.",
-            "Return semantic intent only.",
-            "Do not return JSX, CSS, React component names, paths, prompts, transitions, "
-            "or animation code.",
-        ],
-    }
+def presentation_constraints(settings: PlanningSettings | str | None = None) -> dict[str, Any]:
+    selected = _selected_template_family(settings)
+    catalog = load_builtin_catalog(selected)
+    return presentation_constraints_from_catalog(
+        catalog,
+        selected_template_family=selected,
+    )
 
 
 def _intent_from_data(data: Any) -> PresentationIntent:
@@ -160,38 +152,39 @@ def _intent_from_data(data: Any) -> PresentationIntent:
 def _scene_from_data(data: Any, index: int) -> ScenePresentationIntent:
     label = f"data.scenes[{index}]"
     _require_mapping(data, label)
-    _require_only_keys(data, {"scene_id", "pattern", "intensity", "purpose", "reason"}, label)
+    _require_only_keys(
+        data,
+        {"scene_id", "pattern", "intensity", "purpose", "reason", "props"},
+        label,
+    )
+    props = data.get("props", {})
+    _require_mapping(props, f"{label}.props")
     return ScenePresentationIntent(
         scene_id=_required_text(data, "scene_id"),
         pattern=_required_text(data, "pattern"),
         intensity=data.get("intensity", "medium"),
         purpose=_optional_text(data, "purpose", fallback_key="reason"),
+        props=props,
     )
 
 
 def _validate_catalog_references(intent: PresentationIntent) -> None:
-    catalog = load_builtin_catalog()
-    family = catalog.template_family(intent.treatment.template_family)
-    if family is None:
-        raise PresentationError(
-            f"unknown template family: {intent.treatment.template_family!r}"
-        )
-    style_pack = catalog.style_pack(intent.treatment.style_pack)
-    if style_pack is None:
-        raise PresentationError(f"unknown style pack: {intent.treatment.style_pack!r}")
-    if (
-        style_pack.template_families
-        and intent.treatment.template_family not in style_pack.template_families
-    ):
-        raise PresentationError(
-            f"style pack {style_pack.id!r} does not support template family {family.id!r}"
-        )
-    for scene in intent.scenes:
-        if scene.pattern not in family.patterns:
-            raise PresentationError(
-                f"scene {scene.scene_id!r} uses pattern {scene.pattern!r} "
-                f"outside template family {family.id!r}"
-            )
+    catalog = load_builtin_catalog(intent.treatment.template_family)
+    validate_intent_against_catalog(intent, catalog)
+
+
+def _selected_template_family(settings: PlanningSettings | str | None) -> str:
+    if isinstance(settings, str):
+        return settings
+    if settings is not None:
+        return settings.presentation.template_family
+    return "documentary"
+
+
+def _default_mood(template_family: str) -> str:
+    if template_family == "news":
+        return "clear reported context"
+    return "restrained editorial"
 
 
 def _validate_scene_assignments(

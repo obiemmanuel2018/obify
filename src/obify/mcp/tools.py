@@ -44,7 +44,6 @@ from obify.services import (
     validate_project_script,
     write_story as write_story_service,
     write_final_production_report,
-    approve_presentation as approve_presentation_service,
 )
 
 
@@ -643,7 +642,7 @@ def prepare_project_presentation(
             scene_count=len(result.plan.scenes),
             qa=result.qa.to_dict(),
             variation=result.variation.to_dict(),
-            next_tools=["preview_project_presentation", "approve_project_presentation"],
+            next_tools=["preview_project_presentation", "render_readiness"],
         )
     except Exception as exc:
         return error(exc)
@@ -676,39 +675,7 @@ def preview_project_presentation(
             props_path=result.props_path,
             preview_path=result.preview_path,
             frame=result.frame,
-            next_tools=["approve_project_presentation", "render_readiness"],
-        )
-    except Exception as exc:
-        return error(exc)
-
-
-def approve_project_presentation(
-    project: str,
-    *,
-    reviewer: str | None = None,
-    settings_path: str | None = None,
-    content_root: str | None = None,
-) -> dict[str, Any]:
-    """Approve the current presentation plan hash for hybrid rendering.
-
-    Use only after the user has reviewed cache/presentation/review.html or a
-    preview still. Approval is invalidated automatically when the plan changes.
-    """
-    try:
-        settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
-        status = approve_presentation_service(
-            Path(project),
-            settings=settings,
-            reviewer=reviewer,
-        )
-        return ok(
-            video_dir=status.video_dir,
-            approved=status.approved,
-            plan_hash=status.plan_hash,
-            approval_path=status.approval_path,
-            approved_at=status.approved_at,
-            reviewer=status.reviewer,
-            next_tools=["render_readiness", "build_video"],
+            next_tools=["render_readiness"],
         )
     except Exception as exc:
         return error(exc)
@@ -720,19 +687,15 @@ def presentation_status(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
-    """Inspect whether the current presentation plan is approved."""
+    """Inspect whether the current presentation plan is prepared."""
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
         status = inspect_presentation_status(Path(project), settings=settings)
         return ok(
             video_dir=status.video_dir,
-            approved=status.approved,
+            ready=status.ready,
             plan_exists=status.plan_exists,
-            approval_exists=status.approval_exists,
             plan_hash=status.plan_hash,
-            approved_plan_hash=status.approved_plan_hash,
-            approved_at=status.approved_at,
-            reviewer=status.reviewer,
             issues=status.issues,
         )
     except Exception as exc:

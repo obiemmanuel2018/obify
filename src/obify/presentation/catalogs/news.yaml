@@ -1,0 +1,340 @@
+version: 1
+patterns:
+  - id: full_frame_visual
+    variants:
+      - lead_visual
+      - newsroom_push
+      - field_report_hold
+    supported_asset_kinds:
+      - still
+      - motion
+      - video
+    metadata:
+      purpose: Lead with the strongest visual while preserving a news-package pace.
+      expressiveness: medium
+      max_uses_per_episode: 8
+
+  - id: archive_focus
+    variants:
+      - source_document
+      - evidence_photo
+      - detail_callout
+    supported_asset_kinds:
+      - still
+      - motion
+      - video
+      - caption
+    required_asset_kinds:
+      - still
+    fallback_pattern: full_frame_visual
+    props:
+      additional_properties: false
+      fields:
+        caption:
+          type: string
+          description: Short factual source caption copied from locked material.
+        title:
+          type: string
+          description: Short source heading copied from locked material.
+    metadata:
+      purpose: Present source material, documents, and still evidence clearly.
+      expressiveness: medium
+      max_uses_per_episode: 4
+
+  - id: kinetic_quote
+    variants:
+      - quote_pullout
+      - statement_card
+      - attributed_clip_line
+      - word_blur_reveal
+    supported_asset_kinds:
+      - quote
+      - attribution
+      - still
+      - motion
+      - video
+    required_asset_kinds:
+      - quote
+    fallback_pattern: full_frame_visual
+    props:
+      additional_properties: false
+      fields:
+        quote:
+          type: string
+          required: true
+          description: Exact quotation copied from locked material.
+        attribution:
+          type: string
+          description: Source attribution copied from locked material.
+    metadata:
+      purpose: Pull out a statement, source line, or key claim.
+      expressiveness: high
+      max_uses_per_episode: 3
+
+  - id: map_focus
+    variants:
+      - location_context
+      - route_context
+      - regional_frame
+    supported_asset_kinds:
+      - map
+      - caption
+      - still
+      - motion
+      - video
+    required_asset_kinds:
+      - map
+    fallback_pattern: full_frame_visual
+    props:
+      additional_properties: false
+      fields:
+        location:
+          type: string
+          required: true
+          description: Verified location copied from locked material.
+        caption:
+          type: string
+          description: Optional location context copied from locked material.
+    metadata:
+      purpose: Establish where the story is happening.
+      expressiveness: medium
+      max_uses_per_episode: 3
+
+  - id: timeline_beat
+    variants:
+      - timestamp
+      - developing_story
+      - before_after
+    supported_asset_kinds:
+      - date
+      - title
+      - still
+      - motion
+      - video
+    required_asset_kinds:
+      - date
+    fallback_pattern: full_frame_visual
+    props:
+      additional_properties: false
+      fields:
+        date:
+          type: string
+          required: true
+          description: Verified timestamp or date copied from locked material.
+        title:
+          type: string
+          description: Short chronology heading copied from locked material.
+        caption:
+          type: string
+          description: Optional chronology context copied from locked material.
+    metadata:
+      purpose: Clarify chronology in a developing or investigative story.
+      expressiveness: medium
+      max_uses_per_episode: 4
+
+  - id: evidence_split
+    variants:
+      - two_panel_context
+      - source_and_claim
+      - key_points
+      - staggered_findings
+    supported_asset_kinds:
+      - still
+      - motion
+      - video
+      - caption
+    required_asset_kinds:
+      - still
+    fallback_pattern: archive_focus
+    props:
+      additional_properties: false
+      fields:
+        title:
+          type: string
+          description: Short evidence heading copied from locked material.
+        caption:
+          type: string
+          description: Optional evidence context copied from locked material.
+        items:
+          type: string_list
+          description: Concise reported evidence points.
+    metadata:
+      purpose: Pair a source visual with concise reported context.
+      expressiveness: medium
+      max_uses_per_episode: 4
+
+  - id: chapter_card
+    variants:
+      - headline_card
+      - segment_break
+      - developing_story_card
+      - staggered_editorial_title
+    supported_asset_kinds:
+      - title
+      - caption
+      - still
+      - motion
+      - video
+    fallback_pattern: full_frame_visual
+    props:
+      additional_properties: false
+      fields:
+        title:
+          type: string
+          required: true
+          description: Short segment heading grounded in locked material.
+        caption:
+          type: string
+          description: Optional segment context grounded in locked material.
+    metadata:
+      purpose: Open a segment, reset the topic, or present a headline.
+      expressiveness: medium
+      max_uses_per_episode: 4
+
+  - id: montage_grid
+    variants:
+      - scrolling_archive_columns
+      - mosaic_reframe
+    supported_asset_kinds:
+      - still
+      - motion
+      - video
+      - caption
+    required_asset_kinds:
+      - still
+    fallback_pattern: full_frame_visual
+    props:
+      additional_properties: false
+      fields:
+        title:
+          type: string
+          description: Short montage heading grounded in locked material.
+        caption:
+          type: string
+          description: Optional montage context grounded in locked material.
+    metadata:
+      purpose: Build fast visual context from related story assets.
+      expressiveness: high
+      max_uses_per_episode: 3
+
+  - id: source_lower_third
+    variants:
+      - source_identifier
+      - date_location_source
+    supported_asset_kinds:
+      - still
+      - motion
+      - video
+      - caption
+      - title
+    fallback_pattern: full_frame_visual
+    props:
+      additional_properties: false
+      fields:
+        source:
+          type: string
+          required: true
+          description: Verified source, speaker, place, or archive identifier.
+        context:
+          type: string
+          description: Optional factual source context.
+        date:
+          type: string
+          description: Optional verified date.
+    metadata:
+      purpose: Identify a source, location, or reported context.
+      expressiveness: restrained
+      max_uses_per_episode: 8
+
+  - id: data_moment
+    variants:
+      - large_counter
+      - measured_fact
+    supported_asset_kinds:
+      - title
+      - caption
+      - date
+      - quote
+    props:
+      additional_properties: false
+      fields:
+        value:
+          type: number_or_string
+          required: true
+          description: Verified number, count, date, or measured fact.
+        label:
+          type: string
+          description: Short factual label for the value.
+        prefix:
+          type: string
+          description: Optional prefix such as a currency symbol.
+        unit:
+          type: string
+          description: Optional unit or suffix.
+    metadata:
+      purpose: Make reported numbers and measured facts legible.
+      expressiveness: medium
+      max_uses_per_episode: 3
+
+  - id: transition_bridge
+    variants:
+      - tonal_shift
+      - developing_story_turn
+    supported_asset_kinds:
+      - title
+      - caption
+      - still
+      - motion
+      - video
+    props:
+      additional_properties: false
+      fields:
+        title:
+          type: string
+          required: true
+          description: Short transition heading grounded in locked material.
+        caption:
+          type: string
+          description: Optional transition context grounded in locked material.
+    metadata:
+      purpose: Move between reported sections without losing pace.
+      expressiveness: medium
+      max_uses_per_episode: 4
+
+template_families:
+  - id: news
+    patterns:
+      - full_frame_visual
+      - archive_focus
+      - kinetic_quote
+      - map_focus
+      - timeline_beat
+      - evidence_split
+      - chapter_card
+      - montage_grid
+      - source_lower_third
+      - data_moment
+      - transition_bridge
+    metadata:
+      purpose: Fast, legible editorial grammar for reported news and explainers.
+      default_pattern: full_frame_visual
+      avoid_immediate_pattern_repeats: true
+
+style_packs:
+  - id: news_editorial
+    template_families:
+      - news
+    metadata:
+      fonts:
+        display: Georgia
+        body: Arial
+        mono: Courier New
+      colors:
+        ink: "#111418"
+        paper: "#f5f7fa"
+        accent: "#cc2936"
+        signal: "#2f80ed"
+        cool: "#455a64"
+      caption_treatment: source_lower_third
+      frame_treatment: clean_news_editorial
+      motion_restraint: medium

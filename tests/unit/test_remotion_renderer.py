@@ -17,8 +17,11 @@ from obify.core.settings import RemotionSettings, Settings
 from obify.renderers.base import RenderRequest
 from obify.renderers.ffmpeg.filtergraph import build_visual_master_finalize_command
 from obify.renderers.hybrid.renderer import HybridRenderer
-from obify.presentation.review import approve_presentation_plan
-from obify.renderers.remotion.exporter import RemotionExportError, export_remotion_props
+from obify.renderers.remotion.exporter import (
+    RemotionExportError,
+    export_remotion_props,
+    remotion_public_dir,
+)
 from obify.renderers.remotion.renderer import RemotionRenderer
 from obify.services.rendering import _select_renderer
 
@@ -95,6 +98,39 @@ def test_export_remotion_props_normalizes_timeline_style_and_assets(tmp_path: Pa
         "motion",
     ]
     assert payload["assets"]["scene-01"][1]["src"] == "public:assets/depthflow.mp4"
+
+
+def test_export_remotion_props_allows_channel_shared_assets(tmp_path: Path):
+    channel = tmp_path / "channels" / "the-footnoted"
+    video_dir = channel / "videos" / "episode-01"
+    shared = channel / "assets" / "brand" / "ident-card.png"
+    shared.parent.mkdir(parents=True)
+    shared.write_bytes(b"image")
+    _write_plan(video_dir)
+    scene_list = SceneList(
+        title="Documentary",
+        slug="documentary",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=[
+            Scene(
+                id="scene-01",
+                start_sec=0.0,
+                duration_sec=3.0,
+                voiceover_path=None,
+                visuals=[VisualClip(visual=StillVisual(path=shared), id="brand")],
+                transition_in=None,
+            )
+        ],
+        audio=AudioSettings(),
+        intro=None,
+        outro=None,
+    )
+
+    props_path = export_remotion_props(video_dir, scene_list)
+    payload = json.loads(props_path.read_text(encoding="utf-8"))
+
+    assert remotion_public_dir(video_dir) == channel
+    assert payload["assets"]["scene-01"][0]["src"] == "public:assets/brand/ident-card.png"
 
 
 def test_export_remotion_props_requires_matching_plan_scenes(tmp_path: Path):
@@ -182,7 +218,6 @@ def test_hybrid_renderer_exports_renders_and_finalizes(tmp_path: Path):
     video_dir = tmp_path / "video"
     output = video_dir / "output" / "documentary.mp4"
     _write_plan(video_dir)
-    approve_presentation_plan(video_dir)
     remotion = Mock()
     ffmpeg = Mock()
     ffmpeg.finalize_visual_master.return_value = output
@@ -206,13 +241,29 @@ def test_hybrid_renderer_exports_renders_and_finalizes(tmp_path: Path):
     assert result == output
 
 
-def test_hybrid_renderer_rejects_unapproved_presentation(tmp_path: Path):
-    video_dir = tmp_path / "video"
+def test_hybrid_renderer_uses_channel_public_dir_for_shared_assets(tmp_path: Path):
+    channel = tmp_path / "channels" / "the-footnoted"
+    video_dir = channel / "videos" / "episode-01"
     output = video_dir / "output" / "documentary.mp4"
     _write_plan(video_dir)
+    remotion = Mock()
+    ffmpeg = Mock()
+    ffmpeg.finalize_visual_master.return_value = output
+    renderer = HybridRenderer(remotion=remotion, ffmpeg=ffmpeg)
+    request = RenderRequest(scene_list=_scene_list(video_dir.parent), output_path=output)
+
+    renderer.render(request)
+
+    remotion.render_visual_master.assert_called_once()
+    assert remotion.render_visual_master.call_args.kwargs["public_dir"] == channel
+
+
+def test_hybrid_renderer_rejects_missing_presentation_plan(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    output = video_dir / "output" / "documentary.mp4"
     renderer = HybridRenderer(remotion=Mock(), ffmpeg=Mock())
 
-    with pytest.raises(ValueError, match="presentation is not approved"):
+    with pytest.raises(ValueError, match="presentation is not prepared"):
         renderer.render(RenderRequest(scene_list=_scene_list(tmp_path), output_path=output))
 
 

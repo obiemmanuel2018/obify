@@ -26,9 +26,13 @@ def _parse_frames(value: str | None) -> tuple[int, ...] | None:
     return tuple(frames) if frames else None
 
 
+def _presentation_status(message: str) -> None:
+    click.secho(f"[presentation] {message}", fg="cyan")
+
+
 @cli.group(name="presentation")
 def presentation_cmd() -> None:
-    """Prepare, preview, approve, and inspect designed video composition."""
+    """Prepare, preview, and inspect designed video composition."""
 
 
 @presentation_cmd.command(name="prepare")
@@ -77,6 +81,7 @@ def presentation_preview_cmd(
             settings=settings,
             frame=frame,
             output_path=output_path,
+            status_cb=_presentation_status,
         )
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
@@ -108,6 +113,7 @@ def presentation_review_cmd(
             video_path,
             settings=settings,
             frames=_parse_frames(frames),
+            status_cb=_presentation_status,
         )
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
@@ -122,29 +128,7 @@ def presentation_review_cmd(
     for path in result.preview_paths:
         click.secho(f"preview: {path}", fg="green")
     click.secho(f"contact sheet: {result.contact_sheet_path}", fg="green")
-    click.echo(f"approved: {'yes' if result.review.approved else 'no'}")
-
-
-@presentation_cmd.command(name="approve")
-@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
-@click.option("--reviewer", type=str, default=None, help="Optional reviewer name.")
-@click.pass_context
-def presentation_approve_cmd(
-    ctx: click.Context,
-    video_path: Path,
-    reviewer: str | None,
-) -> None:
-    """Approve the current presentation plan hash for hybrid rendering."""
-    from obify.services.presentation import approve_presentation
-
-    settings: Settings = ctx.obj["settings"]
-    video_path = _resolve_video_path(video_path, settings)
-    try:
-        status = approve_presentation(video_path, settings=settings, reviewer=reviewer)
-    except Exception as exc:
-        raise click.ClickException(str(exc)) from exc
-    click.secho(f"approved: {status.plan_hash}", fg="green")
-    click.echo(f"wrote: {status.approval_path}")
+    click.echo(f"prepared: {'yes' if result.review.ready else 'no'}")
 
 
 @presentation_cmd.command(name="status")
@@ -161,16 +145,13 @@ def presentation_status_cmd(ctx: click.Context, video_path: Path) -> None:
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
     click.secho(
-        f"Presentation status: {'approved' if status.approved else 'not approved'}",
-        fg="green" if status.approved else "red",
+        f"Presentation status: {'prepared' if status.ready else 'not prepared'}",
+        fg="green" if status.ready else "red",
     )
     click.echo(f"plan.json: {'yes' if status.plan_exists else 'no'}")
-    click.echo(f"approved.json: {'yes' if status.approval_exists else 'no'}")
     if status.plan_hash:
         click.echo(f"current plan hash: {status.plan_hash}")
-    if status.approved_plan_hash:
-        click.echo(f"approved plan hash: {status.approved_plan_hash}")
     for issue in status.issues:
         click.secho(f"- ERROR: {issue}", fg="red")
-    if not status.approved:
+    if not status.ready:
         raise SystemExit(1)

@@ -1,5 +1,5 @@
 import type {ReactNode} from "react";
-import {AbsoluteFill, Easing, interpolate, useCurrentFrame} from "remotion";
+import {AbsoluteFill, Easing, interpolate, staticFile, useCurrentFrame} from "remotion";
 import type {StylePack} from "../../schema";
 
 export const EditorialFrame = ({
@@ -43,3 +43,18 @@ export const firstText = (
   }
   return fallback;
 };
+
+export const textItems = (value: unknown, fallback: string[]) => {
+  if (Array.isArray(value)) {
+    const items = value.filter(
+      (item): item is string => typeof item === "string" && item.trim().length > 0,
+    );
+    if (items.length > 0) {
+      return items;
+    }
+  }
+  return fallback;
+};
+
+export const assetSource = (src: string) =>
+  src.startsWith("public:") ? staticFile(src.slice("public:".length)) : src;

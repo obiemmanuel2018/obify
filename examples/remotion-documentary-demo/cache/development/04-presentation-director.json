@@ -1,0 +1,53 @@
+{
+  "stage": "presentation_director",
+  "summary": "Applied a varied documentary presentation treatment for Remotion template review.",
+  "data": {
+    "version": 1,
+    "cache_version": "role-agent-development-v7",
+    "treatment": {
+      "template_family": "documentary",
+      "style_pack": "documentary_editorial",
+      "mood": "investigative, restrained, high-contrast editorial",
+      "visual_rhythm": "chapter break, evidence comparison, full-frame context, final restraint",
+      "motif": "paper, red marks, file labels, map lines"
+    },
+    "scenes": [
+      {
+        "scene_id": "cold-open",
+        "pattern": "chapter_card",
+        "intensity": "medium",
+        "purpose": "Open with a designed title moment rather than a plain full-frame still."
+      },
+      {
+        "scene_id": "evidence-table",
+        "pattern": "evidence_split",
+        "intensity": "high",
+        "purpose": "Use a split evidence layout to make the document comparison feel deliberate."
+      },
+      {
+        "scene_id": "witness-shift",
+        "pattern": "archive_focus",
+        "intensity": "medium",
+        "purpose": "Frame the witness board like archival evidence."
+      },
+      {
+        "scene_id": "route-map",
+        "pattern": "full_frame_visual",
+        "intensity": "low",
+        "purpose": "Let the map breathe as a full-frame context shot."
+      },
+      {
+        "scene_id": "contradiction",
+        "pattern": "evidence_split",
+        "intensity": "high",
+        "purpose": "Return to comparison grammar at the central contradiction."
+      },
+      {
+        "scene_id": "final-frame",
+        "pattern": "chapter_card",
+        "intensity": "restrained",
+        "purpose": "Close with a quiet editorial card."
+      }
+    ]
+  }
+}

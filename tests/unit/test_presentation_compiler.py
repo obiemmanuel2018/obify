@@ -55,6 +55,32 @@ def test_compiler_uses_asset_fallback_and_records_resolution() -> None:
     assert scene.metadata["resolution"] == "asset_fallback"
 
 
+def test_compiler_uses_documentary_native_pattern_variants() -> None:
+    intent = _intent(
+        ScenePresentationIntent(
+            scene_id="scene-01",
+            pattern="kinetic_quote",
+        ),
+    )
+
+    plan = compile_presentation_plan(
+        intent,
+        load_builtin_catalog(),
+        scene_assets={"scene-01": ("quote",)},
+        seed="episode-01",
+    )
+
+    scene = plan.scenes[0]
+    assert scene.pattern == "kinetic_quote"
+    assert scene.variant in {
+        "centered_statement",
+        "attributed_pull_quote",
+        "line_by_line_reveal",
+        "word_blur_reveal",
+        "attributed_character_reveal",
+    }
+
+
 def test_compiler_avoids_immediate_pattern_repeat_when_alternative_exists() -> None:
     intent = _intent(
         ScenePresentationIntent(scene_id="scene-01", pattern="full_frame_visual"),

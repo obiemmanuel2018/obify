@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from obify.core.assembler import assemble
 from obify.core.manifest import (
@@ -33,12 +33,14 @@ from obify.presentation import (
 )
 from obify.presentation.review import (
     PresentationReviewStatus,
-    approve_presentation_plan,
     inspect_presentation_review,
 )
-from obify.renderers.remotion.exporter import export_remotion_props
+from obify.presentation.validation import validate_intent_against_catalog
+from obify.renderers.remotion.exporter import export_remotion_props, remotion_public_dir
 from obify.renderers.remotion.renderer import RemotionRenderer
 from obify.services.projects import resolve_video_path
+
+StatusCallback = Callable[[str], None]
 
 
 @dataclass(frozen=True)
@@ -78,13 +80,18 @@ def prepare_presentation(
     manifest = load_manifest(video_dir / "manifest.yaml")
     intent = _load_presentation_intent(video_dir, tuple(scene.id for scene in manifest.scenes))
     _validate_scene_assignments(intent, tuple(scene.id for scene in manifest.scenes))
-    catalog = load_builtin_catalog()
+    catalog = load_builtin_catalog(intent.treatment.template_family)
+    validate_intent_against_catalog(intent, catalog)
     history = load_presentation_history(presentation_history_path(video_dir))
+    intents_by_scene = {scene.scene_id: scene for scene in intent.scenes}
     plan = compile_presentation_plan(
         intent,
         catalog,
         scene_assets={
-            scene.id: _scene_asset_kinds(scene)
+            scene.id: _scene_asset_kinds(
+                scene,
+                presentation_scene=intents_by_scene.get(scene.id),
+            )
             for scene in manifest.scenes
         },
         history=history,
@@ -124,11 +131,15 @@ def render_presentation_preview(
     settings: Settings,
     frame: int = 0,
     output_path: Path | None = None,
+    status_cb: StatusCallback | None = None,
 ) -> PresentationPreviewResult:
     if frame < 0:
         raise ValueError("preview frame must be >= 0")
+    _emit_status(status_cb, "preparing presentation plan")
     prepared = prepare_presentation(video_dir, settings=settings)
+    _emit_status(status_cb, "assembling manifest timeline")
     scene_list = assemble(prepared.video_dir / "manifest.yaml", settings=settings)
+    _emit_status(status_cb, "exporting Remotion props")
     props_path = export_remotion_props(prepared.video_dir, scene_list)
     preview_path = output_path or (
         prepared.video_dir
@@ -139,6 +150,7 @@ def render_presentation_preview(
     )
     if not preview_path.is_absolute():
         preview_path = prepared.video_dir / preview_path
+    _emit_status(status_cb, f"rendering preview frame {frame}")
     RemotionRenderer(
         workspace=settings.remotion.workspace,
         composition=settings.remotion.composition,
@@ -146,7 +158,7 @@ def render_presentation_preview(
     ).render_preview_still(
         props_path,
         preview_path,
-        public_dir=prepared.video_dir,
+        public_dir=remotion_public_dir(prepared.video_dir),
         frame=frame,
     )
     return PresentationPreviewResult(
@@ -162,13 +174,22 @@ def review_presentation(
     *,
     settings: Settings,
     frames: tuple[int, ...] | None = None,
+    status_cb: StatusCallback | None = None,
 ) -> PresentationReviewBundleResult:
+    _emit_status(status_cb, "preparing presentation plan")
     prepared = prepare_presentation(video_dir, settings=settings)
+    _emit_status(status_cb, "assembling manifest timeline")
     scene_list = assemble(prepared.video_dir / "manifest.yaml", settings=settings)
+    _emit_status(status_cb, "exporting Remotion props")
     props_path = export_remotion_props(prepared.video_dir, scene_list)
     selected_frames = _review_frames(
         frames,
         duration_in_frames=max(1, round(scene_list.total_duration_sec * scene_list.output.framerate)),
+    )
+    _emit_status(
+        status_cb,
+        f"rendering {len(selected_frames)} preview frame(s): "
+        + ", ".join(str(frame) for frame in selected_frames),
     )
     renderer = RemotionRenderer(
         workspace=settings.remotion.workspace,
@@ -177,21 +198,31 @@ def review_presentation(
     )
     preview_paths: list[Path] = []
     preview_dir = prepared.video_dir / "cache" / "presentation" / "previews"
-    for frame in selected_frames:
+    for index, frame in enumerate(selected_frames, start=1):
         preview_path = preview_dir / f"frame-{frame:06d}.png"
+        _emit_status(
+            status_cb,
+            f"rendering preview frame {index}/{len(selected_frames)} (frame {frame})",
+        )
         renderer.render_preview_still(
             props_path,
             preview_path,
-            public_dir=prepared.video_dir,
+            public_dir=remotion_public_dir(prepared.video_dir),
             frame=frame,
         )
         preview_paths.append(preview_path)
     contact_sheet_path = prepared.video_dir / "cache" / "presentation" / "contact-sheet.html"
+    _emit_status(status_cb, "writing presentation contact sheet")
     _write_contact_sheet(
         contact_sheet_path,
         preview_paths=tuple(preview_paths),
         preparation=prepared,
     )
+    plan = _plan_from_file(prepared.video_dir / "cache" / "presentation" / "plan.json")
+    history_path = presentation_history_path(prepared.video_dir)
+    history = load_presentation_history(history_path).with_plan(prepared.video_dir.name, plan)
+    write_presentation_history(history, history_path)
+    _emit_status(status_cb, "checking presentation plan status")
     return PresentationReviewBundleResult(
         video_dir=prepared.video_dir,
         preparation=prepared,
@@ -200,21 +231,6 @@ def review_presentation(
         contact_sheet_path=contact_sheet_path,
         review=inspect_presentation_review(prepared.video_dir),
     )
-
-
-def approve_presentation(
-    video_dir: Path,
-    *,
-    settings: Settings,
-    reviewer: str | None = None,
-) -> PresentationReviewStatus:
-    video_dir = resolve_video_path(video_dir, settings)
-    status = approve_presentation_plan(video_dir, reviewer=reviewer)
-    plan = _plan_from_file(video_dir / "cache" / "presentation" / "plan.json")
-    history_path = presentation_history_path(video_dir)
-    history = load_presentation_history(history_path).with_plan(video_dir.name, plan)
-    write_presentation_history(history, history_path)
-    return status
 
 
 def inspect_presentation_status(
@@ -292,11 +308,16 @@ def _intent_from_data(data: dict[str, Any]) -> PresentationIntent:
 def _scene_intent(data: Any) -> ScenePresentationIntent:
     if not isinstance(data, dict):
         raise ValueError("presentation director scene assignment must be an object")
+    props = data.get("props", {})
+    if not isinstance(props, dict):
+        raise ValueError("presentation director scene props must be an object")
     return ScenePresentationIntent(
         scene_id=_required_text(data, "scene_id"),
         pattern=_required_text(data, "pattern"),
+        implementation=_optional_text(data, "implementation"),
         intensity=data.get("intensity", "medium"),
         purpose=_optional_text(data, "purpose"),
+        props=props,
     )
 
 
@@ -327,13 +348,18 @@ def _resolved_scene_from_data(data: Any, *, path: Path) -> ResolvedScenePresenta
         scene_id=_required_text(data, "scene_id"),
         pattern=_required_text(data, "pattern"),
         variant=_required_text(data, "variant"),
+        implementation=_optional_text(data, "implementation") or "custom",
         intensity=data.get("intensity", "medium"),
         props=data.get("props", {}) if isinstance(data.get("props", {}), dict) else {},
         metadata=data.get("metadata", {}) if isinstance(data.get("metadata", {}), dict) else {},
     )
 
 
-def _scene_asset_kinds(scene) -> set[str]:
+def _scene_asset_kinds(
+    scene,
+    *,
+    presentation_scene: ScenePresentationIntent | None = None,
+) -> set[str]:
     kinds: set[str] = set()
     if scene.still is not None:
         kinds.add("still")
@@ -346,7 +372,23 @@ def _scene_asset_kinds(scene) -> set[str]:
         kinds.add("title")
     if scene.text_overlays:
         kinds.add("caption")
+    props = presentation_scene.props if presentation_scene is not None else {}
+    if _has_semantic_prop(props, "quote"):
+        kinds.add("quote")
+    if _has_semantic_prop(props, "date"):
+        kinds.add("date")
+    if _has_semantic_prop(props, "location") or _has_semantic_prop(props, "map"):
+        kinds.add("map")
+    if any(_has_semantic_prop(props, key) for key in ("title", "chapter", "name", "source")):
+        kinds.add("title")
+    if any(_has_semantic_prop(props, key) for key in ("caption", "context", "body", "label")):
+        kinds.add("caption")
     return kinds
+
+
+def _has_semantic_prop(props: dict[str, Any], key: str) -> bool:
+    value = props.get(key)
+    return isinstance(value, str) and bool(value.strip())
 
 
 def _validate_scene_assignments(
@@ -418,7 +460,7 @@ def _write_review_sheet(
             "</li>"
         )
         for entry in history.entries[-5:]
-    ) or "<li>No approved presentation history yet.</li>"
+    ) or "<li>No presentation history yet.</li>"
     issues = "\n".join(
         f"<li>{escape(issue.level.upper())}: {escape(issue.message)}</li>"
         for issue in variation.issues
@@ -455,7 +497,7 @@ def _write_review_sheet(
     <ul>{issues}</ul>
   </section>
   <section>
-    <h2>Recent Approved Episodes</h2>
+    <h2>Recent Reviewed Episodes</h2>
     <ul>{history_items}</ul>
   </section>
 </body>
@@ -524,3 +566,8 @@ def _relative_html_path(path: Path, base: Path) -> str:
         return path.resolve().relative_to(base.resolve()).as_posix()
     except ValueError:
         return path.as_posix()
+
+
+def _emit_status(status_cb: StatusCallback | None, message: str) -> None:
+    if status_cb is not None:
+        status_cb(message)

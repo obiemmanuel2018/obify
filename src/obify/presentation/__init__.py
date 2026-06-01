@@ -1,10 +1,14 @@
 from obify.presentation.catalog import (
     PresentationCatalog,
     PresentationCatalogError,
+    PatternImplementation,
+    PatternProp,
+    PatternProps,
     ScenePattern,
     StylePack,
     TemplateFamily,
 )
+from obify.presentation.constraints import presentation_constraints_from_catalog
 from obify.presentation.compiler import (
     PresentationCompilerError,
     SceneAssetInventory,
@@ -42,21 +46,26 @@ from obify.presentation.variation import (
     evaluate_presentation_variation,
 )
 from obify.presentation.review import (
-    PresentationApprovalError,
+    PresentationReviewError,
     PresentationReviewStatus,
-    approve_presentation_plan,
-    assert_presentation_approved,
+    assert_presentation_prepared,
     hash_presentation_plan,
     inspect_presentation_review,
-    presentation_approval_path,
     presentation_plan_path,
+)
+from obify.presentation.validation import (
+    validate_intent_against_catalog,
+    validate_pattern_props,
 )
 
 __all__ = [
     "EpisodeTreatment",
     "PresentationCatalog",
     "PresentationCatalogError",
-    "PresentationApprovalError",
+    "PatternImplementation",
+    "PatternProp",
+    "PatternProps",
+    "PresentationReviewError",
     "PresentationCompilerError",
     "PresentationError",
     "PresentationHistory",
@@ -76,8 +85,8 @@ __all__ = [
     "StylePack",
     "TemplateFamily",
     "catalog_from_dict",
-    "approve_presentation_plan",
-    "assert_presentation_approved",
+    "presentation_constraints_from_catalog",
+    "assert_presentation_prepared",
     "check_presentation_quality",
     "compile_presentation_plan",
     "evaluate_presentation_variation",
@@ -86,8 +95,9 @@ __all__ = [
     "load_presentation_history",
     "hash_presentation_plan",
     "inspect_presentation_review",
-    "presentation_approval_path",
     "presentation_plan_path",
     "write_presentation_artifacts",
     "write_presentation_history",
+    "validate_intent_against_catalog",
+    "validate_pattern_props",
 ]

@@ -9,19 +9,94 @@ class PresentationCatalogError(ValueError):
 
 
 @dataclass(frozen=True)
+class PatternProp:
+    """One semantic renderer-controlled value accepted by a pattern."""
+
+    type: str
+    required: bool = False
+    description: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.type not in {"string", "number_or_string", "string_list"}:
+            raise PresentationCatalogError(f"unsupported pattern prop type: {self.type!r}")
+        if self.description is not None:
+            _require_text(self.description, "pattern prop description")
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "type": self.type,
+            "required": self.required,
+        }
+        if self.description is not None:
+            data["description"] = self.description
+        return data
+
+
+@dataclass(frozen=True)
+class PatternProps:
+    """Bounded semantic props accepted by one scene pattern."""
+
+    fields: dict[str, PatternProp] = field(default_factory=dict)
+    additional_properties: bool = False
+
+    def __post_init__(self) -> None:
+        for name in self.fields:
+            _require_text(name, "pattern prop name")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "additional_properties": self.additional_properties,
+            "fields": {
+                name: prop.to_dict()
+                for name, prop in self.fields.items()
+            },
+        }
+
+
+@dataclass(frozen=True)
+class PatternImplementation:
+    """A renderer implementation available for one semantic scene pattern."""
+
+    id: str
+    component: str
+    variants: tuple[str, ...]
+    default: bool = False
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        _require_text(self.id, "pattern implementation id")
+        _require_text(self.component, f"pattern implementation {self.id!r} component")
+        _require_nonempty_unique_text(
+            self.variants,
+            f"pattern implementation {self.id!r} variants",
+        )
+
+
+@dataclass(frozen=True)
 class ScenePattern:
     """A registered semantic composition pattern and its selectable variants."""
 
     id: str
     variants: tuple[str, ...]
+    implementations: tuple[PatternImplementation, ...] = ()
     supported_asset_kinds: tuple[str, ...] = ()
     required_asset_kinds: tuple[str, ...] = ()
     fallback_pattern: str | None = None
+    props: PatternProps = field(default_factory=PatternProps)
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _require_text(self.id, "scene pattern id")
         _require_nonempty_unique_text(self.variants, f"scene pattern {self.id!r} variants")
+        _require_unique_ids(
+            self.implementations,
+            f"scene pattern {self.id!r} implementation",
+        )
+        default_count = sum(1 for item in self.implementations if item.default)
+        if default_count > 1:
+            raise PresentationCatalogError(
+                f"scene pattern {self.id!r} has multiple default implementations"
+            )
         _require_unique_text(
             self.supported_asset_kinds,
             f"scene pattern {self.id!r} supported_asset_kinds",
@@ -41,6 +116,16 @@ class ScenePattern:
                 self.fallback_pattern,
                 f"scene pattern {self.id!r} fallback_pattern",
             )
+
+    def default_implementation(self) -> PatternImplementation:
+        if self.implementations:
+            return next((item for item in self.implementations if item.default), self.implementations[0])
+        return PatternImplementation(
+            id="custom",
+            component=self.id,
+            variants=self.variants,
+            default=True,
+        )
 
 
 @dataclass(frozen=True)

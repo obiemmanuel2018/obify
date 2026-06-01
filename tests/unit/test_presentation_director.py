@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from obify.core.settings import PlanningSettings
+from obify.core.settings import PlanningSettings, PresentationPlanningSettings
 from obify.planning.development.agents import build_stage_agent_input
 from obify.planning.development.agents.base import RoleAgentError
 from obify.planning.development.agents.presentation_director.run import (
@@ -58,6 +58,7 @@ def _artifact(**overrides) -> StageResult:
                 "pattern": "timeline_beat",
                 "intensity": "high",
                 "purpose": "Clarify chronology.",
+                "props": {"date": "1987"},
             },
         ],
     }
@@ -80,6 +81,21 @@ def test_presentation_director_fallback_returns_valid_semantic_intent():
     ]
 
 
+def test_presentation_director_fallback_uses_configured_presentation_family():
+    artifact = run(
+        _context(),
+        PlanningSettings(
+            presentation=PresentationPlanningSettings(
+                template_family="news",
+                style_pack="news_editorial",
+            )
+        ),
+    )
+
+    assert artifact.data["treatment"]["template_family"] == "news"
+    assert artifact.data["treatment"]["style_pack"] == "news_editorial"
+
+
 def test_presentation_director_normalizes_episode_treatment_alias():
     artifact = _artifact(
         treatment=None,
@@ -96,6 +112,33 @@ def test_presentation_director_normalizes_episode_treatment_alias():
     assert normalized.data["treatment"]["style_pack"] == "documentary_editorial"
 
 
+def test_presentation_director_validates_against_artifact_template_family():
+    artifact = _artifact(
+        treatment={
+            "template_family": "news",
+            "style_pack": "news_editorial",
+        },
+        scenes=[
+            {
+                "scene_id": "scene-01",
+                "pattern": "chapter_card",
+                "intensity": "medium",
+                "props": {"title": "The Opening"},
+            },
+            {
+                "scene_id": "scene-02",
+                "pattern": "source_lower_third",
+                "intensity": "low",
+                "props": {"source": "Archive interview"},
+            },
+        ],
+    )
+
+    normalized = normalize_artifact(artifact, _context())
+
+    assert normalized.data["treatment"]["template_family"] == "news"
+
+
 def test_presentation_director_rejects_unregistered_pattern():
     artifact = _artifact()
     artifact.data["scenes"][0]["pattern"] = "custom_react_component"
@@ -109,6 +152,43 @@ def test_presentation_director_rejects_renderer_specific_fields():
     artifact.data["scenes"][0]["css"] = "position: absolute"
 
     with pytest.raises(RoleAgentError, match="unsupported fields: css"):
+        normalize_artifact(artifact, _context())
+
+
+def test_presentation_director_accepts_registered_semantic_props():
+    artifact = _artifact()
+    artifact.data["scenes"][0] = {
+        "scene_id": "scene-01",
+        "pattern": "kinetic_quote",
+        "intensity": "medium",
+        "props": {
+            "quote": "The records disappeared before anyone asked why.",
+            "attribution": "Archive interview, 1987",
+        },
+    }
+
+    normalized = normalize_artifact(artifact, _context())
+
+    assert normalized.data["scenes"][0]["props"]["quote"].startswith("The records")
+
+
+def test_presentation_director_rejects_missing_required_semantic_props():
+    artifact = _artifact()
+    artifact.data["scenes"][0] = {
+        "scene_id": "scene-01",
+        "pattern": "kinetic_quote",
+        "intensity": "medium",
+    }
+
+    with pytest.raises(RoleAgentError, match="missing required props: quote"):
+        normalize_artifact(artifact, _context())
+
+
+def test_presentation_director_rejects_unregistered_semantic_props():
+    artifact = _artifact()
+    artifact.data["scenes"][0]["props"] = {"animation_duration": "40"}
+
+    with pytest.raises(RoleAgentError, match="unsupported props: animation_duration"):
         normalize_artifact(artifact, _context())
 
 
@@ -131,6 +211,24 @@ def test_presentation_director_constraints_are_exposed_to_agent():
     assert "presentation" in payload["input"]
     assert "documentary_editorial" in payload["input"]
     assert "timeline_beat" in payload["input"]
+    assert '"kinetic_quote"' in payload["input"]
+    assert '"required": true' in payload["input"]
+
+
+def test_presentation_director_constraints_use_configured_catalog():
+    payload = build_stage_agent_input(
+        "presentation_director",
+        _context(),
+        PlanningSettings(
+            presentation=PresentationPlanningSettings(
+                template_family="news",
+                style_pack="news_editorial",
+            )
+        ),
+    )
+
+    assert '"selected_template_family": "news"' in payload["input"]
+    assert "news_editorial" in payload["input"]
 
 
 def test_pipeline_orders_presentation_director_before_visual_director():

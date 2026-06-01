@@ -1,10 +1,15 @@
 from pathlib import Path
 import json
+from shutil import copytree
 
+from obify.core.assembler import assemble
+from obify.core.manifest import load_manifest
+from obify.core.settings import Settings
 from obify.planning import build_production_plan, manifest_from_plan
 from obify.planning.development import develop_story, parse_story_file, render_developed_script
 from obify.planning.script import parse_script_file, validate_script
 from obify.planning.script.parser import parse_script
+from obify.services.presentation import prepare_presentation
 
 
 def test_script_first_example_validates_and_compiles():
@@ -41,6 +46,26 @@ def test_story_development_example_can_create_valid_script():
     assert [issue for issue in issues if issue.level == "error"] == []
     assert all(scene.voiceover.strip() for scene in document.scenes)
     assert all(scene.visual for scene in document.scenes)
+
+
+def test_remotion_documentary_demo_is_review_ready(tmp_path: Path):
+    source = Path("examples/remotion-documentary-demo")
+    video_dir = tmp_path / "remotion-documentary-demo"
+    copytree(source, video_dir)
+
+    manifest = load_manifest(video_dir / "manifest.yaml")
+    scene_list = assemble(video_dir / "manifest.yaml", settings=Settings())
+    prepared = prepare_presentation(video_dir, settings=Settings())
+
+    assert manifest.slug == "archive-that-changed-the-trial"
+    assert len(manifest.scenes) == 6
+    assert len(scene_list.scenes) == 6
+    assert scene_list.total_duration_sec == 27
+    assert {
+        scene.pattern
+        for scene in prepared.plan.scenes
+    } >= {"chapter_card", "archive_focus", "evidence_split", "full_frame_visual"}
+    assert len(list(source.glob("assets/stills/*.png"))) == 8
 
 
 def test_codex_plugin_structure_is_valid():

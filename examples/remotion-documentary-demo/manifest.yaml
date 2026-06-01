@@ -1,0 +1,157 @@
+version: 1
+title: "The Archive That Changed the Trial"
+slug: archive-that-changed-the-trial
+
+output:
+  resolution: 1920x1080
+  framerate: 30
+  format: mp4
+  codec: h264
+  style: documentary
+  transition_dur_sec: 0
+  default_ken_burns: subtle_zoom_in
+  ken_burns_quality: premium
+  render_quality: balanced
+
+generation:
+  defaults:
+    stills:
+      provider: local
+    motion:
+      provider: depthflow
+      duration_sec: 5
+
+scenes:
+  - id: cold-open
+    duration_sec: 4
+    voiceover: assets/voiceover/01-cold-open.wav
+    title_card:
+      text: "The Archive That Changed the Trial"
+      start_sec: 0
+      duration_sec: 3.2
+      kind: title
+      position: center
+    visual:
+      id: cold-open-card
+      type: still
+      path: assets/stills/01-cold-open.png
+      fit: cover
+      ken_burns: subtle_zoom_in
+      shot_type: establishing
+      camera:
+        move: slow_push
+        intensity: subtle
+        anchor: center
+      grade:
+        temperature: cool
+        contrast: strong
+        saturation: restrained
+        vignette: subtle
+        grain: fine
+
+  - id: evidence-table
+    duration_sec: 5
+    voiceover: assets/voiceover/02-evidence-table.wav
+    text_overlays:
+      - text: "Three documents. One contradiction."
+        start_sec: 0.8
+        duration_sec: 3
+        kind: caption
+        position: lower
+    visuals:
+      - id: evidence-wide
+        type: still
+        path: assets/stills/02-evidence-table.png
+        fit: cover
+        ken_burns: pan_right_settle
+        duration_sec: 2.5
+        shot_type: establishing
+      - id: evidence-detail
+        type: still
+        path: assets/stills/03-document-detail.png
+        fit: cover
+        ken_burns: subtle_zoom_in
+        duration_sec: 2.5
+        shot_type: detail
+
+  - id: witness-shift
+    duration_sec: 4
+    voiceover: assets/voiceover/03-witness-shift.wav
+    text_overlays:
+      - text: "The first witness changed the timeline."
+        start_sec: 0.6
+        duration_sec: 2.8
+        kind: caption
+        position: lower
+    visual:
+      id: witness-board
+      type: still
+      path: assets/stills/04-witness-board.png
+      fit: cover
+      ken_burns: subtle_zoom_out
+      shot_type: medium
+      grade:
+        temperature: warm
+        contrast: normal
+        saturation: restrained
+        vignette: subtle
+        grain: fine
+
+  - id: route-map
+    duration_sec: 5
+    voiceover: assets/voiceover/04-route-map.wav
+    text_overlays:
+      - text: "The route was shorter than the sworn statement claimed."
+        start_sec: 1
+        duration_sec: 3.2
+        kind: caption
+        position: lower
+    visual:
+      id: route-map-card
+      type: still
+      path: assets/stills/05-route-map.png
+      fit: cover
+      ken_burns: pan_left_settle
+      shot_type: insert
+
+  - id: contradiction
+    duration_sec: 5
+    voiceover: assets/voiceover/05-contradiction.wav
+    visuals:
+      - id: signed-page
+        type: still
+        path: assets/stills/06-signed-page.png
+        fit: cover
+        ken_burns: hold
+        duration_sec: 2.2
+        shot_type: insert
+      - id: redacted-page
+        type: still
+        path: assets/stills/07-redacted-page.png
+        fit: cover
+        ken_burns: subtle_zoom_in
+        duration_sec: 2.8
+        shot_type: detail
+    text_overlays:
+      - text: "The signature and the timestamp could not both be true."
+        start_sec: 0.7
+        duration_sec: 3.8
+        kind: caption
+        position: lower
+
+  - id: final-frame
+    duration_sec: 4
+    voiceover: assets/voiceover/06-final-frame.wav
+    title_card:
+      text: "What the file could not hide"
+      start_sec: 0.3
+      duration_sec: 3
+      kind: title
+      position: center
+    visual:
+      id: final-card
+      type: still
+      path: assets/stills/08-final-frame.png
+      fit: cover
+      ken_burns: zoom_in_hold
+      shot_type: final_hold

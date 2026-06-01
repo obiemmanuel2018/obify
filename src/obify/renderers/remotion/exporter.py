@@ -24,23 +24,41 @@ def export_remotion_props(
     if scene_list.intro is not None or scene_list.outro is not None:
         raise RemotionExportError("hybrid rendering does not yet support intro/outro segments")
     plan = _read_json(plan_path or video_dir / "cache" / "presentation" / "plan.json")
-    props = _props_payload(video_dir, scene_list, plan)
+    public_dir = remotion_public_dir(video_dir)
+    props = _props_payload(video_dir, scene_list, plan, public_dir=public_dir)
     destination = output_path or video_dir / "cache" / "render" / "remotion" / "props.json"
     _write_json(destination, props)
     return destination
+
+
+def remotion_public_dir(video_dir: Path) -> Path:
+    """Return the public asset root Remotion should serve for this episode.
+
+    Channel episodes live at ``<channel>/videos/<episode>`` and may reference
+    shared channel assets such as ``<channel>/assets/brand/ident-card.png``.
+    Standalone video folders keep the narrower episode folder root.
+    """
+
+    video_dir = Path(video_dir)
+    if video_dir.parent.name == "videos":
+        return video_dir.parent.parent
+    return video_dir
 
 
 def _props_payload(
     video_dir: Path,
     scene_list: SceneList,
     plan: dict[str, Any],
+    *,
+    public_dir: Path,
 ) -> dict[str, Any]:
     scene_plans = _scene_plans(plan)
     scene_ids = [scene.id for scene in scene_list.scenes]
     if set(scene_plans) != set(scene_ids):
         raise RemotionExportError("presentation plan scene ids must match SceneList scene ids")
+    template_family = _required_text(plan, "template_family")
     style_pack_id = _required_text(plan, "style_pack")
-    style_pack = load_builtin_catalog().style_pack(style_pack_id)
+    style_pack = load_builtin_catalog(template_family).style_pack(style_pack_id)
     if style_pack is None:
         raise RemotionExportError(f"unknown style pack: {style_pack_id!r}")
     metadata = style_pack.metadata
@@ -67,7 +85,7 @@ def _props_payload(
         },
         "presentation": {
             "version": plan.get("version", 1),
-            "templateFamily": _required_text(plan, "template_family"),
+            "templateFamily": template_family,
             "stylePack": style_pack_id,
             "seed": _required_text(plan, "seed"),
             "scenes": [scene_plans[scene_id] for scene_id in scene_ids],
@@ -78,7 +96,7 @@ def _props_payload(
             "colors": _required_mapping(metadata, "colors"),
         },
         "assets": {
-            scene.id: _scene_assets(scene, video_dir=video_dir)
+            scene.id: _scene_assets(scene, public_dir=public_dir)
             for scene in scene_list.scenes
         },
     }
@@ -105,7 +123,7 @@ def _scene_plans(plan: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return scenes
 
 
-def _scene_assets(scene, *, video_dir: Path) -> list[dict[str, Any]]:
+def _scene_assets(scene, *, public_dir: Path) -> list[dict[str, Any]]:
     assets: list[dict[str, Any]] = []
     for index, clip in enumerate(scene.visuals, start=1):
         visual = clip.visual
@@ -119,18 +137,18 @@ def _scene_assets(scene, *, video_dir: Path) -> list[dict[str, Any]]:
             {
                 "id": clip.id or f"{scene.id}-visual-{index:02d}",
                 "kind": kind,
-                "src": _public_asset_src(visual.path, video_dir=video_dir),
+                "src": _public_asset_src(visual.path, public_dir=public_dir),
             }
         )
     return assets
 
 
-def _public_asset_src(path: Path, *, video_dir: Path) -> str:
+def _public_asset_src(path: Path, *, public_dir: Path) -> str:
     try:
-        relative = path.resolve().relative_to(video_dir.resolve())
+        relative = path.resolve().relative_to(public_dir.resolve())
     except ValueError as exc:
         raise RemotionExportError(
-            f"Remotion asset must be inside the video directory: {path}"
+            f"Remotion asset must be inside the Remotion public directory: {path}"
         ) from exc
     return f"public:{relative.as_posix()}"
 

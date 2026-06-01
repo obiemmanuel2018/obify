@@ -21,7 +21,7 @@ export const defaultDocumentaryProps = {
       {
         sceneId: "scene-01",
         pattern: "kinetic_quote",
-        variant: "centered_statement",
+        variant: "word_blur_reveal",
         intensity: "medium",
         props: {
           quote: "Every archive begins with a question.",

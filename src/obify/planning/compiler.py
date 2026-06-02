@@ -293,6 +293,22 @@ def _music_manifest(
 
 
 def _visual_clip_manifest(scene, clip) -> dict[str, Any]:
+    if clip.source_path:
+        return _drop_none(
+            {
+                "id": clip.id,
+                "type": clip.type,
+                "path": clip.source_path,
+                "ken_burns": clip.ken_burns if clip.type == "still" else None,
+                "fit": clip.fit,
+                "anchor": clip.anchor,
+                "duration_sec": parse_duration_hint(clip.duration) if clip.duration else None,
+                "shot_type": clip.shot_type,
+                "edit": clip.edit,
+                "camera": clip.camera,
+                "grade": clip.grade,
+            }
+        )
     if clip.type == "still":
         return _drop_none(
             {

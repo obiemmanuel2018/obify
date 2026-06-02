@@ -757,10 +757,10 @@ def list_character_references(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
-    """List generated character reference candidates for approval.
+    """List generated character references and approval state.
 
-    Use after generate_character_references, or when the user needs to choose
-    which reference image should define a character. This is read-only.
+    Use after generate_character_references, or when checking which reference
+    image defines a character. This is read-only.
     """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
@@ -781,7 +781,7 @@ def generate_character_references(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
-    """Generate candidate reference images for registered characters.
+    """Generate approved reference images for registered characters.
 
     Use after sync_characters and character_status show missing references.
     This may call paid providers unless dry_run=True or provider_override="fake".
@@ -818,10 +818,9 @@ def approve_character_reference(
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
-    """Approve one character reference candidate for continuity.
+    """Approve one legacy character reference candidate for continuity.
 
-    Use only after the user chooses a candidate or clearly approves a specific
-    character reference. character_id identifies the planned character.
+    Use only for older candidate.png outputs. character_id identifies the planned character.
     candidate_path can select a specific generated candidate; omit it only when
     the service can infer the intended candidate. Use force=True only when the
     user approves replacing an existing approved reference.

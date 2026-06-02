@@ -9,6 +9,7 @@ def voiceover_cleanup_filter(*, highpass_hz: float, noise_floor_db: float) -> st
 def music_chunk(*, input_label: str, out_label: str,
                 mix, total_duration_sec: float,
                 start_sec: float = 0.0,
+                source_offset_sec: float = 0.0,
                 voiceover_windows: list[tuple[float, float]] | None = None) -> str:
     """Return a single chained filter chunk for the music track.
 
@@ -20,7 +21,7 @@ def music_chunk(*, input_label: str, out_label: str,
         the output timeline.
     """
     parts = [
-        f"atrim=0:{total_duration_sec:g}",
+        f"atrim={source_offset_sec:g}:{source_offset_sec + total_duration_sec:g}",
         "asetpts=N/SR/TB",
         f"volume={mix.base_gain_db:g}dB",
     ]

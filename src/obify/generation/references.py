@@ -4,12 +4,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from obify.core.characters import (
-    character_candidate_output,
+    character_approved_output,
     character_reference_prompt,
     load_character_registry,
+    mark_character_reference_approved,
 )
 from obify.generation.jobs import GenerationRunResult
-from obify.generation.models import AssetType, GenerationJob, GenerationPlan
+from obify.generation.models import AssetType, GenerationJob, GenerationPlan, JobStatus
 from obify.generation.providers import ProviderRegistry
 from obify.generation.providers.base import ProgressCallback
 from obify.generation.runner import RetryPolicy, run_generation_plan
@@ -43,6 +44,16 @@ def build_character_references(
         run_id=run_id,
         progress_callback=progress_callback,
     )
+    if not dry_run:
+        for item in run.results:
+            character_id = item.job.params.get("character_id")
+            if not isinstance(character_id, str) or item.status == JobStatus.FAILED:
+                continue
+            mark_character_reference_approved(
+                video_dir,
+                character_id,
+                reference_path=item.job.output_path,
+            )
     return CharacterReferenceBuildResult(plan=plan, run=run)
 
 
@@ -54,17 +65,13 @@ def plan_character_reference_generation(
     registry = load_character_registry(video_dir)
     jobs: list[GenerationJob] = []
     for character in registry.characters:
-        output = character_candidate_output(video_dir, character.id)
+        output = character_approved_output(video_dir, character.id)
         if include_existing and output.exists():
-            from obify.generation.models import JobStatus
-
             status = JobStatus.SKIPPED
-            reason = "candidate reference already exists"
+            reason = "approved reference already exists"
         else:
-            from obify.generation.models import JobStatus
-
             status = JobStatus.PENDING
-            reason = "candidate reference missing"
+            reason = "approved reference missing"
         jobs.append(
             GenerationJob(
                 scene_id=f"character-{character.id}",
@@ -74,7 +81,7 @@ def plan_character_reference_generation(
                 status=status,
                 reason=reason,
                 params={
-                    "character_reference_candidate": True,
+                    "character_reference_approved": True,
                     "character_id": character.id,
                     "size": "square_hd",
                 },

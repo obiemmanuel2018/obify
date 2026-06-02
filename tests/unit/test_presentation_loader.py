@@ -47,6 +47,10 @@ def test_builtin_news_catalog_exposes_news_visual_grammar() -> None:
     assert "montage_grid" in family.patterns
     assert "source_lower_third" in family.patterns
     assert "data_moment" in family.patterns
+    assert "headline_card" in family.patterns
+    assert "fact_card" in family.patterns
+    assert "comparison_card" in family.patterns
+    assert "simple_chart" in family.patterns
     quote = catalog.pattern("kinetic_quote")
     assert quote is not None
     assert quote.default_implementation().id == "custom"

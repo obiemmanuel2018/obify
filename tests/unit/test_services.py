@@ -183,7 +183,7 @@ def test_stamp_script_generator_preserves_sfx_cues():
         ),
     )
 
-    stamped = stamp_script_generator(script, PlanningSettings(provider="openai", model="gpt-5.5"))
+    stamped = stamp_script_generator(script, PlanningSettings(model="openai:gpt-5.5"))
 
     assert stamped.sfx_cues == script.sfx_cues
 
@@ -318,7 +318,7 @@ A woman stood at the gate with two sticks and one final decision.
 
     result = develop_script(
         story,
-        settings=Settings(planning=PlanningSettings(provider="anthropic", model="test-model")),
+        settings=Settings(planning=PlanningSettings(model="anthropic:test-model")),
     )
 
     assert result.wrote
@@ -348,7 +348,7 @@ A woman stood at the gate with two sticks and one final decision.
 
     result = develop_script(
         story,
-        settings=Settings(planning=PlanningSettings(provider="anthropic", model="test-model")),
+        settings=Settings(planning=PlanningSettings(model="anthropic:test-model")),
     )
 
     artifact_dir = tmp_path / "cache" / "development"

@@ -6,7 +6,7 @@ from typing import Any
 
 
 @dataclass(frozen=True)
-class StoryDevelopmentRequest:
+class ContentDevelopmentRequest:
     path: Path
     frontmatter: dict[str, Any]
     title: str | None
@@ -18,6 +18,18 @@ class StoryDevelopmentRequest:
     constraints: tuple[str, ...] = ()
     channel_name: str | None = None
     channel_opening: dict[str, Any] = field(default_factory=dict)
+    content_mode: str = "documentary"
+    format_profile: str = "long_form_narrative"
+    topic: str | None = None
+    source_material: str | None = None
+    reporting_cutoff: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    research_dossier: dict[str, Any] | None = None
+    media_approvals: dict[str, Any] | None = None
+
+
+# Compatibility alias for existing documentary-first callers.
+StoryDevelopmentRequest = ContentDevelopmentRequest
 
 
 @dataclass(frozen=True)
@@ -86,6 +98,11 @@ class VisualClip:
     grade: dict[str, Any] | None = None
     movement_reason: str | None = None
     notes: str | None = None
+    source_path: str | None = None
+    media_candidate_id: str | None = None
+    media_source_id: str | None = None
+    media_usage: str | None = None
+    media_attribution: str | None = None
 
 
 @dataclass(frozen=True)
@@ -113,6 +130,7 @@ class DevelopedScene:
     characters: tuple[str, ...] = ()
     duration: str | None = None
     notes: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
     production_priority: ProductionPriority = field(default_factory=ProductionPriority)
 
 

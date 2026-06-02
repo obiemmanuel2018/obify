@@ -37,6 +37,7 @@ class _TimelineAudioCue:
     start_sec: float
     duration_sec: float
     loop: bool = False
+    source_offset_sec: float = 0.0
 
 
 def _silent_audio() -> Path:
@@ -605,6 +606,7 @@ def _timeline_audio_cue_from_clip(clip: TimelineClip) -> _TimelineAudioCue:
         start_sec=clip.start_sec,
         duration_sec=clip.duration_sec,
         loop=bool(clip.metadata.get("loop", False)),
+        source_offset_sec=float(clip.metadata.get("source_offset_sec", 0.0)),
     )
 
 
@@ -1021,6 +1023,7 @@ def build_command(
                 mix=cue.mix,
                 total_duration_sec=cue_total,
                 start_sec=cue.start_sec,
+                source_offset_sec=cue.source_offset_sec,
                 voiceover_windows=voiceover_windows,
             ))
             music_labels.append(cue_label)
@@ -1145,6 +1148,7 @@ def build_chunked_stitch_command(
                 mix=cue.mix,
                 total_duration_sec=cue_total,
                 start_sec=cue.start_sec,
+                source_offset_sec=cue.source_offset_sec,
                 voiceover_windows=voiceover_windows,
             ))
             music_labels.append(cue_label)
@@ -1236,6 +1240,7 @@ def build_visual_master_finalize_command(
                     mix=cue.mix,
                     total_duration_sec=_music_playback_duration(cue, total),
                     start_sec=cue.start_sec,
+                    source_offset_sec=cue.source_offset_sec,
                     voiceover_windows=voiceover_windows,
                 )
             )

@@ -234,6 +234,42 @@ def approve_character_reference(
     return updated
 
 
+def mark_character_reference_approved(
+    video_dir: Path,
+    character_id: str,
+    *,
+    reference_path: Path | None = None,
+) -> CharacterReference:
+    video_dir = Path(video_dir)
+    registry = load_character_registry(video_dir)
+    characters = registry.by_id()
+    character = characters.get(character_id)
+    if character is None:
+        raise CharacterRegistryError(f"unknown character: {character_id}")
+
+    approved = reference_path or _approved_path(video_dir, character_id)
+    if not approved.exists():
+        raise CharacterRegistryError(f"approved reference image missing: {approved}")
+    approved_rel = approved.resolve().relative_to(video_dir.resolve()).as_posix()
+
+    updated = CharacterReference(
+        id=character.id,
+        name=character.name,
+        description=character.description,
+        prompt=character.prompt,
+        visual_traits=character.visual_traits,
+        reference_images=(approved_rel,),
+        lock_strength=character.lock_strength,
+        approved=True,
+    )
+    characters[character_id] = updated
+    write_character_registry(
+        CharacterRegistry(version=1, characters=tuple(characters.values())),
+        local_character_registry_path(video_dir),
+    )
+    return updated
+
+
 def character_reference_prompt(character: CharacterReference) -> str:
     if character.prompt:
         return character.prompt
@@ -248,6 +284,10 @@ def character_reference_prompt(character: CharacterReference) -> str:
 
 def character_candidate_output(video_dir: Path, character_id: str) -> Path:
     return _candidate_path(video_dir, character_id)
+
+
+def character_approved_output(video_dir: Path, character_id: str) -> Path:
+    return _approved_path(video_dir, character_id)
 
 
 def character_registry_paths(video_dir: Path) -> tuple[Path, ...]:

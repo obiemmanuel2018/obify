@@ -42,6 +42,7 @@ def check_render_readiness(
     *,
     settings: Settings | None = None,
     status_cb=None,
+    strict_still_quality: bool = True,
 ) -> RenderReadinessReport:
     video_dir = Path(video_dir)
     manifest_path = video_dir / "manifest.yaml"
@@ -75,7 +76,7 @@ def check_render_readiness(
 
     output_path = video_dir / "output" / f"{scene_list.slug}.mp4"
     _check_output(scene_list, output_path, issues)
-    _check_scenes(scene_list, issues)
+    _check_scenes(scene_list, issues, strict_still_quality=strict_still_quality)
     _check_audio(scene_list, issues)
     return RenderReadinessReport(
         video_dir=video_dir,
@@ -141,7 +142,12 @@ def _check_output(
         )
 
 
-def _check_scenes(scene_list: SceneList, issues: list[RenderReadinessIssue]) -> None:
+def _check_scenes(
+    scene_list: SceneList,
+    issues: list[RenderReadinessIssue],
+    *,
+    strict_still_quality: bool,
+) -> None:
     if not scene_list.scenes:
         issues.append(RenderReadinessIssue("error", "manifest has no renderable scenes"))
         return
@@ -169,6 +175,7 @@ def _check_scenes(scene_list: SceneList, issues: list[RenderReadinessIssue]) -> 
                     scene_list,
                     seen_stills,
                     issues,
+                    strict_still_quality=strict_still_quality,
                 )
             elif isinstance(visual, MotionVisual):
                 _check_file(visual.path, "motion visual", scene.id, issues)
@@ -190,6 +197,8 @@ def _check_still_quality(
     scene_list: SceneList,
     seen_stills: dict[str, tuple[Path, str]],
     issues: list[RenderReadinessIssue],
+    *,
+    strict_still_quality: bool,
 ) -> None:
     if not path.exists() or not path.is_file() or path.stat().st_size <= 0:
         return
@@ -198,8 +207,12 @@ def _check_still_quality(
         path,
         output_width=scene_list.output.width,
         output_height=scene_list.output.height,
+        min_usable_side=min(320, scene_list.output.width, scene_list.output.height),
     ):
-        _issue(issues, issue.level, issue.message, scene_id)
+        level = issue.level
+        if not strict_still_quality and level == "error":
+            level = "warning"
+        _issue(issues, level, issue.message, scene_id)
 
     fingerprint = file_fingerprint(path)
     if fingerprint is None:

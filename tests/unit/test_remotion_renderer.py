@@ -22,7 +22,7 @@ from obify.renderers.remotion.exporter import (
     export_remotion_props,
     remotion_public_dir,
 )
-from obify.renderers.remotion.renderer import RemotionRenderer
+from obify.renderers.remotion.renderer import RemotionRenderer, _parse_remotion_progress
 from obify.services.rendering import _select_renderer
 
 
@@ -92,12 +92,173 @@ def test_export_remotion_props_normalizes_timeline_style_and_assets(tmp_path: Pa
     assert payload["timeline"]["durationInFrames"] == 90
     assert payload["timeline"]["scenes"][0]["from"] == 0
     assert payload["presentation"]["templateFamily"] == "documentary"
+    assert payload["presentation"]["events"] == {"scene-01": []}
     assert payload["stylePack"]["colors"]["accent"] == "#b4493d"
     assert [asset["kind"] for asset in payload["assets"]["scene-01"]] == [
         "still",
         "motion",
     ]
-    assert payload["assets"]["scene-01"][1]["src"] == "public:assets/depthflow.mp4"
+    assert remotion_public_dir(video_dir, _scene_list(tmp_path)) == video_dir / "assets"
+    assert payload["assets"]["scene-01"][0]["from"] == 0
+    assert payload["assets"]["scene-01"][0]["durationInFrames"] == 45
+    assert payload["assets"]["scene-01"][1]["from"] == 45
+    assert payload["assets"]["scene-01"][1]["durationInFrames"] == 45
+    assert payload["assets"]["scene-01"][1]["src"] == "public:depthflow.mp4"
+
+
+def test_export_remotion_props_uses_channel_brand_colors(tmp_path: Path):
+    channel = tmp_path / "channels" / "the-footnoted"
+    video_dir = channel / "videos" / "episode-01"
+    video_dir.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        """
+name: The Footnoted
+brand:
+  colors:
+    primaryColor: "#7a2f27"
+    secondaryColor: "#d0a64f"
+    tertiaryColor: "#3f6570"
+    backgroundColor: "#f4efe6"
+    foregroundColor: "#17191c"
+""".lstrip(),
+        encoding="utf-8",
+    )
+    _write_plan(video_dir)
+
+    props_path = export_remotion_props(
+        video_dir,
+        _scene_list(tmp_path),
+        public_dir=tmp_path / "video" / "assets",
+    )
+    payload = json.loads(props_path.read_text(encoding="utf-8"))
+
+    assert payload["stylePack"]["colors"]["accent"] == "#7a2f27"
+    assert payload["stylePack"]["colors"]["signal"] == "#d0a64f"
+    assert payload["stylePack"]["colors"]["cool"] == "#3f6570"
+    assert payload["stylePack"]["colors"]["paper"] == "#f4efe6"
+    assert payload["stylePack"]["colors"]["ink"] == "#17191c"
+    assert payload["stylePack"]["colors"]["primary"] == "#7a2f27"
+    assert payload["stylePack"]["colors"]["secondary"] == "#d0a64f"
+
+
+def test_export_remotion_props_maps_presentation_events(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    _write_plan(video_dir)
+    plan = video_dir / "cache" / "presentation" / "plan.json"
+    payload = json.loads(plan.read_text(encoding="utf-8"))
+    payload["events"] = [
+        {
+            "id": "scene-01-event-01",
+            "scene_id": "scene-01",
+            "component": "evidence_split",
+            "from_frame": 30,
+            "duration_in_frames": 90,
+            "variant": "evidence",
+            "placement": "right_rail",
+            "weight": "normal",
+            "props": {"headline": "Why This Story Still Hurts"},
+            "display": {"policy": "readable-v1", "item_count": 0},
+            "child_timings": [
+                {
+                    "key": "items.0",
+                    "index": 0,
+                    "from_frame": 12,
+                    "text": "Judas heard the truth",
+                    "resolution": "staggered",
+                }
+            ],
+            "metadata": {"resolution": "phrase"},
+        }
+    ]
+    plan.write_text(json.dumps(payload), encoding="utf-8")
+
+    props_path = export_remotion_props(video_dir, _scene_list(tmp_path))
+    exported = json.loads(props_path.read_text(encoding="utf-8"))
+
+    assert exported["presentation"]["events"]["scene-01"] == [
+        {
+            "id": "scene-01-event-01",
+            "sceneId": "scene-01",
+            "component": "evidence_split",
+            "from": 30,
+            "durationInFrames": 90,
+            "variant": "evidence",
+            "placement": "right_rail",
+            "weight": "normal",
+            "props": {"headline": "Why This Story Still Hurts"},
+            "display": {"policy": "readable-v1", "item_count": 0},
+            "childTimings": [
+                {
+                    "key": "items.0",
+                    "index": 0,
+                    "from_frame": 12,
+                    "text": "Judas heard the truth",
+                    "resolution": "staggered",
+                }
+            ],
+            "metadata": {"resolution": "phrase"},
+        }
+    ]
+
+
+def test_export_remotion_props_filters_events_outside_scene_scope(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    _write_plan(video_dir)
+    plan = video_dir / "cache" / "presentation" / "plan.json"
+    payload = json.loads(plan.read_text(encoding="utf-8"))
+    payload["scenes"].append(
+        {
+            "scene_id": "scene-02",
+            "pattern": "full_frame_visual",
+            "variant": "slow_push",
+            "intensity": "medium",
+            "props": {},
+        }
+    )
+    payload["events"] = [
+        {
+            "id": "scene-01-event-01",
+            "scene_id": "scene-01",
+            "component": "evidence_split",
+            "from_frame": 30,
+            "duration_in_frames": 90,
+        },
+        {
+            "id": "scene-02-event-01",
+            "scene_id": "scene-02",
+            "component": "kinetic_quote",
+            "from_frame": 45,
+            "duration_in_frames": 60,
+        },
+    ]
+    plan.write_text(json.dumps(payload), encoding="utf-8")
+
+    props_path = export_remotion_props(video_dir, _scene_list(tmp_path))
+    exported = json.loads(props_path.read_text(encoding="utf-8"))
+
+    assert [event["id"] for event in exported["presentation"]["events"]["scene-01"]] == [
+        "scene-01-event-01"
+    ]
+
+
+def test_export_remotion_props_rejects_event_for_unknown_scene(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    _write_plan(video_dir)
+    plan = video_dir / "cache" / "presentation" / "plan.json"
+    payload = json.loads(plan.read_text(encoding="utf-8"))
+    payload["events"] = [
+        {
+            "id": "event-01",
+            "scene_id": "missing-scene",
+            "component": "evidence_split",
+            "from_frame": 30,
+            "duration_in_frames": 90,
+        }
+    ]
+    plan.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(RemotionExportError, match="references unknown scene"):
+        export_remotion_props(video_dir, _scene_list(tmp_path))
 
 
 def test_export_remotion_props_allows_channel_shared_assets(tmp_path: Path):
@@ -129,8 +290,8 @@ def test_export_remotion_props_allows_channel_shared_assets(tmp_path: Path):
     props_path = export_remotion_props(video_dir, scene_list)
     payload = json.loads(props_path.read_text(encoding="utf-8"))
 
-    assert remotion_public_dir(video_dir) == channel
-    assert payload["assets"]["scene-01"][0]["src"] == "public:assets/brand/ident-card.png"
+    assert remotion_public_dir(video_dir, scene_list) == channel / "assets" / "brand"
+    assert payload["assets"]["scene-01"][0]["src"] == "public:ident-card.png"
 
 
 def test_export_remotion_props_requires_matching_plan_scenes(tmp_path: Path):
@@ -167,6 +328,35 @@ def test_remotion_renderer_invokes_pinned_workspace_cli(tmp_path: Path):
                 workspace=workspace,
                 concurrency=3,
             ).render_visual_master(props, output, public_dir=tmp_path)
+
+    assert result == output
+
+
+def test_remotion_renderer_resolves_bundled_relative_workspace_from_other_cwd(
+    tmp_path: Path,
+    monkeypatch,
+):
+    props = tmp_path / "props.json"
+    props.write_text("{}", encoding="utf-8")
+    output = tmp_path / "visual-master.mp4"
+    other_cwd = tmp_path / "elsewhere"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)
+    expected_workspace = Path(__file__).resolve().parents[2] / "remotion"
+
+    def fake_run(cmd, **kwargs):
+        output.write_bytes(b"video")
+        assert kwargs["cwd"] == expected_workspace
+        assert "DocumentaryEpisode" in cmd
+        return Mock(returncode=0, stderr="")
+
+    with patch("obify.renderers.remotion.renderer.shutil.which", return_value="npm.cmd"):
+        with patch("obify.renderers.remotion.renderer.subprocess.run", side_effect=fake_run):
+            result = RemotionRenderer(workspace=Path("remotion")).render_visual_master(
+                props,
+                output,
+                public_dir=tmp_path,
+            )
 
     assert result == output
 
@@ -231,7 +421,8 @@ def test_hybrid_renderer_exports_renders_and_finalizes(tmp_path: Path):
     remotion.render_visual_master.assert_called_once_with(
         props,
         visual_master,
-        public_dir=video_dir,
+        public_dir=video_dir / "assets",
+        progress_cb=None,
     )
     ffmpeg.finalize_visual_master.assert_called_once_with(
         request,
@@ -239,6 +430,33 @@ def test_hybrid_renderer_exports_renders_and_finalizes(tmp_path: Path):
         progress_cb=None,
     )
     assert result == output
+
+
+def test_hybrid_renderer_maps_remotion_and_ffmpeg_progress(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    output = video_dir / "output" / "documentary.mp4"
+    _write_plan(video_dir)
+    remotion = Mock()
+    ffmpeg = Mock()
+    ffmpeg.finalize_visual_master.return_value = output
+    renderer = HybridRenderer(remotion=remotion, ffmpeg=ffmpeg)
+    request = RenderRequest(scene_list=_scene_list(tmp_path), output_path=output)
+    progress: list[float] = []
+
+    def fake_remotion(*args, **kwargs):
+        kwargs["progress_cb"](0.5)
+
+    def fake_ffmpeg(*args, **kwargs):
+        kwargs["progress_cb"](0.5)
+        return output
+
+    remotion.render_visual_master.side_effect = fake_remotion
+    ffmpeg.finalize_visual_master.side_effect = fake_ffmpeg
+
+    result = renderer.render(request, progress_cb=progress.append)
+
+    assert result == output
+    assert progress == pytest.approx([0.425, 0.85, 0.925])
 
 
 def test_hybrid_renderer_uses_channel_public_dir_for_shared_assets(tmp_path: Path):
@@ -256,6 +474,18 @@ def test_hybrid_renderer_uses_channel_public_dir_for_shared_assets(tmp_path: Pat
 
     remotion.render_visual_master.assert_called_once()
     assert remotion.render_visual_master.call_args.kwargs["public_dir"] == channel
+
+
+def test_parse_remotion_cli_progress():
+    assert _parse_remotion_progress("Bundling code 50%") == pytest.approx(0.15)
+    assert _parse_remotion_progress("Rendering frames 944/1889") == pytest.approx(
+        0.3 + (944 / 1889) * 0.6
+    )
+    assert _parse_remotion_progress("Rendered 944/1889") == pytest.approx(
+        0.3 + (944 / 1889) * 0.6
+    )
+    assert _parse_remotion_progress("Encoding video 100/200") == pytest.approx(0.95)
+    assert _parse_remotion_progress("Encoded 100/200") == pytest.approx(0.95)
 
 
 def test_hybrid_renderer_rejects_missing_presentation_plan(tmp_path: Path):

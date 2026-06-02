@@ -442,6 +442,11 @@ def _parse_visual_clips(
                     edit=_mapping_or_none(item.get("edit")),
                     camera=_mapping_or_none(item.get("camera")),
                     grade=_mapping_or_none(item.get("grade")),
+                    source_path=_optional_text(item.get("source_path")),
+                    media_candidate_id=_optional_text(item.get("media_candidate_id")),
+                    media_source_id=_optional_text(item.get("media_source_id")),
+                    media_usage=_optional_text(item.get("media_usage")),
+                    media_attribution=_optional_text(item.get("media_attribution")),
                 )
             )
         return tuple(clips)
@@ -450,3 +455,7 @@ def _parse_visual_clips(
 
 def _mapping_or_none(value: Any) -> dict[str, Any] | None:
     return value if isinstance(value, dict) and value else None
+
+
+def _optional_text(value: Any) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None

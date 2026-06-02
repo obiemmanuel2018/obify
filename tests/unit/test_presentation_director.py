@@ -2,7 +2,11 @@ from pathlib import Path
 
 import pytest
 
-from obify.core.settings import PlanningSettings, PresentationPlanningSettings
+from obify.core.settings import (
+    DevelopmentSettings,
+    PlanningSettings,
+    PresentationPlanningSettings,
+)
 from obify.planning.development.agents import build_stage_agent_input
 from obify.planning.development.agents.base import RoleAgentError
 from obify.planning.development.agents.presentation_director.run import (
@@ -14,6 +18,8 @@ from obify.planning.development.pipeline.context import (
     StageResult,
 )
 from obify.planning.development.pipeline.runner import ROLE_AGENT_SPECS
+from obify.planning.development.pipeline.runner import run_development_stage
+from obify.planning.development.pipeline.artifacts import write_stage_artifact
 from obify.planning.development.models import StoryDevelopmentRequest
 
 
@@ -172,6 +178,54 @@ def test_presentation_director_accepts_registered_semantic_props():
     assert normalized.data["scenes"][0]["props"]["quote"].startswith("The records")
 
 
+def test_presentation_director_accepts_voiceover_anchored_events():
+    artifact = _artifact()
+    artifact.data["scenes"][1]["events"] = [
+        {
+            "id": "scene-02-event-01",
+            "anchor": "seventy coins",
+            "component": "data_moment",
+            "variant": "detail",
+            "placement": "top_right",
+            "weight": "normal",
+            "props": {"label": "Seventy coins", "value": "70"},
+        }
+    ]
+
+    normalized = normalize_artifact(artifact, _context())
+
+    assert normalized.data["scenes"][1]["events"][0]["anchor"] == "seventy coins"
+    assert normalized.data["scenes"][1]["events"][0]["component"] == "data_moment"
+    assert normalized.data["scenes"][1]["events"][0]["variant"] == "detail"
+    assert normalized.data["scenes"][1]["events"][0]["placement"] == "top_right"
+    assert normalized.data["scenes"][1]["events"][0]["weight"] == "normal"
+
+
+def test_presentation_director_accepts_multiple_voiceover_anchored_events_per_scene():
+    artifact = _artifact()
+    artifact.data["scenes"][1]["events"] = [
+        {
+            "id": "scene-02-event-01",
+            "anchor": "seventy coins",
+            "component": "data_moment",
+            "props": {"label": "Seventy coins", "value": "70"},
+        },
+        {
+            "id": "scene-02-event-02",
+            "anchor": "the hour arrived",
+            "component": "kinetic_quote",
+            "props": {"quote": "the hour arrived"},
+        },
+    ]
+
+    normalized = normalize_artifact(artifact, _context())
+
+    assert [event["id"] for event in normalized.data["scenes"][1]["events"]] == [
+        "scene-02-event-01",
+        "scene-02-event-02",
+    ]
+
+
 def test_presentation_director_rejects_missing_required_semantic_props():
     artifact = _artifact()
     artifact.data["scenes"][0] = {
@@ -189,6 +243,67 @@ def test_presentation_director_rejects_unregistered_semantic_props():
     artifact.data["scenes"][0]["props"] = {"animation_duration": "40"}
 
     with pytest.raises(RoleAgentError, match="unsupported props: animation_duration"):
+        normalize_artifact(artifact, _context())
+
+
+def test_presentation_director_rejects_renderer_specific_event_fields():
+    artifact = _artifact()
+    artifact.data["scenes"][1]["events"] = [
+        {
+            "id": "scene-02-event-01",
+            "anchor": "the hour arrived",
+            "component": "timeline_beat",
+            "from": 90,
+        }
+    ]
+
+    with pytest.raises(RoleAgentError, match="unsupported fields: from"):
+        normalize_artifact(artifact, _context())
+
+
+def test_presentation_director_rejects_authored_event_duration() -> None:
+    artifact = _artifact()
+    artifact.data["scenes"][1]["events"] = [
+        {
+            "id": "scene-02-event-01",
+            "anchor": "the hour arrived",
+            "component": "kinetic_quote",
+            "duration_sec": 3.0,
+            "props": {"quote": "the hour arrived"},
+        }
+    ]
+
+    with pytest.raises(RoleAgentError, match="unsupported fields: duration_sec"):
+        normalize_artifact(artifact, _context())
+
+
+def test_presentation_director_rejects_long_event_anchor():
+    artifact = _artifact()
+    artifact.data["scenes"][1]["events"] = [
+        {
+            "id": "scene-02-event-01",
+            "anchor": "this anchor is much too long to resolve reliably from voiceover",
+            "component": "kinetic_quote",
+            "props": {"quote": "too long"},
+        }
+    ]
+
+    with pytest.raises(RoleAgentError, match="short voiceover phrase"):
+        normalize_artifact(artifact, _context())
+
+
+def test_presentation_director_rejects_punctuation_event_anchor():
+    artifact = _artifact()
+    artifact.data["scenes"][1]["events"] = [
+        {
+            "id": "scene-02-event-01",
+            "anchor": "Judas was there.",
+            "component": "kinetic_quote",
+            "props": {"quote": "Judas was there"},
+        }
+    ]
+
+    with pytest.raises(RoleAgentError, match="sentence punctuation"):
         normalize_artifact(artifact, _context())
 
 
@@ -213,6 +328,30 @@ def test_presentation_director_constraints_are_exposed_to_agent():
     assert "timeline_beat" in payload["input"]
     assert '"kinetic_quote"' in payload["input"]
     assert '"required": true' in payload["input"]
+
+
+def test_presentation_director_prompt_guides_voiceover_event_anchors():
+    payload = build_stage_agent_input(
+        "presentation_director",
+        _context(),
+        PlanningSettings(),
+    )
+
+    assert "scene.events" in payload["input"]
+    assert "anchor copied exactly from that scene's voiceover" in payload["input"]
+    assert "2-6 words preferred, 8 words maximum" in payload["input"]
+    assert "no sentence punctuation or quotation marks" in payload["input"]
+    assert "The event count is editorial" in payload["input"]
+    assert "choose semantic overlay direction: variant, placement, and weight" in payload["input"]
+    assert "right_rail for evidence" in payload["input"]
+    assert "top_right for data" in payload["input"]
+    assert "Use strong/climax sparingly" in payload["input"]
+    assert "base pattern for the whole-scene visual bed" in payload["input"]
+    assert "Do not invent content" in payload["input"]
+    assert '"anchor": "exact 2-6 word phrase copied from this scene\'s voiceover"' in payload["input"]
+    assert '"placement": "lower_left|lower_right|center_low|right_rail|top_right|bottom_strip or null"' in payload["input"]
+    assert '"weight": "subtle|normal|strong|climax or null"' in payload["input"]
+    assert '"duration_sec"' not in payload["input"]
 
 
 def test_presentation_director_constraints_use_configured_catalog():
@@ -242,3 +381,46 @@ def test_pipeline_orders_presentation_director_before_visual_director():
         ("05-visual-director.json", "visual_director"),
         ("06-sound-music-designer.json", "sound_music_designer"),
     ]
+
+
+def test_targeted_presentation_stage_reuses_explicitly_allowed_stale_prefix(
+    tmp_path: Path,
+):
+    story_path = tmp_path / "story.md"
+    story_path.write_text("# Story", encoding="utf-8")
+    cache_dir = tmp_path / "cache" / "development"
+    for filename, stage, data in [
+        ("01-producer.json", "producer", {}),
+        ("02-story-editor.json", "story_editor", {}),
+        ("03-scene-writer.json", "scene_writer", {"scenes": [{"id": "scene-01"}]}),
+    ]:
+        write_stage_artifact(
+            cache_dir,
+            filename,
+            StageResult(
+                stage=stage,
+                summary=f"{stage} cached.",
+                data={**data, "cache_version": "role-agent-development-v6"},
+            ),
+        )
+    downstream = cache_dir / "05-visual-director.json"
+    downstream.write_text("preserve me", encoding="utf-8")
+    request = StoryDevelopmentRequest(
+        path=story_path,
+        frontmatter={},
+        title="Story",
+        body="Source story.",
+    )
+
+    artifact = run_development_stage(
+        request,
+        "presentation_director",
+        settings=PlanningSettings(
+            development=DevelopmentSettings(allow_deterministic_fallback=True)
+        ),
+        allow_stale_prefix=True,
+    )
+
+    assert artifact.stage == "presentation_director"
+    assert (cache_dir / "04-presentation-director.json").exists()
+    assert downstream.read_text(encoding="utf-8") == "preserve me"

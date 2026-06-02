@@ -73,15 +73,25 @@ def assemble_developed_script(context: DevelopmentChainContext) -> DevelopedScri
     if channel_announcement:
         frontmatter["channel_announcement"] = channel_announcement
     for key, value in (
+        ("content_mode", request.content_mode),
+        ("format_profile", request.format_profile),
         ("target_duration", request.target_duration),
         ("tone", request.tone),
         ("visual_style", request.visual_style),
         ("audience", request.audience),
+        ("reporting_cutoff", request.reporting_cutoff),
     ):
         if value:
             frontmatter[key] = value
     if request.constraints:
         frontmatter["constraints"] = list(request.constraints)
+    scene_provenance = {
+        scene.id: scene.metadata
+        for scene in scenes
+        if scene.metadata
+    }
+    if scene_provenance:
+        frontmatter["scene_provenance"] = scene_provenance
     characters = _dedupe_characters(raw_characters)
     characters = _with_missing_characters(characters, scenes)
     return DevelopedScript(
@@ -131,7 +141,21 @@ def _developed_scene(
         sfx_end_clip_id=_canonical_clip_id(_clean(sfx_by_scene.get(scene_id, {}).get("end_clip_id"))),
         characters=tuple(_normalize_scene_characters(_string_list(row.get("characters")), character_aliases)),
         duration=_clean(row.get("duration_target")),
+        metadata=_scene_metadata(row),
     )
+
+
+def _scene_metadata(row: dict[str, Any]) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
+    for key in ("source_beat_id", "source_anchor"):
+        value = _clean(row.get(key))
+        if value:
+            metadata[key] = value
+    for key in ("claim_ids", "source_ids", "quote_ids"):
+        values = _string_list(row.get(key))
+        if values:
+            metadata[key] = values
+    return metadata
 
 
 def _visual_clips(visual: dict[str, Any]) -> tuple[VisualClip, ...]:
@@ -153,6 +177,11 @@ def _visual_clips(visual: dict[str, Any]) -> tuple[VisualClip, ...]:
                 camera=_camera(item.get("camera")),
                 grade=_grade(item.get("grade")),
                 notes=_clean(item.get("visual_intent")),
+                source_path=_clean(item.get("source_path")),
+                media_candidate_id=_clean(item.get("media_candidate_id")),
+                media_source_id=_clean(item.get("media_source_id")),
+                media_usage=_clean(item.get("media_usage")),
+                media_attribution=_clean(item.get("media_attribution")),
             )
         )
     return tuple(clip for clip in clips if clip.prompt)

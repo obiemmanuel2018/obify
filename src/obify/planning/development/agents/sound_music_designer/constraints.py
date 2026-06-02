@@ -1,0 +1,39 @@
+from __future__ import annotations
+
+from typing import Any
+
+from obify.core.settings import PlanningSettings
+
+
+def constraints(settings: PlanningSettings) -> dict[str, Any]:
+    budgets = settings.development.budgets
+    return {
+        "media_limits": {
+            "music_tracks": budgets.music_tracks.count,
+            "sfx_cues": budgets.sfx_cues.count,
+        },
+        "audio": {
+            "cue_layers": {
+                "ambience": "Continuous location beds keyed by scene ids",
+                "sfx": "Discrete motivated actions keyed by visual clip ids",
+                "music_arcs": "Score or music beds keyed by scene ids",
+            },
+            "supported_mix_roles": [
+                "score",
+                "music",
+                "ambience",
+                "ambient",
+                "foley",
+                "foreground",
+                "transition",
+                "hit",
+            ],
+            "rules": [
+                "Put continuous room tone, wind, crowd beds, night tone, water beds, or location texture in ambience.",
+                "Put one-shot actions, handling, impacts, doors, footsteps, or object sounds in sfx.",
+                "Ambience cues must use scene IDs through start_scene_id/end_scene_id, not clip ids.",
+                "SFX must use start_clip_id/end_clip_id, not bare scene ids.",
+                "Use starts_before_scene_sec and ends_after_scene_sec for J-cut/L-cut ambience when motivated.",
+            ],
+        }
+    }

@@ -59,13 +59,17 @@ def voiceover_alignment_sidecar_path(voiceover_path: Path) -> Path:
 def write_voiceover_timing_cache(
     video_dir: Path,
     entries: Sequence[VoiceoverTimingEntry],
+    *,
+    merge_existing: bool = False,
 ) -> Path:
     path = voiceover_timing_cache_path(video_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if merge_existing and path.exists():
+        entries = _merged_cache_entries(path, entries)
     payload = {
         "version": 1,
         "generated_at": utc_now_iso(),
-        "voiceovers": [asdict(entry) for entry in entries],
+        "voiceovers": [_cache_entry_dict(entry) for entry in entries],
     }
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
@@ -76,29 +80,57 @@ def write_voiceover_timing_cache(
 def write_voiceover_alignment_cache(
     video_dir: Path,
     entries: Sequence[VoiceoverAlignmentEntry],
+    *,
+    merge_existing: bool = False,
 ) -> Path:
     path = voiceover_alignment_cache_path(video_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if merge_existing and path.exists():
+        entries = _merged_cache_entries(path, entries)
     payload = {
         "version": 1,
         "generated_at": utc_now_iso(),
-        "voiceovers": [
-            {
-                "scene_id": entry.scene_id,
-                "voiceover": entry.voiceover,
-                "duration_sec": entry.duration_sec,
-                "words": [
-                    {"start": word.start, "end": word.end, "text": word.text}
-                    for word in entry.words
-                ],
-            }
-            for entry in entries
-        ],
+        "voiceovers": [_alignment_entry_dict(entry) for entry in entries],
     }
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
     tmp.replace(path)
     return path
+
+
+def _merged_cache_entries(path: Path, entries):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    existing = data.get("voiceovers") if isinstance(data, dict) else None
+    merged = {
+        str(entry["scene_id"]): entry
+        for entry in existing or []
+        if isinstance(entry, dict) and entry.get("scene_id")
+    }
+    for entry in entries:
+        value = asdict(entry)
+        merged[str(value["scene_id"])] = value
+    return list(merged.values())
+
+
+def _cache_entry_dict(entry) -> dict:
+    return entry if isinstance(entry, dict) else asdict(entry)
+
+
+def _alignment_entry_dict(entry) -> dict:
+    value = _cache_entry_dict(entry)
+    return {
+        "scene_id": value["scene_id"],
+        "voiceover": value["voiceover"],
+        "duration_sec": value["duration_sec"],
+        "words": [
+            {
+                "start": word["start"],
+                "end": word["end"],
+                "text": word["text"],
+            }
+            for word in value["words"]
+        ],
+    }
 
 
 def load_voiceover_timing_cache(video_dir: Path) -> dict[str, float]:

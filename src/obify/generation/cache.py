@@ -136,8 +136,16 @@ def write_cached_result(path: Path, result: CachedGenerationResult) -> None:
     _write_json(path, asdict(result))
 
 
-def write_generation_summary(video_dir: Path, data: dict[str, Any]) -> Path:
-    path = video_dir / "cache" / "generation" / "summary.json"
+def write_generation_summary(
+    video_dir: Path,
+    data: dict[str, Any],
+    *,
+    scope_id: str | None = None,
+) -> Path:
+    path = video_dir / "cache" / "generation"
+    if scope_id is not None:
+        path = path / "scenes" / scope_id
+    path /= "summary.json"
     _write_json(path, data)
     return path
 

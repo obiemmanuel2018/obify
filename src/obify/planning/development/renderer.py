@@ -87,6 +87,11 @@ def render_developed_script(script: DevelopedScript) -> str:
                     **({"edit": clip.edit} if clip.edit else {}),
                     **({"camera": clip.camera} if clip.camera else {}),
                     **({"grade": clip.grade} if clip.grade else {}),
+                    **({"source_path": clip.source_path} if clip.source_path else {}),
+                    **({"media_candidate_id": clip.media_candidate_id} if clip.media_candidate_id else {}),
+                    **({"media_source_id": clip.media_source_id} if clip.media_source_id else {}),
+                    **({"media_usage": clip.media_usage} if clip.media_usage else {}),
+                    **({"media_attribution": clip.media_attribution} if clip.media_attribution else {}),
                 }
                 for clip in scene.visual_clips
             ]

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 from obify.core.models import MotionVisual, SceneList, StillVisual
+from obify.core.project import load_project_config
 from obify.presentation.loader import load_builtin_catalog
 
 
@@ -18,20 +20,21 @@ def export_remotion_props(
     *,
     plan_path: Path | None = None,
     output_path: Path | None = None,
+    public_dir: Path | None = None,
 ) -> Path:
     """Export the complete, renderer-ready Remotion props contract."""
 
     if scene_list.intro is not None or scene_list.outro is not None:
         raise RemotionExportError("hybrid rendering does not yet support intro/outro segments")
     plan = _read_json(plan_path or video_dir / "cache" / "presentation" / "plan.json")
-    public_dir = remotion_public_dir(video_dir)
+    public_dir = public_dir or remotion_public_dir(video_dir, scene_list)
     props = _props_payload(video_dir, scene_list, plan, public_dir=public_dir)
     destination = output_path or video_dir / "cache" / "render" / "remotion" / "props.json"
     _write_json(destination, props)
     return destination
 
 
-def remotion_public_dir(video_dir: Path) -> Path:
+def remotion_public_dir(video_dir: Path, scene_list: SceneList | None = None) -> Path:
     """Return the public asset root Remotion should serve for this episode.
 
     Channel episodes live at ``<channel>/videos/<episode>`` and may reference
@@ -40,9 +43,47 @@ def remotion_public_dir(video_dir: Path) -> Path:
     """
 
     video_dir = Path(video_dir)
+    if scene_list is not None:
+        asset_root = _common_asset_root(video_dir, scene_list)
+        if asset_root is not None:
+            return asset_root
+    if scene_list is not None and _all_visual_assets_inside(video_dir, scene_list):
+        return video_dir
     if video_dir.parent.name == "videos":
         return video_dir.parent.parent
     return video_dir
+
+
+def _all_visual_assets_inside(video_dir: Path, scene_list: SceneList) -> bool:
+    root = video_dir.resolve()
+    for scene in scene_list.scenes:
+        for clip in scene.visuals:
+            try:
+                clip.visual.path.resolve().relative_to(root)
+            except ValueError:
+                return False
+    return True
+
+
+def _common_asset_root(video_dir: Path, scene_list: SceneList) -> Path | None:
+    asset_dirs = [clip.visual.path.resolve().parent for scene in scene_list.scenes for clip in scene.visuals]
+    if not asset_dirs:
+        return None
+    try:
+        common = Path(os.path.commonpath([str(path) for path in asset_dirs]))
+    except ValueError:
+        return None
+
+    allowed_roots = [video_dir.resolve() / "assets"]
+    if video_dir.parent.name == "videos":
+        allowed_roots.append(video_dir.parent.parent.resolve() / "assets")
+    for root in allowed_roots:
+        try:
+            common.relative_to(root)
+        except ValueError:
+            continue
+        return common
+    return None
 
 
 def _props_payload(
@@ -54,14 +95,19 @@ def _props_payload(
 ) -> dict[str, Any]:
     scene_plans = _scene_plans(plan)
     scene_ids = [scene.id for scene in scene_list.scenes]
-    if set(scene_plans) != set(scene_ids):
-        raise RemotionExportError("presentation plan scene ids must match SceneList scene ids")
+    missing = sorted(set(scene_ids) - set(scene_plans))
+    if missing:
+        raise RemotionExportError(
+            "presentation plan scene ids must match the SceneList scope; missing: "
+            + ", ".join(missing)
+        )
     template_family = _required_text(plan, "template_family")
     style_pack_id = _required_text(plan, "style_pack")
     style_pack = load_builtin_catalog(template_family).style_pack(style_pack_id)
     if style_pack is None:
         raise RemotionExportError(f"unknown style pack: {style_pack_id!r}")
     metadata = style_pack.metadata
+    colors = _style_pack_colors(video_dir, _required_mapping(metadata, "colors"))
     return {
         "timeline": {
             "width": scene_list.output.width,
@@ -89,17 +135,88 @@ def _props_payload(
             "stylePack": style_pack_id,
             "seed": _required_text(plan, "seed"),
             "scenes": [scene_plans[scene_id] for scene_id in scene_ids],
+            "events": _presentation_events(
+                plan,
+                scene_ids,
+                plan_scene_ids=list(scene_plans),
+            ),
         },
         "stylePack": {
             "id": style_pack.id,
             "fonts": _required_mapping(metadata, "fonts"),
-            "colors": _required_mapping(metadata, "colors"),
+            "colors": colors,
         },
         "assets": {
-            scene.id: _scene_assets(scene, public_dir=public_dir)
+            scene.id: _scene_assets(
+                scene,
+                public_dir=public_dir,
+                fps=scene_list.output.framerate,
+            )
             for scene in scene_list.scenes
         },
     }
+
+
+def _style_pack_colors(video_dir: Path, base_colors: dict[str, Any]) -> dict[str, Any]:
+    colors = dict(base_colors)
+    try:
+        project_config = load_project_config(video_dir)
+    except ValueError as exc:
+        raise RemotionExportError(str(exc)) from exc
+    brand = project_config.effective_config.get("brand")
+    if brand is None:
+        return colors
+    if not isinstance(brand, dict):
+        raise RemotionExportError("brand must be an object")
+    raw_colors = brand.get("colors")
+    if raw_colors is None:
+        return colors
+    if not isinstance(raw_colors, dict):
+        raise RemotionExportError("brand.colors must be an object")
+
+    aliases = {
+        "primaryColor": "primary",
+        "secondaryColor": "secondary",
+        "tertiaryColor": "tertiary",
+        "backgroundColor": "background",
+        "foregroundColor": "foreground",
+    }
+    normalized: dict[str, str] = {}
+    for key, value in raw_colors.items():
+        if not isinstance(key, str):
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise RemotionExportError(f"brand.colors.{key} must be a non-empty string")
+        normalized[aliases.get(key, key)] = value.strip()
+
+    canonical = {
+        "ink": ("ink", "foreground", "text"),
+        "paper": ("paper", "background", "surface"),
+        "accent": ("accent", "primary"),
+        "signal": ("signal", "secondary"),
+        "cool": ("cool", "tertiary"),
+    }
+    for target, sources in canonical.items():
+        for source in sources:
+            if source in normalized:
+                colors[target] = normalized[source]
+                break
+
+    for key in (
+        "primary",
+        "secondary",
+        "tertiary",
+        "background",
+        "foreground",
+    ):
+        if key in normalized:
+            colors[key] = normalized[key]
+    colors.setdefault("primary", colors["accent"])
+    colors.setdefault("secondary", colors["signal"])
+    colors.setdefault("tertiary", colors["cool"])
+    colors.setdefault("background", colors["paper"])
+    colors.setdefault("foreground", colors["ink"])
+    return colors
 
 
 def _scene_plans(plan: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -123,8 +240,62 @@ def _scene_plans(plan: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return scenes
 
 
-def _scene_assets(scene, *, public_dir: Path) -> list[dict[str, Any]]:
+def _presentation_events(
+    plan: dict[str, Any],
+    scene_ids: list[str],
+    *,
+    plan_scene_ids: list[str],
+) -> dict[str, list[dict[str, Any]]]:
+    scoped_scene_ids = set(scene_ids)
+    known_scene_ids = set(plan_scene_ids)
+    events_by_scene = {scene_id: [] for scene_id in scene_ids}
+    raw = plan.get("events", [])
+    if raw is None:
+        return events_by_scene
+    if not isinstance(raw, list):
+        raise RemotionExportError("presentation plan events must be a list")
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise RemotionExportError("presentation plan event entries must be objects")
+        event_id = _required_text(item, "id")
+        if event_id in seen:
+            raise RemotionExportError(f"duplicate presentation event: {event_id!r}")
+        seen.add(event_id)
+        scene_id = _required_text(item, "scene_id")
+        if scene_id not in known_scene_ids:
+            raise RemotionExportError(
+                f"presentation event {event_id!r} references unknown scene: {scene_id!r}"
+            )
+        if scene_id not in scoped_scene_ids:
+            continue
+        event_payload = {
+            "id": event_id,
+            "sceneId": scene_id,
+            "component": _required_text(item, "component"),
+            "from": _required_non_negative_int(item, "from_frame"),
+            "durationInFrames": _required_positive_int(item, "duration_in_frames"),
+            "props": item.get("props", {}),
+            "metadata": item.get("metadata", {}),
+        }
+        display = item.get("display")
+        if isinstance(display, dict):
+            event_payload["display"] = display
+        child_timings = item.get("child_timings")
+        if isinstance(child_timings, list):
+            event_payload["childTimings"] = child_timings
+        for key in ("variant", "placement", "weight"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                event_payload[key] = value
+        events_by_scene[scene_id].append(event_payload)
+    return events_by_scene
+
+
+def _scene_assets(scene, *, public_dir: Path, fps: int) -> list[dict[str, Any]]:
     assets: list[dict[str, Any]] = []
+    cursor_sec = 0.0
+    durations = _clip_durations(scene)
     for index, clip in enumerate(scene.visuals, start=1):
         visual = clip.visual
         if isinstance(visual, StillVisual):
@@ -138,9 +309,23 @@ def _scene_assets(scene, *, public_dir: Path) -> list[dict[str, Any]]:
                 "id": clip.id or f"{scene.id}-visual-{index:02d}",
                 "kind": kind,
                 "src": _public_asset_src(visual.path, public_dir=public_dir),
+                "from": _position_frames(cursor_sec, fps),
+                "durationInFrames": _duration_frames(durations[index - 1], fps),
             }
         )
+        cursor_sec += durations[index - 1]
     return assets
+
+
+def _clip_durations(scene) -> list[float]:
+    explicit = [max(0.0, clip.duration_sec) for clip in scene.visuals if clip.duration_sec is not None]
+    implicit_count = sum(1 for clip in scene.visuals if clip.duration_sec is None)
+    remaining = max(0.0, scene.duration_sec - sum(explicit))
+    implicit_duration = remaining / implicit_count if implicit_count else 0.0
+    return [
+        max(0.001, clip.duration_sec if clip.duration_sec is not None else implicit_duration)
+        for clip in scene.visuals
+    ]
 
 
 def _public_asset_src(path: Path, *, public_dir: Path) -> str:
@@ -172,6 +357,20 @@ def _required_mapping(data: dict[str, Any], key: str) -> dict[str, Any]:
     value = data.get(key)
     if not isinstance(value, dict):
         raise RemotionExportError(f"{key} must be an object")
+    return value
+
+
+def _required_positive_int(data: dict[str, Any], key: str) -> int:
+    value = data.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise RemotionExportError(f"{key} must be a positive integer")
+    return value
+
+
+def _required_non_negative_int(data: dict[str, Any], key: str) -> int:
+    value = data.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise RemotionExportError(f"{key} must be a non-negative integer")
     return value
 
 

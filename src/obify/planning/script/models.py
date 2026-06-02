@@ -62,6 +62,11 @@ class ScriptVisualClip:
     edit: dict[str, Any] | None = None
     camera: dict[str, Any] | None = None
     grade: dict[str, Any] | None = None
+    source_path: str | None = None
+    media_candidate_id: str | None = None
+    media_source_id: str | None = None
+    media_usage: str | None = None
+    media_attribution: str | None = None
 
 
 @dataclass(frozen=True)

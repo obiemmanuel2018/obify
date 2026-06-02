@@ -8,6 +8,7 @@ from obify.planning.development.pipeline.runner import (
     DevelopmentPipelineRunner,
     run_development_chain,
     run_development_pipeline,
+    run_development_stage,
 )
 
 __all__ = [
@@ -20,4 +21,5 @@ __all__ = [
     "DevelopmentPipelineRunner",
     "run_development_chain",
     "run_development_pipeline",
+    "run_development_stage",
 ]

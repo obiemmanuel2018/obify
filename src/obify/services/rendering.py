@@ -38,7 +38,7 @@ def inspect_render_readiness(
 ) -> RenderReadinessResult:
     video_dir = _resolve_render_project(project, settings=settings)
     report = check_render_readiness(video_dir, settings=settings)
-    renderer_name = renderer or settings.renderer.default
+    renderer_name = renderer
     if renderer_name == "hybrid":
         from obify.presentation.review import inspect_presentation_review
 

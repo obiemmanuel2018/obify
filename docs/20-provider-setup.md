@@ -38,12 +38,12 @@ obify script develop story.md
 
 ## Story Development Environment Variables
 
-Set the key that matches `planning.provider` when using the default intelligent
-`obify script develop` mode:
+Set the key that matches the provider prefix in `planning.model` or
+`planning.development.models` when using `obify script develop`:
 
 ```env
 ANTHROPIC_API_KEY=...
-ANTHROPIC_API_KEY=...
+OPENAI_API_KEY=...
 ```
 
 This is separate from planning. `obify plan` is local and does not call an LLM.
@@ -62,12 +62,14 @@ Important provider section:
 
 ```yaml
 planning:
-  provider: anthropic
-  model: sonnet
-  api_key_env: ANTHROPIC_API_KEY
+  model: anthropic:sonnet
   temperature: 0.2
   max_tokens: 8000
   max_repair_attempts: 1
+  development:
+    models:
+      producer: anthropic:claude-opus-4-6
+      scene_writer: openai:gpt-5.5
 
 generation:
   providers:

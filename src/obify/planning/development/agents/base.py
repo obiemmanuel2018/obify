@@ -1,46 +1,16 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from obify.core.models import KEN_BURNS_VARIANTS
 from obify.core.settings import PlanningSettings
-from obify.core.models import (
-    CameraAnchor,
-    CameraIntensity,
-    CameraMove,
-    EditCutStyle,
-    EditEmphasis,
-    GradeContrast,
-    GradeGrain,
-    GradeSaturation,
-    GradeTemperature,
-    GradeVignette,
-    MotionFit,
-    ShotType,
-    StillFit,
-    TransitionIn,
-)
+from obify.editorial.contracts import role_editorial_policy, role_research_context
+from obify.media.resolution import media_context_for_role
 
 from obify.planning.development.pipeline.context import DevelopmentChainContext, StageResult
 from obify.planning.development.validation.parser import agent_response_text, extract_json_object_text
-from typing import get_args
-
-SUPPORTED_TRANSITIONS = tuple(get_args(TransitionIn))
-SUPPORTED_STILL_FITS = tuple(get_args(StillFit))
-SUPPORTED_MOTION_FITS = tuple(get_args(MotionFit))
-SUPPORTED_SHOT_TYPES = tuple(get_args(ShotType))
-SUPPORTED_EDIT_EMPHASIS = tuple(get_args(EditEmphasis))
-SUPPORTED_EDIT_CUT_STYLES = tuple(get_args(EditCutStyle))
-SUPPORTED_CAMERA_MOVES = tuple(get_args(CameraMove))
-SUPPORTED_CAMERA_INTENSITIES = tuple(get_args(CameraIntensity))
-SUPPORTED_CAMERA_ANCHORS = tuple(get_args(CameraAnchor))
-SUPPORTED_GRADE_TEMPERATURES = tuple(get_args(GradeTemperature))
-SUPPORTED_GRADE_CONTRASTS = tuple(get_args(GradeContrast))
-SUPPORTED_GRADE_SATURATIONS = tuple(get_args(GradeSaturation))
-SUPPORTED_GRADE_VIGNETTES = tuple(get_args(GradeVignette))
-SUPPORTED_GRADE_GRAINS = tuple(get_args(GradeGrain))
 
 class RoleAgentError(RuntimeError):
     pass
@@ -57,6 +27,10 @@ class RoleSpec:
     title: str
     instructions: str
     expected_data: dict[str, Any] = field(default_factory=dict)
+    constraints_factory: Callable[[PlanningSettings], dict[str, Any]] | None = None
+    contextual_constraints_factory: (
+        Callable[[PlanningSettings, DevelopmentChainContext], dict[str, Any]] | None
+    ) = None
 
 
 def run_role_agent(
@@ -90,7 +64,6 @@ def build_role_agent_input(
     context: DevelopmentChainContext,
     settings: PlanningSettings,
 ) -> dict[str, Any]:
-    max_tokens = settings.max_tokens_for_stage(spec.role)
     payload = {
         "task": {
             "role": spec.role,
@@ -113,16 +86,20 @@ def build_role_agent_input(
             "constraints": list(context.request.constraints),
             "body": context.request.body,
         },
+        "content": {
+            "mode": context.request.content_mode,
+            "format_profile": context.request.format_profile,
+            "topic": context.request.topic,
+            "source_material": context.request.source_material,
+            "reporting_cutoff": context.request.reporting_cutoff,
+            "metadata": context.request.metadata,
+        },
+        "editorial_policy": role_editorial_policy(spec.role, context.request),
         "channel": {
             "name": context.request.channel_name,
             "opening": context.request.channel_opening,
         },
-        "settings": {
-            "provider": settings.provider,
-            "model": settings.model,
-            "max_tokens": max_tokens,
-        },
-        "production_constraints": _production_constraints(settings, spec.role),
+        "production_constraints": _production_constraints(settings, spec, context),
         "locked_artifacts": [
             {
                 "stage": artifact.stage,
@@ -140,6 +117,12 @@ def build_role_agent_input(
             "Do not include explanatory prose outside the requested JSON fields.",
         ],
     }
+    research_context = role_research_context(spec.role, context.request)
+    if research_context is not None:
+        payload["research_dossier"] = research_context
+    media_context = media_context_for_role(spec.role, context.artifacts)
+    if media_context is not None:
+        payload["media_context"] = media_context
     system = (
         f"You are Obify's {spec.title}. {spec.instructions} "
         "Use locked artifacts as the source of truth. Return only the requested JSON object."
@@ -187,7 +170,7 @@ def validate_role_response_size(
     artifact: StageResult,
     settings: PlanningSettings,
 ) -> None:
-    max_tokens = settings.max_tokens_for_stage(role)
+    max_tokens = settings.max_tokens
     if max_tokens is None:
         return
     serialized = json.dumps(
@@ -233,131 +216,13 @@ def _public_data(data: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in data.items() if not key.startswith("_")}
 
 
-def _production_constraints(settings: PlanningSettings, role: str) -> dict[str, Any]:
-    budgets = settings.development.budgets
-    motion_budget = budgets.motion_scenes
-    still_clip_budget = budgets.still_clips_per_scene
-    constraints: dict[str, Any] = {
-        "budgets": {
-            "motion_scenes": {
-                "mode": motion_budget.mode,
-                "count": motion_budget.count,
-                "strategy": motion_budget.strategy,
-            },
-            "still_clips_per_scene": {
-                "mode": still_clip_budget.mode,
-                "count": still_clip_budget.count,
-                "strategy": still_clip_budget.strategy,
-            },
-            "music_tracks": {
-                "mode": budgets.music_tracks.mode,
-                "count": budgets.music_tracks.count,
-                "strategy": budgets.music_tracks.strategy,
-            },
-            "sfx_cues": {
-                "mode": budgets.sfx_cues.mode,
-                "count": budgets.sfx_cues.count,
-                "strategy": budgets.sfx_cues.strategy,
-            },
-        },
-        "output_budget": {
-            "max_tokens": settings.max_tokens_for_stage(role),
-            "summary_max_sentences": 2,
-            "max_serialized_json_chars": (
-                max(1200, settings.max_tokens_for_stage(role) * 6)
-                if settings.max_tokens_for_stage(role) is not None
-                else None
-            ),
-            "rules": [
-                "Prefer compact production-ready fields over long prose.",
-                "Keep prompts and notes concise enough to be used directly by downstream tools.",
-                "Reference locked artifacts by ids or short phrases instead of repeating them.",
-            ],
-        },
-    }
-    if role == "visual_director":
-        max_motion_clips = motion_budget.count if motion_budget.mode in {"max", "exact"} else None
-        constraints["visuals"] = {
-            "allowed_clip_types": ["still"] if motion_budget.mode == "max" and motion_budget.count <= 0 else ["still", "motion"],
-            "max_motion_clips": max_motion_clips,
-            "max_visual_clips_per_scene": still_clip_budget.count,
-            "motion_selection_strategy": motion_budget.strategy,
-            "still_clip_density_strategy": still_clip_budget.strategy,
-            "supported_transitions": list(SUPPORTED_TRANSITIONS),
-            "supported_ken_burns": list(KEN_BURNS_VARIANTS),
-            "supported_still_fits": list(SUPPORTED_STILL_FITS),
-            "supported_motion_fits": list(SUPPORTED_MOTION_FITS),
-            "directorial_metadata": {
-                "shot_type": list(SUPPORTED_SHOT_TYPES),
-                "edit": {
-                    "emphasis": list(SUPPORTED_EDIT_EMPHASIS),
-                    "cut_style": list(SUPPORTED_EDIT_CUT_STYLES),
-                    "hold_after_sec": "number >= 0",
-                    "silence_after_sec": "number >= 0",
-                },
-                "camera": {
-                    "move": list(SUPPORTED_CAMERA_MOVES),
-                    "intensity": list(SUPPORTED_CAMERA_INTENSITIES),
-                    "anchor": list(SUPPORTED_CAMERA_ANCHORS),
-                    "settle_last_sec": "number >= 0",
-                },
-                "grade": {
-                    "temperature": list(SUPPORTED_GRADE_TEMPERATURES),
-                    "contrast": list(SUPPORTED_GRADE_CONTRASTS),
-                    "saturation": list(SUPPORTED_GRADE_SATURATIONS),
-                    "vignette": list(SUPPORTED_GRADE_VIGNETTES),
-                    "grain": list(SUPPORTED_GRADE_GRAINS),
-                },
-            },
-            "rules": [
-                "Use type='still' for ordinary generated images.",
-                "Use type='motion' only when the motion budget allows it.",
-                "When motion is not allowed, express camera movement through ken_burns on still clips.",
-                "Do not exceed max_visual_clips_per_scene.",
-                "Choose directorial metadata only from directorial_metadata.",
-            ],
-        }
-    if role == "presentation_director":
-        from obify.planning.development.agents.presentation_director.run import (
-            presentation_constraints,
-        )
-
-        constraints["presentation"] = presentation_constraints(settings)
-    if role == "scene_writer":
-        constraints["opening"] = {
-            "rules": [
-                "The first scene must be a concise hook that creates immediate curiosity or stakes before any channel announcement.",
-                "If channel.opening.channel_announcement.enabled is true, return data.channel_announcement.voiceover as one natural sentence after the hook.",
-                "The channel announcement voiceover must mention the channel name and frame what this episode is about.",
-                "Do not add a channel announcement scene to data.scenes; Obify inserts it with the configured intent image.",
-            ],
-            "expected_channel_announcement": {
-                "voiceover": "string or null",
-            },
-        }
-    if role == "sound_music_designer":
-        constraints["audio"] = {
-            "cue_layers": {
-                "ambience": "Continuous location beds keyed by scene ids",
-                "sfx": "Discrete motivated actions keyed by visual clip ids",
-                "music_arcs": "Score or music beds keyed by scene ids",
-            },
-            "supported_mix_roles": [
-                "score",
-                "music",
-                "ambience",
-                "ambient",
-                "foley",
-                "foreground",
-                "transition",
-                "hit",
-            ],
-            "rules": [
-                "Put continuous room tone, wind, crowd beds, night tone, water beds, or location texture in ambience.",
-                "Put one-shot actions, handling, impacts, doors, footsteps, or object sounds in sfx.",
-                "Ambience cues must use scene IDs through start_scene_id/end_scene_id, not clip ids.",
-                "SFX must use start_clip_id/end_clip_id, not bare scene ids.",
-                "Use starts_before_scene_sec and ends_after_scene_sec for J-cut/L-cut ambience when motivated.",
-            ],
-        }
-    return constraints
+def _production_constraints(
+    settings: PlanningSettings,
+    spec: RoleSpec,
+    context: DevelopmentChainContext,
+) -> dict[str, Any]:
+    if spec.contextual_constraints_factory is not None:
+        return spec.contextual_constraints_factory(settings, context)
+    if spec.constraints_factory is None:
+        return {}
+    return spec.constraints_factory(settings)

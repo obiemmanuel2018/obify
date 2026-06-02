@@ -875,6 +875,7 @@ def _audio_cue_metadata(cue) -> dict[str, Any]:
         "end_clip_id": getattr(cue, "end_clip_id", None),
         "starts_before_scene_sec": getattr(cue, "starts_before_scene_sec", None),
         "ends_after_scene_sec": getattr(cue, "ends_after_scene_sec", None),
+        "source_offset_sec": getattr(cue, "source_offset_sec", 0.0),
     }
     return {key: value for key, value in payload.items() if value is not None}
 

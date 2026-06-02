@@ -54,6 +54,11 @@ class VisualClipOutput(BaseModel):
     grade: dict[str, Any] | None = None
     movement_reason: str | None = None
     notes: str | None = None
+    source_path: str | None = None
+    media_candidate_id: str | None = None
+    media_source_id: str | None = None
+    media_usage: str | None = None
+    media_attribution: str | None = None
 
 
 class DevelopedSceneOutput(BaseModel):
@@ -202,6 +207,11 @@ def developed_script_from_output(
                     grade=clip.grade,
                     movement_reason=clip.movement_reason,
                     notes=clip.notes,
+                    source_path=clip.source_path,
+                    media_candidate_id=clip.media_candidate_id,
+                    media_source_id=clip.media_source_id,
+                    media_usage=clip.media_usage,
+                    media_attribution=clip.media_attribution,
                 )
                 for clip in scene.visual_clips
             ),

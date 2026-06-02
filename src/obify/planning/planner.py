@@ -365,6 +365,11 @@ def _planned_visual_clips(scene, defaults: dict[str, Any]) -> tuple[PlannedVisua
         edit = clip.edit if hasattr(clip, "edit") else clip.get("edit")
         camera = clip.camera if hasattr(clip, "camera") else clip.get("camera")
         grade = clip.grade if hasattr(clip, "grade") else clip.get("grade")
+        source_path = clip.source_path if hasattr(clip, "source_path") else clip.get("source_path")
+        media_candidate_id = clip.media_candidate_id if hasattr(clip, "media_candidate_id") else clip.get("media_candidate_id")
+        media_source_id = clip.media_source_id if hasattr(clip, "media_source_id") else clip.get("media_source_id")
+        media_usage = clip.media_usage if hasattr(clip, "media_usage") else clip.get("media_usage")
+        media_attribution = clip.media_attribution if hasattr(clip, "media_attribution") else clip.get("media_attribution")
         clip_id = clip.id if hasattr(clip, "id") else clip.get("id") or clip.get("clip_id")
         clip_id = _canonical_clip_id(clip_id) if clip_id else f"{scene_id}_clip_{index:02d}"
         if clip_type not in {"still", "motion"}:
@@ -411,6 +416,11 @@ def _planned_visual_clips(scene, defaults: dict[str, Any]) -> tuple[PlannedVisua
                 edit=edit if isinstance(edit, dict) else None,
                 camera=camera if isinstance(camera, dict) else None,
                 grade=grade if isinstance(grade, dict) else None,
+                source_path=source_path,
+                media_candidate_id=media_candidate_id,
+                media_source_id=media_source_id,
+                media_usage=media_usage,
+                media_attribution=media_attribution,
             )
         )
     return tuple(planned)

@@ -11,7 +11,7 @@ def normalize_developed_script_budgets(
     *,
     settings: PlanningSettings,
 ) -> DevelopedScript:
-    """Prune optional agent fields that exceed max production budgets.
+    """Prune optional agent fields that exceed media limits.
 
     The prompt asks the model to rank every scene with production_priority.
     This defensive pass uses that ranking when the model still overproduces.

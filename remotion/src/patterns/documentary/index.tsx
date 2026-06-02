@@ -21,7 +21,7 @@ type PatternComponent = (props: {
   stylePack: StylePack;
 }) => ReactElement;
 
-const patterns: Record<ResolvedScene["pattern"], PatternComponent> = {
+const patterns: Partial<Record<ResolvedScene["pattern"], PatternComponent>> = {
   full_frame_visual: FullFrameVisual,
   archive_focus: ArchiveFocus,
   kinetic_quote: KineticQuote,

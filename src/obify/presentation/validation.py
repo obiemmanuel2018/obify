@@ -37,6 +37,21 @@ def validate_intent_against_catalog(
         if pattern is None:
             raise PresentationError(f"unknown scene pattern: {scene.pattern!r}")
         validate_pattern_props(scene.scene_id, scene.props, pattern)
+    scene_ids = {scene.scene_id for scene in intent.scenes}
+    for event in intent.event_intents():
+        if event.scene_id not in scene_ids:
+            raise PresentationError(
+                f"presentation event {event.id!r} references unknown scene: {event.scene_id!r}"
+            )
+        if event.component not in family.patterns:
+            raise PresentationError(
+                f"presentation event {event.id!r} uses component {event.component!r} "
+                f"outside template family {family.id!r}"
+            )
+        pattern = catalog.pattern(event.component)
+        if pattern is None:
+            raise PresentationError(f"unknown presentation event component: {event.component!r}")
+        validate_pattern_props(event.id, event.props, pattern)
 
 
 def validate_pattern_props(

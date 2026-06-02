@@ -64,9 +64,7 @@ content_root: C:/Users/YourName/obify/content
 renderer:
   default: hybrid
 planning:
-  provider: anthropic
-  model: sonnet
-  api_key_env: ANTHROPIC_API_KEY
+  model: anthropic:sonnet
 generation:
   providers:
     elevenlabs:

@@ -301,6 +301,111 @@ patterns:
       expressiveness: medium
       max_uses_per_episode: 4
 
+  - id: headline_card
+    variants:
+      - breaking_headline
+      - developing_headline
+      - explainer_headline
+    supported_asset_kinds:
+      - title
+      - caption
+      - still
+      - motion
+      - video
+    fallback_pattern: chapter_card
+    props:
+      additional_properties: false
+      fields:
+        title:
+          type: string
+          required: true
+          description: Short verified headline grounded in locked material.
+        caption:
+          type: string
+          description: Optional factual context grounded in locked material.
+    metadata:
+      purpose: Open or reset a reported segment with a concise news-native headline.
+      expressiveness: medium
+      max_uses_per_episode: 4
+
+  - id: fact_card
+    variants:
+      - measured_fact
+      - key_number
+      - verified_detail
+    supported_asset_kinds:
+      - title
+      - caption
+      - date
+      - quote
+    props:
+      additional_properties: false
+      fields:
+        value:
+          type: number_or_string
+          required: true
+          description: Verified number, count, date, or concise factual value.
+        label:
+          type: string
+          description: Short factual label for the value.
+        source:
+          type: string
+          description: Optional verified source label.
+    metadata:
+      purpose: Make an important verified fact legible at news-package speed.
+      expressiveness: medium
+      max_uses_per_episode: 4
+
+  - id: comparison_card
+    variants:
+      - before_after
+      - earlier_latest
+      - side_by_side
+    supported_asset_kinds:
+      - title
+      - caption
+      - date
+    props:
+      additional_properties: false
+      fields:
+        title:
+          type: string
+          description: Short factual comparison heading.
+        items:
+          type: string_list
+          required: true
+          description: Two concise verified comparison values ordered earlier then latest.
+    metadata:
+      purpose: Explain a reported change with a bounded two-column comparison.
+      expressiveness: medium
+      max_uses_per_episode: 3
+
+  - id: simple_chart
+    variants:
+      - bar_chart
+      - trend_snapshot
+    supported_asset_kinds:
+      - title
+      - caption
+      - date
+    props:
+      additional_properties: false
+      fields:
+        title:
+          type: string
+          description: Short factual chart heading.
+        items:
+          type: string_list
+          required: true
+          description: Verified chart values formatted as Label colon numeric value.
+        source:
+          type: string
+          description: Optional verified source label.
+    metadata:
+      purpose: Render a simple renderer-controlled chart from verified values.
+      expressiveness: medium
+      max_uses_per_episode: 3
+
 template_families:
   - id: news
     patterns:
@@ -315,6 +420,10 @@ template_families:
       - source_lower_third
       - data_moment
       - transition_bridge
+      - headline_card
+      - fact_card
+      - comparison_card
+      - simple_chart
     metadata:
       purpose: Fast, legible editorial grammar for reported news and explainers.
       default_pattern: full_frame_visual

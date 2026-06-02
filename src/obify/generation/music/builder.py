@@ -23,14 +23,19 @@ def build_music(
     retry_policy: RetryPolicy | None = None,
     run_id: str | None = None,
     progress_callback: ProgressCallback | None = None,
+    scene_ids: set[str] | None = None,
 ) -> MusicBuildResult:
     voiceover_durations = None
     if not dry_run:
-        voiceover_durations = refresh_voiceover_timing_cache(video_dir, require_complete=True)
+        voiceover_durations = refresh_voiceover_timing_cache(
+            video_dir,
+            require_complete=scene_ids is None,
+        )
     full_plan = plan_generation(
         video_dir,
         include_existing=not force,
         voiceover_durations=voiceover_durations,
+        scene_ids=scene_ids,
     )
     music_jobs = full_plan.jobs_for(AssetType.MUSIC)
     for job in music_jobs:

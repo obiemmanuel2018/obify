@@ -36,6 +36,8 @@ SPEC = RoleSpec(
                 "must_preserve": ["string"],
                 "visual_potential": "string",
                 "audio_potential": "string",
+                "claim_ids": ["dossier claim id"],
+                "source_ids": ["dossier source id"],
             }
         ],
         "emotional_arc": [
@@ -63,6 +65,13 @@ SPEC = RoleSpec(
             "voiceover_style": "string",
             "emphasize": ["string"],
             "avoid": ["string"],
+        },
+        "editorial_contract": {
+            "reporting_cutoff": "timestamp or null",
+            "confirmed_claim_ids": ["string"],
+            "disputed_claim_ids": ["string"],
+            "unverified_claim_ids": ["string"],
+            "open_questions": ["string"],
         },
     },
 )

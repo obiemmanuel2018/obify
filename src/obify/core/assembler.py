@@ -41,7 +41,7 @@ from obify.core.sentence_timing import (
 )
 from obify.core.settings import Settings
 from obify.core.transcription import transcribe  # Whisper itself is lazy-loaded inside transcription.py
-from obify.generation.timing import load_voiceover_alignment_cache
+from obify.generation.timing import load_voiceover_alignment_cache, load_voiceover_timing_cache
 
 
 class AssemblerError(RuntimeError):
@@ -372,13 +372,13 @@ def _audio(
     asset_root: Path,
     total_duration_sec: float,
     scenes: list[Scene],
+    window: tuple[float, float] | None = None,
 ) -> AudioSettings:
     scene_map = {scene.id: scene for scene in scenes}
     clip_windows = _visual_clip_windows(scenes)
     music: list[MusicSettings] = []
     for cue in _resolved_music_cues(spec.music, total_duration_sec, scenes):
         ms = cue.spec
-        path = _resolve_asset(ms.path, base=base, asset_root=asset_root)
         start_sec = cue.start_sec
         duration_sec = cue.duration_sec
         timing_source = cue.timing_source
@@ -412,6 +412,9 @@ def _audio(
             raise ValueError(
                 f"music cue {ms.path!r} with role {ms.role!r} did not resolve duration_sec"
             )
+        if not _overlaps_window(start_sec, duration_sec, window):
+            continue
+        path = _resolve_asset(ms.path, base=base, asset_root=asset_root)
         music.append(MusicSettings(
             path=path,
             mix=cue.mix,
@@ -424,7 +427,6 @@ def _audio(
         ))
     sound_effects: list[SoundEffectSettings] = []
     for effect in spec.sound_effects:
-        path = _resolve_asset(effect.path, base=base, asset_root=asset_root)
         start_sec = effect.start_sec
         duration_sec = effect.duration_sec
         timing_source = None
@@ -453,6 +455,9 @@ def _audio(
             raise ValueError(
                 f"sound effect {effect.path!r} did not resolve duration_sec"
             )
+        if not _overlaps_window(start_sec, duration_sec, window):
+            continue
+        path = _resolve_asset(effect.path, base=base, asset_root=asset_root)
         sound_effects.append(SoundEffectSettings(
             path=path,
             mix=_mix_settings(effect.mix),
@@ -465,7 +470,6 @@ def _audio(
         ))
     ambience: list[AmbienceSettings] = []
     for bed in spec.ambience:
-        path = _resolve_asset(bed.path, base=base, asset_root=asset_root)
         start_sec = bed.start_sec
         duration_sec = bed.duration_sec
         timing_source = None
@@ -500,6 +504,9 @@ def _audio(
             raise ValueError(
                 f"ambience cue {bed.path!r} did not resolve duration_sec"
             )
+        if not _overlaps_window(start_sec, duration_sec, window):
+            continue
+        path = _resolve_asset(bed.path, base=base, asset_root=asset_root)
         ambience.append(AmbienceSettings(
             path=path,
             mix=_mix_settings(bed.mix),
@@ -524,6 +531,16 @@ def _audio(
         voiceover_gain_db=spec.voiceover_gain_db,
         voiceover_cleanup=cleanup,
     )
+
+
+def _overlaps_window(
+    start_sec: float,
+    duration_sec: float,
+    window: tuple[float, float] | None,
+) -> bool:
+    if window is None:
+        return True
+    return start_sec < window[1] and start_sec + duration_sec > window[0]
 
 
 def _resolved_music_cues(
@@ -837,6 +854,164 @@ def assemble(
         intro=intro,
         outro=outro,
     )
+
+
+def assemble_scene(
+    manifest_path: Path,
+    scene_id: str,
+    settings: Settings | None = None,
+    status_cb=None,
+) -> SceneList:
+    """Assemble one production scene without resolving unrelated scene assets."""
+
+    from obify.core.scene_scope import scope_scene_list
+
+    if settings is None:
+        from obify.core.settings import load_settings
+
+        settings = load_settings()
+    manifest = load_manifest(manifest_path)
+    base = manifest_path.parent
+    asset_root = _asset_root_for_manifest_base(base)
+    output = _output_settings(manifest.output)
+    settings = replace(settings, whisper_cache_dir=base / "cache" / "whisper")
+    voiceover_alignments = load_voiceover_alignment_cache(base)
+    voiceover_timings = load_voiceover_timing_cache(base)
+    scenes: list[Scene] = []
+    cursor = float(manifest.intro.duration_sec) if manifest.intro else 0.0
+    found = False
+
+    for scene_spec in manifest.scenes:
+        selected = scene_spec.id == scene_id
+        vo_path = (
+            _voiceover_path(scene_spec.voiceover, base=base, asset_root=asset_root)
+            if selected and scene_spec.voiceover is not None
+            else None
+        )
+        duration = _scoped_scene_duration(
+            scene_spec,
+            vo_path,
+            voiceover_timings,
+            prefer_probe=selected,
+        )
+        if selected:
+            found = True
+            clips = _visual_clips(
+                scene_spec,
+                base=base,
+                asset_root=asset_root,
+                scene_duration=duration,
+                voiceover_path=vo_path,
+                voiceover_alignment=voiceover_alignments.get(scene_spec.id),
+                settings=settings,
+                default_ken_burns=output.default_ken_burns,
+                prefer_depthflow_motion=manifest.generation.defaults.motion.provider == "depthflow",
+                status_cb=status_cb,
+            )
+            voiceover_path = vo_path
+            text_overlays = _text_overlays(scene_spec)
+        else:
+            clips = _placeholder_visual_clips(
+                scene_spec,
+                base=base,
+                scene_duration=duration,
+            )
+            voiceover_path = None
+            text_overlays = []
+        scenes.append(
+            Scene(
+                id=scene_spec.id,
+                start_sec=cursor,
+                duration_sec=duration,
+                voiceover_path=voiceover_path,
+                visuals=clips,
+                transition_in=scene_spec.transition_in,
+                text_overlays=text_overlays,
+            )
+        )
+        cursor += duration
+
+    if not found:
+        raise AssemblerError(f"unknown scene id: {scene_id!r}")
+    total_duration_sec = cursor + (float(manifest.outro.duration_sec) if manifest.outro else 0.0)
+    selected_scene = next(scene for scene in scenes if scene.id == scene_id)
+    return scope_scene_list(
+        SceneList(
+            title=manifest.title,
+            slug=manifest.slug,
+            output=output,
+            scenes=scenes,
+            audio=_audio(
+                manifest.audio,
+                base=base,
+                asset_root=asset_root,
+                total_duration_sec=total_duration_sec,
+                scenes=scenes,
+                window=(
+                    selected_scene.start_sec,
+                    selected_scene.start_sec + selected_scene.duration_sec,
+                ),
+            ),
+            intro=None,
+            outro=None,
+        ),
+        scene_id,
+    )
+
+
+def _scoped_scene_duration(
+    scene_spec,
+    vo_path: Path | None,
+    voiceover_timings: dict[str, float],
+    *,
+    prefer_probe: bool,
+) -> float:
+    if prefer_probe and vo_path is not None and vo_path.exists():
+        return probe_duration_sec(vo_path)
+    cached = voiceover_timings.get(scene_spec.id)
+    if cached is not None:
+        return float(cached)
+    if vo_path is not None and vo_path.exists():
+        return probe_duration_sec(vo_path)
+    if scene_spec.duration_sec is not None:
+        return float(scene_spec.duration_sec)
+    clip_durations = [clip.duration_sec for clip in scene_spec.visuals]
+    if clip_durations and all(duration is not None for duration in clip_durations):
+        return sum(float(duration) for duration in clip_durations)
+    raise AssemblerError(
+        f"scene {scene_spec.id!r}: scoped build needs voiceover output or a duration hint"
+    )
+
+
+def _placeholder_visual_clips(
+    scene_spec,
+    *,
+    base: Path,
+    scene_duration: float,
+) -> list[VisualClip]:
+    durations = _placeholder_visual_durations(scene_spec.visuals, scene_duration)
+    return [
+        VisualClip(
+            id=_visual_clip_id(scene_spec.id, index, clip),
+            visual=StillVisual(path=base / "__scope_placeholder__.png"),
+            duration_sec=duration,
+        )
+        for index, (clip, duration) in enumerate(zip(scene_spec.visuals, durations), start=1)
+    ]
+
+
+def _placeholder_visual_durations(raw_clips, scene_duration: float) -> list[float]:
+    explicit = [getattr(clip, "duration_sec", None) for clip in raw_clips]
+    if explicit and all(duration is not None for duration in explicit):
+        total = sum(float(duration) for duration in explicit)
+        scale = scene_duration / total if total > 0 else 1.0
+        return [round(float(duration) * scale, 6) for duration in explicit]
+    if any(duration is not None for duration in explicit):
+        total = sum(float(duration or 0.0) for duration in explicit)
+        missing = sum(1 for duration in explicit if duration is None)
+        fill = max(0.0, scene_duration - total) / missing if missing else 0.0
+        return [float(duration) if duration is not None else fill for duration in explicit]
+    return _distribute_durations(raw_clips, scene_duration)
 
 
 def _scene_duration_without_voiceover(scene_spec) -> float:

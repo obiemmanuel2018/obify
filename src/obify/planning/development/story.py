@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,7 @@ class StoryParseError(ValueError):
     pass
 
 
+from obify.editorial.profiles import default_profile_registry
 from obify.planning.development.models import StoryDevelopmentRequest
 
 
@@ -28,6 +30,12 @@ def parse_story(text: str, *, path: Path) -> StoryDevelopmentRequest:
     if not body:
         raise StoryParseError("story body is empty")
     title = _story_title(frontmatter, body)
+    content_mode = _optional_string(frontmatter, "content_mode") or "documentary"
+    format_profile = (
+        _optional_string(frontmatter, "format_profile") or "long_form_narrative"
+    )
+    default_profile_registry().content(content_mode)
+    default_profile_registry().format(format_profile)
     return StoryDevelopmentRequest(
         path=path,
         frontmatter=frontmatter,
@@ -40,6 +48,14 @@ def parse_story(text: str, *, path: Path) -> StoryDevelopmentRequest:
         or _optional_string(frontmatter, "style"),
         audience=_optional_string(frontmatter, "audience"),
         constraints=_string_list(frontmatter.get("constraints")),
+        content_mode=content_mode,
+        format_profile=format_profile,
+        topic=_optional_string(frontmatter, "topic"),
+        source_material=_optional_string(frontmatter, "source_material"),
+        reporting_cutoff=_optional_string(frontmatter, "reporting_cutoff"),
+        metadata=_mapping(frontmatter.get("metadata")),
+        research_dossier=_optional_mapping(frontmatter.get("research_dossier")),
+        media_approvals=_optional_mapping(frontmatter.get("media_approvals")),
     )
 
 
@@ -84,6 +100,8 @@ def _optional_string(data: dict[str, Any], key: str) -> str | None:
         return value.strip()
     if isinstance(value, (int, float)):
         return str(value)
+    if isinstance(value, date):
+        return value.isoformat()
     return None
 
 
@@ -95,3 +113,11 @@ def _string_list(value: Any) -> tuple[str, ...]:
     if isinstance(value, list):
         return tuple(str(item).strip() for item in value if str(item).strip())
     return (str(value).strip(),) if str(value).strip() else ()
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _optional_mapping(value: Any) -> dict[str, Any] | None:
+    return dict(value) if isinstance(value, dict) else None

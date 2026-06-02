@@ -6,6 +6,7 @@ from typing import Any, Iterable
 
 from obify.presentation.catalog import PresentationCatalog
 from obify.presentation.models import PresentationPlan, ResolvedScenePresentation
+from obify.presentation.validation import validate_pattern_props
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,7 @@ def check_presentation_quality(
 
     for scene in plan.scenes:
         _check_scene(scene, catalog, family.patterns if family is not None else (), issues)
+    _check_events(plan, catalog, family.patterns if family is not None else (), issues)
     _check_variation_policy(plan, catalog, issues)
 
     return PresentationQAReport(
@@ -195,6 +197,53 @@ def _check_variation_policy(
             )
 
 
+def _check_events(
+    plan: PresentationPlan,
+    catalog: PresentationCatalog,
+    family_patterns: tuple[str, ...],
+    issues: list[PresentationQAIssue],
+) -> None:
+    scene_ids = {scene.scene_id for scene in plan.scenes}
+    for event in plan.events:
+        if event.scene_id not in scene_ids:
+            _issue(
+                issues,
+                "error",
+                "event_scene_reference",
+                f"presentation event {event.id} references unknown scene: {event.scene_id}",
+                scene_id=event.scene_id,
+            )
+        pattern = catalog.pattern(event.component)
+        if pattern is None:
+            _issue(
+                issues,
+                "error",
+                "event_component",
+                f"presentation event {event.id} references unknown component: {event.component}",
+                scene_id=event.scene_id,
+            )
+            continue
+        if family_patterns and event.component not in family_patterns:
+            _issue(
+                issues,
+                "error",
+                "event_component",
+                (
+                    f"presentation event {event.id} component {event.component} is not "
+                    "supported by the selected template family"
+                ),
+                scene_id=event.scene_id,
+            )
+        try:
+            validate_pattern_props(event.id, event.props, pattern)
+        except ValueError as exc:
+            _issue(
+                issues,
+                "error",
+                "event_props",
+                str(exc),
+                scene_id=event.scene_id,
+            )
 def _issue(
     issues: list[PresentationQAIssue],
     level: str,

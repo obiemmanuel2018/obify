@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import inspect
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -10,7 +11,7 @@ import yaml
 from rich.console import Console
 
 from obify.cli.progress import BatchProgress, BuildProgress
-from obify.core.assembler import assemble
+from obify.core.assembler import assemble, assemble_scene
 from obify.core.project import (
     create_channel_layout,
     create_video_layout,
@@ -45,6 +46,7 @@ from obify.cli.generation_commands import (
 @cli.command()
 @click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option("--force", is_flag=True, help="Re-render even if state says done.")
+@click.option("--scene", "scene_id", default=None, help="Render one scene through the production pipeline.")
 @click.option("--renderer", type=_RENDERER_CHOICE, default=None,
               show_default=True, help="Renderer to use (default from settings or 'hybrid').")
 @click.pass_context
@@ -52,6 +54,7 @@ def build(
     ctx: click.Context,
     video_path: Path,
     force: bool,
+    scene_id: str | None,
     renderer: str | None,
 ) -> None:
     """Render a single video."""
@@ -74,6 +77,35 @@ def build(
     r = _select_renderer(name, **renderer_kwargs)
 
     bp = BuildProgress(video_name=video_path.name)
+    if scene_id is not None:
+        from obify.renderers.base import RenderRequest
+
+        try:
+            scoped = assemble_scene(
+                video_path / "manifest.yaml",
+                scene_id,
+                settings=settings,
+                status_cb=bp.set_status,
+            )
+            output_path = video_path / "cache" / "build" / "scenes" / f"{scene_id}.mp4"
+            request = RenderRequest(
+                scene_list=scoped,
+                output_path=output_path,
+                video_dir=video_path,
+                scope_id=scene_id,
+            )
+            with bp as rp:
+                bp.set_status(f"rendering scene {scene_id}")
+                if "progress_cb" in inspect.signature(r.render).parameters:
+                    r.render(request, progress_cb=rp.update)
+                else:
+                    r.render(request)
+        except Exception as exc:
+            click.secho(f"failed: {exc}", fg="red")
+            raise SystemExit(1)
+        click.secho(f"rendered scene: {output_path}", fg="green")
+        return
+
     with bp as rp:
         results = run_videos(
             [video_path],

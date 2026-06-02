@@ -16,7 +16,10 @@
         "scene_id": "cold-open",
         "pattern": "chapter_card",
         "intensity": "medium",
-        "purpose": "Open with a designed title moment rather than a plain full-frame still."
+        "purpose": "Open with a designed title moment rather than a plain full-frame still.",
+        "props": {
+          "title": "The Archive That Changed the Trial"
+        }
       },
       {
         "scene_id": "evidence-table",
@@ -46,7 +49,10 @@
         "scene_id": "final-frame",
         "pattern": "chapter_card",
         "intensity": "restrained",
-        "purpose": "Close with a quiet editorial card."
+        "purpose": "Close with a quiet editorial card.",
+        "props": {
+          "title": "The Record Remains"
+        }
       }
     ]
   }

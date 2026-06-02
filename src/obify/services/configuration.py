@@ -48,9 +48,7 @@ def init_user_config(
         "content_root": content_root.as_posix(),
         "renderer": {"default": "hybrid"},
         "planning": {
-            "provider": "anthropic",
-            "model": "sonnet",
-            "api_key_env": "ANTHROPIC_API_KEY",
+            "model": "anthropic:sonnet",
         },
         "generation": {
             "providers": {

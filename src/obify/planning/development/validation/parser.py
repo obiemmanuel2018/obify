@@ -71,8 +71,8 @@ def developed_script_from_json(
         "development_stage": "draft",
         "development_method": "intelligent",
         "development_provider": settings.provider,
-        "development_model": settings.model,
-        "generated_by": f"{settings.provider}:{settings.model}",
+        "development_model": settings.model_for_stage(""),
+        "generated_by": settings.model,
     }
     scenes: list[DevelopedScene] = []
     for index, item in enumerate(scenes_raw, start=1):
@@ -103,6 +103,7 @@ def developed_script_from_json(
                 characters=string_tuple(item.get("characters")),
                 duration=string(item.get("duration")),
                 notes=string(item.get("notes")),
+                metadata=mapping(item.get("metadata")),
                 production_priority=production_priority(item.get("production_priority")),
             )
         )
@@ -343,6 +344,11 @@ def visual_clips(value: Any) -> tuple[VisualClip, ...]:
                     grade=mapping_or_none(item.get("grade")),
                     movement_reason=string(item.get("movement_reason")),
                     notes=string(item.get("notes")),
+                    source_path=string(item.get("source_path")),
+                    media_candidate_id=string(item.get("media_candidate_id")),
+                    media_source_id=string(item.get("media_source_id")),
+                    media_usage=string(item.get("media_usage")),
+                    media_attribution=string(item.get("media_attribution")),
                 )
             )
         return tuple(clips)

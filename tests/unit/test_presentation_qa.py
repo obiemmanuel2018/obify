@@ -1,10 +1,16 @@
 from obify.presentation.catalog import (
     PresentationCatalog,
+    PatternProp,
+    PatternProps,
     ScenePattern,
     StylePack,
     TemplateFamily,
 )
-from obify.presentation.models import PresentationPlan, ResolvedScenePresentation
+from obify.presentation.models import (
+    PresentationPlan,
+    ResolvedPresentationEvent,
+    ResolvedScenePresentation,
+)
 from obify.presentation.qa import check_presentation_quality
 
 
@@ -86,6 +92,90 @@ def test_quality_report_flags_pattern_outside_selected_family() -> None:
 
     assert not report.ok
     assert report.errors[0].check == "pattern"
+
+
+def test_quality_report_accepts_registered_news_native_event() -> None:
+    catalog = PresentationCatalog(
+        patterns=(
+            ScenePattern(id="full_frame_visual", variants=("lead_visual",)),
+            ScenePattern(
+                id="fact_card",
+                variants=("measured_fact",),
+                props=PatternProps(
+                    fields={
+                        "value": PatternProp(type="number_or_string", required=True),
+                    }
+                ),
+            ),
+        ),
+        template_families=(
+            TemplateFamily(id="news", patterns=("full_frame_visual", "fact_card")),
+        ),
+        style_packs=(StylePack(id="news_editorial", template_families=("news",)),),
+    )
+    plan = PresentationPlan(
+        version=1,
+        template_family="news",
+        style_pack="news_editorial",
+        seed="news-01",
+        scenes=(
+            ResolvedScenePresentation(
+                scene_id="scene-01",
+                pattern="full_frame_visual",
+                variant="lead_visual",
+            ),
+        ),
+        events=(
+            ResolvedPresentationEvent(
+                id="fact-01",
+                scene_id="scene-01",
+                component="fact_card",
+                from_frame=0,
+                duration_in_frames=120,
+                props={"value": "7.2%"},
+            ),
+        ),
+    )
+
+    assert check_presentation_quality(plan, catalog).ok
+
+
+def test_quality_report_rejects_news_event_outside_selected_family() -> None:
+    catalog = PresentationCatalog(
+        patterns=(
+            ScenePattern(id="full_frame_visual", variants=("lead_visual",)),
+            ScenePattern(id="fact_card", variants=("measured_fact",)),
+        ),
+        template_families=(TemplateFamily(id="news", patterns=("full_frame_visual",)),),
+        style_packs=(StylePack(id="news_editorial", template_families=("news",)),),
+    )
+    plan = PresentationPlan(
+        version=1,
+        template_family="news",
+        style_pack="news_editorial",
+        seed="news-01",
+        scenes=(
+            ResolvedScenePresentation(
+                scene_id="scene-01",
+                pattern="full_frame_visual",
+                variant="lead_visual",
+            ),
+        ),
+        events=(
+            ResolvedPresentationEvent(
+                id="fact-01",
+                scene_id="scene-01",
+                component="fact_card",
+                from_frame=0,
+                duration_in_frames=120,
+            ),
+        ),
+    )
+
+    report = check_presentation_quality(plan, catalog)
+
+    assert not report.ok
+    assert report.errors[0].check == "event_component"
 
 
 def _plan() -> PresentationPlan:

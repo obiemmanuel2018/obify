@@ -384,21 +384,12 @@ A widow at a city gate.
         content_root=str(content_root),
     )
     assert generated["ok"], generated
-    candidate = video / "assets" / "references" / "characters" / "widow-of-zarephath" / "candidate.png"
-    assert candidate.exists()
+    approved_path = video / "assets" / "references" / "characters" / "widow-of-zarephath" / "approved.png"
+    assert approved_path.exists()
 
     references = tools.list_character_references("episode-04", content_root=str(content_root))
     assert references["ok"], references
-    assert references["references"][0]["candidate_exists"] is True
-    assert references["references"][0]["approved"] is False
-
-    approved = tools.approve_character_reference(
-        "episode-04",
-        "widow-of-zarephath",
-        content_root=str(content_root),
-    )
-    assert approved["ok"], approved
-    assert approved["character"]["approved"] is True
+    assert references["references"][0]["approved"] is True
 
     duplicate = tools.approve_character_reference(
         "episode-04",

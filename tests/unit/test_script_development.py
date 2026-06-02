@@ -161,6 +161,27 @@ def _default_stage_payload(stage):
                 ]
             },
         },
+        "presentation_director": {
+            "stage": "presentation_director",
+            "summary": "Presentation treatment assigned.",
+            "data": {
+                "version": 1,
+                "treatment": {
+                    "template_family": "documentary",
+                    "style_pack": "documentary_editorial",
+                    "mood": "restrained editorial",
+                    "visual_rhythm": "measured build",
+                },
+                "scenes": [
+                    {
+                        "scene_id": "scene-01",
+                        "pattern": "full_frame_visual",
+                        "intensity": "medium",
+                        "purpose": "Use an immersive visual bed for the locked scene.",
+                    }
+                ],
+            },
+        },
         "visual_director": {
             "stage": "visual_director",
             "summary": "One visual assigned.",
@@ -845,8 +866,7 @@ title: The Gate
     settings = tmp_path / "settings.yaml"
     settings.write_text(
         "planning:\n"
-        "  provider: anthropic\n"
-        "  model: sonnet\n",
+        "  model: anthropic:claude-sonnet-4-6\n",
         encoding="utf-8",
     )
 
@@ -864,7 +884,7 @@ title: The Gate
     assert script.exists()
     document = parse_script(script.read_text(encoding="utf-8"))
     assert document.title == "The Gate"
-    assert document.frontmatter["generated_by"] == "anthropic:sonnet"
+    assert document.frontmatter["generated_by"] == "anthropic:claude-sonnet-4-6"
     assert len(document.scenes) == 1
 
 
@@ -887,8 +907,7 @@ The lamp was lit at the door. A tired courier stopped beside it.
     settings = tmp_path / "settings.yaml"
     settings.write_text(
         "planning:\n"
-        "  provider: anthropic\n"
-        "  model: sonnet\n",
+        "  model: anthropic:claude-sonnet-4-6\n",
         encoding="utf-8",
     )
 
@@ -902,8 +921,8 @@ The lamp was lit at the door. A tired courier stopped beside it.
     document = parse_script(script.read_text(encoding="utf-8"))
     assert document.title == "Chain CLI Story"
     assert document.frontmatter["development_method"] == "role_agent_pipeline"
-    assert document.frontmatter["generated_by"] == "anthropic:sonnet"
-    assert (tmp_path / "cache" / "development" / "06-script-assembly.json").exists()
+    assert document.frontmatter["generated_by"] == "anthropic:claude-sonnet-4-6"
+    assert (tmp_path / "cache" / "development" / "07-script-assembly.json").exists()
     assert provider.inputs
 
 
@@ -1046,9 +1065,10 @@ The lamp was lit at the door. A tired courier stopped beside it.
         "01-producer.json",
         "02-story-editor.json",
         "03-scene-writer.json",
-        "04-visual-director.json",
-        "05-sound-music-designer.json",
-        "06-script-assembly.json",
+        "04-presentation-director.json",
+        "05-visual-director.json",
+        "06-sound-music-designer.json",
+        "07-script-assembly.json",
     ]
 
     assert developed.frontmatter["development_method"] == "role_agent_pipeline"
@@ -1070,6 +1090,7 @@ def test_development_chain_has_real_prompt_for_every_stage(tmp_path: Path):
         "producer",
         "story_editor",
         "scene_writer",
+        "presentation_director",
         "visual_director",
         "sound_music_designer",
     }
@@ -1084,13 +1105,16 @@ def test_development_chain_has_real_prompt_for_every_stage(tmp_path: Path):
     assert "Return only valid JSON" in agent_input["input"]
 
 
-def test_role_agent_input_includes_effective_stage_token_budget(tmp_path: Path):
+def test_role_agent_input_keeps_runtime_settings_out_of_prompt(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Budgeted Prompt\n---\n\nA small source idea.", encoding="utf-8")
     request = parse_story_file(story)
     settings = PlanningSettings(
+        model="anthropic:claude-sonnet-4-6",
         max_tokens=6000,
-        development=DevelopmentSettings(token_budgets={"visual_director": 4500}),
+        development=DevelopmentSettings(
+            models={"visual_director": "anthropic:haiku"},
+        ),
     )
 
     agent_input = build_stage_agent_input(
@@ -1100,10 +1124,23 @@ def test_role_agent_input_includes_effective_stage_token_budget(tmp_path: Path):
     )
     payload = json.loads(agent_input["input"])
 
-    assert payload["settings"]["max_tokens"] == 4500
-    assert payload["production_constraints"]["output_budget"]["max_tokens"] == 4500
-    assert payload["production_constraints"]["output_budget"]["max_serialized_json_chars"] == 27000
+    assert "settings" not in payload
+    assert "output_budget" not in payload["production_constraints"]
     assert any("Do not repeat the full source story" in rule for rule in payload["response_rules"])
+
+
+def test_editorial_agent_inputs_do_not_include_media_limits(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Editorial Prompt\n---\n\nA small source idea.", encoding="utf-8")
+    request = parse_story_file(story)
+    context = DevelopmentChainContext(request=request)
+
+    for stage in ("producer", "story_editor", "scene_writer", "presentation_director"):
+        agent_input = build_stage_agent_input(stage, context=context, settings=PlanningSettings())
+        payload = json.loads(agent_input["input"])
+
+        assert "media_limits" not in payload["production_constraints"]
+        assert "output_budget" not in payload["production_constraints"]
 
 
 def test_late_role_agent_input_includes_locked_artifacts_as_source_of_truth(tmp_path: Path):
@@ -1160,11 +1197,8 @@ def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_typ
     payload = json.loads(agent_input["input"])
     visual_constraints = payload["production_constraints"]["visuals"]
 
-    assert payload["production_constraints"]["budgets"]["motion_scenes"] == {
-        "mode": "max",
-        "count": 0,
-        "strategy": "highest_impact",
-    }
+    assert payload["production_constraints"]["media_limits"]["motion_scenes"] == 0
+    assert payload["production_constraints"]["media_limits"]["still_clips_per_scene"] == 4
     assert visual_constraints["allowed_clip_types"] == ["still"]
     assert visual_constraints["max_motion_clips"] == 0
     assert visual_constraints["max_visual_clips_per_scene"] == 4
@@ -1204,9 +1238,12 @@ def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_typ
         "warm",
         "cool",
     ]
-    assert "Motion is disabled. Do not create motion clips" in payload["task"]["instructions"]
-    assert "Create up to 4 visual clip(s) per scene" in payload["task"]["instructions"]
-    assert "balanced strategy" in payload["task"]["instructions"]
+    assert (
+        "Use type='motion' only when media_limits.motion_scenes allows it."
+        in visual_constraints["rules"]
+    )
+    assert visual_constraints["max_visual_clips_per_scene"] == 4
+    assert visual_constraints["still_clip_density_strategy"] == "balanced"
 
 
 def test_sound_music_designer_agent_input_includes_ambience_contract(tmp_path: Path):
@@ -1222,6 +1259,7 @@ def test_sound_music_designer_agent_input_includes_ambience_contract(tmp_path: P
     payload = json.loads(agent_input["input"])
     audio_constraints = payload["production_constraints"]["audio"]
 
+    assert set(payload["production_constraints"]["media_limits"]) == {"music_tracks", "sfx_cues"}
     assert audio_constraints["cue_layers"]["ambience"].startswith("Continuous")
     assert audio_constraints["cue_layers"]["sfx"].startswith("Discrete")
     assert "ambience" in audio_constraints["supported_mix_roles"]
@@ -1249,7 +1287,10 @@ def test_visual_director_agent_input_allows_motion_when_budget_allows(tmp_path: 
 
     assert payload["production_constraints"]["visuals"]["allowed_clip_types"] == ["still", "motion"]
     assert payload["production_constraints"]["visuals"]["max_motion_clips"] == 2
-    assert "Motion is capped at 2 clip(s) across the full script" in payload["task"]["instructions"]
+    assert set(payload["production_constraints"]["media_limits"]) == {
+        "motion_scenes",
+        "still_clips_per_scene",
+    }
 
 
 def test_visual_director_agent_input_explains_unlimited_still_density(tmp_path: Path):
@@ -1276,8 +1317,7 @@ def test_visual_director_agent_input_explains_unlimited_still_density(tmp_path: 
     payload = json.loads(agent_input["input"])
 
     assert payload["production_constraints"]["visuals"]["max_visual_clips_per_scene"] is None
-    assert "Still clip density is unlimited per scene" in payload["task"]["instructions"]
-    assert "There is no max_visual_clips_per_scene cap in this mode" in payload["task"]["instructions"]
+    assert payload["production_constraints"]["visuals"]["still_clip_density_strategy"] == "dense_anchors"
 
 
 def test_visual_director_agent_input_includes_provider_policy_guidelines(tmp_path: Path):
@@ -1298,7 +1338,7 @@ def test_visual_director_agent_input_includes_provider_policy_guidelines(tmp_pat
 
 def test_role_response_size_validation_rejects_oversized_stage_output():
     settings = PlanningSettings(
-        development=DevelopmentSettings(token_budgets={"producer": 100}),
+        max_tokens=100,
     )
     artifact = StageResult(
         "producer",
@@ -1567,14 +1607,16 @@ def test_anthropic_stage_provider_requests_structured_output():
     options = _claude_agent_options(
         Options,
         PlanningSettings(
-            model="claude-opus-4-6",
-            development=DevelopmentSettings(token_budgets={"producer": 1800}),
+            model="anthropic:claude-opus-4-6",
+            development=DevelopmentSettings(
+                models={"producer": "anthropic:claude-sonnet-4-5"},
+            ),
         ),
         {"stage": "producer", "system": "System prompt.", "settings": {"max_tokens": 1600}},
     )
 
     assert isinstance(options, Options)
-    assert captured["model"] == "claude-opus-4-6"
+    assert captured["model"] == "claude-sonnet-4-5"
     assert captured["max_output_tokens"] == 1600
     assert captured["output_format"]["type"] == "json_schema"
     schema = captured["output_format"]["schema"]
@@ -1595,29 +1637,29 @@ def test_openai_stage_provider_builds_structured_agent():
 
     agent = _openai_agent(
         Agent,
-        PlanningSettings(provider="openai", model="gpt-5.5", api_key_env="OPENAI_API_KEY"),
+        PlanningSettings(
+            model="openai:gpt-5.5",
+            development=DevelopmentSettings(models={"producer": "openai:gpt-5-mini"}),
+        ),
         {"stage": "producer", "system": "System prompt.", "settings": {"max_tokens": 1700}},
         model_settings_cls=ModelSettings,
     )
 
     assert isinstance(agent, Agent)
     assert captured["name"] == "obify-producer"
-    assert captured["model"] == "gpt-5.5"
+    assert captured["model"] == "gpt-5-mini"
     assert captured["instructions"] == "System prompt."
     assert captured["output_type"].__name__ == "OpenAIStageResponse"
     assert captured["model_settings"].kwargs == {"max_tokens": 1700}
 
 
-def test_openai_effective_max_tokens_falls_back_to_stage_budget():
+def test_openai_effective_max_tokens_falls_back_to_global_budget():
     settings = PlanningSettings(
-        provider="openai",
-        model="gpt-5.5",
-        api_key_env="OPENAI_API_KEY",
+        model="openai:gpt-5.5",
         max_tokens=6000,
-        development=DevelopmentSettings(token_budgets={"visual_director": 4500}),
     )
 
-    assert _openai_effective_max_tokens(settings, {"stage": "visual_director"}) == 4500
+    assert _openai_effective_max_tokens(settings, {"stage": "visual_director"}) == 6000
 
 
 def test_openai_stage_provider_uses_non_strict_output_schema_when_available():
@@ -1635,23 +1677,59 @@ def test_openai_stage_provider_uses_non_strict_output_schema_when_available():
     assert captured["strict_json_schema"] is False
 
 
-def test_factory_supports_openai_provider():
-    settings = PlanningSettings(provider="openai", model="gpt-5.5", api_key_env="OPENAI_API_KEY")
+def test_factory_routes_by_stage_model(monkeypatch):
+    from obify.planning.development.providers import factory
 
-    provider = build_story_development_provider(settings)
+    calls = []
 
-    assert isinstance(provider, OpenAIStoryDevelopmentProvider)
+    class Provider:
+        def __init__(self, name):
+            self.name = name
+
+        def invoke_stage(self, agent_input, context):
+            del context
+            calls.append((self.name, agent_input["stage"]))
+            return {"output": '{"stage":"scene_writer","summary":"ok","data":{}}'}
+
+    monkeypatch.setattr(
+        factory,
+        "AnthropicStoryDevelopmentProvider",
+        lambda settings: Provider("anthropic"),
+    )
+    monkeypatch.setattr(
+        factory,
+        "OpenAIStoryDevelopmentProvider",
+        lambda settings: Provider("openai"),
+    )
+    settings = PlanningSettings(
+        model="anthropic:sonnet",
+        development=DevelopmentSettings(models={"scene_writer": "openai:gpt-5.5"}),
+    )
+
+    provider = factory.build_story_development_provider(settings)
+    provider.invoke_stage(
+        {
+            "stage": "scene_writer",
+            "settings": {
+                "provider": settings.provider_for_stage("scene_writer"),
+                "model": settings.model_for_stage("scene_writer"),
+            },
+        },
+        None,
+    )
+
+    assert calls == [("openai", "scene_writer")]
 
 
 def test_openai_readiness_reports_missing_sdk_and_key(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    settings = PlanningSettings(provider="openai", model="gpt-5.5", api_key_env="OPENAI_API_KEY")
+    settings = PlanningSettings(model="openai:gpt-5.5")
 
     issues = check_story_development_readiness(settings)
 
     messages = [issue.message for issue in issues]
     assert any("openai-agents is required" in message for message in messages)
-    assert "OPENAI_API_KEY is required for planning.provider=openai" in messages
+    assert "OPENAI_API_KEY is required for openai planning models" in messages
 
 
 def test_openai_stage_provider_invokes_agents_sdk(monkeypatch, tmp_path: Path):
@@ -1680,7 +1758,7 @@ def test_openai_stage_provider_invokes_agents_sdk(monkeypatch, tmp_path: Path):
 
     monkeypatch.setitem(sys.modules, "agents", types.SimpleNamespace(Agent=Agent, Runner=Runner))
     provider = OpenAIStoryDevelopmentProvider(
-        PlanningSettings(provider="openai", model="gpt-5.5", api_key_env="OPENAI_API_KEY")
+        PlanningSettings(model="openai:gpt-5.5")
     )
     context = DevelopmentChainContext(request=request)
 
@@ -1733,7 +1811,7 @@ def test_openai_stage_provider_retries_raw_output_after_json_parse_failure(
 
     monkeypatch.setitem(sys.modules, "agents", types.SimpleNamespace(Agent=Agent, Runner=Runner))
     provider = OpenAIStoryDevelopmentProvider(
-        PlanningSettings(provider="openai", model="gpt-5.5", api_key_env="OPENAI_API_KEY")
+        PlanningSettings(model="openai:gpt-5.5")
     )
 
     response = provider.invoke_stage(

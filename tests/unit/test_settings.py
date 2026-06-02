@@ -298,9 +298,7 @@ def test_planning_settings_parsed(tmp_path: Path):
         "planning:\n"
         "  planner: intelligent\n"
         "  fallback: fail\n"
-        "  provider: anthropic\n"
-        "  model: claude-test\n"
-        "  api_key_env: OBIFY_ANTHROPIC_API_KEY\n"
+        "  model: anthropic:claude-test\n"
         "  temperature: 0.4\n"
         "  max_tokens: 3000\n"
         "  max_repair_attempts: 2\n",
@@ -312,9 +310,7 @@ def test_planning_settings_parsed(tmp_path: Path):
     assert s.planning == PlanningSettings(
         planner="intelligent",
         fallback="fail",
-        provider="anthropic",
-        model="claude-test",
-        api_key_env="OBIFY_ANTHROPIC_API_KEY",
+        model="anthropic:claude-test",
         temperature=0.4,
         max_tokens=3000,
         max_repair_attempts=2,
@@ -322,18 +318,19 @@ def test_planning_settings_parsed(tmp_path: Path):
     )
 
 
-def test_openai_planning_settings_defaults(tmp_path: Path):
+def test_openai_planning_settings_parsed(tmp_path: Path):
     p = tmp_path / "settings.yaml"
     p.write_text(
         "planning:\n"
-        "  provider: openai\n",
+        "  model: openai:gpt-5.5\n",
         encoding="utf-8",
     )
 
     s = load_settings(p)
 
     assert s.planning.provider == "openai"
-    assert s.planning.model == "gpt-5.5"
+    assert s.planning.model == "openai:gpt-5.5"
+    assert s.planning.model_for_stage("producer") == "gpt-5.5"
     assert s.planning.api_key_env == "OPENAI_API_KEY"
 
 
@@ -354,28 +351,16 @@ def test_planning_presentation_settings_parsed(tmp_path: Path):
     )
 
 
-def test_planning_development_budgets_parsed(tmp_path: Path):
+def test_planning_development_media_limits_parsed(tmp_path: Path):
     p = tmp_path / "settings.yaml"
     p.write_text(
         "planning:\n"
         "  development:\n"
-        "    budgets:\n"
-        "      motion_scenes:\n"
-        "        mode: exact\n"
-        "        count: 4\n"
-        "        strategy: highest_impact\n"
-        "      still_clips_per_scene:\n"
-        "        mode: max\n"
-        "        count: 5\n"
-        "        strategy: balanced\n"
-        "      music_tracks:\n"
-        "        mode: max\n"
-        "        count: 2\n"
-        "        strategy: reusable_beds\n"
-        "      sfx_cues:\n"
-        "        mode: max\n"
-        "        count: 6\n"
-        "        strategy: story_beats_only\n",
+        "    media_limits:\n"
+        "      motion_scenes: 4\n"
+        "      still_clips_per_scene: 5\n"
+        "      music_tracks: 2\n"
+        "      sfx_cues: 6\n",
         encoding="utf-8",
     )
 
@@ -384,14 +369,14 @@ def test_planning_development_budgets_parsed(tmp_path: Path):
     assert s.planning.development == DevelopmentSettings(
         budgets=DevelopmentBudgetsSettings(
             motion_scenes=DevelopmentBudgetSettings(
-                mode="exact",
+                mode="max",
                 count=4,
                 strategy="highest_impact",
             ),
             still_clips_per_scene=DevelopmentBudgetSettings(
                 mode="max",
                 count=5,
-                strategy="balanced",
+                strategy="dense_anchors",
             ),
             music_tracks=DevelopmentBudgetSettings(
                 mode="max",
@@ -407,35 +392,36 @@ def test_planning_development_budgets_parsed(tmp_path: Path):
     )
 
 
-def test_planning_development_token_budgets_parsed(tmp_path: Path):
+def test_planning_development_models_parsed(tmp_path: Path):
     p = tmp_path / "settings.yaml"
     p.write_text(
         "planning:\n"
-        "  max_tokens: 6000\n"
+        "  model: anthropic:claude-sonnet-4-6\n"
         "  development:\n"
-        "    token_budgets:\n"
-        "      producer: 1800\n"
-        "      scene_writer: 7000\n",
+        "    models:\n"
+        "      producer: anthropic:opus\n"
+        "      visual_director: openai:gpt-5.5\n",
         encoding="utf-8",
     )
 
     s = load_settings(p)
 
-    assert s.planning.development.token_budgets == {
-        "producer": 1800,
-        "scene_writer": 7000,
+    assert s.planning.development.models == {
+        "producer": "anthropic:opus",
+        "visual_director": "openai:gpt-5.5",
     }
-    assert s.planning.max_tokens_for_stage("producer") == 1800
-    assert s.planning.max_tokens_for_stage("visual_director") == 6000
+    assert s.planning.model_for_stage("producer") == "opus"
+    assert s.planning.model_for_stage("scene_writer") == "claude-sonnet-4-6"
+    assert s.planning.provider_for_stage("visual_director") == "openai"
 
 
-def test_planning_development_token_budgets_reject_unknown_stage(tmp_path: Path):
+def test_planning_development_models_reject_unknown_stage(tmp_path: Path):
     p = tmp_path / "settings.yaml"
     p.write_text(
         "planning:\n"
         "  development:\n"
-        "    token_budgets:\n"
-        "      unknown_stage: 1000\n",
+        "    models:\n"
+        "      unknown_stage: anthropic:opus\n",
         encoding="utf-8",
     )
 
@@ -443,15 +429,70 @@ def test_planning_development_token_budgets_reject_unknown_stage(tmp_path: Path)
         load_settings(p)
 
 
-def test_planning_development_budget_allows_unlimited_max(tmp_path: Path):
+def test_planning_development_models_reject_empty_model(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  development:\n"
+        "    models:\n"
+        "      producer: ''\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SettingsError, match="provider:model"):
+        load_settings(p)
+
+
+def test_planning_development_rejects_removed_token_budgets(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  development:\n"
+        "    token_budgets:\n"
+        "      producer: 1000\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SettingsError, match="unsupported key"):
+        load_settings(p)
+
+
+def test_planning_development_rejects_removed_budgets(tmp_path: Path):
     p = tmp_path / "settings.yaml"
     p.write_text(
         "planning:\n"
         "  development:\n"
         "    budgets:\n"
         "      motion_scenes:\n"
-        "        mode: max\n"
-        "        count: -1\n",
+        "        count: 4\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SettingsError, match="unsupported key"):
+        load_settings(p)
+
+
+def test_planning_development_rejects_removed_production_limits(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  development:\n"
+        "    production_limits:\n"
+        "      motion_scenes: 4\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SettingsError, match="unsupported key"):
+        load_settings(p)
+
+
+def test_planning_development_media_limit_allows_unlimited_null(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  development:\n"
+        "    media_limits:\n"
+        "      motion_scenes:\n",
         encoding="utf-8",
     )
 
@@ -465,15 +506,13 @@ def test_planning_development_budget_allows_unlimited_max(tmp_path: Path):
     assert s.planning.development.budgets.motion_scenes.is_unlimited
 
 
-def test_planning_development_still_clip_budget_allows_unlimited_max(tmp_path: Path):
+def test_planning_development_still_clip_media_limit_allows_unlimited_minus_one(tmp_path: Path):
     p = tmp_path / "settings.yaml"
     p.write_text(
         "planning:\n"
         "  development:\n"
-        "    budgets:\n"
-        "      still_clips_per_scene:\n"
-        "        mode: max\n"
-        "        count: -1\n",
+        "    media_limits:\n"
+        "      still_clips_per_scene: -1\n",
         encoding="utf-8",
     )
 
@@ -487,34 +526,32 @@ def test_planning_development_still_clip_budget_allows_unlimited_max(tmp_path: P
     assert s.planning.development.budgets.still_clips_per_scene.is_unlimited
 
 
-def test_planning_development_budget_rejects_unlimited_exact(tmp_path: Path):
+def test_planning_development_media_limit_rejects_nested_mapping(tmp_path: Path):
     p = tmp_path / "settings.yaml"
     p.write_text(
         "planning:\n"
         "  development:\n"
-        "    budgets:\n"
+        "    media_limits:\n"
         "      motion_scenes:\n"
-        "        mode: exact\n"
         "        count: -1\n",
         encoding="utf-8",
     )
 
-    with pytest.raises(SettingsError, match="motion_scenes.count"):
+    with pytest.raises(SettingsError, match="media_limits.motion_scenes"):
         load_settings(p)
 
 
-def test_planning_development_budget_rejects_invalid_strategy(tmp_path: Path):
+def test_planning_development_media_limit_rejects_unknown_key(tmp_path: Path):
     p = tmp_path / "settings.yaml"
     p.write_text(
         "planning:\n"
         "  development:\n"
-        "    budgets:\n"
-        "      motion_scenes:\n"
-        "        strategy: random\n",
+        "    media_limits:\n"
+        "      random: 1\n",
         encoding="utf-8",
     )
 
-    with pytest.raises(SettingsError, match="planning.development.budgets.motion_scenes.strategy"):
+    with pytest.raises(SettingsError, match="unsupported key"):
         load_settings(p)
 
 
@@ -530,15 +567,27 @@ def test_planning_settings_reject_invalid_planner(tmp_path: Path):
         load_settings(p)
 
 
-def test_planning_settings_reject_invalid_provider(tmp_path: Path):
+def test_planning_settings_reject_removed_provider_key(tmp_path: Path):
     p = tmp_path / "settings.yaml"
     p.write_text(
         "planning:\n"
-        "  provider: random\n",
+        "  provider: anthropic\n",
         encoding="utf-8",
     )
 
-    with pytest.raises(SettingsError, match="planning.provider"):
+    with pytest.raises(SettingsError, match="unsupported key"):
+        load_settings(p)
+
+
+def test_planning_settings_reject_unknown_model_provider(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  model: other:test-model\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SettingsError, match="unsupported provider"):
         load_settings(p)
 
 

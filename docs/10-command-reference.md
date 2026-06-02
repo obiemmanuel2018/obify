@@ -149,7 +149,7 @@ returns invalid output, the command fails instead of writing a deterministic
 fallback script.
 
 Generated scripts include frontmatter identifying the model in `provider:model`
-format, for example `generated_by: anthropic:sonnet`.
+format, for example `generated_by: anthropic:claude-sonnet-4-6`.
 
 Useful options:
 
@@ -178,56 +178,20 @@ through the agent repair loop before Obify accepts the draft. Agent diagnostics
 are written under `cache/development/development.*.json` beside the source story
 file.
 
-Story development also respects production budgets from `obify.settings.yaml`:
+Story development also respects media limits from `obify.settings.yaml`:
 
 ```yaml
 planning:
   development:
-    budgets:
-      motion_scenes:
-        mode: max
-        count: 4
-        strategy: highest_impact
-      music_tracks:
-        mode: max
-        count: 2
-        strategy: reusable_beds
-      sfx_cues:
-        mode: max
-        count: 6
-        strategy: story_beats_only
+    media_limits:
+      motion_scenes: 4
+      still_clips_per_scene: 6
+      music_tracks: 2
+      sfx_cues: 6
 ```
 
-`max` means the developed script may use up to that many cues. `exact` means the
-developed script must use exactly that many cues or the agent repair loop will
-try again.
-
-Supported motion strategies:
-
-- `highest_impact`: choose scenes where motion most improves retention, emotion,
-  or meaning.
-- `hook_and_turning_points`: prioritize the hook, reveals, decisions, danger,
-  miracles, and climax beats.
-- `evenly_spaced`: spread motion across the episode for pacing.
-- `motion_first`: apply motion to the earliest scenes until the budget is used.
-- `motion_last`: reserve motion for the later scenes or climax.
-- `none`: disable motion cues; count is treated as `0`.
-
-Supported music strategies:
-
-- `reusable_beds`: prefer a small number of reusable music beds across the video.
-- `highest_impact`: place music only where it most improves emotion or pacing.
-- `scene_specific`: allow scene-specific music cues until the budget is used.
-- `none`: disable music cues; count is treated as `0`.
-
-Supported SFX strategies:
-
-- `story_beats_only`: use SFX only for beats where sound matters to place,
-  tension, impact, or realism.
-- `highest_impact`: place SFX where it most improves audience attention or
-  emotional clarity.
-- `scene_specific`: allow scene-specific SFX cues until the budget is used.
-- `none`: disable SFX cues; count is treated as `0`.
+Each number is the maximum allowed. Use `0` to disable a cue family, or
+`null`/`-1` to allow unlimited useful cues.
 
 ## Plan
 
@@ -474,6 +438,7 @@ Generate every pending asset in dependency order:
 
 ```powershell
 obify generate all episode-folder-name --max-cost 10
+obify generate all episode-folder-name --scene scene_01 --max-cost 10
 ```
 
 `generate all` requires `manifest.yaml` to contain current plan
@@ -491,6 +456,10 @@ The full pipeline runs in this order:
 ```text
 voiceover -> stills -> music -> sfx -> motion
 ```
+
+Use `--scene scene_01` to generate only the assets needed by one scene while
+iterating. Scoped summaries are written to
+`cache/generation/scenes/<scene_id>/summary.json`.
 
 Run only one asset family:
 
@@ -698,10 +667,17 @@ argument.
 
 ```powershell
 obify build episode-folder-name
+obify build episode-folder-name --scene scene_01
 ```
 
 Renders the MP4. Non-dry-run builds require `manifest.yaml` to contain current
 plan provenance, the same gate used by `generate all`.
+
+`--scene` renders one scene through the production renderer, including
+Remotion presentation patterns and overlapping voiceover, music, ambience, and
+SFX. Unrelated assets are not required, but earlier scenes need measured timing
+or manifest duration hints so overlapping audio can be positioned accurately.
+The MP4 is written to `cache/build/scenes/<scene_id>.mp4`.
 
 Force a fresh render:
 

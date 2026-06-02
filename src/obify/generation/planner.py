@@ -33,6 +33,7 @@ def plan_generation(
     include_existing: bool = True,
     voiceover_durations: dict[str, float] | None = None,
     include_timing_hints: bool = False,
+    scene_ids: set[str] | None = None,
 ) -> GenerationPlan:
     manifest = load_manifest(video_dir / "manifest.yaml")
     character_registry = load_character_registry(video_dir)
@@ -159,7 +160,57 @@ def plan_generation(
             if reusable is not None:
                 jobs.append(reusable)
 
+    if scene_ids is not None:
+        jobs = [
+            job
+            for job in jobs
+            if _job_applies_to_scenes(job, scene_ids, manifest)
+        ]
     return GenerationPlan(video_dir=video_dir, jobs=jobs)
+
+
+def _job_applies_to_scenes(
+    job: GenerationJob,
+    selected: set[str],
+    manifest: ManifestModel,
+) -> bool:
+    if job.scene_id in selected:
+        return True
+    scene_ids = [scene.id for scene in manifest.scenes]
+    start_scene_id = job.params.get("start_scene_id")
+    end_scene_id = job.params.get("end_scene_id") or start_scene_id
+    if isinstance(start_scene_id, str) and isinstance(end_scene_id, str):
+        try:
+            start = scene_ids.index(start_scene_id)
+            end = scene_ids.index(end_scene_id)
+        except ValueError:
+            return False
+        return bool(set(scene_ids[start : end + 1]) & selected)
+    clip_scene_ids = _visual_clip_scene_ids(manifest)
+    start_clip_id = job.params.get("start_clip_id")
+    end_clip_id = job.params.get("end_clip_id") or start_clip_id
+    if isinstance(start_clip_id, str) and isinstance(end_clip_id, str):
+        start_scene = clip_scene_ids.get(start_clip_id)
+        end_scene = clip_scene_ids.get(end_clip_id)
+        if start_scene is None or end_scene is None:
+            return False
+        try:
+            start = scene_ids.index(start_scene)
+            end = scene_ids.index(end_scene)
+        except ValueError:
+            return False
+        return bool(set(scene_ids[start : end + 1]) & selected)
+    if job.asset_type in {AssetType.MUSIC, AssetType.SFX}:
+        return True
+    return False
+
+
+def _visual_clip_scene_ids(manifest: ManifestModel) -> dict[str, str]:
+    return {
+        visual.id or f"{scene.id}_clip_{index:02d}": scene.id
+        for scene in manifest.scenes
+        for index, visual in enumerate(scene.visuals, start=1)
+    }
 
 
 def _still_job(

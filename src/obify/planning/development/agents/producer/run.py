@@ -46,6 +46,13 @@ SPEC = RoleSpec(
         "visual_constraints": ["string"],
         "audio_constraints": ["string"],
         "editorial_priorities": ["string"],
+        "reporting_cutoff": "required timestamp for news; null for non-news content",
+        "evidence_summary": {
+            "confirmed_claim_ids": ["string"],
+            "disputed_claim_ids": ["string"],
+            "unverified_claim_ids": ["string"],
+            "open_questions": ["string"],
+        },
     },
 )
 

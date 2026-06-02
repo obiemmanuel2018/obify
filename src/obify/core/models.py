@@ -148,6 +148,7 @@ class MusicSettings:
     loop: bool = False
     start_sec: float = 0.0
     duration_sec: float = 0.01
+    source_offset_sec: float = 0.0
 
     def __init__(
         self,
@@ -159,6 +160,7 @@ class MusicSettings:
         loop: bool = False,
         start_sec: float = 0.0,
         duration_sec: float = 0.01,
+        source_offset_sec: float = 0.0,
         volume_db: float | None = None,
     ):
         if mix is None:
@@ -179,6 +181,7 @@ class MusicSettings:
         object.__setattr__(self, "loop", loop)
         object.__setattr__(self, "start_sec", start_sec)
         object.__setattr__(self, "duration_sec", duration_sec)
+        object.__setattr__(self, "source_offset_sec", source_offset_sec)
 
     @property
     def volume_db(self) -> float:
@@ -195,6 +198,7 @@ class SoundEffectSettings:
     loop: bool = False
     start_sec: float = 0.0
     duration_sec: float = 0.01
+    source_offset_sec: float = 0.0
 
     def __init__(
         self,
@@ -206,6 +210,7 @@ class SoundEffectSettings:
         loop: bool = False,
         start_sec: float = 0.0,
         duration_sec: float = 0.01,
+        source_offset_sec: float = 0.0,
         volume_db: float | None = None,
     ):
         if mix is None:
@@ -226,6 +231,7 @@ class SoundEffectSettings:
         object.__setattr__(self, "loop", loop)
         object.__setattr__(self, "start_sec", start_sec)
         object.__setattr__(self, "duration_sec", duration_sec)
+        object.__setattr__(self, "source_offset_sec", source_offset_sec)
 
     @property
     def volume_db(self) -> float:
@@ -244,6 +250,7 @@ class AmbienceSettings:
     duration_sec: float = 0.01
     starts_before_scene_sec: float = 0.0
     ends_after_scene_sec: float = 0.0
+    source_offset_sec: float = 0.0
 
     def __init__(
         self,
@@ -257,6 +264,7 @@ class AmbienceSettings:
         duration_sec: float = 0.01,
         starts_before_scene_sec: float = 0.0,
         ends_after_scene_sec: float = 0.0,
+        source_offset_sec: float = 0.0,
         volume_db: float | None = None,
     ):
         if mix is None:
@@ -279,6 +287,7 @@ class AmbienceSettings:
         object.__setattr__(self, "duration_sec", duration_sec)
         object.__setattr__(self, "starts_before_scene_sec", starts_before_scene_sec)
         object.__setattr__(self, "ends_after_scene_sec", ends_after_scene_sec)
+        object.__setattr__(self, "source_offset_sec", source_offset_sec)
 
     @property
     def volume_db(self) -> float:

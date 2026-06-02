@@ -327,7 +327,7 @@ def characters_status_cmd(ctx: click.Context, video_path: Path) -> None:
 @characters_cmd.command(name="generate")
 @click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option("--dry-run", is_flag=True, default=False, help="Preview character reference jobs.")
-@click.option("--force", is_flag=True, help="Regenerate candidate references.")
+@click.option("--force", is_flag=True, help="Regenerate approved references.")
 @click.option(
     "--provider",
     "provider_override",
@@ -350,7 +350,7 @@ def characters_generate_cmd(
     retry_delay: float | None,
     retry_backoff: float | None,
 ) -> None:
-    """Generate candidate reference images for registered characters."""
+    """Generate approved reference images for registered characters."""
     from obify.generation.references import build_character_references
 
     settings: Settings = ctx.obj["settings"]
@@ -409,7 +409,7 @@ def characters_approve_cmd(
     character_id: str,
     candidate_path: Path | None,
 ) -> None:
-    """Approve a candidate reference image for one character."""
+    """Approve a legacy candidate reference image for one character."""
     from obify.core.characters import approve_character_reference
 
     settings: Settings = ctx.obj["settings"]
@@ -584,6 +584,7 @@ def generate_report_cmd(ctx: click.Context, video_path: Path) -> None:
     help="Preview generation job statuses without writing cache metadata.",
 )
 @click.option("--force", is_flag=True, help="Ignore existing outputs and cache metadata.")
+@click.option("--scene", "scene_id", default=None, help="Generate assets required by one scene only.")
 @click.option(
     "--max-cost",
     "max_cost_usd",
@@ -612,6 +613,7 @@ def generate_all_cmd(
     video_path: Path,
     dry_run: bool,
     force: bool,
+    scene_id: str | None,
     max_cost_usd: float | None,
     provider_override: str | None,
     retry_attempts: int | None,
@@ -621,6 +623,7 @@ def generate_all_cmd(
 ) -> None:
     """Prepare generation jobs for all declared generated assets."""
     from obify.generation import generate_all_assets
+    from obify.core.manifest import load_manifest
     from obify.planning import assert_manifest_from_current_plan
 
     settings: Settings = ctx.obj["settings"]
@@ -630,6 +633,9 @@ def generate_all_cmd(
         raise SystemExit(2)
 
     try:
+        scene_ids = {scene_id} if scene_id else None
+        if scene_id and scene_id not in {scene.id for scene in load_manifest(video_path / "manifest.yaml").scenes}:
+            raise ValueError(f"unknown scene id: {scene_id!r}")
         _validate_retry_options(retry_attempts, retry_delay, retry_backoff)
         providers = _generation_provider_registry(settings, provider_override=provider_override)
         if not dry_run:
@@ -643,6 +649,7 @@ def generate_all_cmd(
                 providers=providers,
                 provider_override=provider_override,
                 force=force,
+                scene_ids=scene_ids,
             )
             if not readiness.ok:
                 raise RuntimeError(_readiness_error_summary(readiness))
@@ -662,6 +669,7 @@ def generate_all_cmd(
                 max_cost_usd=max_cost_usd,
                 retry_policy=retry_policy,
                 progress_callback=loader.update,
+                scene_ids=scene_ids,
             )
     except Exception as exc:
         click.secho(f"generation run error: {exc}", fg="red")
@@ -708,11 +716,18 @@ def cache_cmd() -> None:
 
 @cache_cmd.command(name="clean")
 @click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option("--development", "areas", flag_value="development", multiple=True, help="Clean cache/development.")
+@click.option("--editorial", "areas", flag_value="editorial", multiple=True, help="Clean cache/editorial.")
+@click.option("--media", "areas", flag_value="media", multiple=True, help="Clean cache/media.")
 @click.option("--planning", "areas", flag_value="planning", multiple=True, help="Clean cache/planning.")
+@click.option("--presentation", "areas", flag_value="presentation", multiple=True, help="Clean cache/presentation.")
 @click.option("--generation", "areas", flag_value="generation", multiple=True, help="Clean cache/generation.")
+@click.option("--research", "areas", flag_value="research", multiple=True, help="Clean cache/research.")
 @click.option("--render", "areas", flag_value="render", multiple=True, help="Clean cache/render.")
 @click.option("--qa", "areas", flag_value="qa", multiple=True, help="Clean cache/qa.")
 @click.option("--ops", "areas", flag_value="ops", multiple=True, help="Clean cache/ops.")
+@click.option("--stages", "areas", flag_value="stages", multiple=True, help="Clean cache/stages.")
+@click.option("--timeline", "areas", flag_value="timeline", multiple=True, help="Clean cache/timeline.")
 @click.option("--all", "all_areas", is_flag=True, help="Clean all known cache areas.")
 @click.option("--dry-run", is_flag=True, help="Show what would be removed.")
 @click.pass_context

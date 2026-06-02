@@ -17,17 +17,22 @@ from obify.core.manifest import (
 from obify.core.settings import Settings
 from obify.presentation import (
     EpisodeTreatment,
+    PresentationEventIntent,
+    PresentationEventTrigger,
     PresentationIntent,
     PresentationPlan,
     PresentationQAReport,
     PresentationVariationReport,
+    ResolvedPresentationEvent,
     ResolvedScenePresentation,
+    ScenePresentationEventIntent,
     ScenePresentationIntent,
     check_presentation_quality,
     compile_presentation_plan,
     evaluate_presentation_variation,
     load_builtin_catalog,
     load_presentation_history,
+    resolve_presentation_events,
     write_presentation_history,
     write_presentation_artifacts,
 )
@@ -36,11 +41,20 @@ from obify.presentation.review import (
     inspect_presentation_review,
 )
 from obify.presentation.validation import validate_intent_against_catalog
+from obify.generation.timing import load_voiceover_alignment_cache
 from obify.renderers.remotion.exporter import export_remotion_props, remotion_public_dir
 from obify.renderers.remotion.renderer import RemotionRenderer
 from obify.services.projects import resolve_video_path
 
 StatusCallback = Callable[[str], None]
+SYNTHETIC_PRESENTATION_SCENES = {
+    "channel_announcement": ScenePresentationIntent(
+        scene_id="channel_announcement",
+        pattern="full_frame_visual",
+        intensity="restrained",
+        purpose="Use the configured channel ident as a restrained opening treatment.",
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -78,8 +92,10 @@ def prepare_presentation(
 ) -> PresentationPreparationResult:
     video_dir = resolve_video_path(video_dir, settings)
     manifest = load_manifest(video_dir / "manifest.yaml")
-    intent = _load_presentation_intent(video_dir, tuple(scene.id for scene in manifest.scenes))
-    _validate_scene_assignments(intent, tuple(scene.id for scene in manifest.scenes))
+    manifest_scene_ids = tuple(scene.id for scene in manifest.scenes)
+    intent = _load_presentation_intent(video_dir, manifest_scene_ids)
+    intent = _with_synthetic_scene_intents(intent, manifest_scene_ids)
+    _validate_scene_assignments(intent, manifest_scene_ids)
     catalog = load_builtin_catalog(intent.treatment.template_family)
     validate_intent_against_catalog(intent, catalog)
     history = load_presentation_history(presentation_history_path(video_dir))
@@ -97,6 +113,17 @@ def prepare_presentation(
         history=history,
         seed=manifest.slug,
     )
+    event_intents = intent.event_intents()
+    if event_intents:
+        scene_list = assemble(video_dir / "manifest.yaml", settings=settings)
+        plan = _with_resolved_events(
+            plan,
+            events=resolve_presentation_events(
+                event_intents,
+                scene_list,
+                load_voiceover_alignment_cache(video_dir),
+            ),
+        )
     qa = check_presentation_quality(
         plan,
         catalog,
@@ -140,7 +167,8 @@ def render_presentation_preview(
     _emit_status(status_cb, "assembling manifest timeline")
     scene_list = assemble(prepared.video_dir / "manifest.yaml", settings=settings)
     _emit_status(status_cb, "exporting Remotion props")
-    props_path = export_remotion_props(prepared.video_dir, scene_list)
+    public_dir = remotion_public_dir(prepared.video_dir, scene_list)
+    props_path = export_remotion_props(prepared.video_dir, scene_list, public_dir=public_dir)
     preview_path = output_path or (
         prepared.video_dir
         / "cache"
@@ -158,7 +186,7 @@ def render_presentation_preview(
     ).render_preview_still(
         props_path,
         preview_path,
-        public_dir=remotion_public_dir(prepared.video_dir),
+        public_dir=public_dir,
         frame=frame,
     )
     return PresentationPreviewResult(
@@ -181,7 +209,8 @@ def review_presentation(
     _emit_status(status_cb, "assembling manifest timeline")
     scene_list = assemble(prepared.video_dir / "manifest.yaml", settings=settings)
     _emit_status(status_cb, "exporting Remotion props")
-    props_path = export_remotion_props(prepared.video_dir, scene_list)
+    public_dir = remotion_public_dir(prepared.video_dir, scene_list)
+    props_path = export_remotion_props(prepared.video_dir, scene_list, public_dir=public_dir)
     selected_frames = _review_frames(
         frames,
         duration_in_frames=max(1, round(scene_list.total_duration_sec * scene_list.output.framerate)),
@@ -207,7 +236,7 @@ def review_presentation(
         renderer.render_preview_still(
             props_path,
             preview_path,
-            public_dir=remotion_public_dir(prepared.video_dir),
+            public_dir=public_dir,
             frame=frame,
         )
         preview_paths.append(preview_path)
@@ -282,6 +311,7 @@ def _default_intent(scene_ids: tuple[str, ...]) -> PresentationIntent:
             )
             for scene_id in scene_ids
         ),
+        events=(),
         metadata={"source": "deterministic_fallback"},
     )
 
@@ -291,6 +321,9 @@ def _intent_from_data(data: dict[str, Any]) -> PresentationIntent:
     scenes = data.get("scenes")
     if not isinstance(treatment, dict) or not isinstance(scenes, list):
         raise ValueError("presentation director artifact must contain treatment and scenes")
+    events = data.get("events", [])
+    if not isinstance(events, list):
+        raise ValueError("presentation director artifact events must be a list")
     return PresentationIntent(
         version=data.get("version", 1),
         treatment=EpisodeTreatment(
@@ -301,6 +334,7 @@ def _intent_from_data(data: dict[str, Any]) -> PresentationIntent:
             motif=_optional_text(treatment, "motif"),
         ),
         scenes=tuple(_scene_intent(item) for item in scenes),
+        events=tuple(_event_intent(item) for item in events),
         metadata={"source": "development_pipeline"},
     )
 
@@ -311,6 +345,9 @@ def _scene_intent(data: Any) -> ScenePresentationIntent:
     props = data.get("props", {})
     if not isinstance(props, dict):
         raise ValueError("presentation director scene props must be an object")
+    events = data.get("events", [])
+    if not isinstance(events, list):
+        raise ValueError("presentation director scene events must be a list")
     return ScenePresentationIntent(
         scene_id=_required_text(data, "scene_id"),
         pattern=_required_text(data, "pattern"),
@@ -318,6 +355,87 @@ def _scene_intent(data: Any) -> ScenePresentationIntent:
         intensity=data.get("intensity", "medium"),
         purpose=_optional_text(data, "purpose"),
         props=props,
+        events=tuple(_scene_event_intent(item) for item in events),
+    )
+
+
+def _scene_event_intent(data: Any) -> ScenePresentationEventIntent:
+    if not isinstance(data, dict):
+        raise ValueError("presentation director scene event must be an object")
+    props = data.get("props", {})
+    if not isinstance(props, dict):
+        raise ValueError("presentation director scene event props must be an object")
+    metadata = data.get("metadata", {})
+    if not isinstance(metadata, dict):
+        raise ValueError("presentation director scene event metadata must be an object")
+    return ScenePresentationEventIntent(
+        id=_required_text(data, "id"),
+        component=_required_text(data, "component"),
+        anchor=_required_text(data, "anchor"),
+        variant=_optional_text(data, "variant"),
+        placement=_optional_text(data, "placement"),
+        weight=_optional_text(data, "weight"),
+        duration_sec=_optional_number(data, "duration_sec"),
+        props=props,
+        metadata=metadata,
+    )
+
+
+def _event_intent(data: Any) -> PresentationEventIntent:
+    if not isinstance(data, dict):
+        raise ValueError("presentation director event assignment must be an object")
+    trigger = data.get("trigger")
+    anchor = data.get("anchor")
+    if trigger is None and isinstance(anchor, str):
+        trigger = {"kind": "phrase", "phrase": anchor}
+    if not isinstance(trigger, dict):
+        raise ValueError("presentation director event trigger must be an object")
+    props = data.get("props", {})
+    if not isinstance(props, dict):
+        raise ValueError("presentation director event props must be an object")
+    metadata = data.get("metadata", {})
+    if not isinstance(metadata, dict):
+        raise ValueError("presentation director event metadata must be an object")
+    return PresentationEventIntent(
+        id=_required_text(data, "id"),
+        scene_id=_required_text(data, "scene_id"),
+        component=_required_text(data, "component"),
+        trigger=_event_trigger(trigger),
+        variant=_optional_text(data, "variant"),
+        placement=_optional_text(data, "placement"),
+        weight=_optional_text(data, "weight"),
+        duration_sec=_optional_number(data, "duration_sec"),
+        props=props,
+        metadata=metadata,
+    )
+
+
+def _event_trigger(data: dict[str, Any]) -> PresentationEventTrigger:
+    return PresentationEventTrigger(
+        kind=_required_text(data, "kind"),
+        phrase=_optional_text(data, "phrase"),
+        start_sec=_optional_number(data, "start_sec"),
+        sentence_index=_optional_int(data, "sentence_index"),
+        word_start=_optional_int(data, "word_start"),
+        word_end=_optional_int(data, "word_end"),
+        clip_id=_optional_text(data, "clip_id"),
+        clip_index=_optional_int(data, "clip_index"),
+    )
+
+
+def _with_resolved_events(
+    plan: PresentationPlan,
+    *,
+    events: tuple[ResolvedPresentationEvent, ...],
+) -> PresentationPlan:
+    return PresentationPlan(
+        version=plan.version,
+        template_family=plan.template_family,
+        style_pack=plan.style_pack,
+        seed=plan.seed,
+        scenes=plan.scenes,
+        events=events,
+        metadata=plan.metadata,
     )
 
 
@@ -331,12 +449,16 @@ def _plan_from_file(path: Path) -> PresentationPlan:
     scenes = data.get("scenes")
     if not isinstance(scenes, list):
         raise ValueError(f"invalid presentation plan: {path}")
+    events = data.get("events", [])
+    if not isinstance(events, list):
+        raise ValueError(f"invalid presentation plan: {path}")
     return PresentationPlan(
         version=data.get("version", 1),
         template_family=_required_text(data, "template_family"),
         style_pack=_required_text(data, "style_pack"),
         seed=_required_text(data, "seed"),
         scenes=tuple(_resolved_scene_from_data(scene, path=path) for scene in scenes),
+        events=tuple(_resolved_event_from_data(event, path=path) for event in events),
         metadata=data.get("metadata", {}) if isinstance(data.get("metadata", {}), dict) else {},
     )
 
@@ -350,6 +472,23 @@ def _resolved_scene_from_data(data: Any, *, path: Path) -> ResolvedScenePresenta
         variant=_required_text(data, "variant"),
         implementation=_optional_text(data, "implementation") or "custom",
         intensity=data.get("intensity", "medium"),
+        props=data.get("props", {}) if isinstance(data.get("props", {}), dict) else {},
+        metadata=data.get("metadata", {}) if isinstance(data.get("metadata", {}), dict) else {},
+    )
+
+
+def _resolved_event_from_data(data: Any, *, path: Path) -> ResolvedPresentationEvent:
+    if not isinstance(data, dict):
+        raise ValueError(f"invalid presentation plan: {path}")
+    return ResolvedPresentationEvent(
+        id=_required_text(data, "id"),
+        scene_id=_required_text(data, "scene_id"),
+        component=_required_text(data, "component"),
+        from_frame=_required_int(data, "from_frame", path=path, minimum=0),
+        duration_in_frames=_required_int(data, "duration_in_frames", path=path, minimum=1),
+        variant=_optional_text(data, "variant"),
+        placement=_optional_text(data, "placement"),
+        weight=_optional_text(data, "weight"),
         props=data.get("props", {}) if isinstance(data.get("props", {}), dict) else {},
         metadata=data.get("metadata", {}) if isinstance(data.get("metadata", {}), dict) else {},
     )
@@ -408,6 +547,36 @@ def _validate_scene_assignments(
         raise ValueError(f"presentation scene assignments do not match manifest ({'; '.join(details)})")
 
 
+def _with_synthetic_scene_intents(
+    intent: PresentationIntent,
+    manifest_scene_ids: tuple[str, ...],
+) -> PresentationIntent:
+    by_scene = {scene.scene_id: scene for scene in intent.scenes}
+    missing = set(manifest_scene_ids) - set(by_scene)
+    unsupported = sorted(missing - set(SYNTHETIC_PRESENTATION_SCENES))
+    if unsupported:
+        return intent
+    added = sorted(missing)
+    if not added:
+        return intent
+    by_scene.update(
+        {
+            scene_id: SYNTHETIC_PRESENTATION_SCENES[scene_id]
+            for scene_id in added
+        }
+    )
+    return PresentationIntent(
+        version=intent.version,
+        treatment=intent.treatment,
+        scenes=tuple(by_scene[scene_id] for scene_id in manifest_scene_ids),
+        events=intent.events,
+        metadata={
+            **intent.metadata,
+            "synthetic_scene_defaults": added,
+        },
+    )
+
+
 def _required_text(data: dict[str, Any], key: str) -> str:
     value = data.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -422,6 +591,31 @@ def _optional_text(data: dict[str, Any], key: str) -> str | None:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{key} must be a non-empty string or null")
     return value.strip()
+
+
+def _optional_number(data: dict[str, Any], key: str) -> float | None:
+    value = data.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise ValueError(f"{key} must be a number or null")
+    return float(value)
+
+
+def _optional_int(data: dict[str, Any], key: str) -> int | None:
+    value = data.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"{key} must be an integer or null")
+    return value
+
+
+def _required_int(data: dict[str, Any], key: str, *, path: Path, minimum: int) -> int:
+    value = data.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+        raise ValueError(f"invalid presentation plan {path}: {key} must be >= {minimum}")
+    return value
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:

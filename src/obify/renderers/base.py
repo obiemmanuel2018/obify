@@ -11,6 +11,8 @@ from obify.core.models import SceneList
 class RenderRequest:
     scene_list: SceneList
     output_path: Path
+    video_dir: Path | None = None
+    scope_id: str | None = None
 
 
 class Renderer(Protocol):

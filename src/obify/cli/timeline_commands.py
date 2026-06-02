@@ -6,16 +6,12 @@ from pathlib import Path
 
 import click
 
-from obify.cli.progress import BuildProgress
 from obify.cli.root import _resolve_video_path, cli
 from obify.core.assembler import assemble
-from obify.core.models import Scene
 from obify.core.settings import Settings
 from obify.core.timeline import EditTimeline
 from obify.core.timeline_compiler import timeline_from_scene_list
 from obify.core.timeline_quality import TimelineQAReport, check_timeline_quality
-from obify.renderers.ffmpeg.filtergraph import build_scene_video_command
-from obify.renderers.ffmpeg.renderer import FFmpegRenderer
 
 
 def _timeline_dir(video_path: Path) -> Path:
@@ -118,13 +114,6 @@ def _write_timeline_qa_markdown(report: TimelineQAReport, output_path: Path) -> 
     return output_path
 
 
-def _scene_by_id(scenes: list[Scene], scene_id: str) -> Scene:
-    for scene in scenes:
-        if scene.id == scene_id:
-            return scene
-    raise click.ClickException(f"unknown scene id: {scene_id}")
-
-
 @cli.group(name="timeline")
 def timeline_cmd() -> None:
     """Inspect and export the compiled edit timeline."""
@@ -210,43 +199,6 @@ def timeline_qa_cmd(ctx: click.Context, video_path: Path, fmt: str) -> None:
 @cli.group(name="preview")
 def preview_cmd() -> None:
     """Render small preview clips for timeline review."""
-
-
-@preview_cmd.command(name="scene")
-@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
-@click.argument("scene_id")
-@click.option("--output", "output_path", type=click.Path(dir_okay=False, path_type=Path), default=None)
-@click.pass_context
-def preview_scene_cmd(
-    ctx: click.Context,
-    video_path: Path,
-    scene_id: str,
-    output_path: Path | None,
-) -> None:
-    """Render one scene's picture-only preview MP4."""
-    settings: Settings = ctx.obj["settings"]
-    video_path = _resolve_video_path(video_path, settings)
-    scene_list = assemble(video_path / "manifest.yaml", settings=settings)
-    scene = _scene_by_id(scene_list.scenes, scene_id)
-    output_path = output_path or _preview_dir(video_path) / f"{scene_id}.mp4"
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    renderer = FFmpegRenderer(
-        ffmpeg_exe=settings.ffmpeg.exe,
-        temp_dir=settings.ffmpeg.temp_dir,
-    )
-    cmd = build_scene_video_command(scene, scene_list.output, output_path)
-    if settings.ffmpeg.exe:
-        cmd[0] = settings.ffmpeg.exe
-    progress = BuildProgress(video_name=f"{video_path.name}:{scene_id}")
-    with progress as rp:
-        progress.set_status("rendering preview")
-        renderer._render_command(
-            cmd,
-            output_path,
-            total_duration_sec=scene.duration_sec,
-            progress_cb=rp.update,
-        )
-    click.secho(f"preview: {output_path}", fg="green")
 
 
 @preview_cmd.command(name="range")

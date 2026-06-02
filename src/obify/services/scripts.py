@@ -151,11 +151,11 @@ def _optional_str(value) -> str | None:
 
 
 def stamp_script_generator(script: DevelopedScript, settings: PlanningSettings) -> DevelopedScript:
-    generator = f"{settings.provider}:{settings.model}"
+    generator = settings.model
     frontmatter = {
         **script.frontmatter,
         "development_provider": settings.provider,
-        "development_model": settings.model,
+        "development_model": settings.model_for_stage(""),
         "generated_by": generator,
     }
     return DevelopedScript(

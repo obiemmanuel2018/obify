@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from obify.planning.development.agents.base import RoleSpec
+from obify.planning.development.agents.sound_music_designer.constraints import constraints
 from obify.core.settings import PlanningSettings
 from obify.planning.development.pipeline.context import (
     DevelopmentChainContext,
@@ -12,7 +13,7 @@ SPEC = RoleSpec(
     title="Sound & Music Designer",
     instructions=(
         "Create generation-ready ambience/SFX cues and music arcs from the Story Editor's emotional arc, "
-        "audio_potential, and the Scene Writer's locked scenes. Respect production_constraints.budgets. "
+        "audio_potential, and the Scene Writer's locked scenes. Respect production_constraints.media_limits. "
         "Use ambience for continuous location beds and SFX for discrete motivated actions. "
         "Ambience and SFX prompts must specify source, distance, texture, intensity, and acoustic space. "
         "Use visual clip ids for SFX timing, never bare scene ids. If no exact clip is known, reference that scene's "
@@ -81,6 +82,7 @@ SPEC = RoleSpec(
             }
         ],
     },
+    constraints_factory=constraints,
 )
 
 

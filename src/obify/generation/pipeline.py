@@ -35,11 +35,14 @@ def generate_all_assets(
     retry_policy: RetryPolicy | None = None,
     run_id: str | None = None,
     progress_callback: ProgressCallback | None = None,
+    scene_ids: set[str] | None = None,
 ) -> GenerationPipelineResult:
     stages: list[GenerationStageResult] = []
     run_id = run_id or new_run_id("generation")
     if max_cost_usd is not None:
-        estimate = estimate_plan_cost(plan_generation(video_dir, include_existing=not force))
+        estimate = estimate_plan_cost(
+            plan_generation(video_dir, include_existing=not force, scene_ids=scene_ids)
+        )
         if estimate.total_usd > max_cost_usd:
             raise GenerationCostError(
                 f"estimated generation cost ${estimate.total_usd:.2f} exceeds "
@@ -55,10 +58,11 @@ def generate_all_assets(
         retry_policy=retry_policy,
         run_id=run_id,
         progress_callback=progress_callback,
+        scene_ids=scene_ids,
     )
     stages.append(GenerationStageResult(name="voiceover", run=voiceovers.run))
     if voiceovers.run.failed:
-        return _finish(video_dir, GenerationPipelineResult(stages=stages), dry_run=dry_run, run_id=run_id)
+        return _finish(video_dir, GenerationPipelineResult(stages=stages), dry_run=dry_run, run_id=run_id, scene_ids=scene_ids)
 
     stills = build_stills(
         video_dir,
@@ -69,10 +73,11 @@ def generate_all_assets(
         retry_policy=retry_policy,
         run_id=run_id,
         progress_callback=progress_callback,
+        scene_ids=scene_ids,
     )
     stages.append(GenerationStageResult(name="stills", run=stills.run))
     if stills.run.failed:
-        return _finish(video_dir, GenerationPipelineResult(stages=stages), dry_run=dry_run, run_id=run_id)
+        return _finish(video_dir, GenerationPipelineResult(stages=stages), dry_run=dry_run, run_id=run_id, scene_ids=scene_ids)
 
     music = build_music(
         video_dir,
@@ -83,10 +88,11 @@ def generate_all_assets(
         retry_policy=retry_policy,
         run_id=run_id,
         progress_callback=progress_callback,
+        scene_ids=scene_ids,
     )
     stages.append(GenerationStageResult(name="music", run=music.run))
     if music.run.failed:
-        return _finish(video_dir, GenerationPipelineResult(stages=stages), dry_run=dry_run, run_id=run_id)
+        return _finish(video_dir, GenerationPipelineResult(stages=stages), dry_run=dry_run, run_id=run_id, scene_ids=scene_ids)
 
     sound_effects = build_sound_effects(
         video_dir,
@@ -97,10 +103,11 @@ def generate_all_assets(
         retry_policy=retry_policy,
         run_id=run_id,
         progress_callback=progress_callback,
+        scene_ids=scene_ids,
     )
     stages.append(GenerationStageResult(name="sfx", run=sound_effects.run))
     if sound_effects.run.failed:
-        return _finish(video_dir, GenerationPipelineResult(stages=stages), dry_run=dry_run, run_id=run_id)
+        return _finish(video_dir, GenerationPipelineResult(stages=stages), dry_run=dry_run, run_id=run_id, scene_ids=scene_ids)
 
     motion = build_motion(
         video_dir,
@@ -111,10 +118,11 @@ def generate_all_assets(
         retry_policy=retry_policy,
         run_id=run_id,
         progress_callback=progress_callback,
+        scene_ids=scene_ids,
     )
     stages.append(GenerationStageResult(name="motion", run=motion.run))
 
-    return _finish(video_dir, GenerationPipelineResult(stages=stages), dry_run=dry_run, run_id=run_id)
+    return _finish(video_dir, GenerationPipelineResult(stages=stages), dry_run=dry_run, run_id=run_id, scene_ids=scene_ids)
 
 
 def _finish(
@@ -123,9 +131,15 @@ def _finish(
     *,
     dry_run: bool,
     run_id: str,
+    scene_ids: set[str] | None = None,
 ) -> GenerationPipelineResult:
     if not dry_run:
-        write_generation_summary(video_dir, _summary_payload(result, run_id=run_id))
+        scope_id = _scene_scope_id(scene_ids)
+        write_generation_summary(
+            video_dir,
+            _summary_payload(result, run_id=run_id),
+            scope_id=scope_id,
+        )
         write_operation_event(
             video_dir,
             event="generation.completed",
@@ -134,9 +148,16 @@ def _finish(
             details={
                 "total_jobs": len(result.results),
                 "failed_jobs": len(result.failed),
+                "scope_id": scope_id,
             },
         )
     return result
+
+
+def _scene_scope_id(scene_ids: set[str] | None) -> str | None:
+    if not scene_ids:
+        return None
+    return "-".join(sorted(scene_ids))
 
 
 def _summary_payload(result: GenerationPipelineResult, *, run_id: str) -> dict:

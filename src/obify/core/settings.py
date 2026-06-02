@@ -161,7 +161,7 @@ class DevelopmentBudgetsSettings:
 class DevelopmentSettings:
     budgets: DevelopmentBudgetsSettings = field(default_factory=DevelopmentBudgetsSettings)
     allow_deterministic_fallback: bool = False
-    token_budgets: dict[str, int] = field(default_factory=dict)
+    models: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -174,9 +174,7 @@ class PresentationPlanningSettings:
 class PlanningSettings:
     planner: str = "script"
     fallback: str = "fail"
-    provider: str = "anthropic"
-    model: str = "sonnet"
-    api_key_env: str = "ANTHROPIC_API_KEY"
+    model: str = "anthropic:claude-sonnet-4-6"
     temperature: float = 0.2
     max_tokens: int | None = None
     max_repair_attempts: int = 1
@@ -185,8 +183,29 @@ class PlanningSettings:
         default_factory=PresentationPlanningSettings
     )
 
-    def max_tokens_for_stage(self, stage: str) -> int | None:
-        return self.development.token_budgets.get(stage, self.max_tokens)
+    @property
+    def provider(self) -> str:
+        return self.provider_for_stage("")
+
+    @property
+    def api_key_env(self) -> str:
+        return self.api_key_env_for_provider(self.provider)
+
+    def api_key_env_for_provider(self, provider: str) -> str:
+        if provider == "openai":
+            return "OPENAI_API_KEY"
+        if provider == "anthropic":
+            return "ANTHROPIC_API_KEY"
+        raise SettingsError(f"unsupported planning provider: {provider}")
+
+    def provider_for_stage(self, stage: str) -> str:
+        return _split_planning_model_ref(self.model_ref_for_stage(stage), label="planning.model")[0]
+
+    def model_for_stage(self, stage: str) -> str:
+        return _split_planning_model_ref(self.model_ref_for_stage(stage), label="planning.model")[1]
+
+    def model_ref_for_stage(self, stage: str) -> str:
+        return self.development.models.get(stage, self.model)
 
 
 def _default_content_root() -> Path:
@@ -271,11 +290,10 @@ def _planning_settings(value) -> PlanningSettings:
     if not value:
         return PlanningSettings()
     allowed = {
+        "api_key_env",
         "planner",
         "fallback",
-        "provider",
         "model",
-        "api_key_env",
         "temperature",
         "max_tokens",
         "max_repair_attempts",
@@ -300,14 +318,6 @@ def _planning_settings(value) -> PlanningSettings:
         label="planning.fallback",
         choices={"deterministic", "fail"},
     )
-    provider = _choice(
-        value.get("provider"),
-        default="anthropic",
-        label="planning.provider",
-        choices={"anthropic", "openai"},
-    )
-    default_key_env = "OPENAI_API_KEY" if provider == "openai" else "ANTHROPIC_API_KEY"
-    default_model = "gpt-5.5" if provider == "openai" else "sonnet"
     max_tokens = _int_at_least(
         value.get("max_tokens"),
         default=8000,
@@ -317,13 +327,11 @@ def _planning_settings(value) -> PlanningSettings:
     return PlanningSettings(
         planner=planner,
         fallback=fallback,
-        provider=provider,
-        model=_non_empty_string(
+        model=_planning_model_ref(
             value.get("model"),
-            default=default_model,
+            default="anthropic:claude-sonnet-4-6",
             label="planning.model",
         ),
-        api_key_env=_env_var_name(value.get("api_key_env"), default=default_key_env),
         temperature=_float_between(
             value.get("temperature"),
             default=0.2,
@@ -374,7 +382,7 @@ def _presentation_planning_settings(value) -> PresentationPlanningSettings:
 def _development_settings(value) -> DevelopmentSettings:
     if not isinstance(value, dict):
         raise SettingsError("planning.development must be a mapping")
-    allowed = {"budgets", "allow_deterministic_fallback", "token_budgets"}
+    allowed = {"media_limits", "allow_deterministic_fallback", "models"}
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise SettingsError(
@@ -382,138 +390,116 @@ def _development_settings(value) -> DevelopmentSettings:
             + ", ".join(unknown)
         )
     return DevelopmentSettings(
-        budgets=_development_budgets_settings(value.get("budgets", {}) or {}),
+        budgets=_development_media_limits_settings(
+            value.get("media_limits", {}) if "media_limits" in value else {}
+        ),
         allow_deterministic_fallback=_bool(
             value.get("allow_deterministic_fallback"),
             default=False,
             label="planning.development.allow_deterministic_fallback",
         ),
-        token_budgets=_token_budget_settings(value.get("token_budgets", {}) or {}),
+        models=_development_models_settings(value.get("models", {}) or {}),
     )
 
 
-def _token_budget_settings(value) -> dict[str, int]:
+_DEVELOPMENT_STAGE_NAMES = {
+    "producer",
+    "story_editor",
+    "scene_writer",
+    "presentation_director",
+    "visual_director",
+    "sound_music_designer",
+}
+
+
+def _validate_development_stage_map(value, *, label: str) -> None:
     if not isinstance(value, dict):
-        raise SettingsError("planning.development.token_budgets must be a mapping")
-    allowed_stages = {
-        "producer",
-        "story_editor",
-        "scene_writer",
-        "presentation_director",
-        "visual_director",
-        "sound_music_designer",
-    }
-    unknown = sorted(set(value) - allowed_stages)
+        raise SettingsError(f"{label} must be a mapping")
+    unknown = sorted(set(value) - _DEVELOPMENT_STAGE_NAMES)
     if unknown:
         raise SettingsError(
-            "planning.development.token_budgets contains unsupported stage(s): "
+            f"{label} contains unsupported stage(s): "
             + ", ".join(unknown)
         )
+
+
+def _development_models_settings(value) -> dict[str, str]:
+    _validate_development_stage_map(value, label="planning.development.models")
     return {
-        stage: _int_at_least(
-            budget,
-            default=8000,
-            label=f"planning.development.token_budgets.{stage}",
-            minimum=1,
+        stage: _planning_model_ref(
+            model,
+            default=None,
+            label=f"planning.development.models.{stage}",
         )
-        for stage, budget in value.items()
+        for stage, model in value.items()
     }
 
 
-def _development_budgets_settings(value) -> DevelopmentBudgetsSettings:
+_MISSING = object()
+
+
+def _development_media_limits_settings(value) -> DevelopmentBudgetsSettings:
+    if value is None:
+        value = {}
     if not isinstance(value, dict):
-        raise SettingsError("planning.development.budgets must be a mapping")
+        raise SettingsError("planning.development.media_limits must be a mapping")
     allowed = {"motion_scenes", "still_clips_per_scene", "music_tracks", "sfx_cues"}
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise SettingsError(
-            "planning.development.budgets contains unsupported key(s): "
+            "planning.development.media_limits contains unsupported key(s): "
             + ", ".join(unknown)
         )
     return DevelopmentBudgetsSettings(
-        motion_scenes=_development_budget_settings(
-            value.get("motion_scenes", {}) or {},
-            label="planning.development.budgets.motion_scenes",
+        motion_scenes=_development_media_limit_setting(
+            value.get("motion_scenes", _MISSING),
+            label="planning.development.media_limits.motion_scenes",
             default_count=4,
-            minimum_count=-1,
             default_strategy="highest_impact",
-            strategies={
-                "highest_impact",
-                "hook_and_turning_points",
-                "evenly_spaced",
-                "motion_first",
-                "motion_last",
-                "none",
-            },
         ),
-        still_clips_per_scene=_development_budget_settings(
-            value.get("still_clips_per_scene", {}) or {},
-            label="planning.development.budgets.still_clips_per_scene",
+        still_clips_per_scene=_development_media_limit_setting(
+            value.get("still_clips_per_scene", _MISSING),
+            label="planning.development.media_limits.still_clips_per_scene",
             default_count=6,
-            minimum_count=-1,
             default_strategy="dense_anchors",
-            strategies={"dense_anchors", "balanced", "minimal"},
         ),
-        music_tracks=_development_budget_settings(
-            value.get("music_tracks", {}) or {},
-            label="planning.development.budgets.music_tracks",
+        music_tracks=_development_media_limit_setting(
+            value.get("music_tracks", _MISSING),
+            label="planning.development.media_limits.music_tracks",
             default_count=2,
-            minimum_count=-1,
             default_strategy="reusable_beds",
-            strategies={"reusable_beds", "highest_impact", "scene_specific", "none"},
         ),
-        sfx_cues=_development_budget_settings(
-            value.get("sfx_cues", {}) or {},
-            label="planning.development.budgets.sfx_cues",
+        sfx_cues=_development_media_limit_setting(
+            value.get("sfx_cues", _MISSING),
+            label="planning.development.media_limits.sfx_cues",
             default_count=6,
-            minimum_count=-1,
             default_strategy="story_beats_only",
-            strategies={"story_beats_only", "highest_impact", "scene_specific", "none"},
         ),
     )
 
 
-def _development_budget_settings(
+def _development_media_limit_setting(
     value,
     *,
     label: str,
     default_count: int,
-    minimum_count: int,
     default_strategy: str,
-    strategies: set[str],
 ) -> DevelopmentBudgetSettings:
-    if not isinstance(value, dict):
-        raise SettingsError(f"{label} must be a mapping")
-    allowed = {"mode", "count", "strategy"}
-    unknown = sorted(set(value) - allowed)
-    if unknown:
-        raise SettingsError(f"{label} contains unsupported key(s): " + ", ".join(unknown))
-    strategy = _choice(
-        value.get("strategy"),
-        default=default_strategy,
-        label=f"{label}.strategy",
-        choices=strategies,
-    )
-    count = _int_at_least(
-        value.get("count"),
-        default=default_count,
-        label=f"{label}.count",
-        minimum=minimum_count,
-    )
-    if strategy == "none" and minimum_count <= 0:
-        count = 0
-    mode = _choice(
-        value.get("mode"),
-        default="max",
-        label=f"{label}.mode",
-        choices={"max", "exact"},
-    )
-    if mode == "exact" and count < 0:
-        raise SettingsError(f"{label}.count must be greater than or equal to 0 for exact mode")
+    if value is _MISSING:
+        count = default_count
+    elif value is None:
+        count = -1
+    else:
+        count = _int_at_least(
+            value,
+            default=default_count,
+            label=label,
+            minimum=-1,
+        )
     return DevelopmentBudgetSettings(
-        mode=mode,
+        mode="max",
         count=count,
-        strategy=strategy,
+        strategy=default_strategy,
     )
 
 
@@ -976,6 +962,28 @@ def _non_empty_string(value, *, default: str, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise SettingsError(f"{label} must be a non-empty string")
     return value.strip()
+
+
+def _planning_model_ref(value, *, default: str | None, label: str) -> str:
+    raw = default if value is None else value
+    if not isinstance(raw, str) or not raw.strip():
+        raise SettingsError(f"{label} must be a non-empty provider:model string")
+    ref = raw.strip()
+    _split_planning_model_ref(ref, label=label)
+    return ref
+
+
+def _split_planning_model_ref(value: str, *, label: str) -> tuple[str, str]:
+    if ":" not in value:
+        raise SettingsError(f"{label} must use provider:model format")
+    provider, model = value.split(":", 1)
+    provider = provider.strip()
+    model = model.strip()
+    if provider not in {"anthropic", "openai"}:
+        raise SettingsError(f"{label} has unsupported provider: {provider}")
+    if not model:
+        raise SettingsError(f"{label} must include a model after provider:")
+    return provider, model
 
 
 def _optional_non_empty_string(value, *, default: str | None, label: str) -> str | None:

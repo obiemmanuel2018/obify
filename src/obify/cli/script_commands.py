@@ -156,7 +156,7 @@ def script_develop_cmd(
     click.secho(f"script develop: {story_path}", fg="cyan")
     click.echo(f"target: {target}")
     click.echo(
-        f"provider: {settings.planning.provider}, model: {settings.planning.model}, "
+        f"model: {settings.planning.model}, "
         f"repair attempts: {settings.planning.max_repair_attempts}"
     )
 
@@ -166,7 +166,7 @@ def script_develop_cmd(
         click.echo(f"story title: {request.title or story_path.stem}")
         if mode != "intelligent":
             raise ValueError(f"unsupported script development mode: {mode}")
-        with _ScriptDevelopmentLoader(settings.planning.provider, settings.planning.model) as loader:
+        with _ScriptDevelopmentLoader(settings.planning.provider, settings.planning.model_for_stage("")) as loader:
             developed = _story_development_service(
                 StoryDevelopmentService,
                 settings.planning,
@@ -224,6 +224,81 @@ def script_develop_cmd(
 
     _print_script_development_summary(document, developed.title, issues)
     click.secho("OK: script is ready for planning", fg="green")
+
+
+@script_cmd.command(name="develop-stage")
+@click.argument("story_path", type=click.Path(exists=False, path_type=Path))
+@click.argument(
+    "stage",
+    type=click.Choice(
+        [
+            "producer",
+            "story_editor",
+            "scene_writer",
+            "presentation_director",
+            "visual_director",
+            "sound_music_designer",
+        ]
+    ),
+)
+@click.option(
+    "--allow-stale-prefix",
+    is_flag=True,
+    help="Reuse cached predecessor artifacts from an older development cache version.",
+)
+@click.pass_context
+def script_develop_stage_cmd(
+    ctx: click.Context,
+    story_path: Path,
+    stage: str,
+    allow_stale_prefix: bool,
+) -> None:
+    """Generate one development-stage artifact from cached predecessors."""
+
+    from obify.planning.development import parse_story_file
+    from obify.planning.development.pipeline import (
+        DevelopmentPipelineError,
+        run_development_stage,
+    )
+    from obify.planning.development.providers.contracts import StoryDevelopmentAgentError
+    from obify.planning.development.providers.factory import build_story_development_provider
+    from obify.planning.development.story import StoryParseError
+
+    settings: Settings = ctx.obj["settings"]
+    story_path = _resolve_story_path(story_path, settings)
+    click.secho(f"script develop-stage: {story_path}", fg="cyan")
+    click.echo(f"stage: {stage}")
+    click.echo(
+        f"model: {settings.planning.model_ref_for_stage(stage)}"
+    )
+    try:
+        request = parse_story_file(story_path)
+        with _ScriptDevelopmentLoader(settings.planning.provider_for_stage(stage), settings.planning.model_for_stage(stage)) as loader:
+            artifact = run_development_stage(
+                request,
+                stage,
+                settings=settings.planning,
+                stream_callback=loader.update,
+                stage_provider=build_story_development_provider(settings.planning),
+                allow_stale_prefix=allow_stale_prefix,
+            )
+    except StoryParseError as exc:
+        click.secho(f"story parse error: {exc}", fg="red")
+        raise SystemExit(1)
+    except (StoryDevelopmentAgentError, DevelopmentPipelineError, ValueError) as exc:
+        click.secho(f"script develop-stage error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    artifact_path = story_path.parent / "cache" / "development" / {
+        "producer": "01-producer.json",
+        "story_editor": "02-story-editor.json",
+        "scene_writer": "03-scene-writer.json",
+        "presentation_director": "04-presentation-director.json",
+        "visual_director": "05-visual-director.json",
+        "sound_music_designer": "06-sound-music-designer.json",
+    }[stage]
+    click.secho(f"wrote: {artifact_path}", fg="green")
+    click.echo(f"summary: {artifact.summary}")
 
 
 def _human_development_delta_status(delta_type: str) -> str:
@@ -561,5 +636,3 @@ def _motion_cue_count(scenes) -> int:
             1 for clip in getattr(scene, "visual_clips", ()) if clip.type.strip().lower() == "motion"
         )
     return total
-
-

@@ -8,6 +8,8 @@ from click.testing import CliRunner
 
 from obify.cli.main import cli
 from obify.core.settings import Settings
+from obify.core.transcription import Word
+from obify.generation.timing import VoiceoverAlignmentEntry, write_voiceover_alignment_cache
 from obify.presentation.review import assert_presentation_prepared, inspect_presentation_review
 from obify.services.presentation import (
     prepare_presentation,
@@ -106,6 +108,61 @@ def test_prepare_presentation_uses_development_director_artifact(tmp_path: Path)
     assert result.plan.scenes[0].pattern == "archive_focus"
 
 
+def test_prepare_presentation_adds_default_for_synthetic_channel_announcement(
+    tmp_path: Path,
+):
+    video_dir = tmp_path / "video"
+    _write_manifest(video_dir)
+    manifest_path = video_dir / "manifest.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest["scenes"].insert(
+        1,
+        {
+            "id": "channel_announcement",
+            "duration_sec": 3,
+            "visual": {
+                "type": "still",
+                "path": "assets/brand/ident.png",
+            },
+        },
+    )
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    artifact = video_dir / "cache" / "development" / "04-presentation-director.json"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text(
+        json.dumps(
+            {
+                "stage": "presentation_director",
+                "summary": "Authored scene framing.",
+                "data": {
+                    "version": 1,
+                    "treatment": {
+                        "template_family": "documentary",
+                        "style_pack": "documentary_editorial",
+                    },
+                    "scenes": [
+                        {
+                            "scene_id": "scene-01",
+                            "pattern": "archive_focus",
+                            "intensity": "low",
+                        }
+                    ],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = prepare_presentation(video_dir, settings=Settings())
+
+    assert [scene.scene_id for scene in result.plan.scenes] == [
+        "scene-01",
+        "channel_announcement",
+    ]
+    assert result.plan.scenes[1].pattern == "full_frame_visual"
+    assert result.intent.metadata["synthetic_scene_defaults"] == ["channel_announcement"]
+
+
 def test_prepare_presentation_uses_semantic_quote_props_for_pattern_compatibility(
     tmp_path: Path,
 ):
@@ -145,6 +202,75 @@ def test_prepare_presentation_uses_semantic_quote_props_for_pattern_compatibilit
 
     assert result.plan.scenes[0].pattern == "kinetic_quote"
     assert result.plan.scenes[0].props["attribution"] == "Archive interview, 1987"
+
+
+def test_prepare_presentation_resolves_director_events_from_voiceover_alignment(
+    tmp_path: Path,
+):
+    video_dir = tmp_path / "video"
+    _write_manifest(video_dir)
+    image = video_dir / "assets" / "stills" / "scene-01.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"image")
+    artifact = video_dir / "cache" / "development" / "04-presentation-director.json"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text(
+        json.dumps(
+            {
+                "stage": "presentation_director",
+                "summary": "Voiceover anchored emphasis.",
+                "data": {
+                    "version": 1,
+                    "treatment": {
+                        "template_family": "documentary",
+                        "style_pack": "documentary_editorial",
+                    },
+                    "scenes": [
+                        {
+                            "scene_id": "scene-01",
+                            "pattern": "full_frame_visual",
+                            "intensity": "medium",
+                            "events": [
+                                {
+                                    "id": "scene-01-event-01",
+                                    "anchor": "loved money",
+                                    "component": "kinetic_quote",
+                                    "duration_sec": 1.0,
+                                    "props": {"quote": "but loved money"},
+                                }
+                            ],
+                        }
+                    ],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    write_voiceover_alignment_cache(
+        video_dir,
+        [
+            VoiceoverAlignmentEntry(
+                scene_id="scene-01",
+                voiceover="assets/voiceover/scene-01.mp3",
+                duration_sec=3.0,
+                words=(
+                    Word(start=0.0, end=0.5, text="Judas"),
+                    Word(start=0.5, end=1.0, text="loved"),
+                    Word(start=1.0, end=1.5, text="money."),
+                ),
+            )
+        ],
+    )
+
+    result = prepare_presentation(video_dir, settings=Settings())
+
+    assert len(result.plan.events) == 1
+    event = result.plan.events[0]
+    assert event.scene_id == "scene-01"
+    assert event.component == "kinetic_quote"
+    assert event.from_frame == 15
+    assert event.duration_in_frames == 30
+    assert event.metadata["resolution"] == "voiceover_phrase"
 
 
 def test_prepare_presentation_validates_cached_director_props(tmp_path: Path):
@@ -281,7 +407,7 @@ def test_render_presentation_preview_exports_props_and_still(tmp_path: Path):
     def fake_still(self, props_path, output_path, *, public_dir, frame):
         del self
         assert props_path == video_dir / "cache" / "render" / "remotion" / "props.json"
-        assert public_dir == video_dir
+        assert public_dir == video_dir / "assets" / "stills"
         assert frame == 15
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(b"preview")

@@ -1,4 +1,4 @@
-import {AbsoluteFill} from "remotion";
+import {AbsoluteFill, Sequence, useCurrentFrame} from "remotion";
 import type {SceneAsset, StylePack} from "../schema";
 import {AssetImage} from "./AssetImage";
 import {AssetVideo} from "./AssetVideo";
@@ -12,16 +12,37 @@ export const SceneMedia = ({
   stylePack: StylePack;
   fit?: "cover" | "contain";
 }) => {
-  const video = assets.find(
-    (asset) => (asset.kind === "motion" || asset.kind === "video") && asset.src,
-  );
-  const image = assets.find((asset) => asset.src);
+  const frame = useCurrentFrame();
+  const mediaAssets = assets.filter((asset) => asset.src);
+  const activeAsset =
+    mediaAssets.find((asset) => {
+      const from = asset.from ?? 0;
+      const duration = asset.durationInFrames ?? Number.POSITIVE_INFINITY;
+      return frame >= from && frame < from + duration;
+    }) ?? mediaAssets[0];
 
-  if (video?.src) {
-    return <AssetVideo src={video.src} />;
+  if (
+    activeAsset?.src &&
+    (activeAsset.kind === "motion" || activeAsset.kind === "video")
+  ) {
+    return (
+      <Sequence
+        from={activeAsset.from ?? 0}
+        durationInFrames={activeAsset.durationInFrames}
+      >
+        <AssetVideo src={activeAsset.src} />
+      </Sequence>
+    );
   }
-  if (image?.src) {
-    return <AssetImage src={image.src} fit={fit} />;
+  if (activeAsset?.src) {
+    return (
+      <Sequence
+        from={activeAsset.from ?? 0}
+        durationInFrames={activeAsset.durationInFrames}
+      >
+        <AssetImage src={activeAsset.src} fit={fit} />
+      </Sequence>
+    );
   }
   return (
     <AbsoluteFill

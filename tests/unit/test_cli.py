@@ -319,7 +319,7 @@ def test_generate_cost_command_reports_measured_voiceover_timing(tmp_path: Path)
     assert "Timing: locked to measured voiceover" in result.output
 
 
-def test_characters_sync_status_generate_and_approve(tmp_path: Path):
+def test_characters_sync_status_and_generate(tmp_path: Path):
     v = tmp_path / "v"
     v.mkdir()
     (v / "script.md").write_text(
@@ -350,13 +350,8 @@ Ancient courtyard.
 
     generated = runner.invoke(cli, ["characters", "generate", str(v), "--provider", "fake"])
     assert generated.exit_code == 0, generated.output
-    candidate = v / "assets" / "references" / "characters" / "shiphrah" / "candidate.png"
-    assert candidate.exists()
-
-    approved = runner.invoke(cli, ["characters", "approve", str(v), "shiphrah"])
-    assert approved.exit_code == 0, approved.output
-    assert "approved character: shiphrah" in approved.output
-    assert (v / "assets" / "references" / "characters" / "shiphrah" / "approved.png").exists()
+    approved = v / "assets" / "references" / "characters" / "shiphrah" / "approved.png"
+    assert approved.exists()
 
     ready = runner.invoke(cli, ["characters", "status", str(v)])
     assert ready.exit_code == 0, ready.output
@@ -493,6 +488,69 @@ def test_generate_all_with_fake_provider_writes_output(tmp_path: Path):
     assert result.exit_code == 0, result.output
     assert "succeeded" in result.output
     assert (v / "assets" / "motion" / "s1.mp4").exists()
+
+
+def test_generate_all_scene_only_writes_selected_assets_and_scoped_summary(tmp_path: Path):
+    v = tmp_path / "v"
+    v.mkdir()
+    scenes = []
+    for scene_id in ("scene_01", "scene_02"):
+        scenes.append(
+            {
+                "id": scene_id,
+                "duration_sec": 2,
+                "voiceover": {
+                    "type": "generated",
+                    "output": f"assets/voiceover/{scene_id}.mp3",
+                    "generation": {"provider": "fake", "text": f"Voiceover for {scene_id}."},
+                },
+                "visual": {
+                    "type": "generated_still",
+                    "output": f"assets/stills/{scene_id}.png",
+                    "generation": {"provider": "fake", "prompt": f"Still for {scene_id}."},
+                },
+            }
+        )
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
+                },
+                "scenes": scenes,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        [
+            "generate",
+            "all",
+            str(v),
+            "--scene",
+            "scene_01",
+            "--provider",
+            "fake",
+            "--allow-unapproved-plan",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (v / "assets" / "voiceover" / "scene_01.mp3").exists()
+    assert (v / "assets" / "stills" / "scene_01.png").exists()
+    assert not (v / "assets" / "voiceover" / "scene_02.mp3").exists()
+    assert not (v / "assets" / "stills" / "scene_02.png").exists()
+    assert (v / "cache" / "generation" / "scenes" / "scene_01" / "summary.json").exists()
+    assert not (v / "cache" / "generation" / "summary.json").exists()
 
 
 def test_generate_all_uses_configured_provider_routing_without_override(
@@ -1032,34 +1090,82 @@ def test_timeline_qa_command_fails_for_empty_timeline_source(tmp_path: Path, stu
     assert data["ok"] is False
 
 
-def test_preview_scene_command_renders_single_scene_chunk(
+def test_build_scene_command_renders_single_production_scene(
     tmp_path: Path,
     stub_duration,
-    monkeypatch,
 ):
     v = _make_video(tmp_path)
-    rendered = []
-
-    def fake_render_command(self, cmd, output_path, **kwargs):
-        rendered.append((cmd, output_path, kwargs))
-        output_path.write_bytes(b"preview")
-        return output_path
-
-    monkeypatch.setattr(
-        "obify.cli.timeline_commands.FFmpegRenderer._render_command",
-        fake_render_command,
-    )
-
     runner = CliRunner()
-    result = runner.invoke(cli, ["preview", "scene", str(v), "s1"])
+    result = runner.invoke(cli, ["build", str(v), "--scene", "s1", "--renderer", "fake"])
 
     assert result.exit_code == 0, result.output
-    preview = v / "cache" / "previews" / "s1.mp4"
-    assert preview.exists()
-    assert rendered[0][1] == preview
-    assert rendered[0][2]["total_duration_sec"] == 2.0
-    assert rendered[0][2]["progress_cb"] is not None
-    assert "preview:" in result.output
+    output = v / "cache" / "build" / "scenes" / "s1.mp4"
+    assert output.exists()
+    assert "scenes=1" in output.read_text(encoding="utf-8")
+    assert "duration_sec=2.0" in output.read_text(encoding="utf-8")
+    assert f"rendered scene: {output}" in result.output
+
+
+def test_preview_scene_command_is_removed(tmp_path: Path):
+    v = _make_video(tmp_path)
+    runner = CliRunner()
+
+    result = runner.invoke(cli, ["preview", "scene", str(v), "s1"])
+
+    assert result.exit_code == 2
+    assert "No such command 'scene'" in result.output
+
+
+def test_build_scene_does_not_require_unrelated_scene_assets(tmp_path: Path, stub_duration):
+    v = tmp_path / "v"
+    (v / "assets" / "voiceover").mkdir(parents=True)
+    (v / "assets" / "stills").mkdir(parents=True)
+    (v / "assets" / "voiceover" / "s2.mp3").write_bytes(b"voice")
+    (v / "assets" / "stills" / "s2.png").write_bytes(b"still")
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
+                },
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "duration_sec": 3,
+                        "voiceover": "assets/voiceover/missing.mp3",
+                        "visual": {"type": "still", "path": "assets/stills/missing.png"},
+                    },
+                    {
+                        "id": "s2",
+                        "voiceover": "assets/voiceover/s2.mp3",
+                        "visual": {"type": "still", "path": "assets/stills/s2.png"},
+                    },
+                ],
+                "audio": {
+                    "sound_effects": [
+                        {
+                            "path": "assets/sfx/missing-scene-01.mp3",
+                            "start_sec": 0,
+                            "duration_sec": 1,
+                        }
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+
+    result = runner.invoke(cli, ["build", str(v), "--scene", "s2", "--renderer", "fake"])
+
+    assert result.exit_code == 0, result.output
+    assert (v / "cache" / "build" / "scenes" / "s2.mp4").exists()
 
 
 def test_preview_range_command_trims_rendered_master(
@@ -1657,7 +1763,7 @@ def test_init_config_creates_user_settings_and_env_template(tmp_path: Path):
     assert (content_root / "channels").is_dir()
     data = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
     assert data["content_root"] == content_root.as_posix()
-    assert data["planning"]["api_key_env"] == "ANTHROPIC_API_KEY"
+    assert data["planning"]["model"] == "anthropic:sonnet"
     assert data["generation"]["providers"]["fal"]["api_key_env"] == "FAL_KEY"
     assert "Fill in provider keys" in result.output
 
@@ -1769,10 +1875,7 @@ def test_create_video_creates_expected_episode_skeleton(tmp_path: Path):
     video_config = yaml.safe_load((video / "obify.yaml").read_text(encoding="utf-8"))
     assert video_config["title"] == "The Hidden Footnote"
     assert video_config["slug"] == "episode-03-hidden-footnote"
-    data = yaml.safe_load((video / "manifest.yaml").read_text(encoding="utf-8"))
-    assert data["title"] == "The Hidden Footnote"
-    assert data["slug"] == "episode-03-hidden-footnote"
-    assert data["scenes"][0]["voiceover"] == "assets/voiceover/01-scene.mp3"
+    assert not (video / "manifest.yaml").exists()
 
 
 def test_create_video_rejects_missing_channel(tmp_path: Path):

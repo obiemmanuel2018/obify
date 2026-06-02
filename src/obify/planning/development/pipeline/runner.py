@@ -1,9 +1,17 @@
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import Any
 
 from obify.core.settings import PlanningSettings
+from obify.editorial.artifacts import (
+    default_editorial_artifact_dir,
+    write_editorial_verification,
+)
+from obify.editorial.profiles import resolve_request_profiles
+from obify.editorial.verification import EditorialVerificationError, verify_scene_writer_artifact
+from obify.media.artifacts import default_media_artifact_dir, write_media_resolution
+from obify.media.resolution import MediaResolutionError, resolve_media, validate_visual_media_usage
 from obify.planning.development.agents import RoleAgentProvider, resolve_stage_prompt, run_role_agent
 from obify.planning.development.agents.producer import run as producer
 from obify.planning.development.agents.presentation_director.run import (
@@ -45,7 +53,7 @@ ROLE_AGENT_SPECS = (
 DEVELOPMENT_STAGE_SPECS = ROLE_AGENT_SPECS
 DEVELOPMENT_STAGE_NAMES = tuple(role for _, role, _, _ in ROLE_AGENT_SPECS)
 DEFAULT_AGENTIC_STAGE_NAMES = DEVELOPMENT_STAGE_NAMES
-DEVELOPMENT_CACHE_VERSION = "role-agent-development-v7"
+DEVELOPMENT_CACHE_VERSION = "role-agent-development-v11"
 
 
 class DevelopmentPipelineError(ValueError):
@@ -67,6 +75,7 @@ class DevelopmentPipelineRunner:
 
     def run(self, request: StoryDevelopmentRequest) -> DevelopedScript:
         cache_dir = default_artifact_dir(request.path)
+        content_profile, format_profile = resolve_request_profiles(request)
         write_stage_artifact(
             cache_dir,
             "development.input.json",
@@ -80,6 +89,18 @@ class DevelopmentPipelineRunner:
                 "audience": request.audience,
                 "constraints": request.constraints,
                 "body": request.body,
+                "content_mode": request.content_mode,
+                "format_profile": request.format_profile,
+                "topic": request.topic,
+                "source_material": request.source_material,
+                "reporting_cutoff": request.reporting_cutoff,
+                "metadata": request.metadata,
+                "research_dossier": request.research_dossier,
+                "media_approvals": request.media_approvals,
+                "resolved_profiles": {
+                    "content": asdict(content_profile),
+                    "format": asdict(format_profile),
+                },
             },
         )
 
@@ -100,13 +121,25 @@ class DevelopmentPipelineRunner:
                     self._stage_provider if role_name in self._agentic_stages else None,
                     fallback,
                     stream_callback=self._stream_callback,
-                    allow_fallback=self.settings.development.allow_deterministic_fallback,
+                    allow_fallback=(
+                        self.settings.development.allow_deterministic_fallback
+                        or (
+                            self._stage_provider is not None
+                            and role_name not in self._agentic_stages
+                        )
+                    ),
                 )
             if role_name == "presentation_director":
                 artifact = normalize_presentation_director_artifact(artifact, context)
+            if role_name == "visual_director":
+                _validate_visual_media_artifact(context, artifact)
             context = context.add(artifact)
             write_stage_artifact(cache_dir, filename, _public_artifact(artifact))
             self._emit_stage("development_role_complete", filename, artifact.stage)
+            if role_name == "scene_writer":
+                context = _with_editorial_verification(context)
+            if role_name == "presentation_director":
+                context = _with_media_resolution(context)
 
         script = assemble_developed_script(context)
         assembly_artifact = StageResult(
@@ -193,6 +226,73 @@ def run_development_pipeline(
     )
 
 
+def run_development_stage(
+    request: StoryDevelopmentRequest,
+    stage_name: str,
+    *,
+    settings: PlanningSettings | None = None,
+    stream_callback: Any | None = None,
+    stage_provider: RoleAgentProvider | None = None,
+    allow_stale_prefix: bool = False,
+) -> StageResult:
+    """Run one development stage from locked cached predecessor artifacts."""
+
+    selected_settings = settings or PlanningSettings()
+    resolve_request_profiles(request)
+    cache_dir = default_artifact_dir(request.path)
+    context = DevelopmentChainContext(request=request)
+    target = next(
+        (item for item in ROLE_AGENT_SPECS if item[1] == stage_name),
+        None,
+    )
+    if target is None:
+        raise DevelopmentPipelineError(f"unknown development stage: {stage_name!r}")
+
+    for filename, role_name, _, _ in ROLE_AGENT_SPECS:
+        if role_name == stage_name:
+            break
+        artifact = _read_cached_stage(
+            cache_dir,
+            filename,
+            role_name,
+            allow_stale_version=allow_stale_prefix,
+        )
+        if artifact is None:
+            raise DevelopmentPipelineError(
+                f"cannot run {stage_name!r}: required cached predecessor "
+                f"{filename!r} is missing, invalid, or stale"
+            )
+        context = context.add(artifact)
+        if role_name == "scene_writer":
+            context = _with_editorial_verification(context)
+        if role_name == "presentation_director":
+            context = _with_media_resolution(context)
+
+    filename, role_name, _, fallback = target
+    _emit_stage_event(stream_callback, "development_role_start", filename, role_name)
+    spec = resolve_stage_prompt(role_name, selected_settings)
+    artifact = run_role_agent(
+        spec,
+        context,
+        selected_settings,
+        stage_provider,
+        fallback,
+        stream_callback=stream_callback,
+        allow_fallback=selected_settings.development.allow_deterministic_fallback,
+    )
+    if role_name == "presentation_director":
+        artifact = normalize_presentation_director_artifact(artifact, context)
+    if role_name == "visual_director":
+        _validate_visual_media_artifact(context, artifact)
+    write_stage_artifact(cache_dir, filename, _public_artifact(artifact))
+    if role_name == "scene_writer":
+        _with_editorial_verification(context.add(artifact))
+    if role_name == "presentation_director":
+        _with_media_resolution(context.add(artifact))
+    _emit_stage_event(stream_callback, "development_role_complete", filename, role_name)
+    return artifact
+
+
 DevelopmentChainError = DevelopmentPipelineError
 DevelopmentChainRunner = DevelopmentPipelineRunner
 
@@ -207,7 +307,13 @@ def _public_artifact(artifact: StageResult) -> StageResult:
     return StageResult(stage=artifact.stage, summary=artifact.summary, data=data)
 
 
-def _read_cached_stage(cache_dir, filename: str, stage_name: str) -> StageResult | None:
+def _read_cached_stage(
+    cache_dir,
+    filename: str,
+    stage_name: str,
+    *,
+    allow_stale_version: bool = False,
+) -> StageResult | None:
     try:
         payload = read_stage_artifact(cache_dir, filename)
     except (OSError, ValueError):
@@ -219,9 +325,100 @@ def _read_cached_stage(cache_dir, filename: str, stage_name: str) -> StageResult
     if not isinstance(summary, str) or not summary.strip() or not isinstance(data, dict):
         return None
     cache_version = data.get("cache_version")
-    if cache_version is not None and cache_version != DEVELOPMENT_CACHE_VERSION:
+    if (
+        not allow_stale_version
+        and cache_version is not None
+        and cache_version != DEVELOPMENT_CACHE_VERSION
+    ):
         return None
     return StageResult(stage=stage_name, summary=summary, data=data)
+
+
+def _emit_stage_event(
+    stream_callback: Any | None,
+    event: str,
+    artifact: str,
+    stage: str,
+) -> None:
+    if stream_callback is not None:
+        stream_callback(
+            {
+                "provider": "development_chain",
+                "event": event,
+                "artifact": artifact,
+                "stage": stage,
+            }
+        )
+
+
+def _with_editorial_verification(
+    context: DevelopmentChainContext,
+) -> DevelopmentChainContext:
+    scene_writer_data = next(
+        (
+            artifact.data
+            for artifact in reversed(context.artifacts)
+            if artifact.stage == "scene_writer"
+        ),
+        None,
+    )
+    if scene_writer_data is None:
+        return context
+    try:
+        report = verify_scene_writer_artifact(context.request, scene_writer_data)
+    except EditorialVerificationError as exc:
+        write_editorial_verification(
+            default_editorial_artifact_dir(context.request.path),
+            exc.report,
+        )
+        raise DevelopmentPipelineError(f"editorial verification failed: {exc}") from exc
+    write_editorial_verification(
+        default_editorial_artifact_dir(context.request.path),
+        report,
+    )
+    return context.add(
+        StageResult(
+            stage="editorial_verification",
+            summary=(
+                f"Editorial verification passed with {len(report.warnings)} warning(s)."
+            ),
+            data=report.to_dict(),
+        )
+    )
+
+
+def _with_media_resolution(
+    context: DevelopmentChainContext,
+) -> DevelopmentChainContext:
+    try:
+        report = resolve_media(context.request)
+    except MediaResolutionError as exc:
+        write_media_resolution(
+            default_media_artifact_dir(context.request.path),
+            exc.report,
+        )
+        raise DevelopmentPipelineError(f"media resolution failed: {exc}") from exc
+    write_media_resolution(default_media_artifact_dir(context.request.path), report)
+    return context.add(
+        StageResult(
+            stage="media_resolution",
+            summary=(
+                f"Resolved {len(report.candidates)} media candidate(s); "
+                f"{len(report.production_assets)} production-ready."
+            ),
+            data=report.to_dict(),
+        )
+    )
+
+
+def _validate_visual_media_artifact(
+    context: DevelopmentChainContext,
+    artifact: StageResult,
+) -> None:
+    try:
+        validate_visual_media_usage(context.request, artifact.data, context.artifacts)
+    except ValueError as exc:
+        raise DevelopmentPipelineError(f"visual media validation failed: {exc}") from exc
 
 
 def _stamp_chain_metadata(script: DevelopedScript | None, qa: dict[str, Any], *, method: str) -> DevelopedScript:

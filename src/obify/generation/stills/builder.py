@@ -26,8 +26,9 @@ def build_stills(
     retry_policy: RetryPolicy | None = None,
     run_id: str | None = None,
     progress_callback: ProgressCallback | None = None,
+    scene_ids: set[str] | None = None,
 ) -> StillsBuildResult:
-    full_plan = plan_generation(video_dir, include_existing=not force)
+    full_plan = plan_generation(video_dir, include_existing=not force, scene_ids=scene_ids)
     still_jobs = full_plan.jobs_for(AssetType.STILL)
     for job in still_jobs:
         validate_still_job(job)

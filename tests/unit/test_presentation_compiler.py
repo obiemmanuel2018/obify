@@ -24,6 +24,9 @@ from obify.presentation.loader import load_builtin_catalog
 from obify.presentation.models import (
     EpisodeTreatment,
     PresentationIntent,
+    PresentationPlan,
+    ResolvedPresentationEvent,
+    ResolvedScenePresentation,
     ScenePresentationIntent,
 )
 from obify.presentation.qa import check_presentation_quality
@@ -221,6 +224,42 @@ def test_artifacts_and_history_are_written_as_inspectable_json(tmp_path: Path) -
     assert json.loads(paths[1].read_text(encoding="utf-8"))["seed"] == "episode-01"
     assert json.loads(paths[2].read_text(encoding="utf-8"))["ok"] is True
     assert load_presentation_history(history_path).entries[0].episode_id == "episode-01"
+
+
+def test_presentation_plan_serializes_resolved_events() -> None:
+    plan = PresentationPlan(
+        version=1,
+        template_family="documentary",
+        style_pack="documentary_editorial",
+        seed="episode-01",
+        scenes=(
+            ResolvedScenePresentation(
+                scene_id="scene-01",
+                pattern="full_frame_visual",
+                variant="slow_push",
+            ),
+        ),
+        events=(
+            ResolvedPresentationEvent(
+                id="scene-01-event-01",
+                scene_id="scene-01",
+                component="evidence_split",
+                from_frame=90,
+                duration_in_frames=150,
+                props={"headline": "Why This Story Still Hurts"},
+            ),
+        ),
+    )
+
+    assert plan.to_dict()["events"][0] == {
+        "id": "scene-01-event-01",
+        "scene_id": "scene-01",
+        "component": "evidence_split",
+        "from_frame": 90,
+        "duration_in_frames": 150,
+        "props": {"headline": "Why This Story Still Hurts"},
+        "metadata": {},
+    }
 
 
 def test_quality_report_warns_about_manual_policy_violations() -> None:

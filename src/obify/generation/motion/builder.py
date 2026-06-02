@@ -26,16 +26,22 @@ def build_motion(
     retry_policy: RetryPolicy | None = None,
     run_id: str | None = None,
     progress_callback: ProgressCallback | None = None,
+    scene_ids: set[str] | None = None,
 ) -> MotionBuildResult:
     voiceover_durations = None
     if not dry_run:
-        voiceover_durations = refresh_voiceover_timing_cache(video_dir, require_complete=True)
+        voiceover_durations = refresh_voiceover_timing_cache(
+            video_dir,
+            require_complete=scene_ids is None,
+        )
     else:
         voiceover_durations = load_voiceover_timing_cache(video_dir)
     full_plan = plan_generation(
         video_dir,
         include_existing=not force,
         voiceover_durations=voiceover_durations,
+        include_timing_hints=scene_ids is not None,
+        scene_ids=scene_ids,
     )
     motion_jobs = full_plan.jobs_for(AssetType.MOTION)
     if dry_run and voiceover_durations:
@@ -44,6 +50,7 @@ def build_motion(
                 video_dir,
                 motion_jobs,
                 voiceover_durations=voiceover_durations,
+                scene_ids=scene_ids,
             )
         except Exception:
             pass
@@ -52,6 +59,7 @@ def build_motion(
             video_dir,
             motion_jobs,
             voiceover_durations=voiceover_durations or {},
+            scene_ids=scene_ids,
         )
         motion_jobs = [with_depthflow_depth_path(video_dir, job) for job in motion_jobs]
         for job in motion_jobs:
@@ -83,6 +91,7 @@ def _resolve_motion_timing(
     jobs: list,
     *,
     voiceover_durations: dict[str, float],
+    scene_ids: set[str] | None = None,
 ) -> list:
     if not jobs:
         return jobs
@@ -90,6 +99,7 @@ def _resolve_motion_timing(
         video_dir,
         voiceover_durations,
         purpose="motion",
+        scene_ids=scene_ids,
     )
     return [_resolve_motion_job_timing(job, windows) for job in jobs]
 

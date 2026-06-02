@@ -26,7 +26,12 @@ class AnthropicStoryDevelopmentProvider:
         try:
             return asyncio.run(self._invoke(agent_input))
         except StoryDevelopmentAgentError as exc:
-            artifact_path = _write_provider_error_artifact(agent_input, context, exc)
+            artifact_path = _write_provider_error_artifact(
+                agent_input,
+                context,
+                exc,
+                model=_effective_model(self.settings, agent_input),
+            )
             raise StoryDevelopmentAgentError(f"{exc}; diagnostics={artifact_path}") from exc
 
     async def _invoke(self, current_input: dict[str, Any]) -> Any:
@@ -35,12 +40,13 @@ class AnthropicStoryDevelopmentProvider:
             from claude_agent_sdk.types import StreamEvent # type: ignore
         except ImportError as exc:
             raise StoryDevelopmentAgentError(
-                "claude-agent-sdk is required for planning.provider=anthropic"
+                "claude-agent-sdk is required for anthropic planning models"
             ) from exc
 
         stream_callback = current_input.get("_stream_callback")
         attempt = current_input.get("_attempt")
         stage = current_input.get("stage") or "unknown"
+        model = _effective_model(self.settings, current_input)
         max_attempts = 3
         for provider_attempt in range(1, max_attempts + 1):
             stderr_lines: deque[str] = deque(maxlen=25)
@@ -60,7 +66,7 @@ class AnthropicStoryDevelopmentProvider:
                         raise StoryDevelopmentAgentError(
                             _format_claude_error(
                                 stage=stage,
-                                model=self.settings.model,
+                                model=model,
                                 reason="Claude returned an error result",
                                 result=_message_summary(message),
                                 stderr_lines=stderr_lines,
@@ -109,7 +115,7 @@ class AnthropicStoryDevelopmentProvider:
                 error = StoryDevelopmentAgentError(
                     _format_claude_error(
                         stage=stage,
-                        model=self.settings.model,
+                        model=model,
                         reason=f"Claude Agent SDK query failed: {exc}",
                         recent_messages=list(recent_messages),
                         stderr_lines=stderr_lines,
@@ -135,14 +141,15 @@ def check_anthropic_story_development_readiness(
         issues.append(
             StoryDevelopmentReadinessIssue(
                 "error",
-                "claude-agent-sdk is required for planning.provider=anthropic",
+                "claude-agent-sdk is required for anthropic planning models",
             )
         )
-    if not os.environ.get(settings.api_key_env):
+    api_key_env = settings.api_key_env_for_provider("anthropic")
+    if not os.environ.get(api_key_env):
         issues.append(
             StoryDevelopmentReadinessIssue(
                 "error",
-                f"{settings.api_key_env} is required for planning.provider=anthropic",
+                f"{api_key_env} is required for anthropic planning models",
             )
         )
     return issues
@@ -153,9 +160,9 @@ def _claude_agent_options(options_cls: Any, settings: PlanningSettings, agent_in
     stderr = (agent_input or {}).get("_stderr_callback")
     max_tokens = _effective_max_tokens(settings, agent_input or {})
     kwargs = {
-        "model": settings.model,
+        "model": _effective_model(settings, agent_input or {}),
         "system_prompt": system if isinstance(system, str) and system.strip() else None,
-        "max_turns": 5,
+        "max_turns": 1,
         "include_partial_messages": True,
         "output_format": {
             "type": "json_schema",
@@ -182,6 +189,16 @@ def _effective_max_tokens(settings: PlanningSettings, agent_input: dict[str, Any
     if isinstance(stage, str):
         return settings.max_tokens_for_stage(stage)
     return settings.max_tokens
+
+
+def _effective_model(settings: PlanningSettings, agent_input: dict[str, Any]) -> str:
+    value = agent_input.get("settings", {}).get("model")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    stage = agent_input.get("stage")
+    if isinstance(stage, str):
+        return settings.model_for_stage(stage)
+    return settings.model
 
 
 def _handle_stream_event(
@@ -374,6 +391,8 @@ def _write_provider_error_artifact(
     agent_input: dict[str, Any],
     context: DevelopmentChainContext,
     exc: StoryDevelopmentAgentError,
+    *,
+    model: str,
 ) -> str:
     stage = str(agent_input.get("stage") or "unknown")
     cache_dir = default_artifact_dir(context.request.path)
@@ -381,7 +400,7 @@ def _write_provider_error_artifact(
     payload = {
         "stage": stage,
         "provider": "anthropic",
-        "model": context.request.frontmatter.get("development_model") or agent_input.get("settings", {}).get("model"),
+        "model": model,
         "error": str(exc),
         "prompt_preview": _trim_payload(agent_input.get("input", "")),
     }

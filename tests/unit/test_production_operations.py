@@ -6,6 +6,8 @@ from click.testing import CliRunner
 
 from obify.cli.main import cli
 from obify.core.cache_maintenance import clean_video_cache
+from obify.core.operations_report import inspect_operations, write_operations_report
+from obify.core.publishability import inspect_publishability
 from obify.generation import load_generation_usage_report
 
 
@@ -168,6 +170,20 @@ def test_cache_clean_command_removes_selected_area(tmp_path: Path):
     assert (video / "cache" / "generation" / "summary.json").exists()
 
 
+def test_cache_clean_command_removes_research_area(tmp_path: Path):
+    video = tmp_path / "video"
+    (video / "cache" / "research").mkdir(parents=True)
+    (video / "cache" / "research" / "dossier.json").write_text("{}", encoding="utf-8")
+    (video / "cache" / "generation").mkdir(parents=True)
+    (video / "cache" / "generation" / "summary.json").write_text("{}", encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["cache", "clean", str(video), "--research"])
+
+    assert result.exit_code == 0, result.output
+    assert not (video / "cache" / "research").exists()
+    assert (video / "cache" / "generation" / "summary.json").exists()
+
+
 def test_generate_all_summary_has_run_id_and_ops_log(tmp_path: Path):
     video = tmp_path / "video"
     _write_video(video)
@@ -182,6 +198,64 @@ def test_generate_all_summary_has_run_id_and_ops_log(tmp_path: Path):
     assert summary["run_id"].startswith("generation-")
     events = (video / "cache" / "ops" / "events.jsonl").read_text(encoding="utf-8")
     assert "generation.completed" in events
+
+
+def test_operations_report_surfaces_budget_research_and_cache_retention(tmp_path: Path):
+    video = tmp_path / "video"
+    (video / "cache" / "generation").mkdir(parents=True)
+    (video / "cache" / "generation" / "summary.json").write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "run_id": "generation-test",
+                "ok": True,
+                "total_jobs": 1,
+                "counts": {"succeeded": 1},
+                "estimated_total_usd": 1.25,
+                "jobs": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (video / "cache" / "research").mkdir(parents=True)
+    (video / "cache" / "research" / "raw.json").write_text(
+        json.dumps({"error": "source fetch timed out"}),
+        encoding="utf-8",
+    )
+    (video / "cache" / "research" / "costs.json").write_text(
+        json.dumps({"estimated_total_usd": 0.15}),
+        encoding="utf-8",
+    )
+
+    report = inspect_operations(video, generation_budget_usd=0.5)
+    path = write_operations_report(report)
+    data = json.loads(path.read_text(encoding="utf-8"))
+
+    assert report.ok is False
+    assert report.budgets[0].within_limit is False
+    assert report.research.failures == ("source fetch timed out",)
+    assert data["research"]["estimated_total_usd"] == 0.15
+    assert any(item["name"] == "research" for item in data["cache"])
+    assert any("exceeds" in issue for issue in data["issues"])
+
+
+def test_ops_report_command_writes_operational_json(tmp_path: Path):
+    video = tmp_path / "video"
+    video.mkdir(parents=True)
+
+    result = CliRunner().invoke(
+        cli,
+        ["ops", "report", str(video), "--generation-budget", "1"],
+    )
+
+    assert result.exit_code == 1
+    assert "Ops report: needs attention" in result.output
+    assert "stage DAG: not current" in result.output
+    report_path = video / "cache" / "ops" / "report.json"
+    assert report_path.exists()
+    data = json.loads(report_path.read_text(encoding="utf-8"))
+    assert data["version"] == 1
+    assert data["budgets"][0]["name"] == "generation"
 
 
 def test_generate_report_command_prints_usage(tmp_path: Path):
@@ -222,7 +296,7 @@ def test_generate_report_command_prints_usage(tmp_path: Path):
 
 def test_production_status_blocks_missing_artifacts(tmp_path: Path):
     video = tmp_path / "video"
-    video.mkdir()
+    video.mkdir(parents=True)
 
     result = CliRunner().invoke(cli, ["production", "status", str(video)])
 
@@ -241,7 +315,9 @@ def test_production_status_passes_when_artifacts_are_current(tmp_path: Path):
     assert "Production status: video" in result.output
     assert "OK      manifest_provenance" in result.output
     assert "OK      generation_timing" in result.output
+    assert "OK      publishability" in result.output
     assert "OK      final_output" in result.output
+    assert (video / "cache" / "qa" / "publishability.json").exists()
 
 
 def test_production_status_blocks_hint_timed_generation(tmp_path: Path):
@@ -293,8 +369,80 @@ def test_production_report_writes_consolidated_json(tmp_path: Path):
     assert data["artifacts"]["generation"]["run_id"] == "generation-test"
     assert data["artifacts"]["render"]["run_id"] == "render-test"
     assert data["artifacts"]["qa"]["ok"] is True
+    assert data["artifacts"]["publishability"]["ok"] is True
     assert data["artifacts"]["render"]["cue_alignment"]["anchored_total"] == 1
     assert data["artifacts"]["qa"]["cue_alignment"]["timing_locked"] is True
+
+
+def test_news_publishability_blocks_missing_evidence_artifacts(tmp_path: Path):
+    video = _write_ready_production_video(tmp_path)
+    _write_news_script_frontmatter(video)
+    _write_news_presentation_plan(video)
+
+    report = inspect_publishability(video)
+
+    assert report.ok is False
+    checks = {issue.check for issue in report.errors}
+    assert "editorial_verification" in checks
+    assert "media_rights" in checks
+
+
+def test_news_publishability_passes_with_verification_media_and_source_overlay(tmp_path: Path):
+    video = _write_ready_production_video(tmp_path)
+    _write_news_script_frontmatter(video)
+    _write_news_presentation_plan(video)
+    (video / "cache" / "editorial").mkdir(parents=True)
+    (video / "cache" / "editorial" / "verification.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "policy": "cited_claims",
+                "ok": True,
+                "issues": [],
+                "checked_scene_ids": ["scene-01"],
+                "checked_claim_ids": ["claim-1"],
+                "metadata": {"content_mode": "news", "strict": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (video / "cache" / "media").mkdir(parents=True)
+    (video / "cache" / "media" / "resolution.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "ok": True,
+                "candidates": [],
+                "production_assets": [],
+                "warnings": [],
+                "errors": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = inspect_publishability(video)
+
+    assert report.ok is True
+    assert report.content_mode == "news"
+
+
+def test_publishability_fixture_matrix_reaches_each_content_profile(tmp_path: Path):
+    modes = ("documentary", "storytelling", "fictional", "news")
+
+    for mode in modes:
+        video = _write_ready_production_video(tmp_path / mode)
+        if mode == "news":
+            _write_news_script_frontmatter(video)
+            _write_news_presentation_plan(video)
+            _write_news_evidence_artifacts(video)
+        elif mode != "documentary":
+            _write_profile_script_frontmatter(video, content_mode=mode)
+
+        report = inspect_publishability(video)
+
+        assert report.ok is True, (mode, report.summary())
+        assert report.content_mode == mode
 
 
 def test_production_status_blocks_stale_render_summary(tmp_path: Path):
@@ -311,8 +459,8 @@ def test_production_status_blocks_stale_render_summary(tmp_path: Path):
 
 
 def _write_ready_production_video(tmp_path: Path, *, timing_source: str = "measured_voiceover") -> Path:
-    video = tmp_path / "video"
-    video.mkdir()
+    video = tmp_path / "video" if tmp_path.name != "video" else tmp_path
+    video.mkdir(parents=True)
     (video / "script.md").write_text(
         "## Scene 01\n\nVoiceover:\nHello.\n\nVisual:\nA quiet room.\n",
         encoding="utf-8",
@@ -424,7 +572,131 @@ def _write_ready_production_video(tmp_path: Path, *, timing_source: str = "measu
         ),
         encoding="utf-8",
     )
+    (video / "cache" / "presentation").mkdir(parents=True)
+    (video / "cache" / "presentation" / "plan.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "template_family": "documentary",
+                "style_pack": "classic_documentary",
+                "seed": "video",
+                "scenes": [
+                    {
+                        "scene_id": "scene-01",
+                        "pattern": "full_frame_visual",
+                        "variant": "default",
+                    }
+                ],
+                "metadata": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (video / "cache" / "presentation" / "qa.json").write_text(
+        json.dumps({"ok": True, "summary": "OK: presentation plan is ready"}),
+        encoding="utf-8",
+    )
+    (video / "cache" / "timeline").mkdir(parents=True)
+    (video / "cache" / "timeline" / "timeline.json").write_text(
+        json.dumps({"title": "Ops Video", "slug": "video", "duration_sec": 1.0}),
+        encoding="utf-8",
+    )
     return video
+
+
+def _write_news_script_frontmatter(video: Path) -> None:
+    (video / "script.md").write_text(
+        (
+            "---\n"
+            "content_mode: news\n"
+            "format_profile: reported_update\n"
+            "reporting_cutoff: 2026-06-02T10:00:00Z\n"
+            "---\n\n"
+            "## Scene 01\n\nVoiceover:\nAccording to the report, growth rose.\n\n"
+            "Visual:\nA verified data card.\n"
+        ),
+        encoding="utf-8",
+    )
+
+
+def _write_profile_script_frontmatter(video: Path, *, content_mode: str) -> None:
+    (video / "script.md").write_text(
+        (
+            "---\n"
+            f"content_mode: {content_mode}\n"
+            "format_profile: long_form_narrative\n"
+            "---\n\n"
+            "## Scene 01\n\n"
+            "Voiceover:\nHello.\n\n"
+            "Visual:\nA quiet room.\n"
+        ),
+        encoding="utf-8",
+    )
+
+
+def _write_news_evidence_artifacts(video: Path) -> None:
+    (video / "cache" / "editorial").mkdir(parents=True, exist_ok=True)
+    (video / "cache" / "editorial" / "verification.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "policy": "cited_claims",
+                "ok": True,
+                "issues": [],
+                "checked_scene_ids": ["scene-01"],
+                "checked_claim_ids": ["claim-1"],
+                "metadata": {"content_mode": "news", "strict": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (video / "cache" / "media").mkdir(parents=True, exist_ok=True)
+    (video / "cache" / "media" / "resolution.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "ok": True,
+                "candidates": [],
+                "production_assets": [],
+                "warnings": [],
+                "errors": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _write_news_presentation_plan(video: Path) -> None:
+    (video / "cache" / "presentation").mkdir(parents=True, exist_ok=True)
+    (video / "cache" / "presentation" / "plan.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "template_family": "news",
+                "style_pack": "news_brief",
+                "seed": "video",
+                "scenes": [
+                    {
+                        "scene_id": "scene-01",
+                        "pattern": "headline_card",
+                        "variant": "default",
+                    }
+                ],
+                "events": [
+                    {
+                        "id": "source-1",
+                        "scene_id": "scene-01",
+                        "component": "source_lower_third",
+                        "from_frame": 0,
+                        "duration_in_frames": 90,
+                        "props": {"source": "Central Bank report"},
+                    }
+                ],
+                "metadata": {},
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
 def _sha256(path: Path) -> str:

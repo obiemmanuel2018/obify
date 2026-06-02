@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from obify.core.settings import PlanningSettings
 from obify.planning.development.agents.base import RoleSpec
+from obify.planning.development.agents.scene_writer.constraints import constraints
 from obify.planning.development.pipeline.context import DevelopmentChainContext, StageResult
 
 
@@ -25,7 +26,9 @@ SPEC = RoleSpec(
         "The first scene must be a concise cold hook that catches attention before any channel branding. "
         "When channel opening config enables channel_announcement, write data.channel_announcement.voiceover as "
         "one natural sentence that mentions the channel name and frames the episode subject; do not include that "
-        "announcement as a numbered scene."
+        "announcement as a numbered scene. "
+        "For reported content, copy supporting claim_ids, source_ids, and quote_ids from locked editorial beats onto each scene "
+        "that states consequential facts; do not invent identifiers."
     ),
     expected_data={
         "channel_announcement": {
@@ -39,6 +42,9 @@ SPEC = RoleSpec(
                 "characters": ["string"],
                 "source_beat_id": "string or null",
                 "source_anchor": "string or null",
+                "claim_ids": ["dossier claim id"],
+                "source_ids": ["dossier source id"],
+                "quote_ids": ["dossier quote id"],
                 "story_beat": "string",
                 "purpose": "string",
                 "voiceover": "string or null",
@@ -47,6 +53,7 @@ SPEC = RoleSpec(
             }
         ]
     },
+    constraints_factory=constraints,
 )
 
 

@@ -4,17 +4,23 @@ from typing import Any
 
 from obify.core.settings import PlanningSettings
 from obify.planning.development.agents.base import RoleAgentError, RoleSpec
+from obify.planning.development.agents.presentation_director.constraints import (
+    contextual_constraints,
+    presentation_constraints,
+)
 from obify.planning.development.pipeline.context import (
     DevelopmentChainContext,
     StageResult,
     artifact_data,
 )
-from obify.presentation.constraints import presentation_constraints_from_catalog
 from obify.presentation.loader import load_builtin_catalog
 from obify.presentation.models import (
     EpisodeTreatment,
     PresentationError,
+    PresentationEventIntent,
+    PresentationEventTrigger,
     PresentationIntent,
+    ScenePresentationEventIntent,
     ScenePresentationIntent,
 )
 from obify.presentation.validation import validate_intent_against_catalog
@@ -24,17 +30,28 @@ SPEC = RoleSpec(
     role="presentation_director",
     title="Presentation Director",
     instructions=(
-        "Choose bounded semantic presentation intent for each locked Scene Writer scene. "
-        "Use only the registered template families, style packs, scene patterns, and intensity "
-        "values listed in production_constraints.presentation. Match each scene_id exactly once. "
-        "Choose a pattern based on the scene's narrative job: use expressive patterns selectively "
-        "for hooks, evidence, quotes, locations, and chronology. Keep the episode "
-        "treatment concise. Bind only the registered semantic props required by the selected "
-        "pattern. Copy factual text, quotations, names, dates, locations, and statistics only "
-        "from the locked story and artifacts; never invent presentation content. If the locked "
-        "material does not support a text-driven pattern, choose a compatible visual pattern. "
-        "Do not return JSX, CSS, React component names, asset paths, renderer instructions, "
-        "animation code, transitions, timing values, or visual-generation prompts."
+        "Choose semantic presentation intent for each locked Scene Writer scene. Use only "
+        "registered template families, style packs, scene patterns, intensities, and props "
+        "from production_constraints.presentation. Match each scene_id exactly once. "
+        "For each scene, choose one base pattern for the whole-scene visual bed and keep "
+        "base props sparse: stable labels or structural context only. Put text, quotes, "
+        "statistics, dates, list items, locations, and emphasis that should appear at a "
+        "specific spoken moment into scene.events instead. "
+        "Each event must use a registered component and an anchor copied exactly from that "
+        "scene's voiceover: 2-6 words preferred, 8 words maximum, no sentence punctuation "
+        "or quotation marks. The event count is editorial: use none, one, or several as "
+        "the voiceover warrants, especially for evidence, chronology, news, lists, or "
+        "explainers. For events, choose semantic overlay direction: variant, placement, "
+        "and weight. Use lower_left/lower_right/center_low for quotes, right_rail for "
+        "evidence, top_right for data, lower_left for identity/source labels, and "
+        "bottom_strip for section bridges. Use strong/climax sparingly. Do not invent "
+        "content; copy factual text only from locked artifacts. For news treatments, "
+        "prefer headline_card for editorial resets, source_lower_third for source labels, "
+        "fact_card for one verified value, comparison_card for two verified values, and "
+        "simple_chart only for verified numeric series. Format simple_chart items as "
+        "'Label: numeric value'. "
+        "Do not return JSX, CSS, asset paths, renderer instructions, animation code, frame "
+        "numbers, transitions, or visual-generation prompts."
     ),
     expected_data={
         "version": 1,
@@ -48,13 +65,31 @@ SPEC = RoleSpec(
         "scenes": [
             {
                 "scene_id": "exact Scene Writer scene id",
-                "pattern": "registered scene pattern id",
+                "pattern": "registered media-first scene pattern id for the whole-scene visual bed",
                 "intensity": "restrained|low|medium|high",
                 "purpose": "short semantic reason for this presentation choice or null",
-                "props": "registered semantic props for the selected pattern, or {}",
+                "props": "sparse stable context only; do not place phrase-timed spoken text here",
+                "events": [
+                    {
+                        "id": "stable event id unique within the episode",
+                        "anchor": "exact 2-6 word phrase copied from this scene's voiceover",
+                        "component": "registered scene pattern id to show briefly",
+                        "variant": (
+                            "whisper|revelation|scripture|interrogation|mourning|"
+                            "evidence|record|identity|detail|chapter or null"
+                        ),
+                        "placement": (
+                            "lower_left|lower_right|center_low|right_rail|top_right|"
+                            "bottom_strip or null"
+                        ),
+                        "weight": "subtle|normal|strong|climax or null",
+                        "props": "registered semantic props for the component, or {}",
+                    }
+                ],
             }
         ],
     },
+    contextual_constraints_factory=contextual_constraints,
 )
 
 def run(context: DevelopmentChainContext, settings: PlanningSettings) -> StageResult:
@@ -112,30 +147,40 @@ def normalize_artifact(
     )
 
 
-def presentation_constraints(settings: PlanningSettings | str | None = None) -> dict[str, Any]:
-    selected = _selected_template_family(settings)
-    catalog = load_builtin_catalog(selected)
-    return presentation_constraints_from_catalog(
-        catalog,
-        selected_template_family=selected,
-    )
-
-
 def _intent_from_data(data: Any) -> PresentationIntent:
     _require_mapping(data, "data")
-    _require_only_keys(data, {"version", "treatment", "episode_treatment", "scenes"}, "data")
+    _require_only_keys(
+        data,
+        {
+            "version",
+            "treatment",
+            "episode_treatment",
+            "scenes",
+            "events",
+            "metadata",
+            "cache_version",
+        },
+        "data",
+    )
     if "treatment" in data and "episode_treatment" in data:
         raise PresentationError("data must not contain both treatment and episode_treatment")
     treatment_data = data.get("treatment", data.get("episode_treatment"))
     _require_mapping(treatment_data, "data.treatment")
     _require_only_keys(
         treatment_data,
-        {"template_family", "style_pack", "mood", "visual_rhythm", "motif"},
+        {"template_family", "style_pack", "mood", "visual_rhythm", "motif", "metadata"},
         "data.treatment",
     )
+    treatment_metadata = treatment_data.get("metadata", {})
+    _require_mapping(treatment_metadata, "data.treatment.metadata")
     scene_data = data.get("scenes")
     if not isinstance(scene_data, list):
         raise PresentationError("data.scenes must be a list")
+    event_data = data.get("events", [])
+    if not isinstance(event_data, list):
+        raise PresentationError("data.events must be a list")
+    metadata = data.get("metadata", {})
+    _require_mapping(metadata, "data.metadata")
     return PresentationIntent(
         version=data.get("version", 1),
         treatment=EpisodeTreatment(
@@ -144,8 +189,11 @@ def _intent_from_data(data: Any) -> PresentationIntent:
             mood=_optional_text(treatment_data, "mood"),
             visual_rhythm=_optional_text(treatment_data, "visual_rhythm"),
             motif=_optional_text(treatment_data, "motif"),
+            metadata=treatment_metadata,
         ),
         scenes=tuple(_scene_from_data(item, index) for index, item in enumerate(scene_data)),
+        events=tuple(_event_from_data(item, index) for index, item in enumerate(event_data)),
+        metadata=metadata,
     )
 
 
@@ -154,31 +202,134 @@ def _scene_from_data(data: Any, index: int) -> ScenePresentationIntent:
     _require_mapping(data, label)
     _require_only_keys(
         data,
-        {"scene_id", "pattern", "intensity", "purpose", "reason", "props"},
+        {"scene_id", "pattern", "intensity", "purpose", "reason", "props", "events"},
         label,
     )
     props = data.get("props", {})
     _require_mapping(props, f"{label}.props")
+    event_data = data.get("events", [])
+    if not isinstance(event_data, list):
+        raise PresentationError(f"{label}.events must be a list")
     return ScenePresentationIntent(
         scene_id=_required_text(data, "scene_id"),
         pattern=_required_text(data, "pattern"),
         intensity=data.get("intensity", "medium"),
         purpose=_optional_text(data, "purpose", fallback_key="reason"),
         props=props,
+        events=tuple(
+            _scene_event_from_data(item, index, label=label)
+            for index, item in enumerate(event_data)
+        ),
+    )
+
+
+def _scene_event_from_data(
+    data: Any,
+    index: int,
+    *,
+    label: str,
+) -> ScenePresentationEventIntent:
+    event_label = f"{label}.events[{index}]"
+    _require_mapping(data, event_label)
+    _require_only_keys(
+        data,
+        {
+            "id",
+            "anchor",
+            "component",
+            "variant",
+            "placement",
+            "weight",
+            "props",
+            "metadata",
+        },
+        event_label,
+    )
+    props = data.get("props", {})
+    _require_mapping(props, f"{event_label}.props")
+    metadata = data.get("metadata", {})
+    _require_mapping(metadata, f"{event_label}.metadata")
+    return ScenePresentationEventIntent(
+        id=_required_text(data, "id"),
+        component=_required_text(data, "component"),
+        anchor=_required_text(data, "anchor"),
+        variant=_optional_text(data, "variant"),
+        placement=_optional_text(data, "placement"),
+        weight=_optional_text(data, "weight"),
+        props=props,
+        metadata=metadata,
+    )
+
+
+def _event_from_data(data: Any, index: int) -> PresentationEventIntent:
+    label = f"data.events[{index}]"
+    _require_mapping(data, label)
+    _require_only_keys(
+        data,
+        {
+            "id",
+            "scene_id",
+            "component",
+            "trigger",
+            "anchor",
+            "variant",
+            "placement",
+            "weight",
+            "duration_sec",
+            "props",
+            "metadata",
+        },
+        label,
+    )
+    trigger = data.get("trigger")
+    anchor = data.get("anchor")
+    if trigger is None and isinstance(anchor, str):
+        trigger = {"kind": "phrase", "phrase": anchor}
+    _require_mapping(trigger, f"{label}.trigger")
+    _require_only_keys(
+        trigger,
+        {
+            "kind",
+            "phrase",
+            "start_sec",
+            "sentence_index",
+            "word_start",
+            "word_end",
+            "clip_id",
+            "clip_index",
+        },
+        f"{label}.trigger",
+    )
+    props = data.get("props", {})
+    _require_mapping(props, f"{label}.props")
+    metadata = data.get("metadata", {})
+    _require_mapping(metadata, f"{label}.metadata")
+    return PresentationEventIntent(
+        id=_required_text(data, "id"),
+        scene_id=_required_text(data, "scene_id"),
+        component=_required_text(data, "component"),
+        trigger=PresentationEventTrigger(
+            kind=_required_text(trigger, "kind"),
+            phrase=_optional_text(trigger, "phrase"),
+            start_sec=_optional_number(trigger, "start_sec"),
+            sentence_index=_optional_int(trigger, "sentence_index"),
+            word_start=_optional_int(trigger, "word_start"),
+            word_end=_optional_int(trigger, "word_end"),
+            clip_id=_optional_text(trigger, "clip_id"),
+            clip_index=_optional_int(trigger, "clip_index"),
+        ),
+        variant=_optional_text(data, "variant"),
+        placement=_optional_text(data, "placement"),
+        weight=_optional_text(data, "weight"),
+        duration_sec=_optional_number(data, "duration_sec"),
+        props=props,
+        metadata=metadata,
     )
 
 
 def _validate_catalog_references(intent: PresentationIntent) -> None:
     catalog = load_builtin_catalog(intent.treatment.template_family)
     validate_intent_against_catalog(intent, catalog)
-
-
-def _selected_template_family(settings: PlanningSettings | str | None) -> str:
-    if isinstance(settings, str):
-        return settings
-    if settings is not None:
-        return settings.presentation.template_family
-    return "documentary"
 
 
 def _default_mood(template_family: str) -> str:
@@ -247,3 +398,21 @@ def _optional_text(
     if not isinstance(value, str) or not value.strip():
         raise PresentationError(f"{key} must be a non-empty string or null")
     return value.strip()
+
+
+def _optional_number(data: dict[str, Any], key: str) -> float | None:
+    value = data.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise PresentationError(f"{key} must be a number or null")
+    return float(value)
+
+
+def _optional_int(data: dict[str, Any], key: str) -> int | None:
+    value = data.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise PresentationError(f"{key} must be an integer or null")
+    return value

@@ -6,11 +6,18 @@ from pathlib import Path
 
 
 CACHE_AREAS = {
+    "development": Path("cache/development"),
+    "editorial": Path("cache/editorial"),
+    "media": Path("cache/media"),
     "planning": Path("cache/planning"),
+    "presentation": Path("cache/presentation"),
     "generation": Path("cache/generation"),
+    "research": Path("cache/research"),
     "render": Path("cache/render"),
     "qa": Path("cache/qa"),
     "ops": Path("cache/ops"),
+    "stages": Path("cache/stages"),
+    "timeline": Path("cache/timeline"),
 }
 
 

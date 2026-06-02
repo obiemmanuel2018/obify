@@ -8,6 +8,11 @@ from typing import Any
 from obify.core.characters import CharacterStatusReport, inspect_character_status
 from obify.core.manifest import load_manifest
 from obify.core.quality import default_quality_report_path
+from obify.core.publishability import (
+    default_publishability_report_path,
+    inspect_publishability,
+    write_publishability_report,
+)
 from obify.core.render_summary import (
     RenderSummaryError,
     assert_render_summary_current,
@@ -77,6 +82,7 @@ def inspect_production_status(video_dir: Path) -> ProductionStatus:
         "generation_summary_path": "cache/generation/summary.json",
         "render_summary_path": "cache/render/summary.json",
         "qa_report_path": "cache/qa/report.json",
+        "publishability_report_path": "cache/qa/publishability.json",
         "voiceover_timing_path": "cache/timing/voiceover.json",
         "character_registry_path": "inputs/references/characters.yaml",
     }
@@ -122,6 +128,11 @@ def inspect_production_status(video_dir: Path) -> ProductionStatus:
     qa_report = _load_json(default_quality_report_path(video_dir))
     checks.extend(_qa_checks(video_dir, qa_report, render_summary))
     artifacts["qa"] = _qa_artifacts(qa_report)
+
+    publishability = inspect_publishability(video_dir)
+    write_publishability_report(publishability)
+    checks.extend(_publishability_checks(video_dir, publishability.to_dict()))
+    artifacts["publishability"] = _publishability_artifacts(publishability.to_dict())
 
     output_ok, output_detail = _output_status(video_dir, render_summary)
     checks.append(ProductionCheck(
@@ -449,6 +460,46 @@ def _qa_artifacts(report: dict[str, Any] | None) -> dict[str, Any] | None:
             if isinstance(report.get("production"), dict)
             else None
         ),
+    }
+
+
+def _publishability_checks(
+    video_dir: Path,
+    report: dict[str, Any] | None,
+) -> list[ProductionCheck]:
+    if report is None:
+        return [ProductionCheck(
+            "publishability",
+            False,
+            "publishability report is missing",
+            f"obify production report {video_dir}",
+        )]
+    if not bool(report.get("ok")):
+        return [ProductionCheck(
+            "publishability",
+            False,
+            report.get("summary") or "publishability has blocking failures",
+            report.get("next_command") or f"obify production report {video_dir}",
+        )]
+    return [ProductionCheck(
+        "publishability",
+        True,
+        report.get("summary") or "publishability passed",
+    )]
+
+
+def _publishability_artifacts(report: dict[str, Any] | None) -> dict[str, Any] | None:
+    if report is None:
+        return None
+    return {
+        "ok": bool(report.get("ok")),
+        "summary": report.get("summary"),
+        "created_at": report.get("created_at"),
+        "content_mode": report.get("content_mode"),
+        "format_profile": report.get("format_profile"),
+        "report_path": "cache/qa/publishability.json",
+        "errors": report.get("errors"),
+        "warnings": report.get("warnings"),
     }
 
 

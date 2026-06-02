@@ -31,18 +31,46 @@ class HybridRenderer:
         *,
         progress_cb: ProgressCallback | None = None,
     ) -> Path:
-        video_dir = request.output_path.parent.parent
+        video_dir = request.video_dir or request.output_path.parent.parent
         assert_presentation_prepared(video_dir)
         cache_dir = video_dir / "cache" / "render" / "remotion"
-        props_path = export_remotion_props(video_dir, request.scene_list)
+        if request.scope_id is not None:
+            cache_dir = cache_dir / "scenes" / request.scope_id
+        public_dir = remotion_public_dir(video_dir, request.scene_list)
+        props_path = export_remotion_props(
+            video_dir,
+            request.scene_list,
+            output_path=cache_dir / "props.json",
+            public_dir=public_dir,
+        )
         visual_master = cache_dir / "visual-master.mp4"
+        remotion_progress = (
+            (lambda fraction: _safe_progress(progress_cb, fraction * 0.85))
+            if progress_cb is not None
+            else None
+        )
         self.remotion.render_visual_master(
             props_path,
             visual_master,
-            public_dir=remotion_public_dir(video_dir),
+            public_dir=public_dir,
+            progress_cb=remotion_progress,
+        )
+        if progress_cb is not None:
+            _safe_progress(progress_cb, 0.85)
+        ffmpeg_progress = (
+            (lambda fraction: _safe_progress(progress_cb, 0.85 + fraction * 0.15))
+            if progress_cb is not None
+            else None
         )
         return self.ffmpeg.finalize_visual_master(
             request,
             visual_master,
-            progress_cb=progress_cb,
+            progress_cb=ffmpeg_progress,
         )
+
+
+def _safe_progress(progress_cb: ProgressCallback, fraction: float) -> None:
+    try:
+        progress_cb(max(0.0, min(1.0, fraction)))
+    except Exception:
+        pass

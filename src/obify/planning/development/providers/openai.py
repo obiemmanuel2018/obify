@@ -34,7 +34,12 @@ class OpenAIStoryDevelopmentProvider:
         try:
             return self._invoke(agent_input)
         except StoryDevelopmentAgentError as exc:
-            artifact_path = _write_provider_error_artifact(agent_input, context, exc)
+            artifact_path = _write_provider_error_artifact(
+                agent_input,
+                context,
+                exc,
+                model=_effective_model(self.settings, agent_input),
+            )
             raise StoryDevelopmentAgentError(f"{exc}; diagnostics={artifact_path}") from exc
 
     def _invoke(self, agent_input: dict[str, Any]) -> Any:
@@ -42,16 +47,17 @@ class OpenAIStoryDevelopmentProvider:
             from agents import Agent, Runner  # type: ignore
         except ImportError as exc:
             raise StoryDevelopmentAgentError(
-                "openai-agents is required for planning.provider=openai"
+                "openai-agents is required for openai planning models"
             ) from exc
 
         stage = str(agent_input.get("stage") or "unknown")
         stream_callback = agent_input.get("_stream_callback")
+        model = _effective_model(self.settings, agent_input)
         _emit_stream_event(
             stream_callback,
             {
                 "provider": "openai",
-                "model": self.settings.model,
+                "model": model,
                 "event": "stage_start",
                 "stage": stage,
             },
@@ -60,16 +66,31 @@ class OpenAIStoryDevelopmentProvider:
         try:
             result = _run_openai_agent(Runner, agent, str(agent_input["input"]))
         except Exception as exc:
-            raise StoryDevelopmentAgentError(
-                f"OpenAI stage {stage!r} failed; model={self.settings.model}; "
-                f"OpenAI Agents SDK run failed: {exc}"
-            ) from exc
+            if _looks_like_structured_parse_failure(exc):
+                raw_agent = _openai_agent(
+                    Agent,
+                    self.settings,
+                    _raw_retry_agent_input(agent_input, exc),
+                    structured_output=False,
+                )
+                try:
+                    result = _run_openai_agent(Runner, raw_agent, str(agent_input["input"]))
+                except Exception as retry_exc:
+                    raise StoryDevelopmentAgentError(
+                        f"OpenAI stage {stage!r} failed; model={model}; "
+                        f"OpenAI Agents SDK run failed: {retry_exc}"
+                    ) from retry_exc
+            else:
+                raise StoryDevelopmentAgentError(
+                    f"OpenAI stage {stage!r} failed; model={model}; "
+                    f"OpenAI Agents SDK run failed: {exc}"
+                ) from exc
         final_output = _final_output(result)
         _emit_stream_event(
             stream_callback,
             {
                 "provider": "openai",
-                "model": self.settings.model,
+                "model": model,
                 "event": "stage_result",
                 "stage": stage,
             },
@@ -93,14 +114,15 @@ def check_openai_story_development_readiness(
         issues.append(
             StoryDevelopmentReadinessIssue(
                 "error",
-                "openai-agents is required for planning.provider=openai",
+                "openai-agents is required for openai planning models",
             )
         )
-    if not os.environ.get(settings.api_key_env):
+    api_key_env = settings.api_key_env_for_provider("openai")
+    if not os.environ.get(api_key_env):
         issues.append(
             StoryDevelopmentReadinessIssue(
                 "error",
-                f"{settings.api_key_env} is required for planning.provider=openai",
+                f"{api_key_env} is required for openai planning models",
             )
         )
     return issues
@@ -112,6 +134,7 @@ def _openai_agent(
     agent_input: dict[str, Any],
     output_schema_cls: Any | None = None,
     model_settings_cls: Any | None = None,
+    structured_output: bool = True,
 ) -> Any:
     stage = str(agent_input.get("stage") or "stage")
     system = agent_input.get("system")
@@ -122,9 +145,10 @@ def _openai_agent(
     kwargs = {
         "name": f"obify-{stage.replace('_', '-')}",
         "instructions": instructions,
-        "model": settings.model,
-        "output_type": _openai_output_type(output_schema_cls),
+        "model": _effective_model(settings, agent_input),
     }
+    if structured_output:
+        kwargs["output_type"] = _openai_output_type(output_schema_cls)
     max_tokens = _effective_max_tokens(settings, agent_input)
     model_settings = _openai_model_settings(model_settings_cls, max_tokens)
     if model_settings is not None:
@@ -168,14 +192,42 @@ def _openai_model_settings(model_settings_cls: Any | None, max_tokens: int | Non
     return None
 
 
+def _looks_like_structured_parse_failure(exc: Exception) -> bool:
+    message = str(exc).lower()
+    return "invalid json" in message or "could not parse" in message or "parsing" in message
+
+
+def _raw_retry_agent_input(agent_input: dict[str, Any], exc: Exception) -> dict[str, Any]:
+    system = agent_input.get("system")
+    instructions = system if isinstance(system, str) and system.strip() else (
+        "You are an Obify script-development stage agent. Return the requested "
+        "stage envelope exactly."
+    )
+    return {
+        **agent_input,
+        "system": (
+            f"{instructions}\n\n"
+            "The previous structured response could not be parsed as JSON. "
+            f"Return raw JSON text only, with no markdown or commentary. Parser error: {exc}"
+        ),
+    }
+
+
 def _effective_max_tokens(settings: PlanningSettings, agent_input: dict[str, Any]) -> int | None:
     value = agent_input.get("settings", {}).get("max_tokens")
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
+    return settings.max_tokens
+
+
+def _effective_model(settings: PlanningSettings, agent_input: dict[str, Any]) -> str:
+    value = agent_input.get("settings", {}).get("model")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
     stage = agent_input.get("stage")
     if isinstance(stage, str):
-        return settings.max_tokens_for_stage(stage)
-    return settings.max_tokens
+        return settings.model_for_stage(stage)
+    return settings.model
 
 
 def _run_openai_agent(runner_cls: Any, agent: Any, prompt: str) -> Any:
@@ -220,6 +272,8 @@ def _write_provider_error_artifact(
     agent_input: dict[str, Any],
     context: DevelopmentChainContext,
     exc: StoryDevelopmentAgentError,
+    *,
+    model: str,
 ) -> str:
     stage = str(agent_input.get("stage") or "unknown")
     cache_dir = default_artifact_dir(context.request.path)
@@ -227,8 +281,7 @@ def _write_provider_error_artifact(
     payload = {
         "stage": stage,
         "provider": "openai",
-        "model": context.request.frontmatter.get("development_model")
-        or agent_input.get("settings", {}).get("model"),
+        "model": model,
         "error": str(exc),
         "prompt_preview": _trim_payload(agent_input.get("input", "")),
     }

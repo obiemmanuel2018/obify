@@ -16,6 +16,7 @@ def visual_clip_windows(
     voiceover_durations: dict[str, float],
     *,
     purpose: str,
+    scene_ids: set[str] | None = None,
 ) -> dict[str, tuple[float, float]]:
     manifest = load_manifest(video_dir / "manifest.yaml")
     voiceover_alignments = load_voiceover_alignment_cache(video_dir)
@@ -23,16 +24,18 @@ def visual_clip_windows(
     windows: dict[str, tuple[float, float]] = {}
     cursor = float(manifest.intro.duration_sec) if manifest.intro else 0.0
     for scene in manifest.scenes:
-        if scene.voiceover is None:
+        scene_duration = _scene_duration_hint(scene, voiceover_durations)
+        if scene_ids is not None and scene.id not in scene_ids:
+            cursor += scene_duration
+            continue
+        if scene.voiceover is None and scene.duration_sec is None:
             raise ValueError(
                 f"scene {scene.id!r}: {purpose} clip timing requires measured voiceover"
             )
-        try:
-            scene_duration = voiceover_durations[scene.id]
-        except KeyError as exc:
+        if scene_duration <= 0:
             raise ValueError(
                 f"scene {scene.id!r} is missing voiceover timing for {purpose} alignment"
-            ) from exc
+            )
 
         durations = visual_clip_durations(
             video_dir,
@@ -50,6 +53,18 @@ def visual_clip_windows(
             clip_cursor += float(duration or 0.0)
         cursor += float(scene_duration)
     return windows
+
+
+def _scene_duration_hint(scene, voiceover_durations: dict[str, float]) -> float:
+    measured = voiceover_durations.get(scene.id)
+    if measured is not None:
+        return float(measured)
+    if scene.duration_sec is not None:
+        return float(scene.duration_sec)
+    durations = [clip.duration_sec for clip in scene.visuals]
+    if durations and all(duration is not None for duration in durations):
+        return sum(float(duration) for duration in durations)
+    return 0.0
 
 
 def visual_clip_durations(

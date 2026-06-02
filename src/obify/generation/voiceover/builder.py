@@ -35,8 +35,9 @@ def build_voiceovers(
     retry_policy: RetryPolicy | None = None,
     run_id: str | None = None,
     progress_callback: ProgressCallback | None = None,
+    scene_ids: set[str] | None = None,
 ) -> VoiceoverBuildResult:
-    full_plan = plan_generation(video_dir, include_existing=not force)
+    full_plan = plan_generation(video_dir, include_existing=not force, scene_ids=scene_ids)
     voiceover_jobs = full_plan.jobs_for(AssetType.VOICEOVER)
     for job in voiceover_jobs:
         validate_voiceover_job(job)
@@ -61,6 +62,7 @@ def build_voiceovers(
         _write_voiceover_timing_cache(
             video_dir,
             run.results,
+            merge_existing=scene_ids is not None,
             providers=providers,
             provider_override=provider_override,
             progress_callback=progress_callback,
@@ -73,6 +75,7 @@ def _write_voiceover_timing_cache(
     video_dir: Path,
     results,
     *,
+    merge_existing: bool = False,
     providers: ProviderRegistry | None = None,
     provider_override: str | None = None,
     progress_callback: ProgressCallback | None = None,
@@ -109,8 +112,12 @@ def _write_voiceover_timing_cache(
                 )
             )
     if entries:
-        write_voiceover_timing_cache(video_dir, entries)
-        write_voiceover_alignment_cache(video_dir, alignment_entries)
+        write_voiceover_timing_cache(video_dir, entries, merge_existing=merge_existing)
+        write_voiceover_alignment_cache(
+            video_dir,
+            alignment_entries,
+            merge_existing=merge_existing,
+        )
 
 
 def _result_alignment(

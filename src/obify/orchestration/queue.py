@@ -72,6 +72,19 @@ def _render_with_optional_progress(renderer, request, progress_cb):
     return renderer.render(request)
 
 
+def _renderer_allows_low_resolution_stills(renderer: Renderer) -> bool:
+    return renderer.__class__.__name__ == "FFmpegRenderer"
+
+
+def _allow_quality_failures_for_low_resolution_ffmpeg(renderer: Renderer, readiness) -> bool:
+    if not _renderer_allows_low_resolution_stills(renderer):
+        return False
+    return any(
+        issue.level == "warning" and "still visual is too small" in issue.message
+        for issue in readiness.warnings
+    )
+
+
 def _render_one(
     video_dir: Path,
     renderer: Renderer,
@@ -114,7 +127,12 @@ def _render_one(
 
         if status_cb:
             status_cb("checking render readiness")
-        readiness = check_render_readiness(video_dir, settings=settings, status_cb=status_cb)
+        readiness = check_render_readiness(
+            video_dir,
+            settings=settings,
+            status_cb=status_cb,
+            strict_still_quality=not _renderer_allows_low_resolution_stills(renderer),
+        )
         if not readiness.ok:
             raise RuntimeError(render_readiness_error_summary(readiness))
         assert readiness.scene_list is not None
@@ -128,15 +146,18 @@ def _render_one(
         t0 = time.monotonic()
         if progress is not None:
             with progress(video_dir.name) as rp:
-                output_path = _render_with_optional_progress(renderer, RenderRequest(scene_list=scene_list, output_path=output_path), rp.update)
+                output_path = _render_with_optional_progress(renderer, RenderRequest(scene_list=scene_list, output_path=output_path, video_dir=video_dir), rp.update)
         else:
-            renderer.render(RenderRequest(scene_list=scene_list, output_path=output_path))
+            renderer.render(RenderRequest(scene_list=scene_list, output_path=output_path, video_dir=video_dir))
         render_time = time.monotonic() - t0
 
         if not isinstance(renderer, FakeRenderer):
             quality = inspect_output(output_path, scene_list)
             write_quality_report(quality, default_quality_report_path(video_dir))
-            if not quality.ok:
+            if not quality.ok and not _allow_quality_failures_for_low_resolution_ffmpeg(
+                renderer,
+                readiness,
+            ):
                 failures = "; ".join(
                     f"{check.name}: {check.detail}" for check in quality.failures()
                 )

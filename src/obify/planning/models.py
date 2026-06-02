@@ -88,6 +88,11 @@ class PlannedVisualClip:
     edit: dict[str, Any] | None = None
     camera: dict[str, Any] | None = None
     grade: dict[str, Any] | None = None
+    source_path: str | None = None
+    media_candidate_id: str | None = None
+    media_source_id: str | None = None
+    media_usage: str | None = None
+    media_attribution: str | None = None
 
 
 @dataclass(frozen=True)
@@ -258,6 +263,11 @@ def _visual_clip_from_dict(data: Any) -> PlannedVisualClip:
         edit=_mapping_or_none(data.get("edit")),
         camera=_mapping_or_none(data.get("camera")),
         grade=_mapping_or_none(data.get("grade")),
+        source_path=_optional_str(data.get("source_path")),
+        media_candidate_id=_optional_str(data.get("media_candidate_id")),
+        media_source_id=_optional_str(data.get("media_source_id")),
+        media_usage=_optional_str(data.get("media_usage")),
+        media_attribution=_optional_str(data.get("media_attribution")),
     )
 
 

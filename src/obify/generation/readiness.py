@@ -55,8 +55,9 @@ def check_generation_readiness(
     providers: ProviderRegistry | None = None,
     provider_override: str | None = None,
     force: bool = False,
+    scene_ids: set[str] | None = None,
 ) -> GenerationReadinessReport:
-    plan = plan_generation(video_dir, include_existing=not force)
+    plan = plan_generation(video_dir, include_existing=not force, scene_ids=scene_ids)
     planned_outputs = {job.output_path.resolve() for job in plan.jobs}
     issues: list[GenerationReadinessIssue] = []
 

@@ -31,14 +31,19 @@ def build_sound_effects(
     retry_policy: RetryPolicy | None = None,
     run_id: str | None = None,
     progress_callback: ProgressCallback | None = None,
+    scene_ids: set[str] | None = None,
 ) -> SoundEffectsBuildResult:
     voiceover_durations = None
     if not dry_run:
-        voiceover_durations = refresh_voiceover_timing_cache(video_dir, require_complete=True)
+        voiceover_durations = refresh_voiceover_timing_cache(
+            video_dir,
+            require_complete=scene_ids is None,
+        )
     full_plan = plan_generation(
         video_dir,
         include_existing=not force,
         voiceover_durations=voiceover_durations,
+        scene_ids=scene_ids,
     )
     sfx_jobs = full_plan.jobs_for(AssetType.SFX)
     if not dry_run:
@@ -46,6 +51,7 @@ def build_sound_effects(
             video_dir,
             sfx_jobs,
             voiceover_durations=voiceover_durations or {},
+            scene_ids=scene_ids,
         )
     for job in sfx_jobs:
         validate_sfx_job(job)
@@ -76,6 +82,7 @@ def _resolve_sfx_timing(
     jobs: list,
     *,
     voiceover_durations: dict[str, float],
+    scene_ids: set[str] | None = None,
 ) -> list:
     if not jobs:
         return jobs
@@ -83,6 +90,7 @@ def _resolve_sfx_timing(
         video_dir,
         voiceover_durations,
         purpose="sound effect",
+        scene_ids=scene_ids,
     )
     manifest = load_manifest(video_dir / "manifest.yaml")
     scene_windows = _scene_windows(manifest, voiceover_durations)
@@ -172,7 +180,11 @@ def _scene_windows(manifest, voiceover_durations: dict[str, float]) -> dict[str,
     windows: dict[str, tuple[float, float]] = {}
     cursor = 0.0
     for scene in manifest.scenes:
-        duration = float(voiceover_durations.get(scene.id) or 0.0)
+        duration = float(
+            voiceover_durations.get(scene.id)
+            or scene.duration_sec
+            or sum(float(clip.duration_sec or 0.0) for clip in scene.visuals)
+        )
         windows[scene.id] = (round(cursor, 2), round(duration, 2))
         cursor += duration
     return windows

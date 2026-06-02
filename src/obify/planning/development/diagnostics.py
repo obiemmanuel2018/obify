@@ -31,10 +31,11 @@ def error_diagnostic(
 def safe_settings(settings: PlanningSettings) -> dict[str, Any]:
     return {
         "provider": settings.provider,
-        "model": settings.model,
+        "model": settings.model_for_stage(""),
+        "model_ref": settings.model,
         "api_key_env": settings.api_key_env,
         "temperature": settings.temperature,
         "max_tokens": settings.max_tokens,
-        "token_budgets": dict(settings.development.token_budgets),
+        "models": dict(settings.development.models),
         "max_repair_attempts": settings.max_repair_attempts,
     }

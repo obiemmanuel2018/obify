@@ -8,11 +8,14 @@ import yaml
 from obify.generation.motion import build_motion
 from obify.generation.providers import ProviderRegistry, fake_provider_registry
 from obify.generation.timing import (
+    VoiceoverTimingEntry,
+    load_voiceover_timing_cache,
     load_voiceover_sidecar_alignment,
     transcription_from_elevenlabs_forced_alignment,
     transcription_from_elevenlabs_alignment,
     write_voiceover_alignment_cache,
     VoiceoverAlignmentEntry,
+    write_voiceover_timing_cache,
 )
 from obify.generation.voiceover import build_voiceovers
 from obify.core.transcription import Word
@@ -71,6 +74,22 @@ def test_voiceover_generation_writes_timing_cache(tmp_path: Path, monkeypatch):
     cache = yaml.safe_load((video / "cache" / "timing" / "voiceover.json").read_text(encoding="utf-8"))
     assert cache["voiceovers"][0]["scene_id"] == "scene-01"
     assert cache["voiceovers"][0]["duration_sec"] == 4.25
+
+
+def test_scoped_voiceover_timing_cache_merge_preserves_other_scenes(tmp_path: Path):
+    video = tmp_path / "video"
+    write_voiceover_timing_cache(
+        video,
+        [VoiceoverTimingEntry("scene-01", "assets/voiceover/scene-01.mp3", 4.0)],
+    )
+
+    write_voiceover_timing_cache(
+        video,
+        [VoiceoverTimingEntry("scene-02", "assets/voiceover/scene-02.mp3", 5.0)],
+        merge_existing=True,
+    )
+
+    assert load_voiceover_timing_cache(video) == {"scene-01": 4.0, "scene-02": 5.0}
 
 
 def test_voiceover_generation_aligns_existing_audio_without_sidecar(tmp_path: Path, monkeypatch):

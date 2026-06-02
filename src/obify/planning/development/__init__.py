@@ -4,6 +4,7 @@ from obify.planning.development.service import (
     StoryDevelopmentService,
 )
 from obify.planning.development.models import (
+    ContentDevelopmentRequest,
     DevelopedScene,
     DevelopedScript,
     AmbienceCue,
@@ -21,6 +22,7 @@ __all__ = [
     "AmbienceCue",
     "MusicArc",
     "ProductionPriority",
+    "ContentDevelopmentRequest",
     "StoryDevelopmentRequest",
     "VisualClip",
     "StoryDevelopmentService",

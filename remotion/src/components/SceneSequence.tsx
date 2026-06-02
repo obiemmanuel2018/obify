@@ -1,6 +1,7 @@
 import {Sequence, useVideoConfig} from "remotion";
 import type {EpisodeProps} from "../schema";
 import {PresentationPattern} from "../patterns";
+import {PresentationEventLayer} from "./PresentationEventLayer";
 
 export const SceneSequence = ({
   props,
@@ -18,6 +19,7 @@ export const SceneSequence = ({
   if (!scene) {
     throw new Error(`Missing presentation assignment for scene ${sceneId}`);
   }
+  const assets = props.assets[sceneId] ?? [];
   return (
     <Sequence
       from={from}
@@ -27,7 +29,14 @@ export const SceneSequence = ({
       <PresentationPattern
         templateFamily={props.presentation.templateFamily}
         scene={scene}
-        assets={props.assets[sceneId] ?? []}
+        assets={assets}
+        stylePack={props.stylePack}
+      />
+      <PresentationEventLayer
+        templateFamily={props.presentation.templateFamily}
+        baseScene={scene}
+        events={props.presentation.events[sceneId] ?? []}
+        assets={assets}
         stylePack={props.stylePack}
       />
     </Sequence>

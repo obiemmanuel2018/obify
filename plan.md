@@ -1024,7 +1024,7 @@ story.md
   research artifacts.
 - Verified `python -m pytest -q`: `902 passed`.
 
-## Phase 13: GPT Researcher And Tavily Provider Integration
+## Phase 13: GPT Researcher And Tavily Provider Integration [x]
 
 Goal:
 
@@ -1061,6 +1061,42 @@ Exit criteria:
   manual research.
 - Missing credentials produce a clear readiness failure.
 - Offline tests remain deterministic and do not require network access.
+
+Implemented:
+
+- Added `ResearchSettings` with GPT Researcher/Tavily configuration:
+
+```yaml
+research:
+  provider: gpt_researcher
+  depth: quick | standard | deep
+  report_type: research_report
+  report_format: markdown
+  tone: objective
+  retriever: tavily
+  openai_api_key_env: OPENAI_API_KEY
+  tavily_api_key_env: TAVILY_API_KEY
+  max_subtopics: 5
+  timeout_sec: 180
+```
+
+- Added `GPTResearcherProvider` behind the existing `ResearchProvider`
+  contract.
+- Supported standard/deep research through `conduct_research()` and quick
+  research through `quick_search()`.
+- Captured GPT Researcher report, context, sources, images, and costs into
+  Obify's `RawResearchResult`.
+- Kept discovered images as review-required `MediaCandidate` entries rather
+  than publishable assets.
+- Added provider readiness checks for the `gpt-researcher` package,
+  `OPENAI_API_KEY`, and `TAVILY_API_KEY`.
+- Added `obify research readiness` and `obify research run`.
+- Added mocked provider tests so offline regression does not require network
+  access or credentials.
+- Updated `config/settings.example.yaml` with the research provider block.
+- Verified focused research/settings/CLI tests, adjacent Phase 12/operations
+  tests, compile checks, and full regression.
+- Verified `python -m pytest -q`: `909 passed`.
 
 ## Phase 14: Operator UX, Docs, And Command Contracts
 

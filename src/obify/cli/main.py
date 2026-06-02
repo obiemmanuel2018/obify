@@ -8,6 +8,7 @@ from obify.cli import generation_commands as _generation_commands  # noqa: F401
 from obify.cli import operations_commands as _operations_commands  # noqa: F401
 from obify.cli import plan_commands as _plan_commands  # noqa: F401
 from obify.cli import presentation_commands as _presentation_commands  # noqa: F401
+from obify.cli import research_commands as _research_commands  # noqa: F401
 from obify.cli import render_commands as _render_commands  # noqa: F401
 from obify.cli import script_commands as _script_commands  # noqa: F401
 from obify.cli import stages_commands as _stages_commands  # noqa: F401

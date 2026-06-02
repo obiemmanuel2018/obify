@@ -71,6 +71,33 @@ planning:
 #     enabled: true
 #     ident_image_path: assets/brand/intent.png
 
+research:
+  # Used by `obify research readiness` and `obify research run`.
+  # GPT Researcher is the live provider; manual research remains the offline
+  # provider used by deterministic tests and hand-supplied evidence.
+  provider: gpt_researcher       # one of: gpt_researcher, manual
+  depth: standard                # one of: quick, standard, deep
+  report_type: research_report
+  report_format: markdown
+  tone: objective
+  retriever: tavily
+  # GPT Researcher reads these through environment variables. Obify sets them
+  # explicitly from YAML during research calls so cost/quality is predictable.
+  fast_llm: openai:gpt-4o-mini
+  smart_llm: openai:gpt-4o
+  strategic_llm: openai:gpt-4o
+  # Anthropic Claude models are supported for LLM slots, for example:
+  # fast_llm: Anthropic/claude-haiku-4-5
+  # smart_llm: Anthropic/claude-sonnet-4-5
+  # strategic_llm: Anthropic/claude-sonnet-4-5
+  # Keep embeddings on OpenAI; Obify rejects non-OpenAI embeddings.
+  embedding: openai:text-embedding-3-small
+  openai_api_key_env: OPENAI_API_KEY
+  anthropic_api_key_env: ANTHROPIC_API_KEY
+  tavily_api_key_env: TAVILY_API_KEY
+  max_subtopics: 5
+  timeout_sec: 180
+
 generation:
   # `obify generate readiness` checks these provider settings and verifies
   # required API key environment variables before paid generation calls.

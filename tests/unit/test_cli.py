@@ -222,6 +222,39 @@ def test_render_readiness_command_reports_ready(tmp_path: Path, monkeypatch):
     assert "Scenes: 1" in result.output
 
 
+def test_research_readiness_command_reports_manual_ready(tmp_path: Path):
+    settings = tmp_path / "settings.yaml"
+    settings.write_text("research:\n  provider: manual\n", encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["--settings", str(settings), "research", "readiness"])
+
+    assert result.exit_code == 0, result.output
+    assert "Research readiness: ready" in result.output
+    assert "provider: manual" in result.output
+
+
+def test_research_readiness_command_reports_gpt_researcher_blocked(tmp_path: Path, monkeypatch):
+    import importlib.metadata
+
+    def missing_package(name):
+        del name
+        raise importlib.metadata.PackageNotFoundError
+
+    monkeypatch.setattr("importlib.metadata.version", missing_package)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    settings = tmp_path / "settings.yaml"
+    settings.write_text("research:\n  provider: gpt_researcher\n", encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["--settings", str(settings), "research", "readiness"])
+
+    assert result.exit_code == 1
+    assert "Research readiness: blocked" in result.output
+    assert "gpt-researcher package is required" in result.output
+    assert "OPENAI_API_KEY is required" in result.output
+    assert "TAVILY_API_KEY is required" in result.output
+
+
 def test_generate_plan_command_prints_generated_assets(tmp_path: Path):
     v = tmp_path / "v"
     (v / "assets" / "stills").mkdir(parents=True)

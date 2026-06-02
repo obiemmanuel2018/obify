@@ -127,6 +127,25 @@ class GenerationSettings:
 
 
 @dataclass(frozen=True)
+class ResearchSettings:
+    provider: str = "gpt_researcher"
+    depth: str = "standard"
+    report_type: str = "research_report"
+    report_format: str = "markdown"
+    tone: str = "objective"
+    retriever: str = "tavily"
+    fast_llm: str = "openai:gpt-4o-mini"
+    smart_llm: str = "openai:gpt-4o"
+    strategic_llm: str = "openai:gpt-4o"
+    embedding: str = "openai:text-embedding-3-small"
+    openai_api_key_env: str = "OPENAI_API_KEY"
+    anthropic_api_key_env: str = "ANTHROPIC_API_KEY"
+    tavily_api_key_env: str = "TAVILY_API_KEY"
+    max_subtopics: int = 5
+    timeout_sec: float = 180.0
+
+
+@dataclass(frozen=True)
 class DevelopmentBudgetSettings:
     mode: str = "max"
     count: int = 4
@@ -220,6 +239,7 @@ class Settings:
     remotion: RemotionSettings = field(default_factory=RemotionSettings)
     planning: PlanningSettings = field(default_factory=PlanningSettings)
     generation: GenerationSettings = field(default_factory=GenerationSettings)
+    research: ResearchSettings = field(default_factory=ResearchSettings)
     whisper_cache_dir: Path | None = None
 
 
@@ -266,6 +286,7 @@ def load_settings(path: Path | None = None) -> Settings:
     rm = raw.get("remotion", {}) or {}
     pl = raw.get("planning", {}) or {}
     gn = raw.get("generation", {}) or {}
+    rs = raw.get("research", {}) or {}
     planning = _planning_settings(pl)
     generation = _generation_settings(gn)
 
@@ -281,6 +302,113 @@ def load_settings(path: Path | None = None) -> Settings:
         remotion=_remotion_settings(rm),
         planning=planning,
         generation=generation,
+        research=_research_settings(rs),
+    )
+
+
+def _research_settings(value) -> ResearchSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("research must be a mapping")
+    allowed = {
+        "provider",
+        "depth",
+        "report_type",
+        "report_format",
+        "tone",
+        "retriever",
+        "fast_llm",
+        "smart_llm",
+        "strategic_llm",
+        "embedding",
+        "openai_api_key_env",
+        "anthropic_api_key_env",
+        "tavily_api_key_env",
+        "max_subtopics",
+        "timeout_sec",
+    }
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "research contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    return ResearchSettings(
+        provider=_choice(
+            value.get("provider"),
+            default="gpt_researcher",
+            label="research.provider",
+            choices={"gpt_researcher", "manual"},
+        ),
+        depth=_choice(
+            value.get("depth"),
+            default="standard",
+            label="research.depth",
+            choices={"quick", "standard", "deep"},
+        ),
+        report_type=_non_empty_string(
+            value.get("report_type"),
+            default="research_report",
+            label="research.report_type",
+        ),
+        report_format=_non_empty_string(
+            value.get("report_format"),
+            default="markdown",
+            label="research.report_format",
+        ),
+        tone=_non_empty_string(
+            value.get("tone"),
+            default="objective",
+            label="research.tone",
+        ),
+        retriever=_non_empty_string(
+            value.get("retriever"),
+            default="tavily",
+            label="research.retriever",
+        ),
+        fast_llm=_research_llm_ref(
+            value.get("fast_llm"),
+            default="openai:gpt-4o-mini",
+            label="research.fast_llm",
+        ),
+        smart_llm=_research_llm_ref(
+            value.get("smart_llm"),
+            default="openai:gpt-4o",
+            label="research.smart_llm",
+        ),
+        strategic_llm=_research_llm_ref(
+            value.get("strategic_llm"),
+            default="openai:gpt-4o",
+            label="research.strategic_llm",
+        ),
+        embedding=_research_embedding_ref(
+            value.get("embedding"),
+            default="openai:text-embedding-3-small",
+            label="research.embedding",
+        ),
+        openai_api_key_env=_env_var_name(
+            value.get("openai_api_key_env"),
+            default="OPENAI_API_KEY",
+        ),
+        anthropic_api_key_env=_env_var_name(
+            value.get("anthropic_api_key_env"),
+            default="ANTHROPIC_API_KEY",
+        ),
+        tavily_api_key_env=_env_var_name(
+            value.get("tavily_api_key_env"),
+            default="TAVILY_API_KEY",
+        ),
+        max_subtopics=_int_at_least(
+            value.get("max_subtopics"),
+            default=5,
+            label="research.max_subtopics",
+            minimum=1,
+        ),
+        timeout_sec=_float_at_least(
+            value.get("timeout_sec"),
+            default=180.0,
+            label="research.timeout_sec",
+            minimum=1.0,
+        ),
     )
 
 
@@ -962,6 +1090,36 @@ def _non_empty_string(value, *, default: str, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise SettingsError(f"{label} must be a non-empty string")
     return value.strip()
+
+
+def _research_llm_ref(value, *, default: str, label: str) -> str:
+    ref = _non_empty_string(value, default=default, label=label)
+    provider, model = _split_research_model_ref(ref, label=label)
+    if provider not in {"openai", "anthropic"}:
+        raise SettingsError(f"{label} has unsupported provider: {provider}")
+    if not model:
+        raise SettingsError(f"{label} must include a model name")
+    return ref
+
+
+def _research_embedding_ref(value, *, default: str, label: str) -> str:
+    ref = _non_empty_string(value, default=default, label=label)
+    provider, model = _split_research_model_ref(ref, label=label)
+    if provider != "openai":
+        raise SettingsError(f"{label} must use an OpenAI embedding model")
+    if not model:
+        raise SettingsError(f"{label} must include an embedding model name")
+    return ref
+
+
+def _split_research_model_ref(value: str, *, label: str) -> tuple[str, str]:
+    if "/" in value:
+        provider, model = value.split("/", 1)
+    elif ":" in value:
+        provider, model = value.split(":", 1)
+    else:
+        raise SettingsError(f"{label} must use provider:model or Provider/model format")
+    return provider.strip().lower(), model.strip()
 
 
 def _planning_model_ref(value, *, default: str | None, label: str) -> str:

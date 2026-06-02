@@ -16,6 +16,7 @@ from obify.core.settings import (
     GenerationRetrySettings,
     PlanningSettings,
     PresentationPlanningSettings,
+    ResearchSettings,
     RemotionSettings,
     RendererSettings,
     Settings,
@@ -63,6 +64,81 @@ def test_ffmpeg_temp_dir_parsed(tmp_path: Path):
     s = load_settings(p)
 
     assert s.ffmpeg == FFmpegSettings(temp_dir=render_tmp)
+
+
+def test_research_settings_parsed(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "research:\n"
+        "  provider: gpt_researcher\n"
+        "  depth: deep\n"
+        "  report_type: custom_report\n"
+        "  report_format: markdown\n"
+        "  tone: analytical\n"
+        "  retriever: tavily\n"
+        "  fast_llm: openai:gpt-4o-mini\n"
+        "  smart_llm: openai:gpt-4o\n"
+        "  strategic_llm: Anthropic/claude-sonnet-4-5\n"
+        "  embedding: openai:text-embedding-3-small\n"
+        "  openai_api_key_env: OBIFY_OPENAI_KEY\n"
+        "  anthropic_api_key_env: OBIFY_ANTHROPIC_KEY\n"
+        "  tavily_api_key_env: OBIFY_TAVILY_KEY\n"
+        "  max_subtopics: 3\n"
+        "  timeout_sec: 90\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.research == ResearchSettings(
+        provider="gpt_researcher",
+        depth="deep",
+        report_type="custom_report",
+        report_format="markdown",
+        tone="analytical",
+        retriever="tavily",
+        fast_llm="openai:gpt-4o-mini",
+        smart_llm="openai:gpt-4o",
+        strategic_llm="Anthropic/claude-sonnet-4-5",
+        embedding="openai:text-embedding-3-small",
+        openai_api_key_env="OBIFY_OPENAI_KEY",
+        anthropic_api_key_env="OBIFY_ANTHROPIC_KEY",
+        tavily_api_key_env="OBIFY_TAVILY_KEY",
+        max_subtopics=3,
+        timeout_sec=90.0,
+    )
+
+
+def test_research_settings_reject_unknown_provider(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text("research:\n  provider: unknown\n", encoding="utf-8")
+
+    with pytest.raises(SettingsError, match="research.provider"):
+        load_settings(p)
+
+
+def test_research_settings_reject_non_openai_embedding(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "research:\n"
+        "  embedding: Anthropic/claude-sonnet-4-5\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SettingsError, match="research.embedding must use an OpenAI"):
+        load_settings(p)
+
+
+def test_research_settings_reject_unknown_llm_provider(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "research:\n"
+        "  smart_llm: mistral:large\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SettingsError, match="research.smart_llm has unsupported provider"):
+        load_settings(p)
 
 
 def test_remotion_settings_parsed(tmp_path: Path):

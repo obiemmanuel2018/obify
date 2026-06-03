@@ -48,7 +48,9 @@ class AnthropicStoryDevelopmentProvider:
         stage = current_input.get("stage") or "unknown"
         model = _effective_model(self.settings, current_input)
         max_attempts = 3
+        provider_requests = 0
         for provider_attempt in range(1, max_attempts + 1):
+            provider_requests += 1
             stderr_lines: deque[str] = deque(maxlen=25)
             recent_messages: deque[Any] = deque(maxlen=10)
             current_input["_stderr_callback"] = stderr_lines.append
@@ -127,8 +129,15 @@ class AnthropicStoryDevelopmentProvider:
                 raise error from exc
 
             if structured_output is not None:
-                return {"structured_response": structured_output, "output": "\n".join(text_parts)}
-            return {"output": "\n".join(text_parts)}
+                return {
+                    "structured_response": structured_output,
+                    "output": "\n".join(text_parts),
+                    "_telemetry": {"provider_requests": provider_requests},
+                }
+            return {
+                "output": "\n".join(text_parts),
+                "_telemetry": {"provider_requests": provider_requests},
+            }
 
         raise StoryDevelopmentAgentError(f"Claude stage {stage!r} failed after rate-limit retries")
 
@@ -185,9 +194,6 @@ def _effective_max_tokens(settings: PlanningSettings, agent_input: dict[str, Any
     value = agent_input.get("settings", {}).get("max_tokens")
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
-    stage = agent_input.get("stage")
-    if isinstance(stage, str):
-        return settings.max_tokens_for_stage(stage)
     return settings.max_tokens
 
 

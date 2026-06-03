@@ -27,13 +27,14 @@ For a new workspace, start here:
 mkdir "C:\Users\YourName\Desktop\Automation"
 cd "C:\Users\YourName\Desktop\Automation"
 obify init .
-obify create channel the-footnoted --name "The Footnoted"
-obify create video the-footnoted episode-01-shiphrah-puah --title "Episode 01"
+obify create channel --name "The Footnoted"
+obify create video the-footnoted --title "Episode 01"
 ```
 
 That creates `obify.settings.yaml`, `content/channels/`, a channel folder, and
-an episode folder with the expected `story.md`, `script.md`, `obify.yaml`,
-`inputs/`, `assets/`, `output/`, and `cache/` files.
+an episode folder with the expected `story.md`, `obify.yaml`, `inputs/`,
+`assets/`, `output/`, and `cache/` files. `script.md` is created later by
+`obify script develop`, or you can write it manually.
 
 Most days, the work looks like this:
 
@@ -118,7 +119,6 @@ Automation/
             output/
             cache/
             story.md
-            script.md
             obify.yaml
 ```
 
@@ -129,8 +129,8 @@ The simple rule:
 - `obify.settings.yaml` tells obify where the content lives.
 - `channel.yaml` stores shared channel defaults.
 - Channel-level `assets/` stores reusable brand, still, motion, and music files.
-- Each episode starts with `story.md` and `script.md`, then compiles to
-  `manifest.yaml`.
+- Each episode starts with `story.md`; `script.md` is added by script
+  development or written manually, then compiles to `manifest.yaml`.
 
 ## What To Read Later
 

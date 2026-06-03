@@ -5,12 +5,13 @@ This is the default Obify workflow for a real episode.
 ## 1. Create the Episode
 
 ```powershell
-obify create channel the-footnoted --name "The Footnoted"
-obify create video the-footnoted episode-01-shiphrah-puah --title "Episode 01"
+obify create channel --name "The Footnoted"
+obify create video the-footnoted --title "Episode 01"
 ```
 
-This creates the video folder, `script.md`, `obify.yaml`, `manifest.yaml`,
-`inputs/`, `assets/`, `cache/`, and `output/`.
+This creates the video folder, `story.md`, `obify.yaml`, `inputs/`, `assets/`,
+`cache/`, and `output/`. It does not create `script.md`; that happens in the
+next step.
 
 ## 2. Develop or Write `script.md`
 

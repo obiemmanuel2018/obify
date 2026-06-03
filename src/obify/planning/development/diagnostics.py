@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from obify.core.settings import PlanningSettings
+from obify.planning.development.pipeline.artifacts import read_stage_artifact, write_stage_artifact
 
 
 def write_diagnostic(cache_dir: Path, filename: str, payload: dict[str, Any]) -> None:
@@ -39,3 +40,20 @@ def safe_settings(settings: PlanningSettings) -> dict[str, Any]:
         "models": dict(settings.development.models),
         "max_repair_attempts": settings.max_repair_attempts,
     }
+
+
+def append_stage_telemetry(cache_dir: Path, payload: dict[str, Any]) -> None:
+    """Persist stage measurements without making diagnostics a pipeline dependency."""
+
+    filename = "development.telemetry.json"
+    try:
+        report = read_stage_artifact(cache_dir, filename)
+    except (OSError, ValueError, json.JSONDecodeError):
+        report = {}
+    entries = report.get("stages") if isinstance(report, dict) else None
+    if not isinstance(entries, list):
+        entries = []
+    try:
+        write_stage_artifact(cache_dir, filename, {"stages": [*entries, payload]})
+    except OSError:
+        pass

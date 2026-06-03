@@ -1,6 +1,7 @@
 from pathlib import Path
 import json
 import shutil
+from types import SimpleNamespace
 import yaml
 import pytest
 from click.testing import CliRunner
@@ -253,6 +254,56 @@ def test_research_readiness_command_reports_gpt_researcher_blocked(tmp_path: Pat
     assert "gpt-researcher package is required" in result.output
     assert "OPENAI_API_KEY is required" in result.output
     assert "TAVILY_API_KEY is required" in result.output
+
+
+def test_research_run_stamps_cutoff_for_news_channel_default(tmp_path: Path, monkeypatch):
+    content = tmp_path / "content"
+    channel = content / "channels" / "news-desk"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "name: News Desk\n"
+        "content:\n"
+        "  mode: news\n"
+        "  default_format: reported_update\n",
+        encoding="utf-8",
+    )
+    (video / "story.md").write_text("# Story\n\nA developing headline.", encoding="utf-8")
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(
+        f"content_root: {content.as_posix()}\n"
+        "research:\n"
+        "  provider: gpt_researcher\n",
+        encoding="utf-8",
+    )
+    captured = {}
+
+    class FakeResearchService:
+        def __init__(self, provider):
+            del provider
+
+        async def research(self, request):
+            captured["request"] = request
+            return SimpleNamespace(sources=(), claims=(), media_candidates=())
+
+    monkeypatch.setattr("obify.cli.research_commands._research_readiness", lambda settings: ())
+    monkeypatch.setattr("obify.cli.research_commands.GPTResearcherProvider", lambda settings: object())
+    monkeypatch.setattr("obify.cli.research_commands.ResearchService", FakeResearchService)
+
+    result = CliRunner().invoke(
+        cli,
+        ["--settings", str(settings), "research", "run", "episode-01"],
+    )
+
+    story_text = (video / "story.md").read_text(encoding="utf-8")
+    assert result.exit_code == 0, result.output
+    assert "reporting_cutoff:" in result.output
+    assert captured["request"].content_mode == "news"
+    assert captured["request"].format_profile == "reported_update"
+    assert captured["request"].reporting_cutoff
+    assert captured["request"].reporting_cutoff.endswith("Z")
+    assert "reporting_cutoff:" in story_text
+    assert captured["request"].reporting_cutoff in story_text
 
 
 def test_generate_plan_command_prints_generated_assets(tmp_path: Path):
@@ -1827,7 +1878,7 @@ def test_create_channel_uses_content_root(tmp_path: Path):
         cli,
         [
             "--settings", str(s),
-            "create", "channel", "the-footnoted",
+            "create", "channel",
             "--name", "The Footnoted",
             "--ken-burns-quality", "premium",
         ],
@@ -1846,7 +1897,46 @@ def test_create_channel_uses_content_root(tmp_path: Path):
     assert (channel / "videos").is_dir()
     data = yaml.safe_load((channel / "channel.yaml").read_text(encoding="utf-8"))
     assert data["name"] == "The Footnoted"
+    assert data["content"] == {
+        "mode": "documentary",
+        "default_format": "long_form_narrative",
+    }
     assert data["defaults"]["output"]["ken_burns_quality"] == "premium"
+    command_guide = channel / "command.md"
+    assert command_guide.exists()
+    command_text = command_guide.read_text(encoding="utf-8")
+    assert "commands:" in result.output
+    assert "next commands:" not in result.output
+    assert 'obify create video the-footnoted --title "Episode 01"' in command_text
+    assert "obify script develop episode-01" in command_text
+    assert "obify presentation prepare episode-01" in command_text
+    assert "obify presentation status episode-01" not in command_text
+    assert "obify presentation preview episode-01 --frame 90" not in command_text
+    assert "obify presentation review episode-01" not in command_text
+    assert "obify generate all episode-01" not in command_text
+    generation_commands = [
+        "obify generate stills episode-01",
+        "obify generate voiceover episode-01",
+        "obify generate sfx episode-01",
+        "obify generate music episode-01",
+        "obify generate motion episode-01",
+    ]
+    assert all(command in command_text for command in generation_commands)
+    assert [command_text.index(command) for command in generation_commands] == sorted(
+        command_text.index(command) for command in generation_commands
+    )
+    assert "obify research run" not in result.output
+
+
+def test_create_channel_requires_name_when_slug_is_omitted(tmp_path: Path):
+    content = tmp_path / "content"
+    s = tmp_path / "obify.settings.yaml"
+    s.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["--settings", str(s), "create", "channel"])
+
+    assert result.exit_code != 0
+    assert "--name is required when CHANNEL_SLUG is omitted" in result.output
 
 
 def test_create_channel_rejects_existing_channel(tmp_path: Path):
@@ -1864,6 +1954,54 @@ def test_create_channel_rejects_existing_channel(tmp_path: Path):
 
     assert result.exit_code != 0
     assert "already exists" in result.output.lower()
+
+
+def test_create_channel_accepts_content_defaults(tmp_path: Path):
+    content = tmp_path / "content"
+    s = tmp_path / "obify.settings.yaml"
+    s.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        [
+            "--settings", str(s),
+            "create", "channel", "news-desk",
+            "--name", "News Desk",
+            "--content-mode", "news",
+            "--format-profile", "reported_update",
+        ],
+    )
+
+    channel = content / "channels" / "news-desk"
+    assert result.exit_code == 0, result.output
+    data = yaml.safe_load((channel / "channel.yaml").read_text(encoding="utf-8"))
+    assert data["content"] == {
+        "mode": "news",
+        "default_format": "reported_update",
+    }
+    command_text = (channel / "command.md").read_text(encoding="utf-8")
+    assert "next commands:" not in result.output
+    assert "research run stamps reporting_cutoff into story.md" not in result.output
+    assert "obify research readiness" in command_text
+    assert "obify research run episode-01" in command_text
+    assert "obify script develop episode-01" in command_text
+    assert "obify presentation prepare episode-01" in command_text
+    assert "obify presentation status episode-01" not in command_text
+    assert "obify presentation preview episode-01 --frame 90" not in command_text
+    assert "obify presentation review episode-01" not in command_text
+    assert "obify generate all episode-01" not in command_text
+    generation_commands = [
+        "obify generate stills episode-01",
+        "obify generate voiceover episode-01",
+        "obify generate sfx episode-01",
+        "obify generate music episode-01",
+        "obify generate motion episode-01",
+    ]
+    assert all(command in command_text for command in generation_commands)
+    assert [command_text.index(command) for command in generation_commands] == sorted(
+        command_text.index(command) for command in generation_commands
+    )
 
 
 def test_create_video_creates_expected_episode_skeleton(tmp_path: Path):
@@ -1904,11 +2042,62 @@ def test_create_video_creates_expected_episode_skeleton(tmp_path: Path):
         "cache",
     ):
         assert (video / subdir).is_dir()
-    assert (video / "script.md").exists()
+    assert not (video / "script.md").exists()
     video_config = yaml.safe_load((video / "obify.yaml").read_text(encoding="utf-8"))
     assert video_config["title"] == "The Hidden Footnote"
     assert video_config["slug"] == "episode-03-hidden-footnote"
     assert not (video / "manifest.yaml").exists()
+
+
+def test_create_video_derives_episode_slug_from_title(tmp_path: Path):
+    content = tmp_path / "content"
+    channel = content / "channels" / "the-footnoted"
+    (channel / "videos").mkdir(parents=True)
+    s = tmp_path / "obify.settings.yaml"
+    s.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--settings", str(s),
+            "create", "video", "the-footnoted",
+            "--title", "Episode 01",
+        ],
+    )
+
+    video = channel / "videos" / "episode-01"
+    assert result.exit_code == 0, result.output
+    assert video.is_dir()
+    video_config = yaml.safe_load((video / "obify.yaml").read_text(encoding="utf-8"))
+    assert video_config["title"] == "Episode 01"
+    assert video_config["slug"] == "episode-01"
+
+
+def test_create_video_copies_channel_story_template(tmp_path: Path):
+    content = tmp_path / "content"
+    channel = content / "channels" / "the-friday-ledger"
+    template = channel / "inputs" / "references" / "story-template.md"
+    template.parent.mkdir(parents=True)
+    (channel / "videos").mkdir(parents=True)
+    template.write_text(
+        "# Friday Ledger Story\n\nUse this channel-specific brief.",
+        encoding="utf-8",
+    )
+    s = tmp_path / "obify.settings.yaml"
+    s.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--settings", str(s),
+            "create", "video", "the-friday-ledger",
+            "--title", "Episode 01",
+        ],
+    )
+
+    story = channel / "videos" / "episode-01" / "story.md"
+    assert result.exit_code == 0, result.output
+    assert story.read_text(encoding="utf-8") == template.read_text(encoding="utf-8")
 
 
 def test_create_video_rejects_missing_channel(tmp_path: Path):
@@ -1919,7 +2108,11 @@ def test_create_video_rejects_missing_channel(tmp_path: Path):
     runner = CliRunner()
     result = runner.invoke(
         cli,
-        ["--settings", str(s), "create", "video", "missing", "episode-01"],
+        [
+            "--settings", str(s),
+            "create", "video", "missing",
+            "--title", "Episode 01",
+        ],
     )
 
     assert result.exit_code != 0

@@ -13,7 +13,6 @@ from obify.cli import render_commands as _render_commands  # noqa: F401
 from obify.cli import script_commands as _script_commands  # noqa: F401
 from obify.cli import stages_commands as _stages_commands  # noqa: F401
 from obify.cli import timeline_commands as _timeline_commands  # noqa: F401
-from obify.cli import workspace_commands as _workspace_commands  # noqa: F401
 
 
 if __name__ == "__main__":

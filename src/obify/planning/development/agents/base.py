@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -9,6 +10,8 @@ from obify.core.settings import PlanningSettings
 from obify.editorial.contracts import role_editorial_policy, role_research_context
 from obify.media.resolution import media_context_for_role
 
+from obify.planning.development.diagnostics import append_stage_telemetry
+from obify.planning.development.pipeline.artifacts import default_artifact_dir
 from obify.planning.development.pipeline.context import DevelopmentChainContext, StageResult
 from obify.planning.development.validation.parser import agent_response_text, extract_json_object_text
 
@@ -19,6 +22,18 @@ class RoleAgentError(RuntimeError):
 class RoleAgentProvider(Protocol):
     def invoke_stage(self, agent_input: dict[str, Any], context: DevelopmentChainContext) -> Any:
         ...
+
+
+_ARTIFACT_DEPENDENCIES = {
+    "producer": (),
+    "story_editor": ("producer",),
+    "scene_writer": ("story_editor",),
+    "presentation_director": ("scene_writer",),
+    "visual_director": ("scene_writer", "presentation_director"),
+    "sound_music_designer": ("story_editor", "scene_writer", "visual_director"),
+}
+
+_SOURCE_TEXT_ROLES = {"producer", "story_editor"}
 
 
 @dataclass(frozen=True)
@@ -49,13 +64,65 @@ def run_role_agent(
     agent_input = build_role_agent_input(spec, context, settings)
     if stream_callback is not None:
         agent_input["_stream_callback"] = stream_callback
-    response = provider.invoke_stage(agent_input, context)
-    artifact = parse_role_response(spec.role, response)
-    validate_role_response_size(spec.role, artifact, settings)
+    started_at = time.monotonic()
+    telemetry = _stage_telemetry(spec.role, settings, provider, agent_input)
+    try:
+        response = provider.invoke_stage(agent_input, context)
+    except Exception as exc:
+        _write_stage_telemetry(
+            context,
+            telemetry,
+            started_at,
+            status="error",
+            failure_phase="provider_invoke",
+            error=exc,
+        )
+        raise
+    telemetry.update(_response_telemetry(response))
+    try:
+        artifact = parse_role_response(spec.role, response)
+    except Exception as exc:
+        _write_stage_telemetry(
+            context,
+            telemetry,
+            started_at,
+            status="error",
+            failure_phase="response_parse",
+            error=exc,
+        )
+        raise
+    telemetry.update(_artifact_telemetry(artifact))
+    try:
+        validate_role_response_size(spec.role, artifact, settings)
+    except Exception as exc:
+        _write_stage_telemetry(
+            context,
+            telemetry,
+            started_at,
+            status="error",
+            failure_phase="response_size_validation",
+            error=exc,
+        )
+        raise
     if not artifact.data:
         if allow_fallback:
+            _write_stage_telemetry(
+                context,
+                telemetry,
+                started_at,
+                status="fallback",
+                failure_phase="empty_data",
+            )
             return fallback(context, settings)
+        _write_stage_telemetry(
+            context,
+            telemetry,
+            started_at,
+            status="error",
+            failure_phase="empty_data",
+        )
         raise RoleAgentError(f"{spec.role} agent returned empty data")
+    _write_stage_telemetry(context, telemetry, started_at, status="ok")
     return artifact
 
 
@@ -68,46 +135,23 @@ def build_role_agent_input(
         "task": {
             "role": spec.role,
             "title": spec.title,
-            "instructions": spec.instructions,
             "expected_response": {
                 "stage": spec.role,
-                "summary": "short production summary",
-                "data": spec.expected_data,
+                "summary": "string",
+                "data": _compact_schema(spec.expected_data),
             },
         },
-        "story": {
-            "path": str(context.request.path),
-            "title": context.request.title,
-            "frontmatter": context.request.frontmatter,
-            "target_duration": context.request.target_duration,
-            "tone": context.request.tone,
-            "visual_style": context.request.visual_style,
-            "audience": context.request.audience,
-            "constraints": list(context.request.constraints),
-            "body": context.request.body,
-        },
-        "content": {
-            "mode": context.request.content_mode,
-            "format_profile": context.request.format_profile,
-            "topic": context.request.topic,
-            "source_material": context.request.source_material,
-            "reporting_cutoff": context.request.reporting_cutoff,
-            "metadata": context.request.metadata,
-        },
+        "story": _story_context(spec.role, context),
+        "content": _content_context(spec.role, context),
         "editorial_policy": role_editorial_policy(spec.role, context.request),
-        "channel": {
-            "name": context.request.channel_name,
-            "opening": context.request.channel_opening,
-        },
-        "production_constraints": _production_constraints(settings, spec, context),
-        "locked_artifacts": [
+        "channel": _without_empty(
             {
-                "stage": artifact.stage,
-                "summary": artifact.summary,
-                "data": _public_data(artifact.data),
+                "name": context.request.channel_name,
+                "opening": context.request.channel_opening,
             }
-            for artifact in context.artifacts
-        ],
+        ),
+        "production_constraints": _production_constraints(settings, spec, context),
+        "locked_artifacts": _locked_artifacts_for_role(spec.role, context),
         "response_rules": [
             "Return only valid JSON.",
             "Return an object with stage, summary, and data keys.",
@@ -127,13 +171,14 @@ def build_role_agent_input(
         f"You are Obify's {spec.title}. {spec.instructions} "
         "Use locked artifacts as the source of truth. Return only the requested JSON object."
     )
+    serialized_payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return {
         "stage": spec.role,
         "system": system,
-        "input": json.dumps(payload, indent=2, ensure_ascii=False),
+        "input": serialized_payload,
         "messages": [
             {"role": "system", "content": system},
-            {"role": "user", "content": json.dumps(payload, indent=2, ensure_ascii=False)},
+            {"role": "user", "content": serialized_payload},
         ],
     }
 
@@ -213,7 +258,203 @@ def _first_oversized_string(value: Any, max_chars: int, path: str = "data") -> t
 
 
 def _public_data(data: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in data.items() if not key.startswith("_")}
+    return {
+        key: value
+        for key, value in data.items()
+        if not key.startswith("_") and key != "cache_version"
+    }
+
+
+def _stage_telemetry(
+    role: str,
+    settings: PlanningSettings,
+    provider: RoleAgentProvider,
+    agent_input: dict[str, Any],
+) -> dict[str, Any]:
+    prompt = str(agent_input.get("input") or "")
+    system = str(agent_input.get("system") or "")
+    input_chars = len(prompt) + len(system)
+    return {
+        "stage": role,
+        "provider": settings.provider_for_stage(role),
+        "model": settings.model_for_stage(role),
+        "provider_adapter": type(provider).__name__,
+        "input_chars": input_chars,
+        "estimated_input_tokens": _estimated_tokens(input_chars),
+        "configured_max_output_tokens": settings.max_tokens,
+    }
+
+
+def _response_telemetry(response: Any) -> dict[str, Any]:
+    text = agent_response_text(response)
+    output_chars = len(text)
+    telemetry = {
+        "raw_output_chars": output_chars,
+        "estimated_raw_output_tokens": _estimated_tokens(output_chars),
+    }
+    if isinstance(response, dict) and isinstance(response.get("_telemetry"), dict):
+        telemetry["provider_telemetry"] = response["_telemetry"]
+    return telemetry
+
+
+def _artifact_telemetry(artifact: StageResult) -> dict[str, Any]:
+    serialized = json.dumps(
+        {"stage": artifact.stage, "summary": artifact.summary, "data": artifact.data},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return {
+        "parsed_output_chars": len(serialized),
+        "estimated_parsed_output_tokens": _estimated_tokens(len(serialized)),
+    }
+
+
+def _write_stage_telemetry(
+    context: DevelopmentChainContext,
+    telemetry: dict[str, Any],
+    started_at: float,
+    *,
+    status: str,
+    failure_phase: str | None = None,
+    error: Exception | None = None,
+) -> None:
+    payload = {
+        **telemetry,
+        "status": status,
+        "duration_ms": round((time.monotonic() - started_at) * 1000, 3),
+    }
+    if failure_phase is not None:
+        payload["failure_phase"] = failure_phase
+    if error is not None:
+        payload["error_type"] = type(error).__name__
+        payload["error"] = str(error)
+    append_stage_telemetry(default_artifact_dir(context.request.path), payload)
+
+
+def _estimated_tokens(chars: int) -> int:
+    return max(1, (chars + 3) // 4)
+
+
+def _story_context(role: str, context: DevelopmentChainContext) -> dict[str, Any]:
+    story = {
+        "path": str(context.request.path),
+        "title": context.request.title,
+        "target_duration": context.request.target_duration,
+        "tone": context.request.tone,
+        "visual_style": context.request.visual_style,
+        "audience": context.request.audience,
+        "constraints": list(context.request.constraints),
+    }
+    if role in _SOURCE_TEXT_ROLES:
+        story["frontmatter"] = context.request.frontmatter
+        story["body"] = context.request.body
+    return _without_empty(story)
+
+
+def _content_context(role: str, context: DevelopmentChainContext) -> dict[str, Any]:
+    content = {
+        "mode": context.request.content_mode,
+        "format_profile": context.request.format_profile,
+        "topic": context.request.topic,
+        "reporting_cutoff": context.request.reporting_cutoff,
+        "metadata": context.request.metadata,
+    }
+    if role in _SOURCE_TEXT_ROLES:
+        content["source_material"] = context.request.source_material
+    return _without_empty(content)
+
+
+def _compact_schema(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _compact_schema(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_compact_schema(item) for item in value]
+    if not isinstance(value, str):
+        return value
+    lowered = value.lower()
+    if "|" in value and len(value) <= 140:
+        return value.split(";", 1)[0]
+    if "null" in lowered:
+        return "value|null"
+    for hint in ("boolean", "integer", "number", "object", "timestamp", "string"):
+        if hint in lowered:
+            return hint
+    return "value"
+
+
+def _without_empty(value: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: item
+        for key, item in value.items()
+        if item is not None and item != "" and item != [] and item != {}
+    }
+
+
+def _locked_artifacts_for_role(
+    role: str,
+    context: DevelopmentChainContext,
+) -> list[dict[str, Any]]:
+    dependencies = _ARTIFACT_DEPENDENCIES.get(role, ())
+    artifacts_by_stage = {artifact.stage: artifact for artifact in context.artifacts}
+    return [
+        {
+            "stage": stage,
+            "summary": artifacts_by_stage[stage].summary,
+            "data": _project_artifact_data(role, stage, artifacts_by_stage[stage].data),
+        }
+        for stage in dependencies
+        if stage in artifacts_by_stage
+    ]
+
+
+def _project_artifact_data(role: str, stage: str, data: dict[str, Any]) -> dict[str, Any]:
+    public_data = _public_data(data)
+    if role == "scene_writer" and stage == "story_editor":
+        return _selected_data(
+            public_data,
+            "core_promise",
+            "narrative_beats",
+            "story_contract",
+            "truth_review",
+            "scene_writing_guidance",
+            "editorial_contract",
+        )
+    if role == "sound_music_designer" and stage == "story_editor":
+        return _selected_data(public_data, "narrative_beats", "emotional_arc")
+    if role == "sound_music_designer" and stage == "scene_writer":
+        return _selected_data(public_data, "scenes")
+    if role == "sound_music_designer" and stage == "visual_director":
+        return {"visuals": _sound_visual_context(public_data.get("visuals"))}
+    return public_data
+
+
+def _selected_data(data: dict[str, Any], *keys: str) -> dict[str, Any]:
+    return {key: data[key] for key in keys if key in data}
+
+
+def _sound_visual_context(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    visuals = []
+    for visual in value:
+        if not isinstance(visual, dict):
+            continue
+        clips = []
+        for clip in visual.get("clips", []):
+            if not isinstance(clip, dict):
+                continue
+            clips.append(
+                _selected_data(
+                    clip,
+                    "id",
+                    "clip_id",
+                    "type",
+                    "anchor_text",
+                    "visual_intent",
+                )
+            )
+        visuals.append({"scene_id": visual.get("scene_id"), "clips": clips})
+    return visuals
 
 
 def _production_constraints(

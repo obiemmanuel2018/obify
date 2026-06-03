@@ -412,6 +412,12 @@ def _require_voiceover_anchor(value: str, field_name: str) -> None:
         )
 
 
+def sanitize_voiceover_anchor(value: str) -> str:
+    return " ".join(
+        "".join(char for char in value if char not in _ANCHOR_DISALLOWED_CHARS).split()
+    )
+
+
 def _require_intensity(value: str) -> None:
     if value not in {"restrained", "low", "medium", "high"}:
         raise PresentationError(f"unsupported presentation intensity: {value!r}")

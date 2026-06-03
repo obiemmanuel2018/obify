@@ -12,8 +12,6 @@ class StoryContract:
 
 @dataclass(frozen=True)
 class StoryEdit:
-    enhanced_story: str
-    story_summary: str
     core_promise: str
     narrative_beats: tuple[dict, ...] = ()
     emotional_arc: tuple[dict, ...] = ()

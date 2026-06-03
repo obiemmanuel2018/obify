@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import click
+import yaml
 
 from obify.cli.root import _resolve_story_path, cli
 from obify.core.settings import Settings
@@ -13,6 +17,7 @@ from obify.research.providers import (
     GPTResearcherProvider,
     check_gpt_researcher_readiness,
 )
+from obify.services.scripts import with_channel_context
 
 
 @cli.group(name="research")
@@ -59,7 +64,15 @@ def research_run_cmd(
         raise click.ClickException("research provider is not ready")
 
     story = _resolve_story_path(story_path, settings)
-    request = parse_story_file(story)
+    request = with_channel_context(parse_story_file(story))
+    generated_cutoff = None
+    if request.content_mode == "news" and not request.reporting_cutoff:
+        generated_cutoff = _utc_reporting_cutoff()
+        request = replace(
+            request,
+            reporting_cutoff=generated_cutoff,
+            frontmatter={**request.frontmatter, "reporting_cutoff": generated_cutoff},
+        )
     research_request = ResearchRequest(
         query=query or request.topic or request.title or request.body[:240],
         content_path=request.path,
@@ -72,7 +85,11 @@ def research_run_cmd(
     click.echo(f"provider: {selected_provider}")
     service = ResearchService(GPTResearcherProvider(settings.research))
     dossier = asyncio.run(service.research(research_request))
+    if generated_cutoff:
+        _write_story_frontmatter_value(story, "reporting_cutoff", generated_cutoff)
     click.secho("Research complete", fg="green")
+    if generated_cutoff:
+        click.echo(f"reporting_cutoff: {generated_cutoff}")
     click.echo(f"sources: {len(dossier.sources)}")
     click.echo(f"claims: {len(dossier.claims)}")
     click.echo(f"media candidates: {len(dossier.media_candidates)}")
@@ -85,3 +102,41 @@ def _research_readiness(settings: Settings):
     if settings.research.provider == "gpt_researcher":
         return check_gpt_researcher_readiness(settings.research)
     return ()
+
+
+def _utc_reporting_cutoff() -> str:
+    return (
+        datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
+def _write_story_frontmatter_value(path: Path, key: str, value: str) -> None:
+    frontmatter, body = _read_story_parts(path)
+    frontmatter[key] = value
+    rendered_frontmatter = yaml.safe_dump(
+        frontmatter,
+        sort_keys=False,
+        allow_unicode=True,
+    ).strip()
+    path.write_text(
+        f"---\n{rendered_frontmatter}\n---\n\n{body.lstrip()}",
+        encoding="utf-8",
+    )
+
+
+def _read_story_parts(path: Path) -> tuple[dict[str, Any], str]:
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}, text
+    for index, line in enumerate(lines[1:], start=1):
+        if line.strip() == "---":
+            raw = "\n".join(lines[1:index])
+            parsed = yaml.safe_load(raw) or {}
+            if not isinstance(parsed, dict):
+                raise click.ClickException(f"{path}: frontmatter must be a YAML mapping")
+            return dict(parsed), "\n".join(lines[index + 1 :])
+    raise click.ClickException(f"{path}: frontmatter starts with --- but has no closing ---")

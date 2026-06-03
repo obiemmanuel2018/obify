@@ -63,10 +63,7 @@ def cli(ctx: click.Context, settings_path: Path | None, content_root: Path | Non
     try:
         settings = load_settings(settings_path)
     except SettingsError as e:
-        if ctx.invoked_subcommand == "init-config":
-            settings = Settings()
-        else:
-            raise click.UsageError(str(e))
+        raise click.UsageError(str(e))
     if content_root is not None:
         from dataclasses import replace
         settings = replace(settings, content_root=content_root)

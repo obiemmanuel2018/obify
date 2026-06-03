@@ -10,10 +10,12 @@ import yaml
 from obify.core.project import (
     create_channel_layout,
     create_video_layout,
+    default_channel_story_template,
     default_story_template,
     default_video_config,
 )
 from obify.core.settings import Settings
+from obify.editorial.profiles import default_profile_registry
 
 
 class AuthoringError(ValueError):
@@ -42,6 +44,8 @@ class EpisodeSummary:
 class ChannelCreateResult:
     channel_dir: Path
     channel_config_path: Path
+    command_guide_path: Path
+    story_template_path: Path
     created_dirs: tuple[Path, ...]
 
 
@@ -145,18 +149,29 @@ def create_channel(
     settings: Settings,
     name: str | None = None,
     ken_burns_quality: str = "premium",
+    content_mode: str = "documentary",
+    format_profile: str = "long_form_narrative",
 ) -> ChannelCreateResult:
     channel_slug = ensure_slug(channel_slug, label="channel slug")
+    default_profile_registry().content(content_mode)
+    default_profile_registry().format(format_profile)
     channel_dir = settings.content_root / "channels" / channel_slug
     if channel_dir.exists():
         raise FileExistsError(f"channel already exists: {channel_dir}")
 
     layout = create_channel_layout(channel_dir)
     channel_config_path = channel_dir / "channel.yaml"
+    command_guide_path = channel_dir / "command.md"
+    story_template_path = channel_dir / "inputs" / "references" / "story-template.md"
+    channel_name = name or title_from_slug(channel_slug)
     _write_yaml_new(
         channel_config_path,
         {
-            "name": name or title_from_slug(channel_slug),
+            "name": channel_name,
+            "content": {
+                "mode": content_mode,
+                "default_format": format_profile,
+            },
             "opening": {
                 "channel_announcement": {
                     "enabled": False,
@@ -178,9 +193,27 @@ def create_channel(
             },
         },
     )
+    _write_text_new(
+        command_guide_path,
+        _channel_command_guide(
+            channel_slug,
+            name=channel_name,
+            content_mode=content_mode,
+        ),
+    )
+    _write_text_new(
+        story_template_path,
+        default_channel_story_template(
+            channel_name=channel_name,
+            content_mode=content_mode,
+            format_profile=format_profile,
+        ),
+    )
     return ChannelCreateResult(
         channel_dir=channel_dir,
         channel_config_path=channel_config_path,
+        command_guide_path=command_guide_path,
+        story_template_path=story_template_path,
         created_dirs=layout.created_dirs,
     )
 
@@ -274,7 +307,10 @@ def create_episode(
     config_path = video_dir / "obify.yaml"
     story_path = video_dir / "story.md"
     _write_yaml_new(config_path, default_video_config(title, resolved_slug))
-    _write_text_new(story_path, story if story is not None else default_story_template(title))
+    story_content = story
+    if story_content is None:
+        story_content = _story_from_channel_template(channel_dir, title)
+    _write_text_new(story_path, story_content)
     return EpisodeCreateResult(
         video_dir=video_dir,
         story_path=story_path,
@@ -382,6 +418,129 @@ def _write_text_new(path: Path, text: str) -> None:
         raise FileExistsError(f"file already exists: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def _story_from_channel_template(channel_dir: Path, title: str) -> str:
+    template_path = channel_dir / "inputs" / "references" / "story-template.md"
+    if not template_path.exists():
+        return default_story_template(title)
+    template = template_path.read_text(encoding="utf-8")
+    return _replace_frontmatter_title(template, title)
+
+
+def _replace_frontmatter_title(markdown: str, title: str) -> str:
+    lines = markdown.splitlines()
+    if not lines or lines[0] != "---":
+        return markdown
+    try:
+        end_index = lines.index("---", 1)
+    except ValueError:
+        return markdown
+    replaced = False
+    for index in range(1, end_index):
+        if lines[index].startswith("title:"):
+            lines[index] = f"title: {title}"
+            replaced = True
+            break
+    if not replaced:
+        lines.insert(1, f"title: {title}")
+    suffix = "\n" if markdown.endswith("\n") else ""
+    return "\n".join(lines) + suffix
+
+
+def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str) -> str:
+    episode_slug = "episode-01"
+    lines = [
+        f"# {name} Commands",
+        "",
+        "Run these from the Obify project folder after activating the virtual environment.",
+        "",
+        "## 1. Create an Episode",
+        "",
+        f"```powershell\nobify create video {channel_slug} --title \"Episode 01\"\n```",
+        "",
+        "Creates the episode folder with `story.md`, `obify.yaml`, assets, cache, and output folders.",
+        "",
+        "## 2. Draft the Story",
+        "",
+        f"Edit `content/channels/{channel_slug}/videos/{episode_slug}/story.md` with the episode source material.",
+        "",
+    ]
+    if content_mode == "news":
+        lines.extend(
+            [
+                "## 3. Run Research",
+                "",
+                "```powershell\nobify research readiness\n```",
+                "",
+                "Checks whether the configured research provider is ready.",
+                "",
+                f"```powershell\nobify research run {episode_slug}\n```",
+                "",
+                "Collects research for the episode and stamps `reporting_cutoff` into `story.md` when it is missing.",
+                "",
+            ]
+        )
+        next_step = 4
+    else:
+        next_step = 3
+    lines.extend(
+        [
+            f"## {next_step}. Develop the Script",
+            "",
+            f"```powershell\nobify script develop {episode_slug}\n```",
+            "",
+            "Turns the story into a production-ready script.",
+            "",
+            f"## {next_step + 1}. Build the Plan",
+            "",
+            f"```powershell\nobify plan {episode_slug}\n```",
+            "",
+            "Creates the production plan used by asset generation and manifest compilation.",
+            "",
+            f"## {next_step + 2}. Compile the Manifest",
+            "",
+            f"```powershell\nobify manifest compile {episode_slug} --force\n```",
+            "",
+            "Writes `manifest.yaml` from the current story, script, and plan.",
+            "",
+            f"## {next_step + 3}. Prepare the Presentation",
+            "",
+            f"```powershell\nobify presentation prepare {episode_slug}\n```",
+            "",
+            "Builds the presentation plan, QA report, variation report, and review HTML from the manifest.",
+            "",
+            f"## {next_step + 4}. Check Generation Readiness",
+            "",
+            f"```powershell\nobify generate readiness {episode_slug}\n```",
+            "",
+            "Reports missing inputs before spending generation budget.",
+            "",
+            f"## {next_step + 5}. Generate Assets",
+            "",
+            "\n".join(
+                [
+                    "```powershell",
+                    f"obify generate stills {episode_slug}",
+                    f"obify generate voiceover {episode_slug}",
+                    f"obify generate sfx {episode_slug}",
+                    f"obify generate music {episode_slug}",
+                    f"obify generate motion {episode_slug}",
+                    "```",
+                ]
+            ),
+            "",
+            "Generates stills, voiceover, sound effects, music, and motion in order.",
+            "",
+            f"## {next_step + 6}. Build the Video",
+            "",
+            f"```powershell\nobify build {episode_slug} --force\n```",
+            "",
+            "Renders the final MP4 output.",
+            "",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def _episode_state_warnings(video_dir: Path) -> list[str]:

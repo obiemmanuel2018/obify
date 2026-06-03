@@ -148,7 +148,7 @@ def script_develop_cmd(
     from obify.planning.development.validation.validator import validate_developed_script
     from obify.planning.development.story import StoryParseError
     from obify.planning.script import parse_script, validate_script
-    from obify.services.scripts import stamp_script_generator
+    from obify.services.scripts import stamp_script_generator, with_channel_context
 
     settings: Settings = ctx.obj["settings"]
     story_path = _resolve_story_path(story_path, settings)
@@ -159,10 +159,14 @@ def script_develop_cmd(
         f"model: {settings.planning.model}, "
         f"repair attempts: {settings.planning.max_repair_attempts}"
     )
+    if settings.planning.development.models:
+        click.echo("development stage models:")
+        for stage, model in settings.planning.development.models.items():
+            click.echo(f"- {stage}: {model}")
 
     try:
         click.echo("reading story...")
-        request = parse_story_file(story_path)
+        request = with_channel_context(parse_story_file(story_path))
         click.echo(f"story title: {request.title or story_path.stem}")
         if mode != "intelligent":
             raise ValueError(f"unsupported script development mode: {mode}")
@@ -263,6 +267,7 @@ def script_develop_stage_cmd(
     from obify.planning.development.providers.contracts import StoryDevelopmentAgentError
     from obify.planning.development.providers.factory import build_story_development_provider
     from obify.planning.development.story import StoryParseError
+    from obify.services.scripts import with_channel_context
 
     settings: Settings = ctx.obj["settings"]
     story_path = _resolve_story_path(story_path, settings)
@@ -272,7 +277,7 @@ def script_develop_stage_cmd(
         f"model: {settings.planning.model_ref_for_stage(stage)}"
     )
     try:
-        request = parse_story_file(story_path)
+        request = with_channel_context(parse_story_file(story_path))
         with _ScriptDevelopmentLoader(settings.planning.provider_for_stage(stage), settings.planning.model_for_stage(stage)) as loader:
             artifact = run_development_stage(
                 request,

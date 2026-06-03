@@ -15,6 +15,7 @@ from obify.planning.development.pipeline.context import DevelopmentChainContext,
 from obify.planning.development.renderer import render_developed_script
 from obify.planning.script import parse_script
 from obify.planning.development.story import parse_story
+from obify.services.scripts import with_channel_context
 
 
 def test_story_development_request_remains_compatibility_alias():
@@ -56,6 +57,67 @@ Reported source material.
     content, _ = resolve_request_profiles(request)
     assert content.research_policy == "required"
     assert content.presentation_catalog == "news"
+
+
+def test_channel_content_defaults_apply_when_story_omits_profiles(tmp_path):
+    channel = tmp_path / "channels" / "news-desk"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        """name: News Desk
+content:
+  mode: news
+  default_format: reported_update
+""",
+        encoding="utf-8",
+    )
+    story = video / "story.md"
+    story.write_text(
+        """---
+title: News Update
+reporting_cutoff: 2026-06-03T12:00:00+01:00
+---
+
+Reported source material.
+""",
+        encoding="utf-8",
+    )
+
+    request = with_channel_context(parse_story(story.read_text(encoding="utf-8"), path=story))
+
+    assert request.content_mode == "news"
+    assert request.format_profile == "reported_update"
+    assert request.channel_name == "News Desk"
+
+
+def test_story_frontmatter_overrides_channel_content_defaults(tmp_path):
+    channel = tmp_path / "channels" / "news-desk"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        """content:
+  mode: news
+  default_format: reported_update
+""",
+        encoding="utf-8",
+    )
+    story = video / "story.md"
+    story.write_text(
+        """---
+title: Explainer
+content_mode: documentary
+format_profile: explainer
+---
+
+Background source material.
+""",
+        encoding="utf-8",
+    )
+
+    request = with_channel_context(parse_story(story.read_text(encoding="utf-8"), path=story))
+
+    assert request.content_mode == "documentary"
+    assert request.format_profile == "explainer"
 
 
 def test_news_profile_requires_reporting_cutoff():
@@ -100,9 +162,10 @@ def test_role_agent_input_includes_general_content_context():
         PlanningSettings(),
     )
 
-    assert '"mode": "news"' in agent_input["input"]
-    assert '"format_profile": "reported_update"' in agent_input["input"]
-    assert '"reporting_cutoff": "2026-06-02T12:00:00+01:00"' in agent_input["input"]
+    payload = json.loads(agent_input["input"])
+    assert payload["content"]["mode"] == "news"
+    assert payload["content"]["format_profile"] == "reported_update"
+    assert payload["content"]["reporting_cutoff"] == "2026-06-02T12:00:00+01:00"
 
 
 def test_news_role_agent_inputs_receive_role_specific_dossier_context():

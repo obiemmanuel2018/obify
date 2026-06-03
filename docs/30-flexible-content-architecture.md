@@ -37,6 +37,21 @@ Formats remain independent from topics:
 - `recap`
 - `timeline`
 
+Channel-level editorial defaults live in `channel.yaml`:
+
+```yaml
+content:
+  mode: news
+  default_format: reported_update
+```
+
+Episode `story.md` frontmatter can override those defaults:
+
+```yaml
+content_mode: news
+format_profile: explainer
+```
+
 ## Compatibility
 
 Existing `story.md` files continue to work without changes. They resolve to:

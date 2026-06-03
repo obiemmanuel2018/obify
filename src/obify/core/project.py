@@ -112,6 +112,35 @@ def default_story_template(title: str) -> str:
     )
 
 
+def default_channel_story_template(
+    *,
+    channel_name: str,
+    content_mode: str = "documentary",
+    format_profile: str = "long_form_narrative",
+) -> str:
+    del channel_name
+    return (
+        "---\n"
+        "title: Episode Title\n"
+        f"content_mode: {content_mode}\n"
+        f"format_profile: {format_profile}\n"
+        "---\n"
+        "\n"
+        "# Story Draft\n"
+        "\n"
+        "Add the episode source material here. This can be rough prose, notes, "
+        "bullet points, links, research direction, or a clear topic to investigate.\n"
+        "\n"
+        "Useful format:\n"
+        "\n"
+        "- What this episode is about\n"
+        "- The main question the episode should answer\n"
+        "- Key facts, sources, links, or claims to verify\n"
+        "- Tone, audience, and anything Obify should avoid\n"
+        "- Any visual ideas, examples, or references\n"
+    )
+
+
 def default_video_config(title: str, slug: str) -> dict[str, Any]:
     return {
         "title": title,

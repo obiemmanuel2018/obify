@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -145,6 +146,26 @@ def test_presentation_director_validates_against_artifact_template_family():
     assert normalized.data["treatment"]["template_family"] == "news"
 
 
+def test_presentation_director_repairs_unknown_style_pack():
+    artifact = _artifact()
+    artifact.data["treatment"]["style_pack"] = "documentary"
+
+    normalized = normalize_artifact(artifact, _context())
+
+    assert normalized.data["treatment"]["style_pack"] == "documentary_editorial"
+
+
+def test_presentation_director_repairs_unknown_template_family():
+    artifact = _artifact()
+    artifact.data["treatment"]["template_family"] = "cinematic"
+    artifact.data["treatment"]["style_pack"] = "cinematic"
+
+    normalized = normalize_artifact(artifact, _context())
+
+    assert normalized.data["treatment"]["template_family"] == "documentary"
+    assert normalized.data["treatment"]["style_pack"] == "documentary_editorial"
+
+
 def test_presentation_director_rejects_unregistered_pattern():
     artifact = _artifact()
     artifact.data["scenes"][0]["pattern"] = "custom_react_component"
@@ -246,6 +267,37 @@ def test_presentation_director_rejects_unregistered_semantic_props():
         normalize_artifact(artifact, _context())
 
 
+def test_presentation_director_recovers_non_object_scene_props():
+    artifact = _artifact()
+    artifact.data["scenes"][0] = {
+        "scene_id": "scene-01",
+        "pattern": "kinetic_quote",
+        "intensity": "medium",
+        "props": "quote should have been an object",
+    }
+
+    normalized = normalize_artifact(artifact, _context())
+
+    assert normalized.data["scenes"][0]["pattern"] == "full_frame_visual"
+    assert normalized.data["scenes"][0]["props"] == {}
+
+
+def test_presentation_director_discards_malformed_optional_event_props():
+    artifact = _artifact()
+    artifact.data["scenes"][1]["events"] = [
+        {
+            "id": "scene-02-event-01",
+            "anchor": "the hour arrived",
+            "component": "kinetic_quote",
+            "props": "quote should have been an object",
+        }
+    ]
+
+    normalized = normalize_artifact(artifact, _context())
+
+    assert "events" not in normalized.data["scenes"][1]
+
+
 def test_presentation_director_rejects_renderer_specific_event_fields():
     artifact = _artifact()
     artifact.data["scenes"][1]["events"] = [
@@ -277,7 +329,7 @@ def test_presentation_director_rejects_authored_event_duration() -> None:
         normalize_artifact(artifact, _context())
 
 
-def test_presentation_director_rejects_long_event_anchor():
+def test_presentation_director_discards_long_event_anchor():
     artifact = _artifact()
     artifact.data["scenes"][1]["events"] = [
         {
@@ -288,11 +340,12 @@ def test_presentation_director_rejects_long_event_anchor():
         }
     ]
 
-    with pytest.raises(RoleAgentError, match="short voiceover phrase"):
-        normalize_artifact(artifact, _context())
+    normalized = normalize_artifact(artifact, _context())
+
+    assert "events" not in normalized.data["scenes"][1]
 
 
-def test_presentation_director_rejects_punctuation_event_anchor():
+def test_presentation_director_sanitizes_punctuation_event_anchor():
     artifact = _artifact()
     artifact.data["scenes"][1]["events"] = [
         {
@@ -303,8 +356,25 @@ def test_presentation_director_rejects_punctuation_event_anchor():
         }
     ]
 
-    with pytest.raises(RoleAgentError, match="sentence punctuation"):
-        normalize_artifact(artifact, _context())
+    normalized = normalize_artifact(artifact, _context())
+
+    assert normalized.data["scenes"][1]["events"][0]["anchor"] == "Judas was there"
+
+
+def test_presentation_director_discards_punctuation_only_event_anchor():
+    artifact = _artifact()
+    artifact.data["scenes"][1]["events"] = [
+        {
+            "id": "scene-02-event-01",
+            "anchor": "?",
+            "component": "kinetic_quote",
+            "props": {"quote": "Judas was there"},
+        }
+    ]
+
+    normalized = normalize_artifact(artifact, _context())
+
+    assert "events" not in normalized.data["scenes"][1]
 
 
 def test_presentation_director_requires_every_scene_assignment():
@@ -321,13 +391,14 @@ def test_presentation_director_constraints_are_exposed_to_agent():
         _context(),
         PlanningSettings(),
     )
+    agent_input = json.loads(payload["input"])
 
     assert payload["stage"] == "presentation_director"
-    assert "presentation" in payload["input"]
-    assert "documentary_editorial" in payload["input"]
-    assert "timeline_beat" in payload["input"]
-    assert '"kinetic_quote"' in payload["input"]
-    assert '"required": true' in payload["input"]
+    presentation = agent_input["production_constraints"]["presentation"]
+    assert "documentary_editorial" in presentation["style_packs"]
+    assert "timeline_beat" in presentation["scene_patterns"]
+    assert "kinetic_quote" in payload["input"]
+    assert '"required":true' in payload["input"]
 
 
 def test_presentation_director_prompt_guides_voiceover_event_anchors():
@@ -337,20 +408,21 @@ def test_presentation_director_prompt_guides_voiceover_event_anchors():
         PlanningSettings(),
     )
 
-    assert "scene.events" in payload["input"]
-    assert "anchor copied exactly from that scene's voiceover" in payload["input"]
-    assert "2-6 words preferred, 8 words maximum" in payload["input"]
-    assert "no sentence punctuation or quotation marks" in payload["input"]
-    assert "The event count is editorial" in payload["input"]
-    assert "choose semantic overlay direction: variant, placement, and weight" in payload["input"]
-    assert "right_rail for evidence" in payload["input"]
-    assert "top_right for data" in payload["input"]
-    assert "Use strong/climax sparingly" in payload["input"]
-    assert "base pattern for the whole-scene visual bed" in payload["input"]
-    assert "Do not invent content" in payload["input"]
-    assert '"anchor": "exact 2-6 word phrase copied from this scene\'s voiceover"' in payload["input"]
-    assert '"placement": "lower_left|lower_right|center_low|right_rail|top_right|bottom_strip or null"' in payload["input"]
-    assert '"weight": "subtle|normal|strong|climax or null"' in payload["input"]
+    assert "scene.events" in payload["system"]
+    assert "anchor copied exactly from that scene's voiceover" in payload["system"]
+    assert "2-6 words preferred, 8 words maximum" in payload["system"]
+    assert "no sentence punctuation or quotation marks" in payload["system"]
+    assert "The event count is editorial" in payload["system"]
+    assert "choose semantic overlay direction: variant, placement, and weight" in payload["system"]
+    assert "right_rail for evidence" in payload["system"]
+    assert "top_right for data" in payload["system"]
+    assert "Use strong/climax sparingly" in payload["system"]
+    assert "base pattern for the whole-scene visual bed" in payload["system"]
+    assert "Do not invent content" in payload["system"]
+    expected_event = json.loads(payload["input"])["task"]["expected_response"]["data"]["scenes"][0]["events"][0]
+    assert expected_event["anchor"] == "value"
+    assert expected_event["placement"] == "lower_left|lower_right|center_low|right_rail|top_right|bottom_strip or null"
+    assert expected_event["weight"] == "subtle|normal|strong|climax or null"
     assert '"duration_sec"' not in payload["input"]
 
 
@@ -366,7 +438,7 @@ def test_presentation_director_constraints_use_configured_catalog():
         ),
     )
 
-    assert '"selected_template_family": "news"' in payload["input"]
+    assert json.loads(payload["input"])["production_constraints"]["presentation"]["selected_template_family"] == "news"
     assert "news_editorial" in payload["input"]
 
 

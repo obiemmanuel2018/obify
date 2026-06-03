@@ -61,14 +61,18 @@ the Obify server reloads provider keys.
 ## Create Channel
 
 ```powershell
-obify create channel the-footnoted --name "The Footnoted"
+obify create channel `
+  --name "The Friday Ledger" `
+  --content-mode documentary `
+  --format-profile long_form_narrative
 ```
 
 Creates:
 
 ```text
-content/channels/the-footnoted/
+content/channels/the-friday-ledger/
   channel.yaml
+  command.md
   inputs/
     brand/
     references/
@@ -87,21 +91,68 @@ content/channels/the-footnoted/
 Use premium Ken Burns quality:
 
 ```powershell
-obify create channel the-footnoted --name "The Footnoted" --ken-burns-quality premium
+obify create channel `
+  --name "The Footnoted" `
+  --content-mode documentary `
+  --format-profile long_form_narrative `
+  --ken-burns-quality premium
 ```
+
+Create a reported-news channel:
+
+```powershell
+obify create channel `
+  --name "News Desk" `
+  --content-mode news `
+  --format-profile reported_update
+```
+
+Options:
+
+```text
+--name TEXT
+  Human-readable channel name. Required when CHANNEL_SLUG is omitted; Obify
+  derives the channel folder slug from this value.
+
+--content-mode [documentary|storytelling|fictional|news]
+  Default editorial profile for episodes in this channel.
+
+--format-profile [long_form_narrative|reported_update|explainer|recap|timeline]
+  Default episode format for this channel.
+
+--ken-burns-quality [standard|premium]
+  Default still-image motion quality for the channel.
+```
+
+These write channel-level editorial defaults to `channel.yaml`:
+
+```yaml
+content:
+  mode: news
+  default_format: reported_update
+```
+
+Individual episodes can still override the channel default in `story.md` with
+`content_mode` and `format_profile`.
+
+After creating a channel, Obify writes `command.md` next to `channel.yaml`.
+That guide lists the common commands with short explanations, including the
+presentation prepare step and individual asset generation commands. For news channels, it
+includes the research commands before script development.
+`obify research run` stamps `reporting_cutoff` into `story.md` when the story
+does not already have one.
 
 ## Create Video
 
 ```powershell
-obify create video the-footnoted episode-01-shiphrah-puah --title "Episode 01"
+obify create video the-footnoted --title "Episode 01"
 ```
 
 Creates:
 
 ```text
-content/channels/the-footnoted/videos/episode-01-shiphrah-puah/
+content/channels/the-footnoted/videos/episode-01/
   story.md
-  script.md
   obify.yaml
   inputs/
     references/
@@ -119,6 +170,18 @@ content/channels/the-footnoted/videos/episode-01-shiphrah-puah/
     thumbnails/
   output/
   cache/
+```
+
+`script.md` is not created at this step. Run `obify script develop ...` after
+filling in `story.md`, or write `script.md` yourself if you already have a
+production script.
+
+Obify derives the episode folder slug from `--title`. For example,
+`--title "Episode 01"` creates `videos/episode-01/`. You can still pass an
+explicit slug for compatibility:
+
+```powershell
+obify create video the-footnoted episode-01-shiphrah-puah --title "Episode 01"
 ```
 
 ## Script Validate

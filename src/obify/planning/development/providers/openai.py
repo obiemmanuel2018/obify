@@ -63,10 +63,14 @@ class OpenAIStoryDevelopmentProvider:
             },
         )
         agent = _openai_agent(Agent, self.settings, agent_input)
+        provider_requests = 1
+        raw_json_retry = False
         try:
             result = _run_openai_agent(Runner, agent, str(agent_input["input"]))
         except Exception as exc:
             if _looks_like_structured_parse_failure(exc):
+                provider_requests += 1
+                raw_json_retry = True
                 raw_agent = _openai_agent(
                     Agent,
                     self.settings,
@@ -96,14 +100,44 @@ class OpenAIStoryDevelopmentProvider:
             },
         )
         if isinstance(final_output, OpenAIStageResponse):
-            return {"structured_response": final_output}
+            return {
+                "structured_response": final_output,
+                "_telemetry": {
+                    "provider_requests": provider_requests,
+                    "raw_json_retry": raw_json_retry,
+                },
+            }
         if hasattr(final_output, "model_dump_json"):
-            return {"structured_response": final_output}
+            return {
+                "structured_response": final_output,
+                "_telemetry": {
+                    "provider_requests": provider_requests,
+                    "raw_json_retry": raw_json_retry,
+                },
+            }
         if isinstance(final_output, dict):
-            return {"structured_response": final_output}
+            return {
+                "structured_response": final_output,
+                "_telemetry": {
+                    "provider_requests": provider_requests,
+                    "raw_json_retry": raw_json_retry,
+                },
+            }
         if isinstance(final_output, str):
-            return {"output": final_output}
-        return {"output": str(final_output)}
+            return {
+                "output": final_output,
+                "_telemetry": {
+                    "provider_requests": provider_requests,
+                    "raw_json_retry": raw_json_retry,
+                },
+            }
+        return {
+            "output": str(final_output),
+            "_telemetry": {
+                "provider_requests": provider_requests,
+                "raw_json_retry": raw_json_retry,
+            },
+        }
 
 
 def check_openai_story_development_readiness(

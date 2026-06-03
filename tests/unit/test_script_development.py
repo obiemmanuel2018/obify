@@ -1143,7 +1143,7 @@ def test_editorial_agent_inputs_do_not_include_media_limits(tmp_path: Path):
         assert "output_budget" not in payload["production_constraints"]
 
 
-def test_late_role_agent_input_includes_locked_artifacts_as_source_of_truth(tmp_path: Path):
+def test_late_role_agent_input_includes_only_direct_locked_dependencies(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Compact Story\n---\n\n" + "A long source. " * 1000, encoding="utf-8")
     request = parse_story_file(story)
@@ -1171,9 +1171,56 @@ def test_late_role_agent_input_includes_locked_artifacts_as_source_of_truth(tmp_
     payload = json.loads(agent_input["input"])
 
     assert payload["task"]["role"] == "visual_director"
-    assert payload["story"]["body"].startswith("A long source.")
-    assert [item["stage"] for item in payload["locked_artifacts"]] == ["producer", "scene_writer"]
-    assert payload["locked_artifacts"][1]["data"]["scenes"][0]["id"] == "scene-01"
+    assert "body" not in payload["story"]
+    assert [item["stage"] for item in payload["locked_artifacts"]] == ["scene_writer"]
+    assert payload["locked_artifacts"][0]["data"]["scenes"][0]["id"] == "scene-01"
+
+
+def test_sound_designer_receives_compact_visual_context(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Compact Sound Context\n---\n\nA source idea.", encoding="utf-8")
+    request = parse_story_file(story)
+    context = DevelopmentChainContext(
+        request=request,
+        artifacts=(
+            StageResult(
+                stage="visual_director",
+                summary="Visuals drafted.",
+                data={
+                    "visuals": [
+                        {
+                            "scene_id": "scene-01",
+                            "clips": [
+                                {
+                                    "id": "scene-01-clip-01",
+                                    "type": "still",
+                                    "prompt": "A deliberately long generation prompt.",
+                                    "anchor_text": "Opening words",
+                                    "visual_intent": "Establish the location.",
+                                    "camera": {"move": "slow_push"},
+                                }
+                            ],
+                        }
+                    ]
+                },
+            ),
+        ),
+    )
+
+    agent_input = build_stage_agent_input(
+        "sound_music_designer",
+        context=context,
+        settings=PlanningSettings(),
+    )
+    payload = json.loads(agent_input["input"])
+    clip = payload["locked_artifacts"][0]["data"]["visuals"][0]["clips"][0]
+
+    assert clip == {
+        "id": "scene-01-clip-01",
+        "type": "still",
+        "anchor_text": "Opening words",
+        "visual_intent": "Establish the location.",
+    }
 
 
 def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_types(tmp_path: Path):

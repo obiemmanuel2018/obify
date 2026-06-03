@@ -10,6 +10,7 @@ SPEC = RoleSpec(
     title="Story Editor",
     instructions=(
         "Create the locked editorial map for downstream agents; do not write the final video script. "
+        "Do not rewrite or summarize the source story. Keep each beat concise and production-relevant. "
         "Use the Producer brief and source material to define the central promise, viewer question, truth boundaries, "
         "and scene-ready narrative beats. Preserve source-bound names, sequence, claims, theology, history, and "
         "user-supplied meaning exactly; separate interpretation from fact. "
@@ -23,8 +24,6 @@ SPEC = RoleSpec(
         "avoid-list clearly enough that later agents do not reinterpret the raw story."
     ),
     expected_data={
-        "enhanced_story": "string",
-        "story_summary": "string",
         "core_promise": "string",
         "narrative_beats": [
             {

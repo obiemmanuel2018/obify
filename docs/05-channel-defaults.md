@@ -20,6 +20,9 @@ content/
 
 ```yaml
 name: The Footnoted
+content:
+  mode: documentary
+  default_format: long_form_narrative
 opening:
   channel_announcement:
     enabled: true
@@ -62,6 +65,20 @@ defaults:
 ```
 
 ## What This Means
+
+`content.mode`
+
+The channel's default editorial profile. Use this for the channel niche, such
+as `documentary`, `storytelling`, `fictional`, or `news`.
+
+`content.default_format`
+
+The default episode format for the channel, such as `long_form_narrative`,
+`reported_update`, `explainer`, `recap`, or `timeline`.
+
+Episode `story.md` frontmatter can override these with `content_mode` and
+`format_profile`. For example, a news channel can default to
+`reported_update`, while one episode uses `format_profile: explainer`.
 
 `resolution`
 

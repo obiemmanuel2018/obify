@@ -184,6 +184,8 @@ def create_channel(
     *,
     name: str | None = None,
     ken_burns_quality: str = "premium",
+    content_mode: str = "documentary",
+    format_profile: str = "long_form_narrative",
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
@@ -191,8 +193,9 @@ def create_channel(
 
     Use only after list_channels when the target channel does not already
     exist or the user clearly wants a new channel. channel_slug is the folder
-    slug; name is the human-readable display name. ken_burns_quality controls
-    default still-image motion quality for the channel.
+    slug; name is the human-readable display name. content_mode and
+    format_profile set the channel's default editorial profile. story.md can
+    override them per episode.
     """
     try:
         settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
@@ -201,10 +204,14 @@ def create_channel(
             settings=settings,
             name=name,
             ken_burns_quality=ken_burns_quality,
+            content_mode=content_mode,
+            format_profile=format_profile,
         )
         return ok(
             channel_dir=result.channel_dir,
             channel_config_path=result.channel_config_path,
+            command_guide_path=result.command_guide_path,
+            story_template_path=result.story_template_path,
             created_dirs=result.created_dirs,
             next_tools=["create_episode", "list_episodes"],
         )

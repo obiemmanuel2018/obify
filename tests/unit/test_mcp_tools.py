@@ -137,6 +137,11 @@ def test_mcp_authoring_tools_create_channel_episode_and_story(tmp_path: Path, mo
     assert created_channel["ok"], created_channel
     channel = content_root / "channels" / "the-footnoted"
     assert (channel / "channel.yaml").exists()
+    assert (channel / "command.md").exists()
+    story_template = channel / "inputs" / "references" / "story-template.md"
+    assert story_template.exists()
+    assert created_channel["command_guide_path"] == str(channel / "command.md")
+    assert created_channel["story_template_path"] == str(story_template)
     assert (channel / "videos").is_dir()
 
     channels = tools.list_channels(content_root=str(content_root))
@@ -220,6 +225,7 @@ def test_mcp_authoring_tools_rename_and_update_metadata(tmp_path: Path):
         content_root=str(content_root),
     )
     assert renamed_channel["ok"], renamed_channel
+
     assert not (content_root / "channels" / "draft-channel").exists()
     channel = content_root / "channels" / "final-channel"
     assert channel.exists()
@@ -277,6 +283,71 @@ def test_mcp_authoring_tools_rename_and_update_metadata(tmp_path: Path):
     config = yaml.safe_load((revised_episode / "obify.yaml").read_text(encoding="utf-8"))
     assert config["slug"] == "episode-revised"
     assert config["title"] == "Final Episode"
+
+
+def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
+    content_root = tmp_path / "content"
+
+    created_channel = tools.create_channel(
+        "news-desk",
+        name="News Desk",
+        content_mode="news",
+        format_profile="reported_update",
+        content_root=str(content_root),
+    )
+
+    assert created_channel["ok"], created_channel
+    channel_config = yaml.safe_load(
+        (content_root / "channels" / "news-desk" / "channel.yaml").read_text(encoding="utf-8")
+    )
+    assert channel_config["content"] == {
+        "mode": "news",
+        "default_format": "reported_update",
+    }
+    story_template = (
+        content_root / "channels" / "news-desk" / "inputs" / "references" / "story-template.md"
+    )
+    assert created_channel["story_template_path"] == str(story_template)
+    story_template_text = story_template.read_text(encoding="utf-8")
+    assert "content_mode: news" in story_template_text
+    assert "format_profile: reported_update" in story_template_text
+    assert "Add the episode source material here." in story_template_text
+    assert "links, research direction, or a clear topic to investigate" in story_template_text
+    command_text = (content_root / "channels" / "news-desk" / "command.md").read_text(
+        encoding="utf-8"
+    )
+    assert "obify research readiness" in command_text
+    assert "obify research run episode-01" in command_text
+    assert "obify presentation prepare episode-01" in command_text
+    assert "obify presentation status episode-01" not in command_text
+    assert "obify presentation preview episode-01 --frame 90" not in command_text
+    assert "obify presentation review episode-01" not in command_text
+    assert "obify generate all episode-01" not in command_text
+    generation_commands = [
+        "obify generate stills episode-01",
+        "obify generate voiceover episode-01",
+        "obify generate sfx episode-01",
+        "obify generate music episode-01",
+        "obify generate motion episode-01",
+    ]
+    assert all(command in command_text for command in generation_commands)
+    assert [command_text.index(command) for command in generation_commands] == sorted(
+        command_text.index(command) for command in generation_commands
+    )
+
+    created_episode = tools.create_episode(
+        "news-desk",
+        "Episode 01",
+        episode_slug="episode-01",
+        content_root=str(content_root),
+    )
+    assert created_episode["ok"], created_episode
+    story_text = (
+        content_root / "channels" / "news-desk" / "videos" / "episode-01" / "story.md"
+    ).read_text(encoding="utf-8")
+    assert "title: Episode 01" in story_text
+    assert "content_mode: news" in story_text
+    assert "Story Draft" in story_text
 
 
 def test_mcp_tools_prepare_project_from_story(tmp_path: Path, monkeypatch):

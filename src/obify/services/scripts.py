@@ -7,6 +7,7 @@ from pathlib import Path
 from obify.core.characters import write_developed_character_registry
 from obify.core.project import load_project_config
 from obify.core.settings import PlanningSettings, Settings
+from obify.editorial.profiles import default_profile_registry
 from obify.planning.development import (
     StoryDevelopmentService,
     parse_story_file,
@@ -82,7 +83,7 @@ def develop_script(
     if not target.is_absolute():
         target = story_path.parent / target
 
-    request = _with_channel_context(parse_story_file(story_path))
+    request = with_channel_context(parse_story_file(story_path))
     developed = _develop_story(request, settings.planning, mode=mode)
     developed = stamp_script_generator(developed, settings.planning)
     development_errors = validate_developed_script(developed, settings=settings.planning)
@@ -132,22 +133,58 @@ def _story_development_service(settings: PlanningSettings):
     return StoryDevelopmentService(settings, provider=provider)
 
 
-def _with_channel_context(request):
+def with_channel_context(request):
     try:
         project_config = load_project_config(request.path.parent)
     except (OSError, ValueError):
         return request
     channel_name = _optional_str(project_config.channel_config.get("name"))
     opening = project_config.effective_config.get("opening")
+    content_mode = _frontmatter_or_channel_content(
+        request.frontmatter,
+        project_config.effective_config,
+        "content_mode",
+        "mode",
+        request.content_mode,
+    )
+    format_profile = _frontmatter_or_channel_content(
+        request.frontmatter,
+        project_config.effective_config,
+        "format_profile",
+        "default_format",
+        request.format_profile,
+    )
+    default_profile_registry().content(content_mode)
+    default_profile_registry().format(format_profile)
     return replace(
         request,
         channel_name=channel_name,
         channel_opening=opening if isinstance(opening, dict) else {},
+        content_mode=content_mode,
+        format_profile=format_profile,
     )
 
 
 def _optional_str(value) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _frontmatter_or_channel_content(
+    frontmatter: dict[str, object],
+    config: dict[str, object],
+    frontmatter_key: str,
+    content_key: str,
+    fallback: str,
+) -> str:
+    frontmatter_value = _optional_str(frontmatter.get(frontmatter_key))
+    if frontmatter_value:
+        return frontmatter_value
+    content = config.get("content")
+    if isinstance(content, dict):
+        content_value = _optional_str(content.get(content_key))
+        if content_value:
+            return content_value
+    return fallback
 
 
 def stamp_script_generator(script: DevelopedScript, settings: PlanningSettings) -> DevelopedScript:

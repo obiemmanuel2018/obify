@@ -11,12 +11,6 @@ from rich.console import Console
 
 from obify.cli.progress import BatchProgress, BuildProgress
 from obify.core.assembler import assemble
-from obify.core.project import (
-    create_channel_layout,
-    create_video_layout,
-    default_script_template,
-    default_video_config,
-)
 from obify.core.settings import Settings, load_settings, SettingsError
 from obify.orchestration.queue import run_videos, JobOutcome
 from obify.orchestration.state import load_state
@@ -123,3 +117,97 @@ def inspect_cmd(ctx: click.Context, video_path: Path) -> None:
         raise SystemExit(1)
 
 
+@cli.group(name="create")
+def create_cmd() -> None:
+    """Create channels and videos."""
+
+
+@create_cmd.command(name="channel")
+@click.argument("channel_slug", required=False)
+@click.option("--name", default=None, help="Human-readable channel name.")
+@click.option(
+    "--ken-burns-quality",
+    type=click.Choice(["standard", "premium"]),
+    default="premium",
+    show_default=True,
+)
+@click.option(
+    "--content-mode",
+    type=click.Choice(["documentary", "storytelling", "fictional", "news"]),
+    default="documentary",
+    show_default=True,
+    help="Default editorial profile for episodes in this channel.",
+)
+@click.option(
+    "--format-profile",
+    type=click.Choice(
+        ["long_form_narrative", "reported_update", "explainer", "recap", "timeline"]
+    ),
+    default="long_form_narrative",
+    show_default=True,
+    help="Default episode format for this channel.",
+)
+@click.pass_context
+def create_channel_cmd(
+    ctx: click.Context,
+    channel_slug: str | None,
+    name: str | None,
+    ken_burns_quality: str,
+    content_mode: str,
+    format_profile: str,
+) -> None:
+    """Create a channel folder and channel.yaml."""
+    from obify.services import create_channel
+    from obify.services.authoring import slugify
+
+    settings: Settings = ctx.obj["settings"]
+    if channel_slug is None:
+        if name is None:
+            raise click.UsageError("--name is required when CHANNEL_SLUG is omitted.")
+        channel_slug = slugify(name)
+    try:
+        result = create_channel(
+            channel_slug,
+            settings=settings,
+            name=name,
+            ken_burns_quality=ken_burns_quality,
+            content_mode=content_mode,
+            format_profile=format_profile,
+        )
+    except Exception as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.secho(f"created channel: {result.channel_dir}", fg="green")
+    click.echo(f"config: {result.channel_config_path}")
+    click.echo(f"commands: {result.command_guide_path}")
+    click.echo(f"story template: {result.story_template_path}")
+
+
+@create_cmd.command(name="video")
+@click.argument("channel_slug")
+@click.argument("episode_slug", required=False)
+@click.option("--title", required=True, help="Episode title.")
+@click.pass_context
+def create_video_cmd(
+    ctx: click.Context,
+    channel_slug: str,
+    episode_slug: str | None,
+    title: str,
+) -> None:
+    """Create an episode folder with story.md and obify.yaml.
+
+    If EPISODE_SLUG is omitted, Obify derives it from --title.
+    """
+    from obify.services import create_episode
+
+    settings: Settings = ctx.obj["settings"]
+    try:
+        result = create_episode(
+            channel_slug,
+            title=title,
+            settings=settings,
+            episode_slug=episode_slug,
+        )
+    except Exception as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.secho(f"created video: {result.video_dir}", fg="green")
+    click.echo(f"story: {result.story_path}")

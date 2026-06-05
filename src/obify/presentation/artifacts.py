@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from obify.presentation.contract import PresentationOperatingContract
 from obify.presentation.models import PresentationIntent, PresentationPlan
 from obify.presentation.qa import PresentationQAReport
 
@@ -14,6 +15,7 @@ def write_presentation_artifacts(
     intent: PresentationIntent,
     plan: PresentationPlan,
     qa: PresentationQAReport,
+    contract: PresentationOperatingContract | None = None,
 ) -> tuple[Path, ...]:
     """Write the inspectable presentation contract under cache/presentation."""
 
@@ -25,7 +27,11 @@ def write_presentation_artifacts(
     _write_json(paths[0], intent.to_dict())
     _write_json(paths[1], plan.to_dict())
     _write_json(paths[2], qa.to_dict())
-    return paths
+    if contract is None:
+        return paths
+    contract_path = output_dir / "contract.json"
+    _write_json(contract_path, contract.to_dict())
+    return (*paths, contract_path)
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:

@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from obify.core.models import KEN_BURNS_VARIANTS
+from obify.editorial.profiles import resolve_character_policy
 from obify.planning.development.models import (
     AudioMix,
     AmbienceCue,
@@ -44,14 +45,28 @@ def assemble_developed_script(context: DevelopmentChainContext) -> DevelopedScri
     sfx_items = _list(artifact_data(context, "sound_music_designer").get("sfx"))
     ambience_items = _list(artifact_data(context, "sound_music_designer").get("ambience"))
     sfx = _by_sfx_scene(sfx_items)
-    raw_characters = tuple(
-        _character(item)
-        for item in _list(artifact_data(context, "visual_director").get("characters"))
-        if _string(item.get("id")) and _is_reference_subject(item)
+    character_policy = resolve_character_policy(request)
+    include_characters = character_policy != "disabled"
+    raw_characters = (
+        ()
+        if not include_characters
+        else tuple(
+            _character(item)
+            for item in _list(artifact_data(context, "visual_director").get("characters"))
+            if _string(item.get("id")) and _is_reference_subject(item)
+        )
     )
     character_aliases = _character_aliases(raw_characters)
     scenes = tuple(
-        _developed_scene(index, row, visuals, sfx, character_aliases)
+        _developed_scene(
+            index,
+            row,
+            visuals,
+            sfx,
+            character_aliases,
+            include_characters=include_characters,
+            content_mode=request.content_mode,
+        )
         for index, row in enumerate(scene_rows, start=1)
     )
     music_arcs = tuple(
@@ -124,10 +139,13 @@ def _developed_scene(
     visuals_by_scene: dict[str, dict[str, Any]],
     sfx_by_scene: dict[str, dict[str, Any]],
     character_aliases: dict[str, str],
+    *,
+    include_characters: bool = True,
+    content_mode: str | None = None,
 ) -> DevelopedScene:
     scene_id = _script_scene_ref(_string(row.get("id")) or f"scene_{index:02d}")
     visual = visuals_by_scene.get(scene_id, {})
-    clips = _visual_clips(visual)
+    clips = _visual_clips(visual, content_mode=content_mode)
     return DevelopedScene(
         id=scene_id,
         title=_string(row.get("title")) or f"Scene {index:02d}",
@@ -139,7 +157,11 @@ def _developed_scene(
         sfx=_clean(sfx_by_scene.get(scene_id, {}).get("prompt")),
         sfx_start_clip_id=_canonical_clip_id(_clean(sfx_by_scene.get(scene_id, {}).get("start_clip_id"))),
         sfx_end_clip_id=_canonical_clip_id(_clean(sfx_by_scene.get(scene_id, {}).get("end_clip_id"))),
-        characters=tuple(_normalize_scene_characters(_string_list(row.get("characters")), character_aliases)),
+        characters=(
+            tuple(_normalize_scene_characters(_string_list(row.get("characters")), character_aliases))
+            if include_characters
+            else ()
+        ),
         duration=_clean(row.get("duration_target")),
         metadata=_scene_metadata(row),
     )
@@ -158,10 +180,11 @@ def _scene_metadata(row: dict[str, Any]) -> dict[str, Any]:
     return metadata
 
 
-def _visual_clips(visual: dict[str, Any]) -> tuple[VisualClip, ...]:
+def _visual_clips(visual: dict[str, Any], *, content_mode: str | None = None) -> tuple[VisualClip, ...]:
     clips = []
     for index, item in enumerate(_list(visual.get("clips")), start=1):
         clip_type = _clip_type(_clean(item.get("type")))
+        source_path = _clean(item.get("source_path"))
         clips.append(
             VisualClip(
                 type=clip_type,
@@ -177,14 +200,26 @@ def _visual_clips(visual: dict[str, Any]) -> tuple[VisualClip, ...]:
                 camera=_camera(item.get("camera")),
                 grade=_grade(item.get("grade")),
                 notes=_clean(item.get("visual_intent")),
-                source_path=_clean(item.get("source_path")),
+                source_path=source_path,
                 media_candidate_id=_clean(item.get("media_candidate_id")),
                 media_source_id=_clean(item.get("media_source_id")),
-                media_usage=_clean(item.get("media_usage")),
+                media_usage=_media_usage(
+                    _clean(item.get("media_usage")),
+                    source_path=source_path,
+                    content_mode=content_mode,
+                ),
                 media_attribution=_clean(item.get("media_attribution")),
             )
         )
     return tuple(clip for clip in clips if clip.prompt)
+
+
+def _media_usage(value: str | None, *, source_path: str | None, content_mode: str | None) -> str | None:
+    if value:
+        return value
+    if content_mode != "news":
+        return None
+    return "publishable" if source_path else "illustrative_generation"
 
 
 def _music_arc(index: int, item: dict[str, Any]) -> MusicArc:

@@ -39,6 +39,9 @@ This documentation is organized for two audiences:
 26. [Presentation architecture](27-presentation-architecture.md)
 27. [Remotion renderer](28-remotion-renderer.md)
 28. [Dynamic video workflow](29-dynamic-video-workflow.md)
+29. [Flexible content architecture](30-flexible-content-architecture.md)
+30. [Presentation operating system plan](31-presentation-operating-system-plan.md)
+31. [Remotion kit handoff](32-remotion-kit-handoff.md)
 
 ## The Big Picture
 

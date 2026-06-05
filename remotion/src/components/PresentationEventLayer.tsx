@@ -7,7 +7,7 @@ import type {
   StylePack,
   TemplateFamily,
 } from "../schema";
-import {NEWS_NATIVE_EVENT_COMPONENTS, NewsEventOverlay} from "../patterns/news/events";
+import {resolveEventComponent} from "../registry/eventRegistry";
 
 export const PresentationEventLayer = ({
   templateFamily,
@@ -34,20 +34,51 @@ export const PresentationEventLayer = ({
           from={event.from}
           durationInFrames={event.durationInFrames}
         >
-          {templateFamily === "news" && NEWS_NATIVE_EVENT_COMPONENTS.has(event.component) ? (
-            <NewsEventOverlay event={event} stylePack={stylePack} />
-          ) : (
-            <DocumentaryEventOverlay
-              event={event}
-              baseScene={baseScene}
-              stylePack={stylePack}
-              templateFamily={templateFamily}
-              hasMedia={assets.some((asset) => asset.src)}
-            />
-          )}
+          <ResolvedEventOverlay
+            templateFamily={templateFamily}
+            event={event}
+            baseScene={baseScene}
+            assets={assets}
+            stylePack={stylePack}
+          />
         </Sequence>
       ))}
     </>
+  );
+};
+
+const ResolvedEventOverlay = ({
+  templateFamily,
+  event,
+  baseScene,
+  assets,
+  stylePack,
+}: {
+  templateFamily: TemplateFamily;
+  event: PresentationEvent;
+  baseScene: ResolvedScene;
+  assets: SceneAsset[];
+  stylePack: StylePack;
+}) => {
+  if (event.component === "full_frame_visual" || event.component === baseScene.pattern) {
+    return null;
+  }
+
+  const RegisteredEvent = resolveEventComponent({
+    family: templateFamily,
+    component: event.component,
+  });
+  if (RegisteredEvent) {
+    return <RegisteredEvent event={event} stylePack={stylePack} />;
+  }
+  return (
+    <DocumentaryEventOverlay
+      event={event}
+      baseScene={baseScene}
+      stylePack={stylePack}
+      templateFamily={templateFamily}
+      hasMedia={assets.some((asset) => asset.src)}
+    />
   );
 };
 
@@ -64,10 +95,6 @@ const DocumentaryEventOverlay = ({
   templateFamily: TemplateFamily;
   hasMedia: boolean;
 }) => {
-  if (event.component === "full_frame_visual" || event.component === baseScene.pattern) {
-    return null;
-  }
-
   const props = event.props;
   const common = {
     event,
@@ -98,10 +125,14 @@ const DocumentaryEventOverlay = ({
 const OverlayShell = ({
   children,
   style,
+  event,
+  accent,
   shade = "bottom",
 }: {
   children: ReactNode;
   style: CSSProperties;
+  event: PresentationEvent;
+  accent: string;
   shade?: "bottom" | "right" | "none";
 }) => {
   const frame = useCurrentFrame();
@@ -141,6 +172,7 @@ const OverlayShell = ({
           transform: [style.transform, `translateY(${y}px)`].filter(Boolean).join(" "),
         }}
       >
+        <EventCueRail event={event} accent={accent} />
         {children}
       </div>
     </AbsoluteFill>
@@ -166,6 +198,8 @@ const QuoteOverlay = ({event, props, stylePack}: OverlayProps) => {
 
   return (
     <OverlayShell
+      event={event}
+      accent={variant.accent}
       shade="bottom"
       style={placement}
     >
@@ -184,10 +218,12 @@ const QuoteOverlay = ({event, props, stylePack}: OverlayProps) => {
           fontFamily: variant.fontFamily,
           fontSize: weight.quoteSize,
           lineHeight: variant.lineHeight,
-          letterSpacing: -0.8,
+          letterSpacing: 0,
           textShadow: variant.textShadow,
           whiteSpace: "pre-wrap",
           opacity: weight.opacity,
+          transform: `scale(${useEventPulse(event)})`,
+          transformOrigin: "left center",
         }}
       >
         <HighlightedText text={quote} event={event} accent={variant.accent} />
@@ -219,6 +255,8 @@ const LowerThirdOverlay = ({event, props, stylePack}: OverlayProps) => {
 
   return (
     <OverlayShell
+      event={event}
+      accent={variant.accent}
       shade="bottom"
       style={placement}
     >
@@ -270,6 +308,8 @@ const RecordOverlay = ({event, props, stylePack}: OverlayProps) => {
 
   return (
     <OverlayShell
+      event={event}
+      accent={variant.accent}
       shade={event.placement === "lower_left" || event.placement === "lower_right" ? "bottom" : "right"}
       style={placement}
     >
@@ -319,6 +359,8 @@ const DataOverlay = ({event, props, stylePack}: OverlayProps) => {
 
   return (
     <OverlayShell
+      event={event}
+      accent={variant.accent}
       shade="none"
       style={placement}
     >
@@ -329,6 +371,8 @@ const DataOverlay = ({event, props, stylePack}: OverlayProps) => {
           padding: "24px 30px 26px",
           boxShadow: "0 14px 42px rgba(0,0,0,0.32)",
           opacity: weight.opacity,
+          transform: `scale(${useEventPulse(event)})`,
+          transformOrigin: "top right",
         }}
       >
         <div
@@ -383,6 +427,8 @@ const EvidenceRailOverlay = ({event, props, stylePack}: OverlayProps) => {
 
   return (
     <OverlayShell
+      event={event}
+      accent={variant.accent}
       shade={event.placement === "lower_left" || event.placement === "lower_right" ? "bottom" : "right"}
       style={placement}
     >
@@ -505,6 +551,8 @@ const TransitionStripOverlay = ({event, props, stylePack}: OverlayProps) => {
 
   return (
     <OverlayShell
+      event={event}
+      accent={variant.accent}
       shade="bottom"
       style={{
         position: "absolute",
@@ -546,6 +594,84 @@ const TransitionStripOverlay = ({event, props, stylePack}: OverlayProps) => {
       </div>
     </OverlayShell>
   );
+};
+
+const EventCueRail = ({
+  event,
+  accent,
+}: {
+  event: PresentationEvent;
+  accent: string;
+}) => {
+  const frame = useCurrentFrame();
+  const progress = interpolate(
+    frame,
+    [0, Math.max(1, event.durationInFrames)],
+    [0, 1],
+    {extrapolateLeft: "clamp", extrapolateRight: "clamp"},
+  );
+  const timings = event.childTimings.slice(0, 5);
+  return (
+    <div
+      style={{
+        width: 180,
+        height: 3,
+        backgroundColor: "rgba(255,255,255,0.18)",
+        marginBottom: 16,
+        position: "relative",
+      }}
+    >
+      <div
+        style={{
+          width: `${progress * 100}%`,
+          height: "100%",
+          backgroundColor: accent,
+          boxShadow: `0 0 18px ${accent}88`,
+        }}
+      />
+      {timings.map((timing) => {
+        const left = (timing.from_frame / Math.max(1, event.durationInFrames)) * 100;
+        const active = frame >= timing.from_frame;
+        return (
+          <div
+            key={`${timing.key}-${timing.from_frame}`}
+            style={{
+              position: "absolute",
+              left: `${left}%`,
+              top: -5,
+              width: 3,
+              height: 13,
+              backgroundColor: active ? accent : "rgba(255,255,255,0.38)",
+              boxShadow: active ? `0 0 14px ${accent}` : "none",
+            }}
+          />
+        );
+      })}
+    </div>
+  );
+};
+
+const useEventPulse = (event: PresentationEvent) => {
+  const frame = useCurrentFrame();
+  const pulseFrame = firstBeatFrame(event);
+  if (pulseFrame === null) {
+    return 1;
+  }
+  return interpolate(frame, [pulseFrame, pulseFrame + 8, pulseFrame + 20], [1, 1.035, 1], {
+    easing: Easing.bezier(0.16, 1, 0.3, 1),
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+};
+
+const firstBeatFrame = (event: PresentationEvent) => {
+  if (event.childTimings.length > 0) {
+    return event.childTimings[0].from_frame;
+  }
+  if (typeof event.metadata.start_sec === "number") {
+    return 0;
+  }
+  return null;
 };
 
 const HighlightedText = ({

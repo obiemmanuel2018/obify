@@ -36,6 +36,7 @@ from obify.planning.development.pipeline.qa import (
     qa_report_payload,
     run_chain_qa,
 )
+from obify.planning.development.validation.normalizer import normalize_developed_script_budgets
 
 ROLE_AGENT_SPECS = (
     ("01-producer.json", "producer", producer.SPEC, producer.run),
@@ -53,7 +54,7 @@ ROLE_AGENT_SPECS = (
 DEVELOPMENT_STAGE_SPECS = ROLE_AGENT_SPECS
 DEVELOPMENT_STAGE_NAMES = tuple(role for _, role, _, _ in ROLE_AGENT_SPECS)
 DEFAULT_AGENTIC_STAGE_NAMES = DEVELOPMENT_STAGE_NAMES
-DEVELOPMENT_CACHE_VERSION = "role-agent-development-v12"
+DEVELOPMENT_CACHE_VERSION = "role-agent-development-v13"
 
 
 class DevelopmentPipelineError(ValueError):
@@ -141,7 +142,10 @@ class DevelopmentPipelineRunner:
             if role_name == "presentation_director":
                 context = _with_media_resolution(context)
 
-        script = assemble_developed_script(context)
+        script = normalize_developed_script_budgets(
+            assemble_developed_script(context),
+            settings=self.settings,
+        )
         assembly_artifact = StageResult(
             stage="script_assembly",
             summary=f"Assembled DevelopedScript with {len(script.scenes)} scene(s).",

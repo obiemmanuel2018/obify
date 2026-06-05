@@ -19,8 +19,10 @@ ffmpeg:
 # FFmpeg still performs final audio mixing, muxing, encoding, probing, and QA.
 remotion:
   workspace: ./remotion
-  composition: DocumentaryEpisode
-  concurrency: 2
+  composition: Episode
+  concurrency: 1
+  # Leave null/0 to avoid imposing an Obify-side Remotion timeout on long renders.
+  timeout_ms: null
 
 planning:
   # Planning itself is local and always compiles script.md into
@@ -41,8 +43,22 @@ planning:
   # Repair attempts are used by script development when the agent returns
   # invalid JSON or invalid script output. Keep low to control LLM spend.
   max_repair_attempts: 1
-  # Presentation catalog used by the Presentation Director. Use `news` /
-  # `news_editorial` for a reported-news channel.
+  # Fallback Presentation Director catalog for ad hoc runs. Prefer setting
+  # channel-specific presentation in each channel.yaml:
+  #
+  # presentation:
+  #   template_family: news
+  #   style_pack: news_editorial
+  #   format_profile: reported_update
+  #   density: low_to_medium
+  #   max_active_overlays: 1
+  #   source_policy: compact
+  #   chart_policy: prefer_renderer_charts
+  #   motion_style: restrained
+  #   darkness_limit: medium
+  #   avoid:
+  #     - theatrical_red_boxes
+  #     - paragraph_overlays
   presentation:
     template_family: documentary
     style_pack: documentary_editorial
@@ -96,7 +112,13 @@ research:
   anthropic_api_key_env: ANTHROPIC_API_KEY
   tavily_api_key_env: TAVILY_API_KEY
   max_subtopics: 5
-  timeout_sec: 180
+  # Optional recency scope for news research: daily, weekly, or monthly.
+  # weekly starts on Monday and all windows end at reporting_cutoff.
+  time_window: weekly
+  # quick uses GPT Researcher's quick_search. standard and deep both use
+  # recursive research; deep uses a wider, deeper internal preset.
+  # Optional override. Defaults are quick=180, standard=900, deep=1800.
+  # timeout_sec: 1800
 
 generation:
   # `obify generate readiness` checks these provider settings and verifies
@@ -144,6 +166,7 @@ generation:
       image_size: landscape_16_9
       # Character-locked stills use this reference-capable endpoint whenever
       # approved character reference images are attached to a still job.
+      # Channel or episode still defaults can override this with reference_model.
       image_reference_model: openai/gpt-image-2/edit
       # Set the provider argument name it expects for uploaded reference images.
       image_reference_argument: image_urls

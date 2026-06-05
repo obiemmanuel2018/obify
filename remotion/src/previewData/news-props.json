@@ -1,0 +1,440 @@
+{
+  "timeline": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationInFrames": 720,
+    "scenes": [
+      {
+        "sceneId": "headline",
+        "from": 0,
+        "durationInFrames": 120
+      },
+      {
+        "sceneId": "fact",
+        "from": 120,
+        "durationInFrames": 120
+      },
+      {
+        "sceneId": "comparison",
+        "from": 240,
+        "durationInFrames": 120
+      },
+      {
+        "sceneId": "map",
+        "from": 360,
+        "durationInFrames": 120
+      },
+      {
+        "sceneId": "timeline",
+        "from": 480,
+        "durationInFrames": 120
+      },
+      {
+        "sceneId": "chart",
+        "from": 600,
+        "durationInFrames": 120
+      }
+    ]
+  },
+  "presentation": {
+    "version": 1,
+    "templateFamily": "news",
+    "stylePack": "news_editorial",
+    "seed": "news-preview",
+    "scenes": [
+      {
+        "sceneId": "headline",
+        "pattern": "headline_card",
+        "variant": "developing_headline",
+        "intensity": "high",
+        "props": {
+          "title": "New records change the timeline",
+          "caption": "Key facts, source context, and what changed",
+          "ticker": "DEVELOPING STORY"
+        },
+        "metadata": {
+          "purpose": "Open the reported update with urgency"
+        }
+      },
+      {
+        "sceneId": "fact",
+        "pattern": "fact_card",
+        "variant": "key_number",
+        "intensity": "medium",
+        "props": {
+          "value": "73%",
+          "label": "of the earlier account depended on one disputed sequence",
+          "source": "Verified dossier"
+        },
+        "metadata": {
+          "purpose": "Make one verified number legible"
+        }
+      },
+      {
+        "sceneId": "comparison",
+        "pattern": "comparison_card",
+        "variant": "earlier_latest",
+        "intensity": "medium",
+        "props": {
+          "title": "What changed",
+          "items": [
+            "Earlier: route described as longer",
+            "Latest: document places witness nearby"
+          ]
+        },
+        "metadata": {
+          "purpose": "Show the reported change"
+        }
+      },
+      {
+        "sceneId": "map",
+        "pattern": "map_focus",
+        "variant": "route_context",
+        "intensity": "medium",
+        "props": {
+          "location": "Route under review"
+        },
+        "metadata": {
+          "purpose": "Locate the reported movement"
+        }
+      },
+      {
+        "sceneId": "timeline",
+        "pattern": "timeline_beat",
+        "variant": "developing_story",
+        "intensity": "medium",
+        "props": {
+          "date": "04:18 PM",
+          "title": "Second document appears after the first account"
+        },
+        "metadata": {
+          "purpose": "Clarify chronology"
+        }
+      },
+      {
+        "sceneId": "chart",
+        "pattern": "simple_chart",
+        "variant": "bar_chart",
+        "intensity": "medium",
+        "props": {
+          "title": "Reported references by source",
+          "items": [
+            "Witness: 42",
+            "Archive: 73",
+            "Court: 58"
+          ],
+          "source": "Preview data"
+        },
+        "metadata": {
+          "purpose": "Render a fast chart"
+        }
+      }
+    ],
+    "events": {
+      "headline": [
+        {
+          "id": "headline-source-cue",
+          "sceneId": "headline",
+          "component": "source_lower_third",
+          "from": 52,
+          "durationInFrames": 60,
+          "variant": "identity",
+          "placement": "lower_right",
+          "weight": "normal",
+          "props": {
+            "source": "Verified dossier",
+            "context": "New records confirmed",
+            "date": "Today"
+          },
+          "display": {},
+          "childTimings": [
+            {
+              "key": "source",
+              "index": 0,
+              "from_frame": 0,
+              "text": "Verified dossier",
+              "resolution": "preview_voiceover_phrase"
+            },
+            {
+              "key": "context",
+              "index": 1,
+              "from_frame": 22,
+              "text": "New records confirmed",
+              "resolution": "preview_voiceover_phrase"
+            }
+          ],
+          "metadata": {
+            "trigger": {
+              "kind": "phrase",
+              "phrase": "new records"
+            },
+            "resolution": "preview"
+          }
+        }
+      ],
+      "comparison": [
+        {
+          "id": "comparison-beat-cue",
+          "sceneId": "comparison",
+          "component": "comparison_card",
+          "from": 24,
+          "durationInFrames": 78,
+          "variant": "detail",
+          "placement": "right_rail",
+          "weight": "strong",
+          "props": {
+            "items": [
+              "Earlier: route described as longer",
+              "Latest: document places witness nearby"
+            ]
+          },
+          "display": {},
+          "childTimings": [
+            {
+              "key": "items.0",
+              "index": 0,
+              "from_frame": 0,
+              "text": "Earlier route",
+              "resolution": "preview_voiceover_phrase"
+            },
+            {
+              "key": "items.1",
+              "index": 1,
+              "from_frame": 26,
+              "text": "Latest document",
+              "resolution": "preview_voiceover_phrase"
+            }
+          ],
+          "metadata": {
+            "trigger": {
+              "kind": "phrase",
+              "phrase": "what changed"
+            },
+            "resolution": "preview"
+          }
+        }
+      ]
+    }
+  },
+  "stylePack": {
+    "id": "news_editorial",
+    "fonts": {
+      "display": "Georgia",
+      "body": "Arial",
+      "mono": "Courier New"
+    },
+    "colors": {
+      "ink": "#111418",
+      "paper": "#f5f7fa",
+      "accent": "#cc2936",
+      "signal": "#2f80ed",
+      "cool": "#455a64"
+    }
+  },
+  "assets": {
+    "headline": [
+      {
+        "id": "evidence-table",
+        "kind": "still",
+        "src": "public:preview-assets/evidence-table.svg",
+        "shotType": "establishing",
+        "camera": {
+          "move": "slow_push",
+          "intensity": "normal",
+          "anchor": "center"
+        },
+        "grade": {
+          "temperature": "cool",
+          "contrast": "strong",
+          "saturation": "restrained",
+          "vignette": "subtle",
+          "grain": "fine"
+        }
+      }
+    ],
+    "fact": [
+      {
+        "id": "document-detail",
+        "kind": "still",
+        "src": "public:preview-assets/document-detail.svg",
+        "shotType": "detail",
+        "camera": {
+          "move": "pull_back",
+          "intensity": "subtle",
+          "anchor": "object_right"
+        },
+        "grade": {
+          "temperature": "neutral",
+          "contrast": "soft",
+          "saturation": "restrained",
+          "vignette": "none",
+          "grain": "fine"
+        }
+      }
+    ],
+    "comparison": [
+      {
+        "id": "archive-board",
+        "kind": "still",
+        "src": "public:preview-assets/archive-board.svg",
+        "shotType": "medium",
+        "camera": {
+          "move": "drift",
+          "intensity": "subtle",
+          "anchor": "center"
+        },
+        "grade": {
+          "temperature": "cool",
+          "contrast": "normal",
+          "saturation": "restrained",
+          "vignette": "subtle",
+          "grain": "fine"
+        }
+      }
+    ],
+    "map": [
+      {
+        "id": "route-map",
+        "kind": "map",
+        "src": "public:preview-assets/route-map.svg",
+        "shotType": "insert",
+        "camera": {
+          "move": "pan",
+          "intensity": "subtle",
+          "anchor": "horizon",
+          "settle_last_sec": 0.8
+        },
+        "grade": {
+          "temperature": "cool",
+          "contrast": "normal",
+          "saturation": "rich",
+          "vignette": "subtle",
+          "grain": "fine"
+        }
+      }
+    ],
+    "timeline": [
+      {
+        "id": "route-map",
+        "kind": "still",
+        "src": "public:preview-assets/route-map.svg",
+        "shotType": "insert",
+        "camera": {
+          "move": "pan",
+          "intensity": "subtle",
+          "anchor": "horizon"
+        },
+        "grade": {
+          "temperature": "cool",
+          "contrast": "normal",
+          "saturation": "rich",
+          "vignette": "subtle",
+          "grain": "fine"
+        }
+      }
+    ],
+    "chart": [
+      {
+        "id": "evidence-table",
+        "kind": "still",
+        "src": "public:preview-assets/evidence-table.svg",
+        "shotType": "detail",
+        "camera": {
+          "move": "locked",
+          "intensity": "subtle",
+          "anchor": "center"
+        },
+        "grade": {
+          "temperature": "neutral",
+          "contrast": "soft",
+          "saturation": "restrained",
+          "vignette": "none",
+          "grain": "fine"
+        }
+      }
+    ]
+  },
+  "presentationOperatingContract": {
+    "version": 1,
+    "content_mode": "news",
+    "format_profile": "reported_update",
+    "layout": {
+      "version": 1,
+      "width": 1920,
+      "height": 1080,
+      "scenes": [
+        {
+          "version": 1,
+          "width": 1920,
+          "height": 1080,
+          "scene_id": "headline",
+          "zones": [
+            {
+              "id": "headline_main",
+              "x": 96,
+              "y": 626,
+              "width": 1114,
+              "height": 259,
+              "role": "primary"
+            },
+            {
+              "id": "source_tag",
+              "x": 96,
+              "y": 929,
+              "width": 653,
+              "height": 76,
+              "role": "source"
+            }
+          ],
+          "elements": [
+            {
+              "id": "headline-headline",
+              "scene_id": "headline",
+              "job_id": "headline",
+              "component": "headline_card",
+              "zone_id": "headline_main",
+              "text": "New records change the timeline",
+              "props": {
+                "title": "New records change the timeline",
+                "caption": "Key facts, source context, and what changed"
+              },
+              "max_chars": 72,
+              "truncated": false,
+              "metadata": {
+                "job_type": "headline",
+                "decision_reason": "primary_base"
+              }
+            },
+            {
+              "id": "headline-source",
+              "scene_id": "headline",
+              "job_id": "source",
+              "component": "source_lower_third",
+              "zone_id": "source_tag",
+              "text": "Verified dossier: new records confirmed",
+              "props": {
+                "source": "Verified dossier",
+                "context": "New records confirmed",
+                "date": "Today"
+              },
+              "max_chars": 90,
+              "truncated": false,
+              "metadata": {
+                "job_type": "source_citation",
+                "decision_reason": "within_density_limit"
+              }
+            }
+          ],
+          "deferred_job_ids": [],
+          "metadata": {
+            "compiler": "layout-v1"
+          }
+        }
+      ],
+      "metadata": {
+        "compiler": "layout-v1"
+      }
+    }
+  }
+}

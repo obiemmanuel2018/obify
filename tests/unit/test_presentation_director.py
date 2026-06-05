@@ -24,12 +24,13 @@ from obify.planning.development.pipeline.artifacts import write_stage_artifact
 from obify.planning.development.models import StoryDevelopmentRequest
 
 
-def _context() -> DevelopmentChainContext:
+def _context(**request_overrides) -> DevelopmentChainContext:
     request = StoryDevelopmentRequest(
         path=Path("story.md"),
         frontmatter={},
         title="A Documentary",
         body="Source story.",
+        **request_overrides,
     )
     return DevelopmentChainContext(request=request).add(
         StageResult(
@@ -95,6 +96,26 @@ def test_presentation_director_fallback_uses_configured_presentation_family():
             presentation=PresentationPlanningSettings(
                 template_family="news",
                 style_pack="news_editorial",
+            )
+        ),
+    )
+
+    assert artifact.data["treatment"]["template_family"] == "news"
+    assert artifact.data["treatment"]["style_pack"] == "news_editorial"
+
+
+def test_presentation_director_fallback_prefers_channel_presentation():
+    artifact = run(
+        _context(
+            channel_presentation={
+                "template_family": "news",
+                "style_pack": "news_editorial",
+            }
+        ),
+        PlanningSettings(
+            presentation=PresentationPlanningSettings(
+                template_family="documentary",
+                style_pack="documentary_editorial",
             )
         ),
     )
@@ -345,23 +366,23 @@ def test_presentation_director_discards_long_event_anchor():
     assert "events" not in normalized.data["scenes"][1]
 
 
-def test_presentation_director_sanitizes_punctuation_event_anchor():
+def test_presentation_director_preserves_punctuation_event_anchor():
     artifact = _artifact()
     artifact.data["scenes"][1]["events"] = [
         {
             "id": "scene-02-event-01",
-            "anchor": "Judas was there.",
+            "anchor": '"Judas was there?"',
             "component": "kinetic_quote",
-            "props": {"quote": "Judas was there"},
+            "props": {"quote": "Judas was there?"},
         }
     ]
 
     normalized = normalize_artifact(artifact, _context())
 
-    assert normalized.data["scenes"][1]["events"][0]["anchor"] == "Judas was there"
+    assert normalized.data["scenes"][1]["events"][0]["anchor"] == '"Judas was there?"'
 
 
-def test_presentation_director_discards_punctuation_only_event_anchor():
+def test_presentation_director_preserves_punctuation_only_event_anchor():
     artifact = _artifact()
     artifact.data["scenes"][1]["events"] = [
         {
@@ -374,7 +395,25 @@ def test_presentation_director_discards_punctuation_only_event_anchor():
 
     normalized = normalize_artifact(artifact, _context())
 
-    assert "events" not in normalized.data["scenes"][1]
+    assert normalized.data["scenes"][1]["events"][0]["anchor"] == "?"
+
+
+def test_presentation_director_preserves_top_level_event_anchor_punctuation():
+    artifact = _artifact(
+        events=[
+            {
+                "id": "episode-event-01",
+                "scene_id": "scene-02",
+                "anchor": "What changed?",
+                "component": "kinetic_quote",
+                "props": {"quote": "What changed?"},
+            }
+        ]
+    )
+
+    normalized = normalize_artifact(artifact, _context())
+
+    assert normalized.data["events"][0]["trigger"]["phrase"] == "What changed?"
 
 
 def test_presentation_director_requires_every_scene_assignment():
@@ -411,7 +450,7 @@ def test_presentation_director_prompt_guides_voiceover_event_anchors():
     assert "scene.events" in payload["system"]
     assert "anchor copied exactly from that scene's voiceover" in payload["system"]
     assert "2-6 words preferred, 8 words maximum" in payload["system"]
-    assert "no sentence punctuation or quotation marks" in payload["system"]
+    assert "preserving punctuation and quotation marks" in payload["system"]
     assert "The event count is editorial" in payload["system"]
     assert "choose semantic overlay direction: variant, placement, and weight" in payload["system"]
     assert "right_rail for evidence" in payload["system"]
@@ -436,6 +475,21 @@ def test_presentation_director_constraints_use_configured_catalog():
                 style_pack="news_editorial",
             )
         ),
+    )
+
+    assert json.loads(payload["input"])["production_constraints"]["presentation"]["selected_template_family"] == "news"
+
+
+def test_presentation_director_constraints_prefer_channel_catalog():
+    payload = build_stage_agent_input(
+        "presentation_director",
+        _context(
+            channel_presentation={
+                "template_family": "news",
+                "style_pack": "news_editorial",
+            }
+        ),
+        PlanningSettings(),
     )
 
     assert json.loads(payload["input"])["production_constraints"]["presentation"]["selected_template_family"] == "news"

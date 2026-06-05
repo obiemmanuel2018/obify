@@ -304,6 +304,10 @@ def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
         "mode": "news",
         "default_format": "reported_update",
     }
+    assert channel_config["presentation"] == {
+        "template_family": "news",
+        "style_pack": "news_editorial",
+    }
     story_template = (
         content_root / "channels" / "news-desk" / "inputs" / "references" / "story-template.md"
     )
@@ -333,6 +337,9 @@ def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
     assert all(command in command_text for command in generation_commands)
     assert [command_text.index(command) for command in generation_commands] == sorted(
         command_text.index(command) for command in generation_commands
+    )
+    assert command_text.index("obify presentation prepare episode-01") > command_text.index(
+        "obify generate motion episode-01"
     )
 
     created_episode = tools.create_episode(

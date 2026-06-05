@@ -35,6 +35,12 @@ python -m pip install -e ".[dev]"
 obify doctor
 ```
 
+For live GPT Researcher support, install:
+
+```powershell
+python -m pip install -e ".[dev,research]"
+```
+
 ## Core Workflow
 
 ```powershell

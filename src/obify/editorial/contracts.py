@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any
 
-from obify.editorial.profiles import resolve_request_profiles
+from obify.editorial.profiles import resolve_character_policy, resolve_request_profiles
 
 
 def role_editorial_policy(role: str, request) -> dict[str, Any]:
@@ -11,6 +11,7 @@ def role_editorial_policy(role: str, request) -> dict[str, Any]:
     return {
         "content_profile": asdict(content),
         "format_profile": asdict(format_profile),
+        "character_policy": resolve_character_policy(request),
         "role_guidance": _role_guidance(role, content.id),
     }
 

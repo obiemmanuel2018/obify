@@ -261,6 +261,61 @@ def test_fal_image_provider_uses_configured_reference_model_for_references(
     assert "Use the provided reference image(s)" in captured["arguments"]["prompt"]
 
 
+def test_fal_image_provider_prefers_job_reference_model_for_references(
+    monkeypatch,
+    tmp_path: Path,
+):
+    monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
+    reference = tmp_path / "shiphrah.png"
+    reference.write_bytes(PNG_BYTES)
+    captured = {}
+
+    def fake_upload_file(path):
+        return f"https://fal.storage/{path.name}"
+
+    def fake_subscribe(model_id, arguments):
+        captured["model_id"] = model_id
+        return {
+            "request_id": "req-channel-ref",
+            "images": [{"url": "https://cdn.example.test/image.png"}],
+        }
+
+    fake_module = types.SimpleNamespace(
+        subscribe=fake_subscribe,
+        upload_file=fake_upload_file,
+    )
+    monkeypatch.setitem(sys.modules, "fal_client", fake_module)
+    monkeypatch.setattr(
+        "obify.generation.providers.fal.urlopen",
+        lambda request, timeout: _FakeResponse(),
+    )
+    provider = FalImageProvider(
+        FalProviderSettings(
+            api_key_env="OBIFY_FAL_KEY",
+            image_model="openai/gpt-image-2",
+            image_reference_model="global/reference-model",
+            image_reference_argument="image_urls",
+            image_reference_mode="list",
+        )
+    )
+
+    result = provider.generate_image(
+        GenerationJob(
+            scene_id="s1",
+            asset_type=AssetType.STILL,
+            output_path=tmp_path / "still.png",
+            prompt="Shiphrah draws a line in the dust outside the temple.",
+            params={
+                "character_reference_images": [reference.resolve().as_posix()],
+                "reference_model": "channel/reference-model",
+            },
+        )
+    )
+
+    assert result.metadata["model_id"] == "channel/reference-model"
+    assert captured["model_id"] == "channel/reference-model"
+
+
 def test_fal_image_provider_can_send_single_reference_argument(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
     reference = tmp_path / "shiphrah.png"

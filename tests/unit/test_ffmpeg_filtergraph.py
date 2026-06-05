@@ -340,7 +340,8 @@ def test_x264_command_keeps_slow_preset():
     cmd = build_command(sl, Path("/out/v.mp4"))
 
     assert cmd[cmd.index("-preset") + 1] == "slow"
-    assert cmd[cmd.index("-crf") + 1] == "18"
+    assert "-crf" not in cmd
+    assert cmd[cmd.index("-b:v") + 1] == "3500k"
     assert cmd[cmd.index("-profile:v") + 1] == "high"
     assert cmd[cmd.index("-level") + 1] == "4.1"
     assert cmd[cmd.index("-x264-params") + 1] == "keyint=90:min-keyint=30:scenecut=40"
@@ -365,7 +366,8 @@ def test_render_quality_master_uses_slower_profile_and_higher_audio_bitrate():
     cmd = build_command(sl, Path("/out/v.mp4"))
 
     assert cmd[cmd.index("-preset") + 1] == "slower"
-    assert cmd[cmd.index("-crf") + 1] == "16"
+    assert "-crf" not in cmd
+    assert cmd[cmd.index("-b:v") + 1] == "5000k"
     assert cmd[cmd.index("-b:a") + 1] == "256k"
 
 
@@ -389,6 +391,8 @@ def test_render_quality_draft_uses_fast_preview_profile():
 
     assert cmd[cmd.index("-preset") + 1] == "veryfast"
     assert cmd[cmd.index("-crf") + 1] == "23"
+    assert "-b:v" not in cmd
+    assert "-minrate" not in cmd
     assert cmd[cmd.index("-b:a") + 1] == "160k"
 
 

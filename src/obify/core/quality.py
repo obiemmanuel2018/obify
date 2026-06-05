@@ -89,6 +89,7 @@ _FFMPEG_ANALYSIS_TIMEOUT_SEC = 600
 _BLACK_RE = re.compile(
     r"black_start:(?P<start>[0-9.]+)\s+black_end:(?P<end>[0-9.]+)\s+black_duration:(?P<duration>[0-9.]+)"
 )
+_YAVG_RE = re.compile(r"YAVG[=:](?P<value>\d+(?:\.\d+)?)")
 _MAX_VOLUME_RE = re.compile(r"max_volume:\s+(?P<value>-?(?:inf|\d+(?:\.\d+)?))\s+dB")
 _MEAN_VOLUME_RE = re.compile(r"mean_volume:\s+(?P<value>-?(?:inf|\d+(?:\.\d+)?))\s+dB")
 _MIN_OUTPUT_SIZE_BYTES = 16 * 1024
@@ -99,6 +100,7 @@ _AUDIO_MEAN_TARGET_MIN_DB = -28.0
 _AUDIO_MEAN_TARGET_MAX_DB = -10.0
 _PREVIEW_TIMEOUT_SEC = 120
 _DEFAULT_PREVIEW_FRAMES = 12
+_DESIGNED_DARK_YAVG_THRESHOLD = 4.0
 
 
 def _probe(path: Path) -> dict:
@@ -238,6 +240,49 @@ def _non_edge_black_segments(
             continue
         result.append((start, end, duration))
     return result
+
+
+def _true_black_segments(
+    path: Path,
+    segments: list[tuple[float, float, float]],
+) -> list[tuple[float, float, float]]:
+    result: list[tuple[float, float, float]] = []
+    for start, end, duration in segments:
+        yavg = _segment_average_luma(path, start_sec=start, duration_sec=duration)
+        if yavg is None or yavg <= _DESIGNED_DARK_YAVG_THRESHOLD:
+            result.append((start, end, duration))
+    return result
+
+
+def _segment_average_luma(path: Path, *, start_sec: float, duration_sec: float) -> float | None:
+    sample_duration = max(0.2, min(duration_sec, 2.0))
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-nostats",
+        "-ss",
+        f"{start_sec:.3f}",
+        "-t",
+        f"{sample_duration:.3f}",
+        "-i",
+        str(path),
+        "-vf",
+        "scale=160:-1,signalstats,metadata=print",
+        "-an",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_PREVIEW_TIMEOUT_SEC)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    values = [float(match.group("value")) for match in _YAVG_RE.finditer(proc.stderr)]
+    if not values:
+        return None
+    return sum(values) / len(values)
 
 
 def _volume_value(pattern: re.Pattern[str], stderr: str) -> float | None:
@@ -404,6 +449,7 @@ def inspect_output(output_path: Path, scene_list: SceneList) -> QualityReport:
             _black_segments(analysis),
             total_duration_sec=actual_duration,
         )
+        black_segments = _true_black_segments(output_path, black_segments)
         if black_segments:
             detail = ", ".join(
                 f"{start:.2f}-{end:.2f}s ({duration:.2f}s)"
@@ -646,8 +692,15 @@ def _scene_range_alignment_check(
             False,
             f"scene range {start_scene_id!r} -> {end_scene_id!r} does not exist in assembled scene timeline",
         )
+    episode_end = max(
+        (scene.start_sec + scene.duration_sec for scene in scene_map.values()),
+        default=0.0,
+    )
     expected_start = max(0.0, start_scene.start_sec - starts_before_scene_sec)
-    expected_end = end_scene.start_sec + end_scene.duration_sec + ends_after_scene_sec
+    expected_end = min(
+        episode_end,
+        end_scene.start_sec + end_scene.duration_sec + ends_after_scene_sec,
+    )
     expected_duration = round(expected_end - expected_start, 2)
     start_ok = abs(start_sec - expected_start) <= 0.05
     duration_ok = abs(duration_sec - expected_duration) <= 0.05

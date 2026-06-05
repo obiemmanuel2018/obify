@@ -43,10 +43,7 @@ def run_chain_qa(
         contract_warnings, contract_recommendations = _agent_contract_feedback(script)
         warnings.extend(contract_warnings)
         recommendations.extend(contract_recommendations)
-        pacing_warnings, pacing_recommendations = _pacing_feedback(
-            script,
-            max_visual_clips_per_scene=settings.development.budgets.still_clips_per_scene.count,
-        )
+        pacing_warnings, pacing_recommendations = _pacing_feedback(script)
         warnings.extend(pacing_warnings)
         recommendations.extend(pacing_recommendations)
         duration_warnings, duration_recommendations = _duration_feedback(script)
@@ -252,20 +249,11 @@ def _character_warnings(script: DevelopedScript) -> list[str]:
     return warnings
 
 
-def _pacing_feedback(
-    script: DevelopedScript,
-    *,
-    max_visual_clips_per_scene: int,
-) -> tuple[list[str], list[str]]:
+def _pacing_feedback(script: DevelopedScript) -> tuple[list[str], list[str]]:
     warnings: list[str] = []
     recommendations: list[str] = []
     for scene in script.scenes:
         voiceover = scene.voiceover or ""
-        if max_visual_clips_per_scene >= 0 and len(scene.visual_clips) > max_visual_clips_per_scene:
-            warnings.append(f"{scene.id} has more than {max_visual_clips_per_scene} visual clips.")
-            recommendations.append(
-                f"{scene.id}: Reduce the scene to {max_visual_clips_per_scene} or fewer visual clips before generation."
-            )
         if len(scene.visual_clips) > 1 and len(voiceover.split()) < 14:
             warnings.append(f"{scene.id} short voiceover may not support multiple visual clips.")
             recommendations.append(f"{scene.id}: Use one strong visual or add clearer narration anchors.")

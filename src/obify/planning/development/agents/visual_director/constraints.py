@@ -28,6 +28,14 @@ def constraints(settings: PlanningSettings) -> dict[str, Any]:
     still_clip_budget = budgets.still_clips_per_scene
     max_motion_clips = motion_budget.count if motion_budget.mode in {"max", "exact"} else None
     max_visual_clips_per_scene = still_clip_budget.count if still_clip_budget.count >= 0 else None
+    visual_rules = [
+        "Use type='still' for ordinary generated images.",
+        "Use type='motion' only when media_limits.motion_scenes allows it.",
+        "When motion is not allowed, express camera movement through ken_burns on still clips.",
+        "Choose directorial metadata only from directorial_metadata.",
+    ]
+    if max_visual_clips_per_scene is not None:
+        visual_rules.insert(3, "Do not exceed max_visual_clips_per_scene.")
     return {
         "media_limits": {
             "motion_scenes": motion_budget.count,
@@ -69,12 +77,6 @@ def constraints(settings: PlanningSettings) -> dict[str, Any]:
                     "grain": list(get_args(GradeGrain)),
                 },
             },
-            "rules": [
-                "Use type='still' for ordinary generated images.",
-                "Use type='motion' only when media_limits.motion_scenes allows it.",
-                "When motion is not allowed, express camera movement through ken_burns on still clips.",
-                "Do not exceed max_visual_clips_per_scene.",
-                "Choose directorial metadata only from directorial_metadata.",
-            ],
+            "rules": visual_rules,
         }
     }

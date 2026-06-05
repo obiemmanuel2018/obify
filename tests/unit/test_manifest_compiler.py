@@ -17,13 +17,14 @@ from obify.planning import (
 )
 
 
-def _write_project(video: Path) -> None:
+def _write_project(video: Path, *, content_mode: str = "documentary") -> None:
     channel = video.parents[1]
     channel.mkdir(parents=True, exist_ok=True)
     (channel / "channel.yaml").write_text(
         yaml.safe_dump(
             {
                 "name": "The Footnoted",
+                "content_mode": content_mode,
                 "defaults": {
                     "output": {
                         "resolution": "1920x1080",
@@ -278,6 +279,44 @@ Warm dawn at the doorway.
     assert "Warm dawn ambience" in ambience[1]["generation"]["prompt"]
 
 
+def test_manifest_dict_from_plan_skips_default_ambience_for_news(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video, content_mode="news")
+    (video / "script.md").write_text(
+        """---
+title: News Silence
+music_arcs:
+  - id: opening-bed
+    prompt: Sparse, restrained bed.
+    start_scene_id: scene_01
+    end_scene_id: scene_01
+    purpose: Keep the opening restrained.
+sfx_cues:
+  - id: click
+    prompt: Short UI click.
+    start_clip_id: scene_01_clip_01
+---
+
+## Scene 01: Overnight Update
+duration: 5s
+
+Voiceover:
+The company moved abroad overnight.
+
+Visual:
+A clean newsroom desk.
+""",
+        encoding="utf-8",
+    )
+    plan = build_production_plan(video, planner="deterministic")
+
+    data = manifest_dict_from_plan(plan)
+
+    assert plan.metadata["content_mode"] == "news"
+    assert plan.ambience_cues == ()
+    assert "ambience" not in data["audio"]
+
+
 def test_manifest_dict_from_plan_compensates_too_quiet_sound_design(tmp_path: Path):
     video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
     _write_project(video)
@@ -455,6 +494,12 @@ def test_write_manifest_from_plan_writes_loadable_manifest(tmp_path: Path):
     raw_manifest = manifest_path.read_text(encoding="utf-8")
     assert "—" in raw_manifest
     assert "\\u2014" not in raw_manifest
+    data = yaml.safe_load(raw_manifest)
+    for key in ("music", "sound_effects", "ambience"):
+        for cue in data.get("audio", {}).get(key, []):
+            assert "duration_sec" not in cue
+            if "generation" in cue:
+                assert "duration_sec" not in cue["generation"]
     manifest = load_manifest(manifest_path)
     assert manifest.slug == "episode-01"
     assert manifest.scenes[0].voiceover.output == "assets/voiceover/scene_01.mp3"

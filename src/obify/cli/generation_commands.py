@@ -882,6 +882,7 @@ def smoke_run_cmd(
                 remotion_workspace=settings.remotion.workspace,
                 remotion_composition=settings.remotion.composition,
                 remotion_concurrency=settings.remotion.concurrency,
+                remotion_timeout_ms=settings.remotion.timeout_ms,
             )
         selected_renderer = _select_renderer(renderer_name, **renderer_kwargs)
         result = run_videos(
@@ -1431,8 +1432,9 @@ def _select_renderer(
     ffmpeg_exe: str | None = None,
     ffmpeg_temp_dir: Path | None = None,
     remotion_workspace: Path = Path("remotion"),
-    remotion_composition: str = "DocumentaryEpisode",
-    remotion_concurrency: int = 2,
+    remotion_composition: str = "Episode",
+    remotion_concurrency: int = 1,
+    remotion_timeout_ms: int | None = None,
 ):
     if name == "fake":
         return FakeRenderer()
@@ -1448,6 +1450,7 @@ def _select_renderer(
                 workspace=remotion_workspace,
                 composition=remotion_composition,
                 concurrency=remotion_concurrency,
+                timeout_ms=remotion_timeout_ms,
             ),
             ffmpeg=FFmpegRenderer(ffmpeg_exe=ffmpeg_exe, temp_dir=ffmpeg_temp_dir),
         )

@@ -24,7 +24,6 @@ PresentationEventTriggerKind = Literal[
     "clip_start",
 ]
 MAX_EVENT_ANCHOR_WORDS = 8
-_ANCHOR_DISALLOWED_CHARS = {".", "?", "!", "…", '"', "“", "”", "‘", "’"}
 EVENT_VARIANTS = {
     "whisper",
     "revelation",
@@ -404,18 +403,10 @@ def _require_voiceover_anchor(value: str, field_name: str) -> None:
             f"{field_name} must be a short voiceover phrase "
             f"({MAX_EVENT_ANCHOR_WORDS} words or fewer)"
         )
-    invalid = sorted(char for char in _ANCHOR_DISALLOWED_CHARS if char in value)
-    if invalid:
-        raise PresentationError(
-            f"{field_name} must not contain sentence punctuation or quotation marks: "
-            + " ".join(invalid)
-        )
 
 
 def sanitize_voiceover_anchor(value: str) -> str:
-    return " ".join(
-        "".join(char for char in value if char not in _ANCHOR_DISALLOWED_CHARS).split()
-    )
+    return " ".join(value.strip().split())
 
 
 def _require_intensity(value: str) -> None:

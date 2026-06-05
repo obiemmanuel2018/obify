@@ -73,14 +73,7 @@ def validate_rendered_script(
         return [f"rendered script parse error: {exc}"]
     return [
         script_issue_message(issue)
-        for issue in validate_script(
-            document,
-            max_visual_clips_per_scene=(
-                None
-                if (settings or PlanningSettings()).development.budgets.still_clips_per_scene.count < 0
-                else (settings or PlanningSettings()).development.budgets.still_clips_per_scene.count
-            ),
-        )
+        for issue in validate_script(document)
         if issue.level == "error"
     ]
 
@@ -247,12 +240,6 @@ def _visual_clip_errors(scene, settings: PlanningSettings) -> list[str]:
             errors.append(
                 f"{scene.id} visual clip {index} needs duration or anchor for timing alignment"
             )
-    max_visual_clips = settings.development.budgets.still_clips_per_scene.count
-    if multi_clip and max_visual_clips >= 0 and len(scene.visual_clips) > max_visual_clips:
-        errors.append(
-            f"{scene.id} uses {len(scene.visual_clips)} visual clips; "
-            f"keep multi-clip scenes to {max_visual_clips} or fewer"
-        )
     return errors
 
 

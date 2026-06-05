@@ -21,6 +21,7 @@ from obify.planning.development.agents.scene_writer.run import run as run_scene_
 from obify.planning.development.agents.sound_music_designer.run import run as run_sound_music_designer
 from obify.planning.development.agents.story_editor.run import run as run_story_editor
 from obify.planning.development.agents.visual_director.run import (
+    NEWS_GENERATED_VISUAL_GUIDELINES,
     PROVIDER_POLICY_GUIDELINES,
     run as run_visual_director,
 )
@@ -41,7 +42,11 @@ from obify.planning.development.providers.openai import (
     _openai_agent,
     _openai_output_type,
 )
-from obify.planning.development.validation.validator import validate_developed_script
+from obify.planning.development.validation.normalizer import normalize_developed_script_budgets
+from obify.planning.development.validation.validator import (
+    validate_developed_script,
+    validate_rendered_script,
+)
 from obify.planning.development.models import AmbienceCue, DevelopedScene, DevelopedScript, SfxCue, VisualClip
 from obify.planning.script import parse_script, validate_script
 from obify.core.settings import (
@@ -926,6 +931,65 @@ The lamp was lit at the door. A tired courier stopped beside it.
     assert provider.inputs
 
 
+def test_script_develop_command_respects_unlimited_visual_clip_budget(tmp_path: Path, monkeypatch):
+    class _UnlimitedClipService:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def develop(self, request):
+            return DevelopedScript(
+                title=request.title or "Unlimited CLI Clips",
+                scenes=(
+                    DevelopedScene(
+                        id="scene_07",
+                        title="Dense Scene",
+                        voiceover=" ".join(f"beat {index}" for index in range(1, 9)),
+                        visual_clips=tuple(
+                            VisualClip(
+                                id=f"scene_07_clip_{index:02d}",
+                                type="still",
+                                prompt=f"Visual beat {index}.",
+                                anchor=f"beat {index}",
+                            )
+                            for index in range(1, 9)
+                        ),
+                    ),
+                ),
+            )
+
+    monkeypatch.setattr("obify.planning.development.StoryDevelopmentService", _UnlimitedClipService)
+    monkeypatch.setattr(
+        "obify.planning.development.providers.factory.build_story_development_provider",
+        lambda settings: object(),
+    )
+    story = tmp_path / "story.md"
+    story.write_text(
+        """---
+title: Unlimited CLI Clips
+---
+
+The report needs a dense visual sequence.
+""",
+        encoding="utf-8",
+    )
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(
+        "planning:\n"
+        "  model: anthropic:claude-sonnet-4-6\n"
+        "  development:\n"
+        "    media_limits:\n"
+        "      still_clips_per_scene: -1\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["--settings", str(settings), "script", "develop", str(story)])
+
+    assert result.exit_code == 0, result.output
+    document = parse_script((tmp_path / "script.md").read_text(encoding="utf-8"))
+    assert len(document.scenes[0].visual_clips) == 8
+
+
 def test_script_develop_command_accepts_episode_slug_from_content_root(tmp_path: Path, monkeypatch):
     _stub_story_development_agent(monkeypatch)
     content_root = tmp_path / "content"
@@ -1126,7 +1190,7 @@ def test_role_agent_input_keeps_runtime_settings_out_of_prompt(tmp_path: Path):
 
     assert "settings" not in payload
     assert "output_budget" not in payload["production_constraints"]
-    assert any("Do not repeat the full source story" in rule for rule in payload["response_rules"])
+    assert any("Do not repeat the full source material" in rule for rule in payload["response_rules"])
 
 
 def test_editorial_agent_inputs_do_not_include_media_limits(tmp_path: Path):
@@ -1379,8 +1443,14 @@ def test_visual_director_agent_input_includes_provider_policy_guidelines(tmp_pat
     )
 
     assert PROVIDER_POLICY_GUIDELINES in agent_input["system"]
+    assert NEWS_GENERATED_VISUAL_GUIDELINES in agent_input["system"]
     assert "distressing depictions of children" in agent_input["system"]
     assert "symbolic or environmental shots" in agent_input["system"]
+    assert "high-quality photoreal editorial images" in agent_input["system"]
+    assert "not cartoons, vector art, stylized drawings" in agent_input["system"]
+    assert "Do not use empty studio walls" in agent_input["system"]
+    assert "for headline cards and editorial resets" in agent_input["system"]
+    assert "Use a deliberately empty institutional space only when" in agent_input["system"]
 
 
 def test_role_response_size_validation_rejects_oversized_stage_output():
@@ -2801,3 +2871,87 @@ def test_rendered_script_allows_multiple_motion_clips_per_scene():
     issues = validate_script(document)
 
     assert not any("motion clips; keep at most one motion clip per scene" in issue.message for issue in issues)
+
+
+def test_rendered_script_uses_unlimited_visual_clip_budget(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Unlimited Clips\n---\n\nSource story.", encoding="utf-8")
+    request = parse_story_file(story)
+    settings = PlanningSettings(
+        development=DevelopmentSettings(
+            budgets=DevelopmentBudgetsSettings(
+                still_clips_per_scene=DevelopmentBudgetSettings(mode="max", count=-1),
+            )
+        )
+    )
+    script = DevelopedScript(
+        title="Unlimited Clips",
+        scenes=(
+            DevelopedScene(
+                id="scene_07",
+                title="Dense Scene",
+                voiceover=" ".join(f"beat {index}" for index in range(1, 9)),
+                visual_clips=tuple(
+                    VisualClip(
+                        id=f"scene_07_clip_{index:02d}",
+                        type="still",
+                        prompt=f"Visual beat {index}.",
+                        anchor=f"beat {index}",
+                    )
+                    for index in range(1, 9)
+                ),
+            ),
+        ),
+    )
+
+    errors = validate_rendered_script(script, request=request, settings=settings)
+
+    assert not any("Visual Clips" in error and "or fewer" in error for error in errors)
+
+
+def test_normalize_developed_script_trims_visual_clips_to_configured_max():
+    settings = PlanningSettings(
+        development=DevelopmentSettings(
+            budgets=DevelopmentBudgetsSettings(
+                still_clips_per_scene=DevelopmentBudgetSettings(mode="max", count=6),
+            )
+        )
+    )
+    script = DevelopedScript(
+        title="Trim Clips",
+        scenes=(
+            DevelopedScene(
+                id="scene_07",
+                title="Dense Scene",
+                voiceover=" ".join(f"beat {index}" for index in range(1, 9)),
+                visual_clips=tuple(
+                    VisualClip(
+                        id=f"scene_07_clip_{index:02d}",
+                        type="still",
+                        prompt=f"Visual beat {index}.",
+                        anchor=f"beat {index}",
+                    )
+                    for index in range(1, 9)
+                ),
+                sfx_start_clip_id="scene_07_clip_08",
+                sfx_end_clip_id="scene_07_clip_07",
+            ),
+        ),
+        sfx_cues=(
+            SfxCue(
+                id="sfx_01",
+                prompt="A small accent.",
+                start_clip_id="scene_07_clip_08",
+                end_clip_id="scene_07_clip_07",
+            ),
+        ),
+    )
+
+    normalized = normalize_developed_script_budgets(script, settings=settings)
+
+    assert len(normalized.scenes[0].visual_clips) == 6
+    assert normalized.scenes[0].sfx_start_clip_id == "scene_07_clip_06"
+    assert normalized.scenes[0].sfx_end_clip_id == "scene_07_clip_06"
+    assert normalized.sfx_cues[0].start_clip_id == "scene_07_clip_06"
+    assert normalized.sfx_cues[0].end_clip_id == "scene_07_clip_06"
+    assert not any("visual clips" in error and "or fewer" in error for error in validate_developed_script(normalized, settings=settings))

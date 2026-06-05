@@ -9,15 +9,18 @@ from obify.editorial.verification import EditorialVerificationError, verify_scen
 from obify.editorial.contracts import role_editorial_policy, role_research_context
 from obify.editorial.profiles import (
     CONTENT_PROFILES,
+    CHARACTER_POLICIES,
     FORMAT_PROFILES,
     ProfileError,
     ProfileRegistry,
     default_profile_registry,
     resolve_request_profiles,
+    resolve_character_policy,
 )
 
 __all__ = [
     "CONTENT_PROFILES",
+    "CHARACTER_POLICIES",
     "FORMAT_PROFILES",
     "ContentProfile",
     "EditorialVerificationError",
@@ -28,6 +31,7 @@ __all__ = [
     "ProfileRegistry",
     "default_profile_registry",
     "resolve_request_profiles",
+    "resolve_character_policy",
     "role_editorial_policy",
     "role_research_context",
     "default_editorial_artifact_dir",

@@ -1,0 +1,338 @@
+{
+  "timeline": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationInFrames": 600,
+    "scenes": [
+      {
+        "sceneId": "opening",
+        "from": 0,
+        "durationInFrames": 120
+      },
+      {
+        "sceneId": "line",
+        "from": 120,
+        "durationInFrames": 120
+      },
+      {
+        "sceneId": "character",
+        "from": 240,
+        "durationInFrames": 120
+      },
+      {
+        "sceneId": "memory",
+        "from": 360,
+        "durationInFrames": 120
+      },
+      {
+        "sceneId": "turn",
+        "from": 480,
+        "durationInFrames": 120
+      }
+    ]
+  },
+  "presentation": {
+    "version": 1,
+    "templateFamily": "storytelling",
+    "stylePack": "storytelling_editorial",
+    "seed": "storytelling-preview",
+    "scenes": [
+      {
+        "sceneId": "opening",
+        "pattern": "chapter_card",
+        "variant": "storybook_chapter",
+        "intensity": "medium",
+        "props": {
+          "title": "The Night Everything Shifted",
+          "caption": "A memory opens slowly"
+        },
+        "metadata": {
+          "purpose": "Open a narrative memory"
+        }
+      },
+      {
+        "sceneId": "line",
+        "pattern": "kinetic_quote",
+        "variant": "inner_voice",
+        "intensity": "high",
+        "props": {
+          "quote": "She remembered the room before she remembered the words.",
+          "attribution": "Narrator"
+        },
+        "metadata": {
+          "purpose": "Land the emotional line"
+        }
+      },
+      {
+        "sceneId": "character",
+        "pattern": "source_lower_third",
+        "variant": "character_card",
+        "intensity": "medium",
+        "props": {
+          "name": "Mara",
+          "context": "The one who stayed behind"
+        },
+        "metadata": {
+          "purpose": "Introduce character presence"
+        }
+      },
+      {
+        "sceneId": "memory",
+        "pattern": "montage_grid",
+        "variant": "memory_fragments",
+        "intensity": "high",
+        "props": {
+          "title": "Fragments returned out of order",
+          "items": [
+            "The letter on the table",
+            "The road outside",
+            "The last thing she heard"
+          ]
+        },
+        "metadata": {
+          "purpose": "Gather emotional fragments"
+        }
+      },
+      {
+        "sceneId": "turn",
+        "pattern": "transition_bridge",
+        "variant": "emotional_shift",
+        "intensity": "medium",
+        "props": {
+          "title": "Then the silence answered"
+        },
+        "metadata": {
+          "purpose": "Move into the turning point"
+        }
+      }
+    ],
+    "events": {
+      "line": [
+        {
+          "id": "line-character-card",
+          "sceneId": "line",
+          "component": "source_lower_third",
+          "from": 18,
+          "durationInFrames": 72,
+          "variant": "identity",
+          "placement": "lower_left",
+          "weight": "normal",
+          "props": {
+            "name": "Mara",
+            "context": "A memory returns as the line is spoken",
+            "highlight": "memory"
+          },
+          "display": {},
+          "childTimings": [
+            {
+              "key": "name",
+              "index": 0,
+              "from_frame": 8,
+              "text": "Mara",
+              "resolution": "preview_voiceover_phrase"
+            },
+            {
+              "key": "context",
+              "index": 1,
+              "from_frame": 28,
+              "text": "memory returns",
+              "anchor": "memory",
+              "resolution": "preview_voiceover_phrase"
+            }
+          ],
+          "metadata": {
+            "trigger": {
+              "kind": "phrase",
+              "phrase": "remembered the room"
+            },
+            "anchor": "memory",
+            "resolution": "preview"
+          }
+        }
+      ],
+      "memory": [
+        {
+          "id": "memory-turning-points",
+          "sceneId": "memory",
+          "component": "evidence_split",
+          "from": 36,
+          "durationInFrames": 76,
+          "variant": "evidence",
+          "placement": "right_rail",
+          "weight": "strong",
+          "props": {
+            "title": "What came back first",
+            "items": [
+              {
+                "text": "The letter on the table",
+                "anchor": "letter"
+              },
+              {
+                "text": "The road outside",
+                "anchor": "road"
+              },
+              {
+                "text": "The last thing she heard",
+                "anchor": "heard"
+              }
+            ]
+          },
+          "display": {},
+          "childTimings": [
+            {
+              "key": "items.0",
+              "index": 0,
+              "from_frame": 0,
+              "text": "The letter on the table",
+              "anchor": "letter",
+              "resolution": "preview_voiceover_phrase"
+            },
+            {
+              "key": "items.1",
+              "index": 1,
+              "from_frame": 24,
+              "text": "The road outside",
+              "anchor": "road",
+              "resolution": "preview_voiceover_phrase"
+            },
+            {
+              "key": "items.2",
+              "index": 2,
+              "from_frame": 48,
+              "text": "The last thing she heard",
+              "anchor": "heard",
+              "resolution": "preview_voiceover_phrase"
+            }
+          ],
+          "metadata": {
+            "trigger": {
+              "kind": "phrase",
+              "phrase": "Fragments returned"
+            },
+            "resolution": "preview"
+          }
+        }
+      ]
+    }
+  },
+  "stylePack": {
+    "id": "storytelling_editorial",
+    "fonts": {
+      "display": "Georgia",
+      "body": "Arial",
+      "mono": "Courier New"
+    },
+    "colors": {
+      "ink": "#151318",
+      "paper": "#f4eadc",
+      "accent": "#c9634a",
+      "signal": "#e1b96f",
+      "cool": "#566f86"
+    }
+  },
+  "assets": {
+    "opening": [
+      {
+        "id": "archive-board",
+        "kind": "still",
+        "src": "public:preview-assets/archive-board.svg",
+        "shotType": "establishing",
+        "camera": {
+          "move": "pull_back",
+          "intensity": "subtle",
+          "anchor": "center"
+        },
+        "grade": {
+          "temperature": "warm",
+          "contrast": "soft",
+          "saturation": "restrained",
+          "vignette": "strong",
+          "grain": "fine"
+        }
+      }
+    ],
+    "line": [
+      {
+        "id": "document-detail",
+        "kind": "still",
+        "src": "public:preview-assets/document-detail.svg",
+        "shotType": "closeup",
+        "camera": {
+          "move": "drift",
+          "intensity": "subtle",
+          "anchor": "center"
+        },
+        "grade": {
+          "temperature": "warm",
+          "contrast": "soft",
+          "saturation": "restrained",
+          "vignette": "strong",
+          "grain": "visible"
+        }
+      }
+    ],
+    "character": [
+      {
+        "id": "archive-board",
+        "kind": "still",
+        "src": "public:preview-assets/archive-board.svg",
+        "shotType": "medium",
+        "camera": {
+          "move": "slow_push",
+          "intensity": "subtle",
+          "anchor": "face_left_third"
+        },
+        "grade": {
+          "temperature": "warm",
+          "contrast": "normal",
+          "saturation": "restrained",
+          "vignette": "subtle",
+          "grain": "fine"
+        }
+      }
+    ],
+    "memory": [
+      {
+        "id": "memory-01",
+        "kind": "still",
+        "src": "public:preview-assets/archive-board.svg"
+      },
+      {
+        "id": "memory-02",
+        "kind": "still",
+        "src": "public:preview-assets/document-detail.svg"
+      },
+      {
+        "id": "memory-03",
+        "kind": "still",
+        "src": "public:preview-assets/route-map.svg"
+      },
+      {
+        "id": "memory-04",
+        "kind": "still",
+        "src": "public:preview-assets/evidence-table.svg"
+      }
+    ],
+    "turn": [
+      {
+        "id": "route-map",
+        "kind": "still",
+        "src": "public:preview-assets/route-map.svg",
+        "shotType": "final_hold",
+        "camera": {
+          "move": "locked",
+          "intensity": "subtle",
+          "anchor": "horizon"
+        },
+        "grade": {
+          "temperature": "cool",
+          "contrast": "soft",
+          "saturation": "restrained",
+          "vignette": "strong",
+          "grain": "fine"
+        }
+      }
+    ]
+  }
+}

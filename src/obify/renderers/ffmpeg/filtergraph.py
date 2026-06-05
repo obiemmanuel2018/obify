@@ -660,7 +660,9 @@ def _x264_output_args(
         audio_bitrate = "192k"
     else:
         profile = _render_profile(output)
-        selected_crf = crf or profile.crf
+        selected_crf = crf if crf is not None else (
+            None if profile.min_video_bitrate is not None else profile.crf
+        )
         audio_bitrate = profile.audio_bitrate
         args = ["-c:v", codec]
         args.extend([
@@ -669,6 +671,8 @@ def _x264_output_args(
             "-level", _h264_level(output),
             "-x264-params", profile.x264_params,
         ])
+        if profile.min_video_bitrate is not None:
+            args.extend(["-b:v", profile.min_video_bitrate])
     if selected_crf is not None:
         args.extend(["-crf", selected_crf])
     args.extend(["-pix_fmt", PIX_FMT, "-r", str(output.framerate)])
@@ -884,6 +888,7 @@ class _RenderProfile:
     crf: str
     audio_bitrate: str
     x264_params: str
+    min_video_bitrate: str | None = None
 
 
 _RENDER_PROFILES: dict[str, _RenderProfile] = {
@@ -904,12 +909,14 @@ _RENDER_PROFILES: dict[str, _RenderProfile] = {
         crf="18",
         audio_bitrate="192k",
         x264_params="keyint=90:min-keyint=30:scenecut=40",
+        min_video_bitrate="3500k",
     ),
     "master": _RenderProfile(
         preset="slower",
         crf="16",
         audio_bitrate="256k",
         x264_params="keyint=90:min-keyint=30:scenecut=40",
+        min_video_bitrate="5000k",
     ),
 }
 

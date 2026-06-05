@@ -157,7 +157,7 @@ def build_role_agent_input(
             "Return an object with stage, summary, and data keys.",
             f"The stage field must be {spec.role!r}.",
             "Keep the summary to at most two short sentences.",
-            "Do not repeat the full source story or locked artifacts.",
+            "Do not repeat the full source material or locked artifacts.",
             "Do not include explanatory prose outside the requested JSON fields.",
         ],
     }
@@ -400,17 +400,28 @@ def _locked_artifacts_for_role(
         {
             "stage": stage,
             "summary": artifacts_by_stage[stage].summary,
-            "data": _project_artifact_data(role, stage, artifacts_by_stage[stage].data),
+            "data": _project_artifact_data(
+                role,
+                stage,
+                artifacts_by_stage[stage].data,
+                request=context.request,
+            ),
         }
         for stage in dependencies
         if stage in artifacts_by_stage
     ]
 
 
-def _project_artifact_data(role: str, stage: str, data: dict[str, Any]) -> dict[str, Any]:
+def _project_artifact_data(
+    role: str,
+    stage: str,
+    data: dict[str, Any],
+    *,
+    request=None,
+) -> dict[str, Any]:
     public_data = _public_data(data)
     if role == "scene_writer" and stage == "story_editor":
-        return _selected_data(
+        selected = _selected_data(
             public_data,
             "core_promise",
             "narrative_beats",
@@ -419,6 +430,7 @@ def _project_artifact_data(role: str, stage: str, data: dict[str, Any]) -> dict[
             "scene_writing_guidance",
             "editorial_contract",
         )
+        return _filter_story_editor_research_ids(selected, request)
     if role == "sound_music_designer" and stage == "story_editor":
         return _selected_data(public_data, "narrative_beats", "emotional_arc")
     if role == "sound_music_designer" and stage == "scene_writer":
@@ -430,6 +442,78 @@ def _project_artifact_data(role: str, stage: str, data: dict[str, Any]) -> dict[
 
 def _selected_data(data: dict[str, Any], *keys: str) -> dict[str, Any]:
     return {key: data[key] for key in keys if key in data}
+
+
+def _filter_story_editor_research_ids(data: dict[str, Any], request) -> dict[str, Any]:
+    dossier = getattr(request, "research_dossier", None)
+    if not isinstance(dossier, dict):
+        return data
+    valid_claim_ids = _dossier_ids(dossier.get("claims"))
+    valid_source_ids = _dossier_ids(dossier.get("sources"))
+    valid_quote_ids = _dossier_ids(dossier.get("quotes"))
+    if not valid_claim_ids and not valid_source_ids and not valid_quote_ids:
+        return data
+    return _filter_research_id_fields(
+        data,
+        valid_claim_ids=valid_claim_ids,
+        valid_source_ids=valid_source_ids,
+        valid_quote_ids=valid_quote_ids,
+    )
+
+
+def _dossier_ids(value: Any) -> set[str]:
+    if not isinstance(value, list):
+        return set()
+    return {
+        item["id"]
+        for item in value
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
+    }
+
+
+def _filter_research_id_fields(
+    value: Any,
+    *,
+    valid_claim_ids: set[str],
+    valid_source_ids: set[str],
+    valid_quote_ids: set[str],
+) -> Any:
+    if isinstance(value, dict):
+        result = {}
+        for key, item in value.items():
+            if key.endswith("claim_ids") and isinstance(item, list):
+                result[key] = _filter_id_list(item, valid_claim_ids)
+            elif key.endswith("source_ids") and isinstance(item, list):
+                result[key] = _filter_id_list(item, valid_source_ids)
+            elif key.endswith("quote_ids") and isinstance(item, list):
+                result[key] = _filter_id_list(item, valid_quote_ids)
+            else:
+                result[key] = _filter_research_id_fields(
+                    item,
+                    valid_claim_ids=valid_claim_ids,
+                    valid_source_ids=valid_source_ids,
+                    valid_quote_ids=valid_quote_ids,
+                )
+        return result
+    if isinstance(value, list):
+        return [
+            _filter_research_id_fields(
+                item,
+                valid_claim_ids=valid_claim_ids,
+                valid_source_ids=valid_source_ids,
+                valid_quote_ids=valid_quote_ids,
+            )
+            for item in value
+        ]
+    return value
+
+
+def _filter_id_list(values: list[Any], valid_ids: set[str]) -> list[str]:
+    return [
+        item
+        for item in values
+        if isinstance(item, str) and item in valid_ids
+    ]
 
 
 def _sound_visual_context(value: Any) -> list[dict[str, Any]]:

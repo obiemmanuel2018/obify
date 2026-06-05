@@ -5,6 +5,7 @@ import importlib.metadata
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any, Iterable
 
 from obify.core.settings import ResearchSettings
@@ -15,6 +16,27 @@ from obify.research.models import RawResearchResult, ResearchRequest
 class ResearchReadinessIssue:
     level: str
     message: str
+
+
+_RECURSIVE_RESEARCH_PRESETS = {
+    "standard": {
+        "breadth": 2,
+        "depth": 1,
+        "concurrency": 2,
+        "total_words": 1800,
+        "timeout_sec": 900,
+    },
+    "deep": {
+        "breadth": 4,
+        "depth": 2,
+        "concurrency": 4,
+        "total_words": 2500,
+        "timeout_sec": 1800,
+    },
+}
+
+_QUICK_RESEARCH_TIMEOUT_SEC = 180
+_MAX_STORY_CONTEXT_CHARS = 12000
 
 
 class GPTResearcherProvider:
@@ -31,7 +53,10 @@ class GPTResearcherProvider:
 
     async def research(self, request: ResearchRequest) -> RawResearchResult:
         cls = self._researcher_cls or _load_gpt_researcher()
-        query = _query_for_request(request)
+        query = _query_for_request(request, self.settings)
+        recursive_config = _recursive_config(self.settings)
+        timeout_sec = _timeout_sec(self.settings)
+        resolved_window = _resolve_time_window(request, self.settings)
         with _temporary_env(_provider_env(self.settings)):
             researcher = cls(
                 query=query,
@@ -50,10 +75,17 @@ class GPTResearcherProvider:
                     ext_context=context,
                 )
             else:
-                context = await asyncio.wait_for(
-                    _call_maybe_async(researcher.conduct_research),
-                    timeout=self.settings.timeout_sec,
-                )
+                try:
+                    context = await asyncio.wait_for(
+                        _call_maybe_async(researcher.conduct_research),
+                        timeout=timeout_sec,
+                    )
+                except asyncio.TimeoutError as exc:
+                    raise TimeoutError(
+                        f"GPT Researcher {self.settings.depth} research timed out "
+                        f"after {timeout_sec:.0f} seconds. Increase "
+                        "research.timeout_sec or use a shallower research depth."
+                    ) from exc
                 report = await _call_maybe_async(researcher.write_report)
 
         sources = _sources(researcher)
@@ -77,6 +109,18 @@ class GPTResearcherProvider:
                 "smart_llm": self.settings.smart_llm,
                 "strategic_llm": self.settings.strategic_llm,
                 "embedding": self.settings.embedding,
+                "deep_research_breadth": recursive_config["breadth"],
+                "deep_research_depth": recursive_config["depth"],
+                "deep_research_concurrency": recursive_config["concurrency"],
+                "total_words": recursive_config["total_words"],
+                "timeout_sec": timeout_sec,
+                "time_window": self.settings.time_window,
+                "time_window_start": _format_datetime(resolved_window[0])
+                if resolved_window
+                else None,
+                "time_window_end": _format_datetime(resolved_window[1])
+                if resolved_window
+                else None,
             },
         )
 
@@ -95,6 +139,11 @@ def check_gpt_researcher_readiness(
                 "gpt-researcher package is required for research.provider=gpt_researcher",
             )
         )
+    else:
+        try:
+            _load_gpt_researcher()
+        except RuntimeError as exc:
+            issues.append(ResearchReadinessIssue("error", str(exc)))
     required_envs: list[tuple[str, str]] = [
         (selected.tavily_api_key_env, "Tavily"),
     ]
@@ -124,29 +173,148 @@ def _load_gpt_researcher() -> Any:
     try:
         from gpt_researcher import GPTResearcher  # type: ignore
     except ImportError as exc:
+        if exc.name and exc.name != "gpt_researcher":
+            raise RuntimeError(
+                "gpt-researcher could not import one of its dependencies "
+                f"({exc.name}). Install the research extra with compatible pins: "
+                "pip install -e .[research]"
+            ) from exc
         raise RuntimeError(
             "gpt-researcher package is required for research.provider=gpt_researcher"
         ) from exc
     return GPTResearcher
 
 
-def _query_for_request(request: ResearchRequest) -> str:
-    parts = [request.query.strip()]
-    if request.reporting_cutoff:
-        parts.append(f"Reporting cutoff: {request.reporting_cutoff}.")
-    parts.append(f"Content mode: {request.content_mode}.")
-    parts.append(f"Format: {request.format_profile}.")
+def _query_for_request(
+    request: ResearchRequest,
+    settings: ResearchSettings | None = None,
+) -> str:
+    parts = [
+        f"Research objective: {request.query.strip()}",
+    ]
+    instruction = _time_window_instruction(request, settings)
+    if instruction:
+        parts.append(instruction)
+    story_context = _story_context_for_request(request)
+    if story_context:
+        parts.extend(
+            [
+                "",
+                "Story brief/source material:",
+                story_context,
+                "",
+                "Research task: find current, citable, public sources that verify, "
+                "update, contextualize, or challenge the story brief. Prioritize "
+                "primary sources and reputable reporting. Surface conflicts, dates, "
+                "open questions, and media leads that would help produce the episode.",
+            ]
+        )
     return "\n".join(part for part in parts if part)
 
 
+def _time_window_instruction(
+    request: ResearchRequest,
+    settings: ResearchSettings | None,
+) -> str | None:
+    if not settings or not settings.time_window:
+        return None
+    window = settings.time_window
+    resolved = _resolve_time_window(request, settings)
+    if resolved is None:
+        return (
+            f"Research time window: focus on the current {window} reporting "
+            "window. Use older sources only for background or long-running context."
+        )
+    start, cutoff = resolved
+    return (
+        "Research time window: focus on developments from "
+        f"{_format_datetime(start)} through {_format_datetime(cutoff)} "
+        f"(the current {window} reporting window). Use older sources only "
+        "for background or long-running context."
+    )
+
+
+def _resolve_time_window(
+    request: ResearchRequest,
+    settings: ResearchSettings | None,
+) -> tuple[datetime, datetime] | None:
+    if not settings or not settings.time_window:
+        return None
+    cutoff = _parse_datetime(request.reporting_cutoff)
+    if cutoff is None:
+        return None
+    window = settings.time_window
+    if window == "daily":
+        start = cutoff.replace(hour=0, minute=0, second=0, microsecond=0)
+    elif window == "weekly":
+        day_start = cutoff.replace(hour=0, minute=0, second=0, microsecond=0)
+        start = day_start - timedelta(days=day_start.weekday())
+    elif window == "monthly":
+        start = cutoff.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    else:
+        return None
+    return start, cutoff
+
+
+def _parse_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _format_datetime(value: datetime) -> str:
+    return value.isoformat().replace("+00:00", "Z")
+
+
+def _story_context_for_request(request: ResearchRequest) -> str | None:
+    try:
+        text = request.content_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    text = _strip_story_frontmatter(text).strip()
+    if not text:
+        return None
+    if len(text) <= _MAX_STORY_CONTEXT_CHARS:
+        return text
+    return f"{text[:_MAX_STORY_CONTEXT_CHARS].rstrip()}\n\n[Story brief truncated.]"
+
+
+def _strip_story_frontmatter(text: str) -> str:
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return text
+    for index, line in enumerate(lines[1:], start=1):
+        if line.strip() == "---":
+            return "\n".join(lines[index + 1 :])
+    return text
+
+
 def _report_type(settings: ResearchSettings) -> str:
-    if settings.depth == "deep" and settings.report_type == "research_report":
-        return "deep_research"
+    if settings.depth in {"standard", "deep"} and settings.report_type in {
+        "research_report",
+        "deep_research",
+    }:
+        return "deep"
     return settings.report_type
 
 
+def _recursive_config(settings: ResearchSettings) -> dict[str, int]:
+    return _RECURSIVE_RESEARCH_PRESETS.get(settings.depth, _RECURSIVE_RESEARCH_PRESETS["standard"])
+
+
+def _timeout_sec(settings: ResearchSettings) -> float:
+    if settings.timeout_sec is not None:
+        return settings.timeout_sec
+    if settings.depth == "quick":
+        return float(_QUICK_RESEARCH_TIMEOUT_SEC)
+    return float(_recursive_config(settings)["timeout_sec"])
+
+
 def _provider_env(settings: ResearchSettings) -> dict[str, str]:
-    return {
+    values = {
         "RETRIEVER": settings.retriever,
         "REPORT_FORMAT": settings.report_format,
         "FAST_LLM": settings.fast_llm,
@@ -154,6 +322,17 @@ def _provider_env(settings: ResearchSettings) -> dict[str, str]:
         "STRATEGIC_LLM": settings.strategic_llm,
         "EMBEDDING": settings.embedding,
     }
+    if settings.depth in {"standard", "deep"}:
+        recursive_config = _recursive_config(settings)
+        values.update(
+            {
+                "DEEP_RESEARCH_BREADTH": str(recursive_config["breadth"]),
+                "DEEP_RESEARCH_DEPTH": str(recursive_config["depth"]),
+                "DEEP_RESEARCH_CONCURRENCY": str(recursive_config["concurrency"]),
+                "TOTAL_WORDS": str(recursive_config["total_words"]),
+            }
+        )
+    return values
 
 
 def _uses_provider(ref: str, provider: str) -> bool:

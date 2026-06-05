@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import re
 
 from obify.core.settings import PlanningSettings
-from obify.planning.development.models import DevelopedScene, DevelopedScript, MusicArc, VisualClip
+from obify.planning.development.models import DevelopedScene, DevelopedScript, MusicArc, SfxCue, VisualClip
 
 
 def normalize_developed_script_budgets(
@@ -19,12 +20,18 @@ def normalize_developed_script_budgets(
     budgets = settings.development.budgets
     scenes = list(script.scenes)
     scenes = _prune_motion_budget(scenes, budgets.motion_scenes.mode, budgets.motion_scenes.count)
+    scenes = _prune_visual_clip_budget(
+        scenes,
+        budgets.still_clips_per_scene.mode,
+        budgets.still_clips_per_scene.count,
+    )
     scenes = _prune_max_budget(scenes, "music", budgets.music_tracks.mode, budgets.music_tracks.count)
     scenes = _prune_max_budget(scenes, "sfx", budgets.sfx_cues.mode, budgets.sfx_cues.count)
     music_arcs = _prune_music_arcs(script.music_arcs, budgets.music_tracks.mode, budgets.music_tracks.count)
-    if tuple(scenes) == script.scenes and music_arcs == script.music_arcs:
+    sfx_cues = _retarget_sfx_cues(script.sfx_cues, scenes)
+    if tuple(scenes) == script.scenes and music_arcs == script.music_arcs and sfx_cues == script.sfx_cues:
         return script
-    return replace(script, scenes=tuple(scenes), music_arcs=music_arcs)
+    return replace(script, scenes=tuple(scenes), music_arcs=music_arcs, sfx_cues=sfx_cues)
 
 
 def _prune_max_budget(
@@ -107,6 +114,30 @@ def _prune_motion_budget(
     return normalized
 
 
+def _prune_visual_clip_budget(
+    scenes: list[DevelopedScene],
+    mode: str,
+    count: int,
+) -> list[DevelopedScene]:
+    if mode != "max" or count < 0:
+        return scenes
+    normalized: list[DevelopedScene] = []
+    for scene in scenes:
+        if len(scene.visual_clips) <= count:
+            normalized.append(scene)
+            continue
+        kept_clips = scene.visual_clips[:count]
+        normalized.append(
+            replace(
+                scene,
+                visual_clips=kept_clips,
+                sfx_start_clip_id=_retarget_clip_ref(scene.sfx_start_clip_id, scene, kept_clips),
+                sfx_end_clip_id=_retarget_clip_ref(scene.sfx_end_clip_id, scene, kept_clips),
+            )
+        )
+    return normalized
+
+
 def _motion_clip_as_still(clip: VisualClip) -> VisualClip:
     return replace(
         clip,
@@ -157,3 +188,68 @@ def _prune_music_arcs(
     if mode != "max" or count < 0 or len(music_arcs) <= count:
         return music_arcs
     return music_arcs[:count]
+
+
+def _retarget_sfx_cues(
+    cues: tuple[SfxCue, ...],
+    scenes: list[DevelopedScene],
+) -> tuple[SfxCue, ...]:
+    if not cues:
+        return cues
+    by_scene = {scene.id: scene for scene in scenes}
+    retargeted: list[SfxCue] = []
+    for cue in cues:
+        start_clip_id = _retarget_clip_ref_for_scenes(cue.start_clip_id, by_scene)
+        end_clip_id = _retarget_clip_ref_for_scenes(cue.end_clip_id, by_scene)
+        if start_clip_id == cue.start_clip_id and end_clip_id == cue.end_clip_id:
+            retargeted.append(cue)
+            continue
+        retargeted.append(replace(cue, start_clip_id=start_clip_id, end_clip_id=end_clip_id))
+    return tuple(retargeted)
+
+
+def _retarget_clip_ref_for_scenes(
+    clip_id: str | None,
+    scenes: dict[str, DevelopedScene],
+) -> str | None:
+    scene_id = _scene_id_from_clip_ref(clip_id)
+    if scene_id is None:
+        return clip_id
+    scene = scenes.get(scene_id)
+    if scene is None:
+        return clip_id
+    return _retarget_clip_ref(clip_id, scene, scene.visual_clips)
+
+
+def _retarget_clip_ref(
+    clip_id: str | None,
+    scene: DevelopedScene,
+    kept_clips: tuple[VisualClip, ...],
+) -> str | None:
+    if clip_id is None or not kept_clips:
+        return clip_id
+    scene_id = _scene_id_from_clip_ref(clip_id)
+    if scene_id != scene.id:
+        return clip_id
+    clip_index = _clip_index_from_ref(clip_id)
+    if clip_index is None or clip_index <= len(kept_clips):
+        return clip_id
+    return kept_clips[-1].id or f"{scene.id}_clip_{len(kept_clips):02d}"
+
+
+def _scene_id_from_clip_ref(clip_id: str | None) -> str | None:
+    if not clip_id:
+        return None
+    match = re.fullmatch(r"(.+?)[-_]clip[-_](\d+)", clip_id.strip(), re.IGNORECASE)
+    if not match:
+        return None
+    return match.group(1)
+
+
+def _clip_index_from_ref(clip_id: str | None) -> int | None:
+    if not clip_id:
+        return None
+    match = re.fullmatch(r".+?[-_]clip[-_](\d+)", clip_id.strip(), re.IGNORECASE)
+    if not match:
+        return None
+    return int(match.group(1))

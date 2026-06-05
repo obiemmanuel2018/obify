@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from obify.editorial.models import ContentProfile, FormatProfile
 
@@ -8,6 +8,14 @@ from obify.editorial.models import ContentProfile, FormatProfile
 class ProfileError(ValueError):
     pass
 
+
+CHARACTER_POLICIES = (
+    "disabled",
+    "allowed",
+    "required",
+    "presenter_only",
+    "person_led",
+)
 
 CONTENT_PROFILES = (
     ContentProfile(
@@ -18,24 +26,27 @@ CONTENT_PROFILES = (
         presentation_catalog="documentary",
         media_policy="immersive",
         audio_policy="cinematic_restrained",
+        character_policy="allowed",
     ),
     ContentProfile(
         id="storytelling",
         research_policy="optional",
         editorial_contract="narrative",
         verification_policy="source_sensitive",
-        presentation_catalog="documentary",
+        presentation_catalog="storytelling",
         media_policy="expressive",
         audio_policy="cinematic",
+        character_policy="required",
     ),
     ContentProfile(
         id="fictional",
         research_policy="disabled",
         editorial_contract="fictional_narrative",
         verification_policy="internal_consistency",
-        presentation_catalog="documentary",
+        presentation_catalog="storytelling",
         media_policy="generated_allowed",
         audio_policy="cinematic",
+        character_policy="required",
     ),
     ContentProfile(
         id="news",
@@ -45,6 +56,7 @@ CONTENT_PROFILES = (
         presentation_catalog="news",
         media_policy="source_first",
         audio_policy="editorial_clean",
+        character_policy="disabled",
     ),
 )
 
@@ -102,6 +114,9 @@ def resolve_request_profiles(
     selected = registry or default_profile_registry()
     content = selected.content(request.content_mode)
     format_profile = selected.format(request.format_profile)
+    character_policy = _request_character_policy(request) or content.character_policy
+    _validate_character_policy(character_policy)
+    content = replace(content, character_policy=character_policy)
     if content.research_policy == "required" and not _has_text(request.reporting_cutoff):
         raise ProfileError(
             f"content profile {content.id!r} requires reporting_cutoff"
@@ -109,5 +124,35 @@ def resolve_request_profiles(
     return content, format_profile
 
 
+def resolve_character_policy(request, *, registry: ProfileRegistry | None = None) -> str:
+    selected = registry or default_profile_registry()
+    content = selected.content(request.content_mode)
+    policy = _request_character_policy(request) or content.character_policy
+    _validate_character_policy(policy)
+    return policy
+
+
+def default_presentation_for_content_mode(content_mode: str) -> dict[str, str]:
+    content = default_profile_registry().content(content_mode)
+    style_pack = {
+        "documentary": "documentary_editorial",
+        "news": "news_editorial",
+    }.get(content.presentation_catalog, f"{content.presentation_catalog}_editorial")
+    return {
+        "template_family": content.presentation_catalog,
+        "style_pack": style_pack,
+    }
+
+
 def _has_text(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def _request_character_policy(request) -> str | None:
+    value = getattr(request, "character_policy", None)
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _validate_character_policy(policy: str) -> None:
+    if policy not in CHARACTER_POLICIES:
+        raise ProfileError(f"unknown character policy: {policy!r}")

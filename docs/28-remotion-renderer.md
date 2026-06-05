@@ -86,15 +86,31 @@ obify/
       Root.tsx
       schema.ts
       compositions/
-        DocumentaryEpisode.tsx
+        EpisodeComposition.tsx
+        VisualReviewBoard.tsx
       components/
         AssetImage.tsx
         AssetVideo.tsx
         SceneSequence.tsx
-        Transition.tsx
-      patterns/
+        PresentationEventLayer.tsx
+      kits/
         documentary/
-      style-packs/
+          visuals/
+          events/
+          manifest.ts
+        news/
+          visuals/
+          events/
+          manifest.ts
+        storytelling/
+          visuals/
+          events/
+          manifest.ts
+      registry/
+        visualRegistry.ts
+        eventRegistry.ts
+        contractExport.ts
+      previewData/
 ```
 
 ## Renderer Contract
@@ -186,7 +202,7 @@ renderer:
 
 remotion:
   workspace: ./remotion
-  composition: DocumentaryEpisode
+  composition: Episode
   concurrency: 2
 ```
 

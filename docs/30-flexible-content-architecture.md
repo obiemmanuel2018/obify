@@ -43,6 +43,7 @@ Channel-level editorial defaults live in `channel.yaml`:
 content:
   mode: news
   default_format: reported_update
+  character_policy: disabled
 ```
 
 Episode `story.md` frontmatter can override those defaults:
@@ -50,7 +51,40 @@ Episode `story.md` frontmatter can override those defaults:
 ```yaml
 content_mode: news
 format_profile: explainer
+character_policy: presenter_only
 ```
+
+## Character Policy
+
+Characters are a narrative-continuity feature, not a universal visual feature.
+The effective `character_policy` comes from the content profile and can be
+overridden in `channel.yaml`, `obify.yaml`, or episode frontmatter.
+
+Supported policies:
+
+- `disabled`: do not create scene character references or top-level character
+  designs.
+- `allowed`: keep character references when the source is person-led, but do
+  not force them into topical explainers.
+- `required`: expect recurring character references and character designs.
+- `presenter_only`: allow only an explicitly configured recurring presenter or
+  avatar.
+- `person_led`: allow recurring real, historical, or biographical subjects.
+
+Default content-profile behavior:
+
+- `news`: `disabled`
+- `documentary`: `allowed`
+- `storytelling`: `required`
+- `fictional`: `required`
+
+Formats do not decide character behavior by themselves. A news `timeline` keeps
+characters disabled unless overridden, while a storytelling `timeline` can use
+characters because the content profile requires them.
+
+For reported-news channels, the normal continuity tools are visual grammar,
+source provenance, charts, maps, documents, institutions, and approved media, not
+invented reporters, officials, analysts, bystanders, or narrator personas.
 
 ## Compatibility
 

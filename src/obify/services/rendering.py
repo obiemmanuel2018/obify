@@ -123,10 +123,25 @@ def _select_renderer(name: str, *, settings: Settings):
                 workspace=settings.remotion.workspace,
                 composition=settings.remotion.composition,
                 concurrency=settings.remotion.concurrency,
+                timeout_ms=settings.remotion.timeout_ms,
             ),
             ffmpeg=FFmpegRenderer(
                 ffmpeg_exe=settings.ffmpeg.exe,
                 temp_dir=settings.ffmpeg.temp_dir,
             ),
+            refresh_contract=lambda video_dir: _refresh_hybrid_presentation_contract(
+                video_dir,
+                settings=settings,
+            ),
         )
     raise ValueError(f"unknown renderer: {name!r}")
+
+
+def _refresh_hybrid_presentation_contract(video_dir: Path, *, settings: Settings) -> None:
+    from obify.services.presentation import refresh_presentation_contract
+
+    try:
+        refresh_presentation_contract(video_dir, settings=settings)
+    except ValueError as exc:
+        if "only available for profiles with an operating contract" not in str(exc):
+            raise

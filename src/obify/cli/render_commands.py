@@ -73,6 +73,7 @@ def build(
             remotion_workspace=settings.remotion.workspace,
             remotion_composition=settings.remotion.composition,
             remotion_concurrency=settings.remotion.concurrency,
+            remotion_timeout_ms=settings.remotion.timeout_ms,
         )
     r = _select_renderer(name, **renderer_kwargs)
 
@@ -289,6 +290,7 @@ def batch(ctx: click.Context, channel_path: Path, force: bool,
             remotion_workspace=settings.remotion.workspace,
             remotion_composition=settings.remotion.composition,
             remotion_concurrency=settings.remotion.concurrency,
+            remotion_timeout_ms=settings.remotion.timeout_ms,
         )
     r = _select_renderer(name, **renderer_kwargs)
 

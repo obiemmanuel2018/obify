@@ -2,12 +2,18 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 
 from obify.core.models import MotionVisual, SceneList, StillVisual
 from obify.core.project import load_project_config
 from obify.presentation.loader import load_builtin_catalog
+from obify.renderers.remotion.registry_contract import (
+    RemotionRegistryContractError,
+    assert_operating_contract_alignment,
+    assert_plan_alignment,
+)
 
 
 class RemotionExportError(ValueError):
@@ -19,6 +25,7 @@ def export_remotion_props(
     scene_list: SceneList,
     *,
     plan_path: Path | None = None,
+    operating_contract_path: Path | None = None,
     output_path: Path | None = None,
     public_dir: Path | None = None,
 ) -> Path:
@@ -27,10 +34,28 @@ def export_remotion_props(
     if scene_list.intro is not None or scene_list.outro is not None:
         raise RemotionExportError("hybrid rendering does not yet support intro/outro segments")
     plan = _read_json(plan_path or video_dir / "cache" / "presentation" / "plan.json")
+    try:
+        assert_plan_alignment(plan)
+    except RemotionRegistryContractError as exc:
+        raise RemotionExportError(str(exc)) from exc
+    template_family = _required_text(plan, "template_family")
     public_dir = public_dir or remotion_public_dir(video_dir, scene_list)
-    props = _props_payload(video_dir, scene_list, plan, public_dir=public_dir)
+    operating_contract = _optional_operating_contract(
+        video_dir,
+        operating_contract_path=operating_contract_path,
+        scene_ids=[scene.id for scene in scene_list.scenes],
+        render_family=template_family,
+    )
+    props = _props_payload(
+        video_dir,
+        scene_list,
+        plan,
+        public_dir=public_dir,
+        operating_contract=operating_contract,
+    )
     destination = output_path or video_dir / "cache" / "render" / "remotion" / "props.json"
     _write_json(destination, props)
+    _write_public_dir_sidecar(destination, public_dir)
     return destination
 
 
@@ -92,8 +117,9 @@ def _props_payload(
     plan: dict[str, Any],
     *,
     public_dir: Path,
+    operating_contract: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    scene_plans = _scene_plans(plan)
+    scene_plans = _scene_plans(plan, operating_contract=operating_contract)
     scene_ids = [scene.id for scene in scene_list.scenes]
     missing = sorted(set(scene_ids) - set(scene_plans))
     if missing:
@@ -108,7 +134,7 @@ def _props_payload(
         raise RemotionExportError(f"unknown style pack: {style_pack_id!r}")
     metadata = style_pack.metadata
     colors = _style_pack_colors(video_dir, _required_mapping(metadata, "colors"))
-    return {
+    payload = {
         "timeline": {
             "width": scene_list.output.width,
             "height": scene_list.output.height,
@@ -154,7 +180,50 @@ def _props_payload(
             )
             for scene in scene_list.scenes
         },
+        "render": {
+            "publicDir": str(public_dir.resolve()),
+        },
     }
+    if operating_contract is not None:
+        payload["presentationOperatingContract"] = operating_contract
+    return payload
+
+
+def _optional_operating_contract(
+    video_dir: Path,
+    *,
+    operating_contract_path: Path | None,
+    scene_ids: list[str],
+    render_family: str,
+) -> dict[str, Any] | None:
+    path = operating_contract_path or video_dir / "cache" / "presentation" / "contract.json"
+    if operating_contract_path is None and not path.exists():
+        return None
+    contract = _read_json(path)
+    _validate_operating_contract(contract, scene_ids=scene_ids)
+    try:
+        assert_operating_contract_alignment(contract, render_family=render_family)
+    except RemotionRegistryContractError as exc:
+        raise RemotionExportError(str(exc)) from exc
+    return contract
+
+
+def _validate_operating_contract(contract: dict[str, Any], *, scene_ids: list[str]) -> None:
+    layout = _required_mapping(contract, "layout")
+    raw_scenes = layout.get("scenes")
+    if not isinstance(raw_scenes, list):
+        raise RemotionExportError("presentation operating contract layout.scenes must be a list")
+    contract_scene_ids: list[str] = []
+    for item in raw_scenes:
+        if not isinstance(item, dict):
+            raise RemotionExportError("presentation operating contract layout scenes must be objects")
+        contract_scene_ids.append(_required_text(item, "scene_id"))
+    missing = sorted(set(scene_ids) - set(contract_scene_ids))
+    if missing:
+        raise RemotionExportError(
+            "presentation operating contract scene ids must match the SceneList scope; missing: "
+            + ", ".join(missing)
+        )
 
 
 def _style_pack_colors(video_dir: Path, base_colors: dict[str, Any]) -> dict[str, Any]:
@@ -219,10 +288,15 @@ def _style_pack_colors(video_dir: Path, base_colors: dict[str, Any]) -> dict[str
     return colors
 
 
-def _scene_plans(plan: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _scene_plans(
+    plan: dict[str, Any],
+    *,
+    operating_contract: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
     raw = plan.get("scenes")
     if not isinstance(raw, list):
         raise RemotionExportError("presentation plan scenes must be a list")
+    tone_metadata = _contract_scene_metadata(operating_contract)
     scenes: dict[str, dict[str, Any]] = {}
     for item in raw:
         if not isinstance(item, dict):
@@ -236,8 +310,59 @@ def _scene_plans(plan: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "variant": _required_text(item, "variant"),
             "intensity": item.get("intensity", "medium"),
             "props": item.get("props", {}),
+            "metadata": {
+                **tone_metadata.get("_global", {}),
+                **tone_metadata.get(scene_id, {}),
+                **item.get("metadata", {}),
+            },
         }
     return scenes
+
+
+def _contract_scene_metadata(contract: dict[str, Any] | None) -> dict[str, dict[str, str]]:
+    if contract is None:
+        return {}
+    result: dict[str, dict[str, str]] = {"_global": _tone_metadata_from_mapping(contract.get("metadata"))}
+    draft = contract.get("draft")
+    if isinstance(draft, dict):
+        result["_global"] = {
+            **result["_global"],
+            **_tone_metadata_from_mapping(draft.get("metadata")),
+        }
+        raw_draft_scenes = draft.get("scenes")
+        if isinstance(raw_draft_scenes, list):
+            for scene in raw_draft_scenes:
+                if not isinstance(scene, dict):
+                    continue
+                scene_id = scene.get("scene_id")
+                if isinstance(scene_id, str):
+                    result.setdefault(scene_id, {}).update(
+                        _tone_metadata_from_mapping(scene.get("metadata"))
+                    )
+    layout = contract.get("layout")
+    if isinstance(layout, dict):
+        raw_layout_scenes = layout.get("scenes")
+        if isinstance(raw_layout_scenes, list):
+            for scene in raw_layout_scenes:
+                if not isinstance(scene, dict):
+                    continue
+                scene_id = scene.get("scene_id")
+                if isinstance(scene_id, str):
+                    result.setdefault(scene_id, {}).update(
+                        _tone_metadata_from_mapping(scene.get("metadata"))
+                    )
+    return {key: value for key, value in result.items() if value}
+
+
+def _tone_metadata_from_mapping(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, str] = {}
+    for key in ("news_tone", "channel_kind", "content_profile"):
+        item = value.get(key)
+        if isinstance(item, str) and item.strip():
+            result[key] = item.strip()
+    return result
 
 
 def _presentation_events(
@@ -311,6 +436,12 @@ def _scene_assets(scene, *, public_dir: Path, fps: int) -> list[dict[str, Any]]:
                 "src": _public_asset_src(visual.path, public_dir=public_dir),
                 "from": _position_frames(cursor_sec, fps),
                 "durationInFrames": _duration_frames(durations[index - 1], fps),
+                "shotType": clip.shot_type,
+                "kenBurns": visual.ken_burns if isinstance(visual, StillVisual) else None,
+                "fit": visual.fit,
+                "camera": _settings_dict(clip.camera),
+                "grade": _settings_dict(clip.grade),
+                "edit": _settings_dict(clip.edit),
             }
         )
         cursor_sec += durations[index - 1]
@@ -344,6 +475,16 @@ def _duration_frames(seconds: float, fps: int) -> int:
 
 def _position_frames(seconds: float, fps: int) -> int:
     return max(0, round(seconds * fps))
+
+
+def _settings_dict(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if is_dataclass(value):
+        return asdict(value)
+    if isinstance(value, dict):
+        return dict(value)
+    return None
 
 
 def _required_text(data: dict[str, Any], key: str) -> str:
@@ -391,3 +532,10 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     temporary.replace(path)
+
+
+def _write_public_dir_sidecar(props_path: Path, public_dir: Path) -> None:
+    sidecar = props_path.with_suffix(props_path.suffix + ".public-dir.txt")
+    temporary = sidecar.with_suffix(sidecar.suffix + ".tmp")
+    temporary.write_text(str(public_dir.resolve()) + "\n", encoding="utf-8")
+    temporary.replace(sidecar)

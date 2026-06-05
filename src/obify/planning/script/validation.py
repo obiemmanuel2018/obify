@@ -13,8 +13,9 @@ _TRANSITIONS = {"cut", "fade", "dissolve", "wipe_left", "wipe_right", "slide_lef
 def validate_script(
     document: ScriptDocument,
     *,
-    max_visual_clips_per_scene: int | None = 6,
+    max_visual_clips_per_scene: int | None = None,
 ) -> tuple[ScriptIssue, ...]:
+    _ = max_visual_clips_per_scene
     issues: list[ScriptIssue] = []
     if not document.title:
         issues.append(ScriptIssue("warning", "script has no title in frontmatter or # heading"))
@@ -122,15 +123,6 @@ def validate_script(
                         scene.line,
                     )
                 )
-        if max_visual_clips_per_scene is not None and len(scene.visual_clips) > max_visual_clips_per_scene:
-            issues.append(
-                ScriptIssue(
-                    "error",
-                    f"{scene.id} uses {len(scene.visual_clips)} Visual Clips; "
-                    f"keep multi-clip scenes to {max_visual_clips_per_scene} or fewer",
-                    scene.line,
-                )
-            )
         if len(scene.visual_clips) > 1:
             every_clip_has_duration = all(
                 bool(clip.duration and clip.duration.strip())

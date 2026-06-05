@@ -247,3 +247,50 @@ def test_news_visual_cannot_invent_a_source_path(tmp_path: Path):
             },
             context,
         )
+
+
+def test_news_generated_visual_usage_is_derived_from_missing_source_path(tmp_path: Path):
+    request = _request(tmp_path)
+    context = DevelopmentChainContext(
+        request=request,
+        artifacts=(
+            StageResult(
+                stage="scene_writer",
+                summary="scene",
+                data={
+                    "scenes": [
+                        {
+                            "id": "scene-01",
+                            "title": "Headline",
+                            "voiceover": "A verified update.",
+                        }
+                    ]
+                },
+            ),
+            StageResult(
+                stage="visual_director",
+                summary="visuals",
+                data={
+                    "visuals": [
+                        {
+                            "scene_id": "scene-01",
+                            "clips": [
+                                {
+                                    "type": "still",
+                                    "prompt": "Realistic editorial b-roll of the reported setting.",
+                                }
+                            ],
+                        }
+                    ],
+                    "characters": [],
+                },
+            ),
+        ),
+    )
+
+    script = __import__(
+        "obify.planning.development.assembly.assembler",
+        fromlist=["assemble_developed_script"],
+    ).assemble_developed_script(context)
+
+    assert script.scenes[0].visual_clips[0].media_usage == "illustrative_generation"

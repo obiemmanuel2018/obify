@@ -697,6 +697,7 @@ def _params(generation: GenerationSpec, defaults) -> dict[str, object]:
         "resolution": generation.resolution or defaults.resolution,
         "size": generation.size or defaults.size,
         "voice": generation.voice or defaults.voice,
+        "reference_model": generation.reference_model or defaults.reference_model,
         "negative_prompt": generation.negative_prompt,
         "seed": generation.seed,
     }

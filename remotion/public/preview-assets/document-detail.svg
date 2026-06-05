@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <defs>
+    <radialGradient id="light" cx="45%" cy="38%" r="70%">
+      <stop offset="0" stop-color="#fff8e9"/>
+      <stop offset="0.7" stop-color="#d8cdb4"/>
+      <stop offset="1" stop-color="#1a1714"/>
+    </radialGradient>
+    <filter id="grain">
+      <feTurbulence baseFrequency="0.75" numOctaves="3" seed="11"/>
+      <feColorMatrix type="saturate" values="0"/>
+      <feComponentTransfer><feFuncA type="table" tableValues="0 0.22"/></feComponentTransfer>
+    </filter>
+  </defs>
+  <rect width="1920" height="1080" fill="#17191c"/>
+  <rect x="210" y="90" width="1500" height="900" rx="8" fill="url(#light)"/>
+  <rect x="210" y="90" width="1500" height="900" filter="url(#grain)" opacity="0.32"/>
+  <g transform="translate(360 190)" fill="#161616">
+    <rect width="610" height="44" opacity="0.72"/>
+    <rect y="96" width="990" height="18" opacity="0.42"/>
+    <rect y="136" width="880" height="18" opacity="0.34"/>
+    <rect y="176" width="1040" height="18" opacity="0.34"/>
+    <rect y="216" width="760" height="18" opacity="0.34"/>
+    <rect y="310" width="420" height="250" fill="#b94a3d" opacity="0.88"/>
+    <rect x="510" y="318" width="460" height="18" opacity="0.38"/>
+    <rect x="510" y="358" width="560" height="18" opacity="0.32"/>
+    <rect x="510" y="398" width="520" height="18" opacity="0.32"/>
+    <rect x="510" y="438" width="390" height="18" opacity="0.32"/>
+  </g>
+  <circle cx="1320" cy="705" r="118" fill="none" stroke="#b94a3d" stroke-width="16" opacity="0.9"/>
+  <path d="M300 844H1570" stroke="#15161a" stroke-width="2" opacity="0.35"/>
+  <text x="330" y="910" fill="#15161a" font-family="Courier New, monospace" font-size="26" letter-spacing="4">ARCHIVE DETAIL / SOURCE VERIFIED</text>
+</svg>

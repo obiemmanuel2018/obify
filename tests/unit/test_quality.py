@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from obify.core.models import (
+    AmbienceSettings,
     AudioSettings,
     MusicSettings,
     OutputSettings,
@@ -142,12 +143,18 @@ def test_inspect_output_warns_about_black_frames(monkeypatch, tmp_path: Path):
                         {"codec_type": "audio", "codec_name": "aac"},
                     ],
                 })
-            else:
+            elif "blackdetect=d=0.5:pix_th=0.10" in cmd:
                 stdout = ""
                 stderr = (
                     "black_start:1 black_end:2.2 black_duration:1.2\n"
                     "mean_volume: -20.0 dB\nmax_volume: -3.0 dB\n"
                 )
+            elif any("signalstats,metadata=print" in part for part in cmd):
+                stdout = ""
+                stderr = "lavfi.signalstats.YAVG:1.8\nlavfi.signalstats.YAVG:2.0\n"
+            else:
+                stdout = ""
+                stderr = ""
         return Result()
 
     monkeypatch.setattr("obify.core.quality.subprocess.run", fake_run)
@@ -157,6 +164,52 @@ def test_inspect_output_warns_about_black_frames(monkeypatch, tmp_path: Path):
     assert not black_check.ok
     assert black_check.severity == "warning"
     assert black_check.detail == "1.00-2.20s (1.20s)"
+
+
+def test_inspect_output_accepts_designed_dark_segments(monkeypatch, tmp_path: Path):
+    out = tmp_path / "out.mp4"
+    out.write_bytes(b"x" * 32768)
+
+    def fake_run(cmd, capture_output, text, **kwargs):
+        class Result:
+            returncode = 0
+            if cmd[0] == "ffprobe":
+                stderr = ""
+                stdout = json.dumps({
+                    "format": {"duration": "5.0", "format_name": "mov,mp4,m4a,3gp2,mj2"},
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "codec_name": "h264",
+                            "width": 1920,
+                            "height": 1080,
+                            "avg_frame_rate": "30/1",
+                            "pix_fmt": "yuv420p",
+                        },
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ],
+                })
+            elif "blackdetect=d=0.5:pix_th=0.10" in cmd:
+                stdout = ""
+                stderr = (
+                    "black_start:1 black_end:2.2 black_duration:1.2\n"
+                    "mean_volume: -20.0 dB\nmax_volume: -3.0 dB\n"
+                )
+            elif any("signalstats,metadata=print" in part for part in cmd):
+                stdout = ""
+                stderr = "lavfi.signalstats.YAVG:9.2\nlavfi.signalstats.YAVG:10.1\n"
+            else:
+                stdout = ""
+                stderr = ""
+        return Result()
+
+    monkeypatch.setattr("obify.core.quality.subprocess.run", fake_run)
+    report = inspect_output(out, _scene_list())
+
+    assert report.ok
+    black_check = next(check for check in report.checks if check.name == "black_frames")
+    assert black_check.ok
+    assert black_check.detail == "none >= 0.5s"
 
 
 def test_inspect_output_ignores_edge_black_from_master_fades(monkeypatch, tmp_path: Path):
@@ -663,3 +716,78 @@ def test_inspect_output_checks_scene_anchored_sfx_alignment(monkeypatch, tmp_pat
     report = inspect_output(out, scene_list)
     assert report.ok
     assert "sfx_cue_alignment_01" == next(check.name for check in report.checks if check.name == "sfx_cue_alignment_01")
+
+
+def test_inspect_output_clamps_final_scene_ambience_tail(monkeypatch, tmp_path: Path):
+    out = tmp_path / "out.mp4"
+    out.write_bytes(b"x" * 32768)
+    scene_a = Scene(
+        id="scene_a",
+        start_sec=0.0,
+        duration_sec=4.0,
+        voiceover_path=Path("/abs/a.mp3"),
+        visuals=[VisualClip(visual=StillVisual(path=Path("/abs/a.png")), duration_sec=4.0)],
+        transition_in=None,
+    )
+    scene_b = Scene(
+        id="scene_b",
+        start_sec=4.0,
+        duration_sec=6.0,
+        voiceover_path=Path("/abs/b.mp3"),
+        visuals=[VisualClip(visual=StillVisual(path=Path("/abs/b.png")), duration_sec=6.0)],
+        transition_in=None,
+    )
+    scene_list = SceneList(
+        title="T",
+        slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=[scene_a, scene_b],
+        audio=AudioSettings(
+            ambience=[
+                AmbienceSettings(
+                    path=Path("/abs/ambience.mp3"),
+                    start_scene_id="scene_b",
+                    end_scene_id="scene_b",
+                    timing_source="measured_voiceover",
+                    start_sec=3.4,
+                    duration_sec=6.6,
+                    starts_before_scene_sec=0.6,
+                    ends_after_scene_sec=0.8,
+                )
+            ]
+        ),
+        intro=None,
+        outro=None,
+    )
+
+    def fake_run(cmd, capture_output, text, **kwargs):
+        class Result:
+            returncode = 0
+            if cmd[0] == "ffprobe":
+                stderr = ""
+                stdout = json.dumps({
+                    "format": {"duration": "10.0", "format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "codec_name": "h264",
+                            "width": 1920,
+                            "height": 1080,
+                            "avg_frame_rate": "30/1",
+                            "pix_fmt": "yuv420p",
+                        },
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ],
+                })
+            else:
+                stdout = ""
+                stderr = "mean_volume: -20.0 dB\nmax_volume: -3.0 dB\n"
+        return Result()
+
+    monkeypatch.setattr("obify.core.quality.subprocess.run", fake_run)
+    report = inspect_output(out, scene_list)
+
+    assert report.ok
+    assert "ambience_cue_alignment_01" == next(
+        check.name for check in report.checks if check.name == "ambience_cue_alignment_01"
+    )

@@ -50,6 +50,7 @@ def parse_story(text: str, *, path: Path) -> StoryDevelopmentRequest:
         constraints=_string_list(frontmatter.get("constraints")),
         content_mode=content_mode,
         format_profile=format_profile,
+        character_policy=_optional_string(frontmatter, "character_policy"),
         topic=_optional_string(frontmatter, "topic"),
         source_material=_optional_string(frontmatter, "source_material"),
         reporting_cutoff=_optional_string(frontmatter, "reporting_cutoff"),

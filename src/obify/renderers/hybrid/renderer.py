@@ -11,6 +11,7 @@ from obify.renderers.remotion.renderer import RemotionRenderer
 
 
 ProgressCallback = Callable[[float], None]
+ContractRefreshCallback = Callable[[Path], None]
 
 
 class HybridRenderer:
@@ -21,9 +22,11 @@ class HybridRenderer:
         *,
         remotion: RemotionRenderer,
         ffmpeg: FFmpegRenderer,
+        refresh_contract: ContractRefreshCallback | None = None,
     ):
         self.remotion = remotion
         self.ffmpeg = ffmpeg
+        self.refresh_contract = refresh_contract
 
     def render(
         self,
@@ -33,6 +36,8 @@ class HybridRenderer:
     ) -> Path:
         video_dir = request.video_dir or request.output_path.parent.parent
         assert_presentation_prepared(video_dir)
+        if self.refresh_contract is not None:
+            self.refresh_contract(video_dir)
         cache_dir = video_dir / "cache" / "render" / "remotion"
         if request.scope_id is not None:
             cache_dir = cache_dir / "scenes" / request.scope_id

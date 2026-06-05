@@ -11,23 +11,26 @@ SPEC = RoleSpec(
     instructions=(
         "Create the production brief that all downstream agents must follow. Classify the source, infer production "
         "intent, audience, tone, target duration, target word count, truth sensitivity, risk level, and route from "
-        "the story, frontmatter, and user constraints. User-provided duration, tone, audience, and constraints are "
+        "the source material, frontmatter, content profile, format profile, and user constraints. "
+        "User-provided duration, tone, audience, and constraints are "
         "binding unless they conflict with safety or source-truth requirements. "
-        "For ready stories, always provide target_duration and target_word_count together; if duration is missing, "
+        "For ready source material, always provide target_duration and target_word_count together; if duration is missing, "
         "infer a realistic runtime from source depth, format, and audience. "
         "Define the audience-facing production goal, must-preserve facts, allowed interpretation, must-not-invent "
         "boundaries, editorial priorities, and role strategy. For factual, faith, historical, educational, medical, "
         "legal, financial, or documentary sources, keep truth_sensitivity high when claims need grounding. "
+        "For news content, frame the package around the strongest verified development, evidence, stakes, friction, "
+        "affected sides, uncertainty, and what to watch next; do not treat it as fictional or character-led drama. "
         "The brief should prevent drift before scripting, visuals, audio, or asset generation begin."
     ),
     expected_data={
-        "source_type": "agent-chosen source classification; prefer stable ids such as biblical_story, educational_explainer, testimony, brand_story, documentary, fictional_short, sermon_clip, historical_story, story",
-        "content_type": "agent-chosen production category; prefer faith_education, education, documentary, narrative, marketing, testimony, general",
+        "source_type": "agent-chosen source classification; prefer stable ids such as news_report, reported_update, market_explainer, biblical_story, educational_explainer, testimony, brand_story, documentary, fictional_short, sermon_clip, historical_story, story",
+        "content_type": "agent-chosen production category; prefer news, reported_update, analysis, faith_education, education, documentary, narrative, marketing, testimony, general",
         "user_intent": "string",
         "recommended_format": "string",
         "readiness": "ready | needs_story_edit | blocked",
-        "target_duration": "required runtime string for ready stories, such as '8-12 minutes' or '60-90s'; null only when blocked",
-        "target_word_count": "integer narration target for ready stories; null only when blocked",
+        "target_duration": "required runtime string for ready source material, such as '8-12 minutes' or '60-90s'; null only when blocked",
+        "target_word_count": "integer narration target for ready source material; null only when blocked",
         "audience": "string or null",
         "tone": "string or null",
         "route": "enhance_then_script | ask_user",

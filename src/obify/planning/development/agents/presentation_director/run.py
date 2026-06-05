@@ -4,6 +4,7 @@ from dataclasses import replace
 from typing import Any
 
 from obify.core.settings import PlanningSettings
+from obify.editorial.profiles import default_presentation_for_content_mode
 from obify.planning.development.agents.base import RoleAgentError, RoleSpec
 from obify.planning.development.agents.presentation_director.constraints import (
     contextual_constraints
@@ -43,12 +44,13 @@ SPEC = RoleSpec(
         "statistics, dates, list items, locations, and emphasis that should appear at a "
         "specific spoken moment into scene.events instead. "
         "Each event must use a registered component and an anchor copied exactly from that "
-        "scene's voiceover: 2-6 words preferred, 8 words maximum, no sentence punctuation "
-        "or quotation marks. The event count is editorial: use none, one, or several as "
-        "the voiceover warrants, especially for evidence, chronology, news, lists, or "
-        "explainers. For events, choose semantic overlay direction: variant, placement, "
-        "and weight. Use lower_left/lower_right/center_low for quotes, right_rail for "
-        "evidence, top_right for data, lower_left for identity/source labels, and "
+        "scene's voiceover: 2-6 words preferred, 8 words maximum, preserving punctuation "
+        "and quotation marks when they are part of the spoken phrase. The event count is "
+        "editorial: use none, one, or several as the voiceover warrants, especially for "
+        "evidence, chronology, news, lists, or explainers. For events, choose semantic "
+        "overlay direction: variant, placement, and weight. Use "
+        "lower_left/lower_right/center_low for quotes, right_rail for evidence, "
+        "top_right for data, lower_left for identity/source labels, and "
         "bottom_strip for section bridges. Use strong/climax sparingly. Do not invent "
         "content; copy factual text only from locked artifacts. For news treatments, "
         "prefer headline_card for editorial resets, source_lower_third for source labels, "
@@ -98,7 +100,7 @@ SPEC = RoleSpec(
 )
 
 def run(context: DevelopmentChainContext, settings: PlanningSettings) -> StageResult:
-    presentation = settings.presentation
+    presentation = _default_presentation(context, settings)
     scenes = artifact_data(context, "scene_writer").get("scenes", [])
     scene_ids = [
         item.get("id")
@@ -107,13 +109,13 @@ def run(context: DevelopmentChainContext, settings: PlanningSettings) -> StageRe
     ]
     artifact = StageResult(
         stage="presentation_director",
-        summary=f"Applied the default {presentation.template_family} presentation treatment.",
+        summary=f"Applied the default {presentation['template_family']} presentation treatment.",
         data={
             "version": 1,
             "treatment": {
-                "template_family": presentation.template_family,
-                "style_pack": presentation.style_pack,
-                "mood": _default_mood(presentation.template_family),
+                "template_family": presentation["template_family"],
+                "style_pack": presentation["style_pack"],
+                "mood": _default_mood(presentation["template_family"]),
                 "visual_rhythm": "measured build",
             },
             "scenes": [
@@ -399,9 +401,39 @@ def _repair_treatment(
 
 
 def _fallback_template_family(context: DevelopmentChainContext) -> str:
-    if context.request.content_mode == "news":
-        return "news"
-    return "documentary"
+    return _default_presentation(context)["template_family"]
+
+
+def _default_presentation(
+    context: DevelopmentChainContext,
+    settings: PlanningSettings | None = None,
+) -> dict[str, str]:
+    channel_presentation = context.request.channel_presentation
+    template_family = _optional_text_value(channel_presentation, "template_family")
+    style_pack = _optional_text_value(channel_presentation, "style_pack")
+    if template_family:
+        return {
+            "template_family": template_family,
+            "style_pack": style_pack or _fallback_style_pack(
+                load_builtin_catalog(template_family),
+                template_family,
+            ),
+        }
+    if context.request.content_mode != "documentary":
+        return default_presentation_for_content_mode(context.request.content_mode)
+    if settings is not None:
+        return {
+            "template_family": settings.presentation.template_family,
+            "style_pack": settings.presentation.style_pack,
+        }
+    return default_presentation_for_content_mode(context.request.content_mode)
+
+
+def _optional_text_value(data: dict[str, Any], key: str) -> str | None:
+    value = data.get(key)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
 
 
 def _fallback_style_pack(catalog, template_family: str) -> str:

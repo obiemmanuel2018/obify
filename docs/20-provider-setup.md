@@ -48,6 +48,34 @@ OPENAI_API_KEY=...
 
 This is separate from planning. `obify plan` is local and does not call an LLM.
 
+## Research Provider Setup
+
+The default research provider is `gpt_researcher`. It is optional, so install
+the research extra when you want to run live research:
+
+```powershell
+python -m pip install -e ".[dev,research]"
+```
+
+Set the keys required by your configured research models and retriever:
+
+```env
+TAVILY_API_KEY=...
+OPENAI_API_KEY=...
+```
+
+If you configure Anthropic research models, also set:
+
+```env
+ANTHROPIC_API_KEY=...
+```
+
+Check readiness before running network research:
+
+```powershell
+obify research readiness
+```
+
 ## Settings
 
 Copy:

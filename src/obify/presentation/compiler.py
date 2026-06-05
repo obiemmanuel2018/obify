@@ -87,6 +87,7 @@ def compile_presentation_plan(
                     "requested_implementation": scene.implementation,
                     "resolution": resolution,
                     "available_asset_kinds": sorted(assets),
+                    "purpose": scene.purpose,
                 },
             )
         )

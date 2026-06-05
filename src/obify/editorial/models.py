@@ -14,6 +14,7 @@ class ContentProfile:
     presentation_catalog: str
     media_policy: str
     audio_policy: str
+    character_policy: str
 
 
 @dataclass(frozen=True)

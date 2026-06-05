@@ -279,6 +279,7 @@ def test_depthflow_motion_provider_generates_depth_before_video(tmp_path: Path, 
     provider = DepthFlowMotionProvider(
         DepthFlowProviderSettings(exe="depthflow.exe", default_model="cinematic-parallax")
     )
+    monkeypatch.setattr("obify.generation.providers.depthflow.probe_duration_sec", lambda path: 5.0)
     job = GenerationJob(
         scene_id="s1",
         asset_type=AssetType.MOTION,
@@ -319,6 +320,7 @@ def test_depthflow_motion_provider_executes_and_returns_metadata(tmp_path: Path,
     provider = DepthFlowMotionProvider(
         DepthFlowProviderSettings(exe="depthflow.exe", default_model="cinematic-parallax")
     )
+    monkeypatch.setattr("obify.generation.providers.depthflow.probe_duration_sec", lambda path: 5.0)
     job = GenerationJob(
         scene_id="s1",
         asset_type=AssetType.MOTION,
@@ -344,10 +346,38 @@ def test_depthflow_motion_provider_executes_and_returns_metadata(tmp_path: Path,
     assert calls[0][0][0] == "depthflow.exe"
     assert calls[0][1]["capture_output"] is True
     assert calls[0][1]["text"] is True
+    assert calls[0][1]["encoding"] == "utf-8"
+    assert calls[0][1]["errors"] == "replace"
     assert calls[0][1]["check"] is False
     assert calls[0][1]["env"]["PYTHONUTF8"] == "1"
     assert calls[0][1]["env"]["PYTHONIOENCODING"] == "utf-8"
     assert calls[0][1]["env"]["BROKEN_TORCH"] == "0"
+
+
+def test_depthflow_motion_provider_rejects_truncated_output(tmp_path: Path, monkeypatch):
+    source = tmp_path / "still.png"
+    output = tmp_path / "motion.mp4"
+    source.write_bytes(b"still")
+    provider = DepthFlowMotionProvider(Settings().generation.providers.depthflow)
+    job = GenerationJob(
+        scene_id="s1",
+        asset_type=AssetType.MOTION,
+        output_path=output,
+        source_path=source,
+        provider="depthflow",
+        params={"duration_sec": 5},
+    )
+
+    def fake_run(command, **kwargs):
+        output.write_bytes(b"partial video")
+        return CompletedProcess(command, 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr("obify.generation.providers.depthflow.subprocess.run", fake_run)
+    monkeypatch.setattr("obify.generation.providers.depthflow.probe_duration_sec", lambda path: 0.016667)
+
+    with pytest.raises(RetryableProviderError, match="truncated output"):
+        provider.generate_video(job)
+    assert not output.exists()
 
 
 def test_depthflow_motion_provider_requires_existing_source(tmp_path: Path):

@@ -29,6 +29,7 @@ from obify.generation.providers.base import ProviderRegistry, ProviderResult
 from obify.generation.providers import fake_provider_registry
 from obify.generation.runner import RetryPolicy, run_generation_plan
 from obify.generation.motion.builder import _resolve_motion_job_timing
+from obify.generation.music.builder import _resolve_music_timing
 from obify.generation.sfx.builder import (
     build_sound_effects,
     _resolve_ambience_job_timing,
@@ -329,6 +330,49 @@ def test_plan_generation_uses_measured_scene_range_for_bed_music(tmp_path: Path)
     assert music.params["start_scene_id"] == "scene-02"
     assert music.params["end_scene_id"] == "scene-02"
     assert music.params["loop"] is True
+
+
+def test_resolve_music_timing_overrides_stale_scene_range_duration(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["music"] = {"provider": "fake", "model": "music-test"}
+    data["scenes"].append(
+        {
+            "id": "scene-02",
+            "voiceover": {
+                "type": "generated",
+                "output": "assets/voiceover/scene-02.mp3",
+                "generation": {"text": "Second scene."},
+            },
+            "visual": {"type": "still", "path": "assets/stills/scene-01.png"},
+        }
+    )
+    data["audio"] = {
+        "music": [
+            {
+                "path": "assets/music/main-bed.mp3",
+                "role": "bed",
+                "start_scene_id": "scene-01",
+                "end_scene_id": "scene-02",
+                "duration_sec": 375.0,
+                "generation": {"prompt": "Warm instrumental bed"},
+            }
+        ]
+    }
+    (tmp_path / "assets" / "music").mkdir(parents=True)
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    job = plan_generation(tmp_path).jobs_for(AssetType.MUSIC)[0]
+    resolved = _resolve_music_timing(
+        tmp_path,
+        [job],
+        voiceover_durations={"scene-01": 12.5, "scene-02": 7.25},
+    )[0]
+
+    assert resolved.params["start_sec"] == 0.0
+    assert resolved.params["duration_sec"] == 19.75
+    assert resolved.params["timing_source"] == "measured_voiceover"
 
 
 def test_reconcile_voiceover_timing_reports_stale_cache(tmp_path: Path):
@@ -812,6 +856,7 @@ def test_plan_generation_uses_channel_generation_defaults(tmp_path: Path):
                             "stills": {
                                 "provider": "fal",
                                 "model": "openai/gpt-image-2",
+                                "reference_model": "openai/gpt-image-2/edit",
                             }
                         }
                     }
@@ -859,6 +904,7 @@ def test_plan_generation_uses_channel_generation_defaults(tmp_path: Path):
 
     assert still.provider == "fal"
     assert still.model == "openai/gpt-image-2"
+    assert still.params["reference_model"] == "openai/gpt-image-2/edit"
 
 
 def test_plan_generation_skips_existing_outputs(tmp_path: Path):

@@ -59,6 +59,7 @@ class MotionVisualSpec(_Strict):
 class GenerationSpec(_Strict):
     provider: str | None = None
     model: str | None = None
+    reference_model: str | None = None
     preset: str | None = None
     prompt: str | None = None
     negative_prompt: str | None = None
@@ -73,6 +74,7 @@ class GenerationSpec(_Strict):
     @field_validator(
         "provider",
         "model",
+        "reference_model",
         "preset",
         "prompt",
         "negative_prompt",
@@ -484,6 +486,7 @@ class OutputSpec(_Strict):
 class AssetGenerationDefaults(_Strict):
     provider: str | None = None
     model: str | None = None
+    reference_model: str | None = None
     preset: str | None = None
     duration_sec: float | None = Field(default=None, gt=0)
     resolution: str | None = None

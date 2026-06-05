@@ -54,6 +54,7 @@ def plan_from_script(
 ) -> ProductionPlan:
     video_dir = project_config.video_dir
     effective = project_config.effective_config
+    content_mode = _first_str(effective.get("content_mode"), "documentary")
     title = _first_str(
         effective.get("title"),
         document.title,
@@ -84,6 +85,7 @@ def plan_from_script(
         metadata={
             "planner": "obify script planner",
             "planner_mode": "script",
+            "content_mode": content_mode,
             "scene_count": len(scenes),
             "music_arc_count": len(music_arcs),
             "sfx_cue_count": len(sfx_cues),

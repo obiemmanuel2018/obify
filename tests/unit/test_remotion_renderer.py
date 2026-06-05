@@ -14,6 +14,16 @@ from obify.core.models import (
     VisualClip,
 )
 from obify.core.settings import RemotionSettings, Settings
+from obify.presentation.communication import (
+    CommunicationIntentPlan,
+    CommunicationJob,
+    SceneCommunicationIntent,
+)
+from obify.presentation.contract import build_presentation_contract
+from obify.presentation.grammar import ChannelPresentationGrammar
+from obify.presentation.layout import compile_episode_layout_plan
+from obify.presentation.planner import plan_presentation_jobs
+from obify.presentation.profiles import load_builtin_format_profiles
 from obify.renderers.base import RenderRequest
 from obify.renderers.ffmpeg.filtergraph import build_visual_master_finalize_command
 from obify.renderers.hybrid.renderer import HybridRenderer
@@ -22,7 +32,11 @@ from obify.renderers.remotion.exporter import (
     export_remotion_props,
     remotion_public_dir,
 )
-from obify.renderers.remotion.renderer import RemotionRenderer, _parse_remotion_progress
+from obify.renderers.remotion.renderer import (
+    RemotionRenderer,
+    _parse_remotion_progress,
+    _resource_failure_hint,
+)
 from obify.services.rendering import _select_renderer
 
 
@@ -73,13 +87,49 @@ def _write_plan(video_dir: Path) -> None:
                         "pattern": "full_frame_visual",
                         "variant": "slow_push",
                         "intensity": "medium",
-                        "props": {},
-                    }
-                ],
+                "props": {},
+                "metadata": {"purpose": "Open the case."},
+            }
+        ],
             }
         ),
         encoding="utf-8",
     )
+
+
+def _write_operating_contract(video_dir: Path, *, scene_id: str = "scene-01") -> None:
+    path = video_dir / "cache" / "presentation" / "contract.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "content_mode": "news",
+                "format_profile": "reported_update",
+                "layout": {
+                    "version": 1,
+                    "width": 1920,
+                    "height": 1080,
+                    "scenes": [
+                        {
+                            "version": 1,
+                            "width": 1920,
+                            "height": 1080,
+                            "scene_id": scene_id,
+                            "zones": [],
+                            "elements": [],
+                        }
+                    ],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
 
 
 def test_export_remotion_props_normalizes_timeline_style_and_assets(tmp_path: Path):
@@ -92,6 +142,7 @@ def test_export_remotion_props_normalizes_timeline_style_and_assets(tmp_path: Pa
     assert payload["timeline"]["durationInFrames"] == 90
     assert payload["timeline"]["scenes"][0]["from"] == 0
     assert payload["presentation"]["templateFamily"] == "documentary"
+    assert payload["presentation"]["scenes"][0]["metadata"]["purpose"] == "Open the case."
     assert payload["presentation"]["events"] == {"scene-01": []}
     assert payload["stylePack"]["colors"]["accent"] == "#b4493d"
     assert [asset["kind"] for asset in payload["assets"]["scene-01"]] == [
@@ -101,9 +152,137 @@ def test_export_remotion_props_normalizes_timeline_style_and_assets(tmp_path: Pa
     assert remotion_public_dir(video_dir, _scene_list(tmp_path)) == video_dir / "assets"
     assert payload["assets"]["scene-01"][0]["from"] == 0
     assert payload["assets"]["scene-01"][0]["durationInFrames"] == 45
+    assert payload["assets"]["scene-01"][0]["fit"] == "cover"
+    assert payload["assets"]["scene-01"][0]["camera"] is None
+    assert payload["assets"]["scene-01"][0]["grade"] is None
+    assert payload["assets"]["scene-01"][0]["edit"] is None
     assert payload["assets"]["scene-01"][1]["from"] == 45
     assert payload["assets"]["scene-01"][1]["durationInFrames"] == 45
     assert payload["assets"]["scene-01"][1]["src"] == "public:depthflow.mp4"
+    assert payload["render"]["publicDir"] == str((video_dir / "assets").resolve())
+    assert path.with_suffix(path.suffix + ".public-dir.txt").read_text(encoding="utf-8").strip() == str(
+        (video_dir / "assets").resolve()
+    )
+
+
+def test_export_remotion_props_includes_operating_contract_when_available(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    _write_plan(video_dir)
+    _write_operating_contract(video_dir)
+
+    path = export_remotion_props(video_dir, _scene_list(tmp_path))
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    contract = payload["presentationOperatingContract"]
+    assert contract["format_profile"] == "reported_update"
+    assert contract["layout"]["scenes"][0]["scene_id"] == "scene-01"
+
+
+def test_export_remotion_props_merges_contract_tone_metadata_into_scenes(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    _write_plan(video_dir)
+    _write_operating_contract(video_dir)
+    contract_path = video_dir / "cache" / "presentation" / "contract.json"
+    contract = json.loads(contract_path.read_text(encoding="utf-8"))
+    contract["metadata"] = {"news_tone": "finance", "channel_kind": "finance"}
+    contract["layout"]["scenes"][0]["metadata"] = {"content_profile": "finance"}
+    contract_path.write_text(json.dumps(contract), encoding="utf-8")
+
+    path = export_remotion_props(video_dir, _scene_list(tmp_path))
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    metadata = payload["presentation"]["scenes"][0]["metadata"]
+    assert metadata["news_tone"] == "finance"
+    assert metadata["channel_kind"] == "finance"
+    assert metadata["content_profile"] == "finance"
+
+
+def test_export_remotion_props_receives_planner_resolved_tone_metadata(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    _write_plan(video_dir)
+    plan_path = video_dir / "cache" / "presentation" / "plan.json"
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    plan["template_family"] = "news"
+    plan["style_pack"] = "news_editorial"
+    plan["scenes"][0]["pattern"] = "simple_chart"
+    plan["scenes"][0]["variant"] = "metric_focus"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    profile = load_builtin_format_profiles("news").profile("market_brief")
+    assert profile is not None
+    intent = CommunicationIntentPlan(
+        version=1,
+        content_mode="news",
+        format_profile="market_brief",
+        scenes=(
+            SceneCommunicationIntent(
+                scene_id="scene-01",
+                jobs=(
+                    CommunicationJob(
+                        id="market",
+                        type="market_metric",
+                        priority="primary",
+                        text="Revenue sensitivity by exposure",
+                        props={"items": ["Licensing: 72", "Supply: 58"]},
+                    ),
+                ),
+            ),
+        ),
+    )
+    draft = plan_presentation_jobs(intent, profile)
+    layout = compile_episode_layout_plan(draft, intent, profile)
+    contract = build_presentation_contract(
+        intent,
+        profile,
+        grammar=ChannelPresentationGrammar(),
+        draft=draft,
+        layout=layout,
+    )
+    _write_json(video_dir / "cache" / "presentation" / "contract.json", contract.to_dict())
+
+    path = export_remotion_props(video_dir, _scene_list(tmp_path))
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    metadata = payload["presentation"]["scenes"][0]["metadata"]
+    assert metadata["news_tone"] == "finance"
+    assert metadata["channel_kind"] == "finance"
+    assert metadata["content_profile"] == "finance"
+
+
+def test_export_remotion_props_rejects_operating_contract_scene_mismatch(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    _write_plan(video_dir)
+    _write_operating_contract(video_dir, scene_id="other-scene")
+
+    with pytest.raises(RemotionExportError, match="operating contract scene ids must match"):
+        export_remotion_props(video_dir, _scene_list(tmp_path))
+
+
+def test_export_remotion_props_rejects_unregistered_layout_component(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    _write_plan(video_dir)
+    plan_path = video_dir / "cache" / "presentation" / "plan.json"
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    plan["template_family"] = "news"
+    plan["style_pack"] = "news_editorial"
+    plan["scenes"][0]["pattern"] = "headline_card"
+    plan["scenes"][0]["variant"] = "developing_headline"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    _write_operating_contract(video_dir)
+    contract_path = video_dir / "cache" / "presentation" / "contract.json"
+    contract = json.loads(contract_path.read_text(encoding="utf-8"))
+    contract["layout"]["scenes"][0]["elements"] = [
+        {
+            "id": "scene-01-mystery",
+            "scene_id": "scene-01",
+            "job_id": "mystery",
+            "component": "mystery_overlay",
+            "zone_id": "top_right",
+        }
+    ]
+    contract_path.write_text(json.dumps(contract), encoding="utf-8")
+
+    with pytest.raises(RemotionExportError, match="mystery_overlay"):
+        export_remotion_props(video_dir, _scene_list(tmp_path))
 
 
 def test_export_remotion_props_uses_channel_brand_colors(tmp_path: Path):
@@ -317,8 +496,9 @@ def test_remotion_renderer_invokes_pinned_workspace_cli(tmp_path: Path):
     def fake_run(cmd, **kwargs):
         output.write_bytes(b"video")
         assert kwargs["cwd"] == workspace
-        assert "DocumentaryEpisode" in cmd
+        assert "Episode" in cmd
         assert "--concurrency=3" in cmd
+        assert not any(item.startswith("--timeout=") for item in cmd)
         assert f"--public-dir={tmp_path.resolve()}" in cmd
         return Mock(returncode=0, stderr="")
 
@@ -327,6 +507,29 @@ def test_remotion_renderer_invokes_pinned_workspace_cli(tmp_path: Path):
             result = RemotionRenderer(
                 workspace=workspace,
                 concurrency=3,
+            ).render_visual_master(props, output, public_dir=tmp_path)
+
+    assert result == output
+
+
+def test_remotion_renderer_passes_timeout_when_configured(tmp_path: Path):
+    workspace = tmp_path / "remotion"
+    workspace.mkdir()
+    (workspace / "package.json").write_text("{}", encoding="utf-8")
+    props = tmp_path / "props.json"
+    props.write_text("{}", encoding="utf-8")
+    output = tmp_path / "visual-master.mp4"
+
+    def fake_run(cmd, **kwargs):
+        output.write_bytes(b"video")
+        assert "--timeout=240000" in cmd
+        return Mock(returncode=0, stderr="")
+
+    with patch("obify.renderers.remotion.renderer.shutil.which", return_value="npm.cmd"):
+        with patch("obify.renderers.remotion.renderer.subprocess.run", side_effect=fake_run):
+            result = RemotionRenderer(
+                workspace=workspace,
+                timeout_ms=240000,
             ).render_visual_master(props, output, public_dir=tmp_path)
 
     assert result == output
@@ -347,7 +550,7 @@ def test_remotion_renderer_resolves_bundled_relative_workspace_from_other_cwd(
     def fake_run(cmd, **kwargs):
         output.write_bytes(b"video")
         assert kwargs["cwd"] == expected_workspace
-        assert "DocumentaryEpisode" in cmd
+        assert "Episode" in cmd
         return Mock(returncode=0, stderr="")
 
     with patch("obify.renderers.remotion.renderer.shutil.which", return_value="npm.cmd"):
@@ -374,6 +577,7 @@ def test_remotion_renderer_invokes_preview_still(tmp_path: Path):
         assert kwargs["cwd"] == workspace
         assert "still" in cmd
         assert "--frame=42" in cmd
+        assert not any(item.startswith("--timeout=") for item in cmd)
         assert f"--public-dir={tmp_path.resolve()}" in cmd
         return Mock(returncode=0, stderr="")
 
@@ -384,6 +588,36 @@ def test_remotion_renderer_invokes_preview_still(tmp_path: Path):
                 output,
                 public_dir=tmp_path,
                 frame=42,
+            )
+
+    assert result == output
+
+
+def test_remotion_renderer_invokes_preview_clip(tmp_path: Path):
+    workspace = tmp_path / "remotion"
+    workspace.mkdir()
+    (workspace / "package.json").write_text("{}", encoding="utf-8")
+    props = tmp_path / "props.json"
+    props.write_text("{}", encoding="utf-8")
+    output = tmp_path / "preview.mp4"
+
+    def fake_run(cmd, **kwargs):
+        output.write_bytes(b"clip")
+        assert kwargs["cwd"] == workspace
+        assert "render" in cmd
+        assert "--frames=10-40" in cmd
+        assert "--codec=h264" in cmd
+        assert "--crf=20" in cmd
+        assert f"--public-dir={tmp_path.resolve()}" in cmd
+        return Mock(returncode=0, stderr="")
+
+    with patch("obify.renderers.remotion.renderer.shutil.which", return_value="npm.cmd"):
+        with patch("obify.renderers.remotion.renderer.subprocess.run", side_effect=fake_run):
+            result = RemotionRenderer(workspace=workspace).render_preview_clip(
+                props,
+                output,
+                public_dir=tmp_path,
+                frames=(10, 40),
             )
 
     assert result == output
@@ -430,6 +664,27 @@ def test_hybrid_renderer_exports_renders_and_finalizes(tmp_path: Path):
         progress_cb=None,
     )
     assert result == output
+
+
+def test_hybrid_renderer_refreshes_contract_before_export(tmp_path: Path):
+    video_dir = tmp_path / "video"
+    output = video_dir / "output" / "documentary.mp4"
+    _write_plan(video_dir)
+    remotion = Mock()
+    ffmpeg = Mock()
+    ffmpeg.finalize_visual_master.return_value = output
+    refreshed: list[Path] = []
+    renderer = HybridRenderer(
+        remotion=remotion,
+        ffmpeg=ffmpeg,
+        refresh_contract=refreshed.append,
+    )
+    request = RenderRequest(scene_list=_scene_list(tmp_path), output_path=output)
+
+    renderer.render(request)
+
+    assert refreshed == [video_dir]
+    assert (video_dir / "cache" / "render" / "remotion" / "props.json").exists()
 
 
 def test_hybrid_renderer_maps_remotion_and_ffmpeg_progress(tmp_path: Path):
@@ -488,6 +743,16 @@ def test_parse_remotion_cli_progress():
     assert _parse_remotion_progress("Encoded 100/200") == pytest.approx(0.95)
 
 
+def test_remotion_resource_failure_hint_identifies_windows_pagefile_pressure():
+    hint = _resource_failure_hint(
+        "fatal error: out of memory allocating heap arena map\n"
+        "The paging file is too small for this operation to complete."
+    )
+
+    assert hint is not None
+    assert "local render resources are exhausted" in hint
+
+
 def test_hybrid_renderer_rejects_missing_presentation_plan(tmp_path: Path):
     video_dir = tmp_path / "video"
     output = video_dir / "output" / "documentary.mp4"
@@ -505,6 +770,7 @@ def test_service_selector_builds_hybrid_renderer_from_settings(tmp_path: Path):
                 workspace=tmp_path / "remotion",
                 composition="DocumentaryEpisode",
                 concurrency=5,
+                timeout_ms=240000,
             )
         ),
     )
@@ -512,3 +778,5 @@ def test_service_selector_builds_hybrid_renderer_from_settings(tmp_path: Path):
     assert isinstance(renderer, HybridRenderer)
     assert renderer.remotion.workspace == tmp_path / "remotion"
     assert renderer.remotion.concurrency == 5
+    assert renderer.remotion.timeout_ms == 240000
+    assert renderer.refresh_contract is not None

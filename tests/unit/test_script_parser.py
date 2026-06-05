@@ -125,6 +125,26 @@ Visual Clips:
     assert not [issue for issue in validate_script(document) if issue.level == "error"]
 
 
+def test_parse_script_tolerates_utf8_bom_before_frontmatter():
+    document = parse_script(
+        "\ufeff---\n"
+        "title: BOM Script\n"
+        "music_arcs:\n"
+        "  - id: opening-bed\n"
+        "    prompt: Quiet bed.\n"
+        "    start_scene_id: scene_01\n"
+        "    end_scene_id: scene_01\n"
+        "---\n\n"
+        "## Scene 01\n\n"
+        "Voiceover:\n"
+        "A calm opening.\n"
+    )
+
+    assert document.title == "BOM Script"
+    assert len(document.music_arcs) == 1
+    assert document.music_arcs[0].id == "opening-bed"
+
+
 def test_parse_script_reads_top_level_ambience_cues():
     document = parse_script(
         """---

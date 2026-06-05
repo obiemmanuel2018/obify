@@ -75,6 +75,12 @@ python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 ```
 
+If you use `research.provider: gpt_researcher`, install the research extra too:
+
+```powershell
+python -m pip install -e ".[dev,research]"
+```
+
 Check that Obify runs:
 
 ```powershell
@@ -116,12 +122,21 @@ $env:ELEVENLABS_API_KEY = "..."
 $env:FAL_KEY = "..."
 ```
 
+For GPT Researcher:
+
+```powershell
+$env:TAVILY_API_KEY = "..."
+$env:OPENAI_API_KEY = "..."
+```
+
 For persistent local setup, put them in a `.env` file next to
 `obify.settings.yaml`:
 
 ```text
 ELEVENLABS_API_KEY=...
 FAL_KEY=...
+TAVILY_API_KEY=...
+OPENAI_API_KEY=...
 ```
 
 Run a generation preflight before paid calls:

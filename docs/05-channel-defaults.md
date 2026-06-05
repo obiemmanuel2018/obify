@@ -23,6 +23,16 @@ name: The Footnoted
 content:
   mode: documentary
   default_format: long_form_narrative
+presentation:
+  template_family: documentary
+  style_pack: documentary_editorial
+  format_profile: long_form_narrative
+  density: medium
+  max_active_overlays: 1
+  source_policy: compact
+  chart_policy: prefer_renderer_charts
+  motion_style: restrained
+  darkness_limit: medium
 opening:
   channel_announcement:
     enabled: true
@@ -48,6 +58,7 @@ defaults:
       stills:
         provider: fal
         model: openai/gpt-image-2
+        reference_model: openai/gpt-image-2/edit
         size: landscape_16_9
       motion:
         provider: fal
@@ -79,6 +90,34 @@ The default episode format for the channel, such as `long_form_narrative`,
 Episode `story.md` frontmatter can override these with `content_mode` and
 `format_profile`. For example, a news channel can default to
 `reported_update`, while one episode uses `format_profile: explainer`.
+
+`presentation`
+
+The channel's visual grammar. `template_family` and `style_pack` select the
+registered Remotion visual family and identity. `format_profile`, `density`,
+`max_active_overlays`, `source_policy`, `chart_policy`, `motion_style`, and
+`darkness_limit` describe how busy, source-heavy, chart-heavy, animated, and
+dark the channel is allowed to be. `avoid` lists channel-specific presentation
+anti-patterns such as `paragraph_overlays` or `theatrical_red_boxes`.
+
+For a calm financial-news channel:
+
+```yaml
+presentation:
+  template_family: news
+  style_pack: news_editorial
+  format_profile: reported_update
+  density: low_to_medium
+  max_active_overlays: 1
+  source_policy: compact
+  chart_policy: prefer_renderer_charts
+  motion_style: restrained
+  darkness_limit: medium
+  avoid:
+    - theatrical_red_boxes
+    - giant_overlapping_cards
+    - paragraph_overlays
+```
 
 `resolution`
 
@@ -161,6 +200,12 @@ generation:
       duration_sec: 5
 ```
 
+For generated stills, `model` controls normal image generation. `reference_model`
+controls the reference-capable image endpoint used when a still job includes
+approved character reference images. If `reference_model` is omitted, Obify falls
+back to the global fal provider setting
+`generation.providers.fal.image_reference_model`.
+
 Generated music uses the same defaults shape:
 
 ```yaml
@@ -184,6 +229,25 @@ Keep the configured image under the channel or video directory. In
 `channel.yaml`, use an Obify asset path such as `assets/brand/intent.png`.
 During planning, Obify resolves it from the channel directory first, then writes
 a safe manifest-relative path.
+
+## Generated Command File
+
+`obify create channel` also writes `command.md` into the channel folder. Keep
+the production steps ordered so presentation preparation runs after asset
+generation:
+
+```text
+obify generate readiness episode-01
+obify generate stills episode-01
+obify generate voiceover episode-01
+obify generate sfx episode-01
+obify generate music episode-01
+obify generate motion episode-01
+obify presentation prepare episode-01
+```
+
+This ensures the presentation review is built against the generated source
+assets instead of planning against missing media.
 
 ## Episode Manifests Can Override Defaults
 

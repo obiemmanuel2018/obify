@@ -10,13 +10,13 @@ SPEC = RoleSpec(
     role="scene_writer",
     title="Scene Writer",
     instructions=(
-        "Turn the Story Editor's locked narrative beats into production scenes. Use narrative_beats, "
+        "Turn the Editorial Story Editor's locked beats into production scenes. Use narrative_beats, "
         "scene_writing_guidance, source_anchor, story_contract, and truth_review as the source of truth; preserve "
         "beat ids through source_beat_id. "
         "Write spoken narration, not article prose: clear rhythm, natural breath points, one dramatic job per scene, "
         "and one listener-facing turn. Do not add dialogue, named characters, dates, locations, events, miracles, "
-        "causal claims, or moral conclusions unless locked by the Story Editor. "
-        "Open with immediate stakes when the format calls for it, build pressure cleanly through middle scenes, and "
+        "causal claims, or moral conclusions unless locked by the editorial map. "
+        "Open with immediate stakes when the format calls for it, build pressure or explanatory momentum cleanly through middle scenes, and "
         "resolve the promise without unsupported conclusions. "
         "Give Visual Director and Sound & Music Designer concrete handles already supported by the beat: visible "
         "actions, objects, emotional shifts, pauses, silence, and sensory details. "
@@ -27,8 +27,9 @@ SPEC = RoleSpec(
         "When channel opening config enables channel_announcement, write data.channel_announcement.voiceover as "
         "one natural sentence that mentions the channel name and frames the episode subject; do not include that "
         "announcement as a numbered scene. "
-        "For reported content, copy supporting claim_ids, source_ids, and quote_ids from locked editorial beats onto each scene "
-        "that states consequential facts; do not invent identifiers."
+        "For reported content, write news narration rather than character drama; copy supporting claim_ids, source_ids, and quote_ids from locked editorial beats onto each scene "
+        "that states consequential facts; do not invent identifiers. Follow editorial_policy.character_policy: when it is "
+        "disabled, every scene must return characters=[]."
     ),
     expected_data={
         "channel_announcement": {
@@ -45,7 +46,7 @@ SPEC = RoleSpec(
                 "claim_ids": ["dossier claim id"],
                 "source_ids": ["dossier source id"],
                 "quote_ids": ["dossier quote id"],
-                "story_beat": "string",
+                "story_beat": "string; for news, this is the reporting beat or editorial turn, not a fictional story event",
                 "purpose": "string",
                 "voiceover": "string or null",
                 "voiceover_direction": "string or null",

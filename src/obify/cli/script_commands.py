@@ -145,6 +145,7 @@ def script_develop_cmd(
         render_developed_script,
     )
     from obify.planning.development.providers.factory import build_story_development_provider
+    from obify.planning.development.validation.normalizer import normalize_developed_script_budgets
     from obify.planning.development.validation.validator import validate_developed_script
     from obify.planning.development.story import StoryParseError
     from obify.planning.script import parse_script, validate_script
@@ -181,6 +182,7 @@ def script_develop_cmd(
             f"agent returned: {len(developed.scenes)} scenes, "
             f"{len(developed.characters)} character designs"
         )
+        developed = normalize_developed_script_budgets(developed, settings=settings.planning)
         developed = stamp_script_generator(developed, settings.planning)
         click.echo("validating developed script schema...")
         development_errors = validate_developed_script(developed, settings=settings.planning)

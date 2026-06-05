@@ -17,16 +17,24 @@ def enhance_directorial_quality(plan: ProductionPlan) -> ProductionPlan:
         _enhance_scene(scene, index=index, scene_count=len(plan.scenes))
         for index, scene in enumerate(plan.scenes)
     )
-    ambience_cues = plan.ambience_cues or _default_ambience_cues(
-        scenes,
-        defaults=plan.defaults,
-    )
+    content_mode = _content_mode(plan)
+    ambience_cues = plan.ambience_cues
+    if not ambience_cues and content_mode != "news":
+        ambience_cues = _default_ambience_cues(
+            scenes,
+            defaults=plan.defaults,
+        )
     metadata = {
         **plan.metadata,
         "directorial_quality_pass": "phase_2_timeline_intent",
         "ambience_cue_count": len(ambience_cues),
     }
     return replace(plan, scenes=scenes, ambience_cues=ambience_cues, metadata=metadata)
+
+
+def _content_mode(plan: ProductionPlan) -> str:
+    value = plan.metadata.get("content_mode")
+    return value.strip().lower() if isinstance(value, str) else ""
 
 
 def _enhance_scene(scene: ScenePlan, *, index: int, scene_count: int) -> ScenePlan:

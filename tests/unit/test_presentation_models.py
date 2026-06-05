@@ -142,14 +142,15 @@ def test_scene_event_rejects_long_anchor() -> None:
         )
 
 
-def test_scene_event_rejects_sentence_punctuation_anchor() -> None:
-    with pytest.raises(PresentationError, match="sentence punctuation"):
-        ScenePresentationEventIntent(
-            id="scene-01-event-01",
-            anchor="Judas was there.",
-            component="kinetic_quote",
-            props={"quote": "Judas was there"},
-        )
+def test_scene_event_preserves_sentence_punctuation_anchor() -> None:
+    event = ScenePresentationEventIntent(
+        id="scene-01-event-01",
+        anchor='"Judas was there?"',
+        component="kinetic_quote",
+        props={"quote": "Judas was there?"},
+    )
+
+    assert event.anchor == '"Judas was there?"'
 
 
 def test_scene_event_rejects_unknown_semantic_overlay_fields() -> None:

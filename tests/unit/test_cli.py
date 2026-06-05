@@ -7,7 +7,10 @@ import pytest
 from click.testing import CliRunner
 from unittest.mock import patch
 
+import click
 from obify.cli.main import cli
+from obify.cli.research_commands import _research_settings_for_story
+from obify.core.settings import ResearchSettings, Settings
 from obify.cli.script_commands import _ScriptDevelopmentLoader
 from obify.core.transcription import Word
 from obify.generation.timing import VoiceoverAlignmentEntry, write_voiceover_alignment_cache
@@ -304,6 +307,46 @@ def test_research_run_stamps_cutoff_for_news_channel_default(tmp_path: Path, mon
     assert captured["request"].reporting_cutoff.endswith("Z")
     assert "reporting_cutoff:" in story_text
     assert captured["request"].reporting_cutoff in story_text
+
+
+def test_research_settings_for_story_uses_channel_time_window(tmp_path: Path):
+    content = tmp_path / "content"
+    channel = content / "channels" / "news-desk"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "name: News Desk\n"
+        "research:\n"
+        "  time_window: weekly\n",
+        encoding="utf-8",
+    )
+    story = video / "story.md"
+    story.write_text("# Story\n\nA developing headline.", encoding="utf-8")
+
+    research = _research_settings_for_story(
+        Settings(research=ResearchSettings(time_window="daily")),
+        story,
+    )
+
+    assert research.time_window == "weekly"
+
+
+def test_research_settings_for_story_rejects_invalid_channel_time_window(tmp_path: Path):
+    content = tmp_path / "content"
+    channel = content / "channels" / "news-desk"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "name: News Desk\n"
+        "research:\n"
+        "  time_window: rolling_week\n",
+        encoding="utf-8",
+    )
+    story = video / "story.md"
+    story.write_text("# Story\n\nA developing headline.", encoding="utf-8")
+
+    with pytest.raises(click.ClickException, match="research.time_window"):
+        _research_settings_for_story(Settings(), story)
 
 
 def test_generate_plan_command_prints_generated_assets(tmp_path: Path):
@@ -1531,8 +1574,9 @@ def test_build_default_renderer_is_hybrid(tmp_path: Path, stub_duration):
             ffmpeg_exe=None,
             ffmpeg_temp_dir=None,
             remotion_workspace=Path("remotion"),
-            remotion_composition="DocumentaryEpisode",
-            remotion_concurrency=2,
+            remotion_composition="Episode",
+            remotion_concurrency=1,
+            remotion_timeout_ms=None,
         )
 
 
@@ -1925,6 +1969,9 @@ def test_create_channel_uses_content_root(tmp_path: Path):
     assert [command_text.index(command) for command in generation_commands] == sorted(
         command_text.index(command) for command in generation_commands
     )
+    assert command_text.index("obify presentation prepare episode-01") > command_text.index(
+        "obify generate motion episode-01"
+    )
     assert "obify research run" not in result.output
 
 
@@ -1980,6 +2027,10 @@ def test_create_channel_accepts_content_defaults(tmp_path: Path):
         "mode": "news",
         "default_format": "reported_update",
     }
+    assert data["presentation"] == {
+        "template_family": "news",
+        "style_pack": "news_editorial",
+    }
     command_text = (channel / "command.md").read_text(encoding="utf-8")
     assert "next commands:" not in result.output
     assert "research run stamps reporting_cutoff into story.md" not in result.output
@@ -2001,6 +2052,9 @@ def test_create_channel_accepts_content_defaults(tmp_path: Path):
     assert all(command in command_text for command in generation_commands)
     assert [command_text.index(command) for command in generation_commands] == sorted(
         command_text.index(command) for command in generation_commands
+    )
+    assert command_text.index("obify presentation prepare episode-01") > command_text.index(
+        "obify generate motion episode-01"
     )
 
 

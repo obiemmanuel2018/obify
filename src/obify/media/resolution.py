@@ -143,17 +143,9 @@ def validate_visual_media_usage(request, visual_data: dict[str, Any], artifacts)
                     raise ValueError(
                         f"visual clip source_path {source_path!r} is not an approved production asset"
                     )
-                if clip.get("media_usage") != "publishable":
-                    raise ValueError(
-                        f"approved visual clip {candidate_id!r} must use media_usage 'publishable'"
-                    )
             elif candidate_id:
                 raise ValueError(
                     f"visual clip references media candidate {candidate_id!r} without an approved source_path"
-                )
-            elif clip.get("media_usage") != "illustrative_generation":
-                raise ValueError(
-                    "generated news visual clips must use media_usage 'illustrative_generation'"
                 )
 
 

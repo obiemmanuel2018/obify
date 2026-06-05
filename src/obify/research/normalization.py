@@ -45,18 +45,30 @@ def normalize_research_result(
             _conflict(index, item)
             for index, item in enumerate(result.conflicts, start=1)
         )
+        referenced_sources = _referenced_sources(
+            sources,
+            claims=claims,
+            quotes=quotes,
+            media=media,
+            conflicts=conflicts,
+            report=result.report,
+        )
+        dossier_claims = claims or _report_source_claims(referenced_sources)
         return ResearchDossier(
             version=1,
             request=request,
             report=result.report,
-            sources=sources,
-            claims=claims,
+            sources=referenced_sources,
+            claims=dossier_claims,
             quotes=quotes,
             media_candidates=media,
             open_questions=tuple(result.open_questions),
             conflicts=conflicts,
             metadata={
                 **result.metadata,
+                "raw_source_count": len(sources),
+                "dossier_source_count": len(referenced_sources),
+                "derived_claim_count": len(dossier_claims) - len(claims),
                 "normalized_at": datetime.now(timezone.utc).isoformat(),
             },
         )
@@ -121,6 +133,58 @@ def _conflict(index: int, item: dict[str, Any]) -> ResearchConflict:
         claim_ids=_text_tuple(item.get("claim_ids")),
         source_ids=_text_tuple(item.get("source_ids")),
         metadata=_metadata(item),
+    )
+
+
+def _referenced_sources(
+    sources: tuple[ResearchSource, ...],
+    *,
+    claims: tuple[ResearchClaim, ...],
+    quotes: tuple[ResearchQuote, ...],
+    media: tuple[MediaCandidate, ...],
+    conflicts: tuple[ResearchConflict, ...],
+    report: str,
+) -> tuple[ResearchSource, ...]:
+    referenced_ids = {
+        source_id
+        for claim in claims
+        for source_id in claim.source_ids
+    }
+    referenced_ids.update(quote.source_id for quote in quotes)
+    referenced_ids.update(item.source_id for item in media if item.source_id)
+    referenced_ids.update(
+        source_id
+        for conflict in conflicts
+        for source_id in conflict.source_ids
+    )
+
+    report_text = report.lower()
+    selected = []
+    for source in sources:
+        if source.id in referenced_ids or _source_appears_in_report(source, report_text):
+            selected.append(source)
+    return tuple(selected)
+
+
+def _source_appears_in_report(source: ResearchSource, report_text: str) -> bool:
+    if not report_text:
+        return False
+    values = (source.id, source.url, source.title)
+    return any(value and value.lower() in report_text for value in values)
+
+
+def _report_source_claims(sources: tuple[ResearchSource, ...]) -> tuple[ResearchClaim, ...]:
+    return tuple(
+        ResearchClaim(
+            id=f"claim_{source.id}",
+            text=f"The research report cites {source.title!r} as evidence for the reported update.",
+            source_ids=(source.id,),
+            status="supported",
+            confidence="medium",
+            requires_attribution=True,
+            metadata={"derived_from": "report_source"},
+        )
+        for source in sources
     )
 
 

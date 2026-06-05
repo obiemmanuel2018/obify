@@ -18,8 +18,10 @@ class ContentDevelopmentRequest:
     constraints: tuple[str, ...] = ()
     channel_name: str | None = None
     channel_opening: dict[str, Any] = field(default_factory=dict)
+    channel_presentation: dict[str, Any] = field(default_factory=dict)
     content_mode: str = "documentary"
     format_profile: str = "long_form_narrative"
+    character_policy: str | None = None
     topic: str | None = None
     source_material: str | None = None
     reporting_cutoff: str | None = None

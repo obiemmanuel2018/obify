@@ -12,6 +12,22 @@ PROVIDER_POLICY_GUIDELINES = (
     "environmental shots that preserve the narrative meaning without depicting the restricted act directly. "
 )
 
+NEWS_GENERATED_VISUAL_GUIDELINES = (
+    "For news, never publish a discovered URL directly or imply a generated visual is real footage. "
+    "For generated news visuals, write prompts as high-quality photoreal editorial images, realistic b-roll frames, "
+    "or documentary/photojournalistic stills, not cartoons, vector art, stylized drawings, generic concept art, "
+    "or decorative illustrations. Generated news visuals should show concrete places, objects, evidence, processes, "
+    "documents, markets, weather, technology, or other verifiable visual facts from the story without inventing "
+    "unverified people or events. Do not use empty studio walls, blank newsroom sets, generic overlay plates, "
+    "or vacant presenter spaces as a substitute for a story visual; for headline cards and editorial resets, "
+    "anchor the background in concrete story-specific evidence such as the relevant product, document, market, "
+    "location, map, chart surface, facility, or policy object while leaving clean negative space for overlays. "
+    "Use a deliberately empty institutional space only when the narration is specifically about absence, "
+    "silence, no comment, uncertainty, or missing confirmation. If a direct "
+    "depiction would be unsafe, unsupported, or legally sensitive, use realistic neutral cutaway footage, archival-style "
+    "b-roll, environmental details, or abstracted evidence shots while staying visibly photoreal/editorial. "
+)
+
 
 SPEC = RoleSpec(
     role="visual_director",
@@ -37,10 +53,11 @@ SPEC = RoleSpec(
         "continuity requirements in motion. Do not add cuts, subtitles, new story events, or renderer instructions. "
         "Use anchor_text for exact voiceover phrases and visual_intent only to explain why the clip exists. "
         "Do not change the Presentation Director's template family, style pack, patterns, or intensities. "
-        "For news, follow media_context.fallback_order. Use source_path only for a media_context.production_assets "
-        "entry and copy its id, source_id, and attribution into the matching media provenance fields. Never publish "
-        "a discovered URL directly. Mark generated news fallback clips as media_usage illustrative_generation and "
-        "write prompts that make the illustrative treatment visually clear. "
+        + NEWS_GENERATED_VISUAL_GUIDELINES
+        + "Follow editorial_policy.character_policy: "
+        "when it is disabled, return characters=[] and do not invent anchors, reporters, officials, traders, "
+        "executives, bystanders, narrator personas, or other character identities; when it is presenter_only, include "
+        "only a locked recurring presenter/avatar explicitly configured by the channel or story. "
         + PROVIDER_POLICY_GUIDELINES
     ),
     expected_data={
@@ -76,11 +93,6 @@ SPEC = RoleSpec(
                             "vignette": "one supported directorial_metadata.grade.vignette value",
                             "grain": "one supported directorial_metadata.grade.grain value",
                         },
-                        "source_path": "approved media_context.production_assets local_path or null",
-                        "media_candidate_id": "approved media candidate id or null",
-                        "media_source_id": "approved research source id or null",
-                        "media_usage": "publishable|reference_only|generate_alternative|illustrative_generation|null",
-                        "media_attribution": "approved attribution or null",
                     }
                 ],
                 "transition_in": "one supported transition_in value or null",

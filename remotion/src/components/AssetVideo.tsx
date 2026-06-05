@@ -9,10 +9,10 @@ export const AssetVideo = ({src}: {src: string}) => (
     src={assetSource(src)}
     muted
     loop
+    objectFit="cover"
     style={{
       width: "100%",
       height: "100%",
-      objectFit: "cover",
     }}
   />
 );

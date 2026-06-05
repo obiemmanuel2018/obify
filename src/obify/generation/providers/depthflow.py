@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from obify.core.duration import FFprobeError, probe_duration_sec
 from obify.core.settings import DepthFlowProviderSettings
 from obify.generation.errors import NonRetryableProviderError, RetryableProviderError
 from obify.generation.models import GenerationJob
@@ -13,6 +14,7 @@ from obify.generation.providers.base import ProgressCallback, ProviderResult, em
 
 
 DEFAULT_DURATION_SEC = 5.0
+MIN_MOTION_DURATION_SEC = 0.25
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,8 @@ class DepthFlowMotionProvider:
                 command,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
                 env=_depthflow_env(),
             )
@@ -64,14 +68,14 @@ class DepthFlowMotionProvider:
             stderr = (completed.stderr or "").strip()
             stdout = (completed.stdout or "").strip()
             detail = stderr or stdout or f"exit code {completed.returncode}"
+            _discard_partial_output(job.output_path)
             raise RetryableProviderError(f"DepthFlow render failed: {detail}")
 
         if not job.output_path.exists():
             raise RetryableProviderError(
                 f"DepthFlow completed but did not create output: {job.output_path}"
             )
-        if job.output_path.stat().st_size <= 0:
-            raise RetryableProviderError(f"DepthFlow created an empty output: {job.output_path}")
+        _validate_motion_output(job)
 
         emit_progress(
             progress_callback,
@@ -363,12 +367,42 @@ def _validate_job(job: GenerationJob) -> None:
         raise NonRetryableProviderError(f"motion source image missing: {job.source_path}")
 
 
+def _validate_motion_output(job: GenerationJob) -> None:
+    if job.output_path.stat().st_size <= 0:
+        _discard_partial_output(job.output_path)
+        raise RetryableProviderError(f"DepthFlow created an empty output: {job.output_path}")
+    try:
+        duration = probe_duration_sec(job.output_path)
+    except FFprobeError as exc:
+        _discard_partial_output(job.output_path)
+        raise RetryableProviderError(
+            f"DepthFlow output could not be probed: {job.output_path}: {exc}"
+        ) from exc
+    requested = _float(job.params.get("duration_sec"), default=DEFAULT_DURATION_SEC)
+    minimum = max(MIN_MOTION_DURATION_SEC, requested * 0.5)
+    if duration < minimum:
+        _discard_partial_output(job.output_path)
+        raise RetryableProviderError(
+            "DepthFlow created a truncated output: "
+            f"{job.output_path} duration {duration:.3f}s, expected at least {minimum:.3f}s"
+        )
+
+
+def _discard_partial_output(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _run_depthflow_command(command: list[str]) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(
             command,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             env=_depthflow_env(),
         )

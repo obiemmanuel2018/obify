@@ -56,7 +56,7 @@ def parse_script(text: str, *, path: Path | None = None) -> ScriptDocument:
 
 def _split_frontmatter(text: str, *, path: Path | None) -> tuple[dict[str, Any], str, int]:
     lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
+    if not lines or lines[0].lstrip("\ufeff").strip() != "---":
         return {}, text, 1
     for index, line in enumerate(lines[1:], start=1):
         if line.strip() == "---":

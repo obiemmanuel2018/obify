@@ -18,6 +18,10 @@ from obify.generation.models import GenerationJob
 from obify.generation.providers.base import ProgressCallback, ProviderResult, emit_progress
 
 ELEVENLABS_SFX_MAX_TEXT_CHARS = 450
+ELEVENLABS_TTS_CONTEXT_UNSUPPORTED_MODELS = {
+    "eleven_text_to_sound_v2",
+    "eleven_v3",
+}
 
 
 @dataclass(frozen=True)
@@ -51,10 +55,11 @@ class ElevenLabsVoiceProvider:
             "text": job.prompt,
             "model_id": model_id,
         }
-        if previous_text := _optional_text_param(job.params.get("previous_text")):
-            payload["previous_text"] = previous_text
-        if next_text := _optional_text_param(job.params.get("next_text")):
-            payload["next_text"] = next_text
+        if _supports_voiceover_context(model_id):
+            if previous_text := _optional_text_param(job.params.get("previous_text")):
+                payload["previous_text"] = previous_text
+            if next_text := _optional_text_param(job.params.get("next_text")):
+                payload["next_text"] = next_text
         
         _emit_provider_progress(
             progress_callback,
@@ -403,6 +408,11 @@ def _optional_text_param(value: object) -> str | None:
         return None
     text = value.strip()
     return text or None
+
+
+def _supports_voiceover_context(model_id: str) -> bool:
+    normalized = model_id.lower().replace("-", "_")
+    return normalized not in ELEVENLABS_TTS_CONTEXT_UNSUPPORTED_MODELS
 
 
 def _force_align_voiceover(

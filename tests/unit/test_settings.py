@@ -24,6 +24,7 @@ from obify.core.settings import (
     default_settings_path,
     load_settings,
 )
+from obify.presentation.grammar import ChannelPresentationGrammar
 
 
 def test_missing_file_returns_defaults(tmp_path: Path):
@@ -84,7 +85,8 @@ def test_research_settings_parsed(tmp_path: Path):
         "  anthropic_api_key_env: OBIFY_ANTHROPIC_KEY\n"
         "  tavily_api_key_env: OBIFY_TAVILY_KEY\n"
         "  max_subtopics: 3\n"
-        "  timeout_sec: 90\n",
+        "  timeout_sec: 90\n"
+        "  time_window: weekly\n",
         encoding="utf-8",
     )
 
@@ -106,7 +108,16 @@ def test_research_settings_parsed(tmp_path: Path):
         tavily_api_key_env="OBIFY_TAVILY_KEY",
         max_subtopics=3,
         timeout_sec=90.0,
+        time_window="weekly",
     )
+
+
+def test_research_settings_reject_invalid_time_window(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text("research:\n  time_window: rolling_week\n", encoding="utf-8")
+
+    with pytest.raises(SettingsError, match="research.time_window"):
+        load_settings(p)
 
 
 def test_research_settings_reject_unknown_provider(tmp_path: Path):
@@ -147,7 +158,8 @@ def test_remotion_settings_parsed(tmp_path: Path):
         "remotion:\n"
         "  workspace: C:/obify-remotion\n"
         "  composition: DocumentaryEpisode\n"
-        "  concurrency: 4\n",
+        "  concurrency: 4\n"
+        "  timeout_ms: 240000\n",
         encoding="utf-8",
     )
 
@@ -157,7 +169,21 @@ def test_remotion_settings_parsed(tmp_path: Path):
         workspace=Path("C:/obify-remotion"),
         composition="DocumentaryEpisode",
         concurrency=4,
+        timeout_ms=240000,
     )
+
+
+def test_remotion_timeout_defaults_to_unbounded(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "remotion:\n"
+        "  timeout_ms: 0\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.remotion.timeout_ms is None
 
 
 def test_generation_provider_settings_parsed(tmp_path: Path):
@@ -424,6 +450,44 @@ def test_planning_presentation_settings_parsed(tmp_path: Path):
     assert s.planning.presentation == PresentationPlanningSettings(
         template_family="news",
         style_pack="news_editorial",
+    )
+
+
+def test_planning_presentation_grammar_settings_parsed(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  presentation:\n"
+        "    template_family: news\n"
+        "    style_pack: news_editorial\n"
+        "    format_profile: reported_update\n"
+        "    density: low_to_medium\n"
+        "    max_active_overlays: 1\n"
+        "    source_policy: compact\n"
+        "    chart_policy: prefer_renderer_charts\n"
+        "    motion_style: restrained\n"
+        "    darkness_limit: medium\n"
+        "    avoid:\n"
+        "      - theatrical_red_boxes\n"
+        "      - paragraph_overlays\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.planning.presentation == PresentationPlanningSettings(
+        template_family="news",
+        style_pack="news_editorial",
+        grammar=ChannelPresentationGrammar(
+            format_profile="reported_update",
+            density="low_to_medium",
+            max_active_overlays=1,
+            source_policy="compact",
+            chart_policy="prefer_renderer_charts",
+            motion_style="restrained",
+            darkness_limit="medium",
+            avoid=("theatrical_red_boxes", "paragraph_overlays"),
+        ),
     )
 
 

@@ -1,0 +1,332 @@
+profiles:
+  - id: reported_update
+    content_mode: news
+    max_active_overlays: 1
+    max_scene_density: medium
+    preferred_jobs_per_scene: 2
+    allowed_jobs:
+      - headline
+      - source_citation
+      - verified_claim
+      - timeline_step
+      - cause_effect
+      - comparison
+      - chart
+      - map_location
+      - quote
+      - risk_warning
+      - watch_next
+      - scene_reset
+    preferred_patterns:
+      headline: headline_card
+      source_citation: source_lower_third
+      verified_claim: fact_card
+      timeline_step: timeline_beat
+      comparison: comparison_card
+      chart: simple_chart
+      map_location: map_focus
+      watch_next: chapter_card
+    text_limits:
+      headline: 72
+      source_context: 90
+      fact_value: 42
+      label: 90
+      quote: 160
+    layout_rules:
+      no_secondary_headline_over_primary: true
+      no_bottom_overlay_over_headline: true
+      require_source_for_verified_claim: true
+      one_active_overlay: true
+    metadata:
+      news_tone: general
+      description: Calm, source-led news update with compact evidence graphics.
+
+  - id: breaking_update
+    content_mode: news
+    max_active_overlays: 1
+    max_scene_density: low
+    preferred_jobs_per_scene: 1
+    allowed_jobs:
+      - headline
+      - source_citation
+      - verified_claim
+      - timeline_step
+      - risk_warning
+      - watch_next
+      - scene_reset
+    preferred_patterns:
+      headline: headline_card
+      source_citation: source_lower_third
+      verified_claim: fact_card
+      timeline_step: timeline_beat
+      watch_next: chapter_card
+    text_limits:
+      headline: 60
+      source_context: 72
+      fact_value: 34
+      label: 72
+      quote: 120
+    layout_rules:
+      no_secondary_headline_over_primary: true
+      no_bottom_overlay_over_headline: true
+      require_source_for_verified_claim: true
+      one_active_overlay: true
+    metadata:
+      news_tone: general
+      description: Fast, low-density update for one verified development.
+
+  - id: macro_explainer
+    content_mode: news
+    max_active_overlays: 1
+    max_scene_density: medium
+    preferred_jobs_per_scene: 2
+    allowed_jobs:
+      - headline
+      - source_citation
+      - verified_claim
+      - timeline_step
+      - cause_effect
+      - comparison
+      - market_metric
+      - chart
+      - map_location
+      - definition
+      - risk_warning
+      - watch_next
+      - scene_reset
+    preferred_patterns:
+      headline: headline_card
+      source_citation: source_lower_third
+      verified_claim: fact_card
+      timeline_step: timeline_beat
+      cause_effect: comparison_card
+      comparison: comparison_card
+      market_metric: fact_card
+      chart: simple_chart
+      map_location: map_focus
+      definition: fact_card
+      watch_next: chapter_card
+    text_limits:
+      headline: 76
+      source_context: 90
+      fact_value: 44
+      label: 96
+      quote: 150
+    layout_rules:
+      no_secondary_headline_over_primary: true
+      no_bottom_overlay_over_headline: true
+      require_source_for_verified_claim: true
+      one_active_overlay: true
+    metadata:
+      news_tone: macro
+      description: Explains economic mechanisms, cause and effect, and indicators.
+
+  - id: market_brief
+    content_mode: news
+    max_active_overlays: 1
+    max_scene_density: medium
+    preferred_jobs_per_scene: 2
+    allowed_jobs:
+      - headline
+      - source_citation
+      - verified_claim
+      - comparison
+      - market_metric
+      - chart
+      - risk_warning
+      - watch_next
+      - scene_reset
+    preferred_patterns:
+      headline: headline_card
+      source_citation: source_lower_third
+      verified_claim: fact_card
+      comparison: comparison_card
+      market_metric: fact_card
+      chart: simple_chart
+      watch_next: chapter_card
+    text_limits:
+      headline: 64
+      source_context: 80
+      fact_value: 28
+      label: 72
+      quote: 120
+    layout_rules:
+      no_secondary_headline_over_primary: true
+      no_bottom_overlay_over_headline: true
+      require_source_for_verified_claim: true
+      one_active_overlay: true
+    metadata:
+      news_tone: finance
+      description: Market-facing brief with concise metrics and chart-first moments.
+
+  - id: earnings_breakdown
+    content_mode: news
+    max_active_overlays: 1
+    max_scene_density: medium
+    preferred_jobs_per_scene: 2
+    allowed_jobs:
+      - headline
+      - source_citation
+      - verified_claim
+      - comparison
+      - market_metric
+      - chart
+      - quote
+      - risk_warning
+      - watch_next
+      - scene_reset
+    preferred_patterns:
+      headline: headline_card
+      source_citation: source_lower_third
+      verified_claim: fact_card
+      comparison: comparison_card
+      market_metric: fact_card
+      chart: simple_chart
+      quote: kinetic_quote
+      watch_next: chapter_card
+    text_limits:
+      headline: 68
+      source_context: 88
+      fact_value: 34
+      label: 82
+      quote: 150
+    layout_rules:
+      no_secondary_headline_over_primary: true
+      no_bottom_overlay_over_headline: true
+      require_source_for_verified_claim: true
+      one_active_overlay: true
+    metadata:
+      news_tone: finance
+      description: Company results, guidance, margin, revenue, and risk breakdown.
+
+  - id: policy_analysis
+    content_mode: news
+    max_active_overlays: 1
+    max_scene_density: medium
+    preferred_jobs_per_scene: 2
+    allowed_jobs:
+      - headline
+      - source_citation
+      - verified_claim
+      - timeline_step
+      - cause_effect
+      - comparison
+      - chart
+      - map_location
+      - quote
+      - definition
+      - risk_warning
+      - watch_next
+      - scene_reset
+    preferred_patterns:
+      headline: headline_card
+      source_citation: source_lower_third
+      verified_claim: fact_card
+      timeline_step: timeline_beat
+      cause_effect: comparison_card
+      comparison: comparison_card
+      chart: simple_chart
+      map_location: map_focus
+      quote: kinetic_quote
+      definition: fact_card
+      watch_next: chapter_card
+    text_limits:
+      headline: 74
+      source_context: 96
+      fact_value: 44
+      label: 96
+      quote: 170
+    layout_rules:
+      no_secondary_headline_over_primary: true
+      no_bottom_overlay_over_headline: true
+      require_source_for_verified_claim: true
+      one_active_overlay: true
+    metadata:
+      news_tone: macro
+      description: Slower policy analysis with chronology, source context, and uncertainty.
+
+  - id: geopolitical_brief
+    content_mode: news
+    max_active_overlays: 1
+    max_scene_density: medium
+    preferred_jobs_per_scene: 2
+    allowed_jobs:
+      - headline
+      - source_citation
+      - verified_claim
+      - timeline_step
+      - cause_effect
+      - comparison
+      - chart
+      - map_location
+      - quote
+      - risk_warning
+      - watch_next
+      - scene_reset
+    preferred_patterns:
+      headline: headline_card
+      source_citation: source_lower_third
+      verified_claim: fact_card
+      timeline_step: timeline_beat
+      cause_effect: comparison_card
+      comparison: comparison_card
+      chart: simple_chart
+      map_location: map_focus
+      quote: kinetic_quote
+      watch_next: chapter_card
+    text_limits:
+      headline: 72
+      source_context: 92
+      fact_value: 42
+      label: 90
+      quote: 160
+    layout_rules:
+      no_secondary_headline_over_primary: true
+      no_bottom_overlay_over_headline: true
+      require_source_for_verified_claim: true
+      one_active_overlay: true
+    metadata:
+      news_tone: macro
+      description: International news brief with map, chronology, and claim discipline.
+
+  - id: tech_review
+    content_mode: review
+    max_active_overlays: 1
+    max_scene_density: medium
+    preferred_jobs_per_scene: 2
+    allowed_jobs:
+      - headline
+      - source_citation
+      - verified_claim
+      - comparison
+      - market_metric
+      - chart
+      - definition
+      - product_feature
+      - risk_warning
+      - watch_next
+      - scene_reset
+    preferred_patterns:
+      headline: headline_card
+      source_citation: source_lower_third
+      verified_claim: fact_card
+      comparison: comparison_card
+      market_metric: fact_card
+      chart: simple_chart
+      definition: fact_card
+      product_feature: fact_card
+      watch_next: chapter_card
+    text_limits:
+      headline: 66
+      source_context: 78
+      fact_value: 38
+      label: 84
+      quote: 130
+    layout_rules:
+      no_secondary_headline_over_primary: true
+      no_bottom_overlay_over_headline: true
+      require_source_for_verified_claim: true
+      one_active_overlay: true
+    metadata:
+      news_tone: review
+      description: Product or technology review with controlled facts and comparisons.

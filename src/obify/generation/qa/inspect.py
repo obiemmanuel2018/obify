@@ -66,13 +66,25 @@ def _inspect_still(path: Path) -> GeneratedOutputReport:
     if suffix not in IMAGE_EXTENSIONS:
         raise GenerationOutputError(f"generated still has unsupported extension: {path}")
     header = path.read_bytes()[:16]
-    if suffix == ".png" and not header.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise GenerationOutputError(f"generated still is not a readable PNG: {path}")
-    if suffix in {".jpg", ".jpeg"} and not header.startswith(b"\xff\xd8"):
-        raise GenerationOutputError(f"generated still is not a readable JPEG: {path}")
-    if suffix == ".webp" and not (header.startswith(b"RIFF") and b"WEBP" in header):
-        raise GenerationOutputError(f"generated still is not a readable WebP: {path}")
-    return GeneratedOutputReport(path=path, asset_type=AssetType.STILL, ok=True, detail="image ok")
+    image_format = _image_format(header)
+    if image_format is None:
+        raise GenerationOutputError(f"generated still is not a readable PNG, JPEG, or WebP: {path}")
+    return GeneratedOutputReport(
+        path=path,
+        asset_type=AssetType.STILL,
+        ok=True,
+        detail=f"{image_format} image ok",
+    )
+
+
+def _image_format(header: bytes) -> str | None:
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if header.startswith(b"\xff\xd8"):
+        return "jpeg"
+    if header.startswith(b"RIFF") and b"WEBP" in header:
+        return "webp"
+    return None
 
 
 def _inspect_motion(job: GenerationJob) -> GeneratedOutputReport:

@@ -22,6 +22,17 @@ def test_inspect_generated_output_accepts_png(tmp_path: Path):
     assert report.ok
 
 
+def test_inspect_generated_output_accepts_jpeg_bytes_with_png_extension(tmp_path: Path):
+    path = tmp_path / "image.png"
+    path.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00")
+    job = GenerationJob(scene_id="s1", asset_type=AssetType.STILL, output_path=path)
+
+    report = inspect_generated_output(job)
+
+    assert report.ok
+    assert report.detail == "jpeg image ok"
+
+
 def test_inspect_generated_output_rejects_bad_png(tmp_path: Path):
     path = tmp_path / "image.png"
     path.write_bytes(b"not a png")

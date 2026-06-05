@@ -6,6 +6,12 @@ from pathlib import Path
 
 import yaml
 
+from obify.presentation.grammar import (
+    ChannelPresentationGrammar,
+    PresentationGrammarError,
+    presentation_grammar_from_dict,
+)
+
 
 @dataclass(frozen=True)
 class FFmpegSettings:
@@ -21,8 +27,9 @@ class RendererSettings:
 @dataclass(frozen=True)
 class RemotionSettings:
     workspace: Path = Path("remotion")
-    composition: str = "DocumentaryEpisode"
-    concurrency: int = 2
+    composition: str = "Episode"
+    concurrency: int = 1
+    timeout_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -142,7 +149,8 @@ class ResearchSettings:
     anthropic_api_key_env: str = "ANTHROPIC_API_KEY"
     tavily_api_key_env: str = "TAVILY_API_KEY"
     max_subtopics: int = 5
-    timeout_sec: float = 180.0
+    timeout_sec: float | None = None
+    time_window: str | None = None
 
 
 @dataclass(frozen=True)
@@ -187,6 +195,7 @@ class DevelopmentSettings:
 class PresentationPlanningSettings:
     template_family: str = "documentary"
     style_pack: str = "documentary_editorial"
+    grammar: ChannelPresentationGrammar = field(default_factory=ChannelPresentationGrammar)
 
 
 @dataclass(frozen=True)
@@ -325,6 +334,7 @@ def _research_settings(value) -> ResearchSettings:
         "tavily_api_key_env",
         "max_subtopics",
         "timeout_sec",
+        "time_window",
     }
     unknown = sorted(set(value) - allowed)
     if unknown:
@@ -405,9 +415,15 @@ def _research_settings(value) -> ResearchSettings:
         ),
         timeout_sec=_float_at_least(
             value.get("timeout_sec"),
-            default=180.0,
+            default=None,
             label="research.timeout_sec",
             minimum=1.0,
+        ),
+        time_window=_optional_choice(
+            value.get("time_window"),
+            default=None,
+            label="research.time_window",
+            choices={"daily", "weekly", "monthly"},
         ),
     )
 
@@ -482,7 +498,18 @@ def _planning_settings(value) -> PlanningSettings:
 def _presentation_planning_settings(value) -> PresentationPlanningSettings:
     if not isinstance(value, dict):
         raise SettingsError("planning.presentation must be a mapping")
-    allowed = {"template_family", "style_pack"}
+    allowed = {
+        "template_family",
+        "style_pack",
+        "format_profile",
+        "density",
+        "max_active_overlays",
+        "source_policy",
+        "chart_policy",
+        "motion_style",
+        "darkness_limit",
+        "avoid",
+    }
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise SettingsError(
@@ -497,6 +524,15 @@ def _presentation_planning_settings(value) -> PresentationPlanningSettings:
     default_style_pack = (
         "news_editorial" if template_family == "news" else "documentary_editorial"
     )
+    grammar_data = {
+        key: item
+        for key, item in value.items()
+        if key not in {"template_family", "style_pack"}
+    }
+    try:
+        grammar = presentation_grammar_from_dict(grammar_data)
+    except PresentationGrammarError as exc:
+        raise SettingsError(f"planning.presentation.{exc}") from exc
     return PresentationPlanningSettings(
         template_family=template_family,
         style_pack=_non_empty_string(
@@ -504,6 +540,7 @@ def _presentation_planning_settings(value) -> PresentationPlanningSettings:
             default=default_style_pack,
             label="planning.presentation.style_pack",
         ),
+        grammar=grammar,
     )
 
 
@@ -679,7 +716,7 @@ def _generation_settings(value) -> GenerationSettings:
 def _remotion_settings(value) -> RemotionSettings:
     if not isinstance(value, dict):
         raise SettingsError("remotion must be a mapping")
-    allowed = {"workspace", "composition", "concurrency"}
+    allowed = {"workspace", "composition", "concurrency", "timeout_ms"}
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise SettingsError("remotion contains unsupported key(s): " + ", ".join(unknown))
@@ -688,15 +725,16 @@ def _remotion_settings(value) -> RemotionSettings:
         workspace=Path(workspace).expanduser() if workspace else Path("remotion"),
         composition=_non_empty_string(
             value.get("composition"),
-            default="DocumentaryEpisode",
+            default="Episode",
             label="remotion.composition",
         ),
         concurrency=_int_at_least(
             value.get("concurrency"),
-            default=2,
+            default=1,
             label="remotion.concurrency",
             minimum=1,
         ),
+        timeout_ms=_optional_remotion_timeout_ms(value.get("timeout_ms")),
     )
 
 
@@ -1045,7 +1083,17 @@ def _float_between(
     return parsed
 
 
-def _int_at_least(value, *, default: int, label: str, minimum: int) -> int:
+def _optional_remotion_timeout_ms(value) -> int | None:
+    parsed = _int_at_least(
+        value,
+        default=None,
+        label="remotion.timeout_ms",
+        minimum=0,
+    )
+    return parsed or None
+
+
+def _int_at_least(value, *, default: int | None, label: str, minimum: int) -> int | None:
     if value is None:
         return default
     if isinstance(value, bool):
@@ -1061,7 +1109,13 @@ def _int_at_least(value, *, default: int, label: str, minimum: int) -> int:
     return parsed
 
 
-def _float_at_least(value, *, default: float, label: str, minimum: float) -> float:
+def _float_at_least(
+    value,
+    *,
+    default: float | None,
+    label: str,
+    minimum: float,
+) -> float | None:
     if value is None:
         return default
     try:
@@ -1149,6 +1203,20 @@ def _optional_non_empty_string(value, *, default: str | None, label: str) -> str
         return default
     if not isinstance(value, str) or not value.strip():
         raise SettingsError(f"{label} must be a non-empty string when set")
+    return value.strip()
+
+
+def _optional_choice(
+    value,
+    *,
+    default: str | None,
+    label: str,
+    choices: set[str],
+) -> str | None:
+    if value is None:
+        return default
+    if not isinstance(value, str) or value.strip() not in choices:
+        return _invalid_choice(label, choices)
     return value.strip()
 
 

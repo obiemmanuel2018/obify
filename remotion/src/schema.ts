@@ -1,6 +1,6 @@
 import {z} from "zod";
 
-export const templateFamilySchema = z.enum(["documentary", "news"]);
+export const templateFamilySchema = z.enum(["documentary", "news", "storytelling"]);
 
 export const presentationIntensitySchema = z.enum([
   "restrained",
@@ -59,6 +59,53 @@ export const presentationComponentSchema = z.enum([
   "simple_chart",
 ]);
 
+export const cameraMoveSchema = z.enum([
+  "slow_push",
+  "pull_back",
+  "pan",
+  "drift",
+  "locked",
+  "settle",
+  "orbit",
+  "dolly_zoom",
+  "rack_focus",
+]);
+
+export const cameraIntensitySchema = z.enum([
+  "subtle",
+  "normal",
+  "dramatic",
+]);
+
+export const cameraAnchorSchema = z.enum([
+  "center",
+  "face_left_third",
+  "object_right",
+  "horizon",
+]);
+
+export const gradeSchema = z.object({
+  temperature: z.enum(["neutral", "warm", "cool"]).optional(),
+  contrast: z.enum(["soft", "normal", "strong"]).optional(),
+  saturation: z.enum(["restrained", "normal", "rich"]).optional(),
+  vignette: z.enum(["none", "subtle", "strong"]).optional(),
+  grain: z.enum(["none", "fine", "visible"]).optional(),
+});
+
+export const cameraSchema = z.object({
+  move: cameraMoveSchema.optional(),
+  intensity: cameraIntensitySchema.optional(),
+  anchor: cameraAnchorSchema.optional(),
+  settle_last_sec: z.number().nonnegative().optional(),
+});
+
+export const editSchema = z.object({
+  emphasis: z.enum(["low", "medium", "high"]).optional(),
+  hold_after_sec: z.number().nonnegative().optional(),
+  silence_after_sec: z.number().nonnegative().optional(),
+  cut_style: z.enum(["normal", "hard", "soft", "delayed", "audio_first", "picture_first"]).optional(),
+});
+
 export const sceneAssetSchema = z.object({
   id: z.string().min(1),
   kind: z.enum(["still", "motion", "video", "map", "quote", "date", "title"]),
@@ -68,6 +115,12 @@ export const sceneAssetSchema = z.object({
   text: z.string().min(1).optional(),
   attribution: z.string().min(1).optional(),
   caption: z.string().min(1).optional(),
+  shotType: z.enum(["establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"]).nullable().optional(),
+  kenBurns: z.string().nullable().optional(),
+  fit: z.string().nullable().optional(),
+  camera: cameraSchema.nullable().optional(),
+  grade: gradeSchema.nullable().optional(),
+  edit: editSchema.nullable().optional(),
 });
 
 export const presentationChildTimingSchema = z.object({
@@ -96,6 +149,54 @@ export const presentationEventSchema = z.object({
   metadata: z.record(z.string(), z.unknown()).default({}),
 });
 
+export const layoutZoneSchema = z.object({
+  id: z.string().min(1),
+  x: z.number().int().nonnegative(),
+  y: z.number().int().nonnegative(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  role: z.string().min(1),
+});
+
+export const layoutElementSchema = z.object({
+  id: z.string().min(1),
+  scene_id: z.string().min(1),
+  job_id: z.string().min(1),
+  component: presentationComponentSchema,
+  zone_id: z.string().min(1),
+  text: z.string().optional(),
+  props: z.record(z.string(), z.unknown()).default({}),
+  max_chars: z.number().int().positive().optional(),
+  truncated: z.boolean().default(false),
+  metadata: z.record(z.string(), z.unknown()).default({}),
+});
+
+export const sceneLayoutPlanSchema = z.object({
+  version: z.number().int().positive(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  scene_id: z.string().min(1),
+  zones: z.array(layoutZoneSchema),
+  elements: z.array(layoutElementSchema),
+  deferred_job_ids: z.array(z.string().min(1)).default([]),
+  metadata: z.record(z.string(), z.unknown()).default({}),
+});
+
+export const episodeLayoutPlanSchema = z.object({
+  version: z.number().int().positive(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  scenes: z.array(sceneLayoutPlanSchema),
+  metadata: z.record(z.string(), z.unknown()).default({}),
+});
+
+export const presentationOperatingContractSchema = z.object({
+  version: z.number().int().positive(),
+  content_mode: z.string().min(1),
+  format_profile: z.string().min(1),
+  layout: episodeLayoutPlanSchema,
+}).passthrough();
+
 export const episodePropsSchema = z.object({
   timeline: z.object({
     width: z.number().int().positive(),
@@ -122,6 +223,7 @@ export const episodePropsSchema = z.object({
         variant: z.string().min(1),
         intensity: presentationIntensitySchema,
         props: z.record(z.string(), z.unknown()).default({}),
+        metadata: z.record(z.string(), z.unknown()).default({}),
       }),
     ),
     events: z.record(z.string(), z.array(presentationEventSchema)).default({}),
@@ -147,11 +249,19 @@ export const episodePropsSchema = z.object({
     }),
   }),
   assets: z.record(z.string(), z.array(sceneAssetSchema)),
+  render: z.object({
+    publicDir: z.string().min(1),
+  }).optional(),
+  presentationOperatingContract: presentationOperatingContractSchema.optional(),
 });
 
 export type EpisodeProps = z.infer<typeof episodePropsSchema>;
 export type TemplateFamily = z.infer<typeof templateFamilySchema>;
 export type SceneAsset = z.infer<typeof sceneAssetSchema>;
 export type PresentationEvent = z.infer<typeof presentationEventSchema>;
+export type LayoutElement = z.infer<typeof layoutElementSchema>;
+export type LayoutZone = z.infer<typeof layoutZoneSchema>;
+export type SceneLayoutPlan = z.infer<typeof sceneLayoutPlanSchema>;
+export type PresentationOperatingContract = z.infer<typeof presentationOperatingContractSchema>;
 export type ResolvedScene = EpisodeProps["presentation"]["scenes"][number];
 export type StylePack = EpisodeProps["stylePack"];

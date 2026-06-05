@@ -10,6 +10,7 @@ import click
 import yaml
 
 from obify.cli.root import _resolve_story_path, cli
+from obify.core.project import load_project_config
 from obify.core.settings import Settings
 from obify.planning.development.story import parse_story_file
 from obify.research import ResearchRequest, ResearchService
@@ -18,6 +19,8 @@ from obify.research.providers import (
     check_gpt_researcher_readiness,
 )
 from obify.services.scripts import with_channel_context
+
+_RESEARCH_TIME_WINDOWS = {"daily", "weekly", "monthly"}
 
 
 @cli.group(name="research")
@@ -83,7 +86,7 @@ def research_run_cmd(
     )
     click.echo(f"Research: {story}")
     click.echo(f"provider: {selected_provider}")
-    service = ResearchService(GPTResearcherProvider(settings.research))
+    service = ResearchService(GPTResearcherProvider(_research_settings_for_story(settings, story)))
     dossier = asyncio.run(service.research(research_request))
     if generated_cutoff:
         _write_story_frontmatter_value(story, "reporting_cutoff", generated_cutoff)
@@ -102,6 +105,25 @@ def _research_readiness(settings: Settings):
     if settings.research.provider == "gpt_researcher":
         return check_gpt_researcher_readiness(settings.research)
     return ()
+
+
+def _research_settings_for_story(settings: Settings, story: Path):
+    try:
+        project_config = load_project_config(story.parent)
+    except (OSError, ValueError):
+        return settings.research
+    research = project_config.effective_config.get("research")
+    if not isinstance(research, dict):
+        return settings.research
+    time_window = research.get("time_window")
+    if not isinstance(time_window, str) or not time_window.strip():
+        return settings.research
+    normalized = time_window.strip()
+    if normalized not in _RESEARCH_TIME_WINDOWS:
+        raise click.ClickException(
+            "research.time_window must be one of: daily, monthly, weekly"
+        )
+    return replace(settings.research, time_window=normalized)
 
 
 def _utc_reporting_cutoff() -> str:

@@ -15,6 +15,8 @@ from obify.research import (
 from obify.research.providers import ManualResearchProvider
 from obify.research.providers.gpt_researcher import (
     GPTResearcherProvider,
+    _query_for_request,
+    _resolve_time_window,
     check_gpt_researcher_readiness,
 )
 from obify.core.settings import ResearchSettings
@@ -79,6 +81,63 @@ def test_normalize_research_result_builds_provider_neutral_dossier(tmp_path: Pat
     assert dossier.metadata["normalized_at"]
 
 
+def test_normalize_research_result_prunes_raw_only_sources_from_dossier(tmp_path: Path):
+    result = RawResearchResult(
+        report="The cited report links to https://example.com/referenced.",
+        sources=(
+            {
+                "id": "source_01",
+                "url": "https://example.com/referenced",
+                "title": "Referenced report",
+            },
+            {
+                "id": "source_02",
+                "url": "https://example.com/scraped-but-unused",
+                "title": "Scraped but unused",
+            },
+            {
+                "id": "source_03",
+                "url": "https://example.com/claim-source",
+                "title": "Claim source",
+            },
+        ),
+        claims=(
+            {
+                "id": "claim_01",
+                "text": "The claim was verified.",
+                "source_ids": ["source_03"],
+            },
+        ),
+    )
+
+    dossier = normalize_research_result(_request(tmp_path), result)
+
+    assert [source.id for source in dossier.sources] == ["source_01", "source_03"]
+    assert dossier.metadata["raw_source_count"] == 3
+    assert dossier.metadata["dossier_source_count"] == 2
+
+
+def test_normalize_research_result_derives_claims_for_report_only_dossier(tmp_path: Path):
+    result = RawResearchResult(
+        report="The report cites https://example.com/referenced.",
+        sources=(
+            {
+                "id": "source_01",
+                "url": "https://example.com/referenced",
+                "title": "Referenced report",
+            },
+        ),
+    )
+
+    dossier = normalize_research_result(_request(tmp_path), result)
+
+    assert dossier.claims[0].id == "claim_source_01"
+    assert dossier.claims[0].source_ids == ("source_01",)
+    assert dossier.claims[0].requires_attribution is True
+    assert dossier.claims[0].metadata == {"derived_from": "report_source"}
+    assert dossier.metadata["derived_claim_count"] == 1
+
+
 def test_normalize_research_result_rejects_unknown_claim_source(tmp_path: Path):
     result = RawResearchResult(
         report="A cited report.",
@@ -108,9 +167,40 @@ def test_research_service_persists_raw_and_normalized_artifacts(tmp_path: Path):
     assert (cache_dir / "raw.json").exists()
     assert (cache_dir / "report.md").read_text(encoding="utf-8") == "A cited report."
     assert (cache_dir / "sources.json").exists()
+    assert "source_01" in (cache_dir / "sources.json").read_text(encoding="utf-8")
     assert (cache_dir / "media-candidates.json").exists()
     assert (cache_dir / "costs.json").exists()
     assert load_research_dossier(cache_dir / "dossier.json") == dossier
+
+
+def test_load_research_dossier_derives_claims_for_legacy_report_only_dossier(tmp_path: Path):
+    path = tmp_path / "dossier.json"
+    path.write_text(
+        """{
+  "version": 1,
+  "request": {
+    "query": "Legacy dossier",
+    "content_path": "story.md"
+  },
+  "report": "A cited report.",
+  "sources": [
+    {
+      "id": "source_01",
+      "url": "https://example.com/report",
+      "title": "Referenced report"
+    }
+  ],
+  "claims": []
+}
+""",
+        encoding="utf-8",
+    )
+
+    dossier = load_research_dossier(path)
+
+    assert dossier.claims[0].id == "claim_source_01"
+    assert dossier.claims[0].source_ids == ("source_01",)
+    assert dossier.metadata["derived_claim_count"] == 1
 
 
 def test_research_service_does_not_write_dossier_when_normalization_fails(tmp_path: Path):
@@ -149,6 +239,76 @@ def test_research_service_does_not_write_artifacts_when_provider_fails(tmp_path:
     assert not cache_dir.exists()
 
 
+def test_gpt_researcher_query_includes_story_source_material(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text(
+        "---\n"
+        "title: The Friday Ledger\n"
+        "metadata:\n"
+        "  desk: markets\n"
+        "---\n\n"
+        "# The Friday Ledger - Episode 01\n\n"
+        "A company filed a late update after a sharp market move.",
+        encoding="utf-8",
+    )
+    request = ResearchRequest(
+        query="The Friday Ledger - Episode 01",
+        content_path=story,
+        reporting_cutoff="2026-06-03T06:32:04Z",
+        content_mode="news",
+        format_profile="reported_update",
+    )
+
+    query = _query_for_request(request, ResearchSettings(time_window="weekly"))
+
+    assert "Research objective: The Friday Ledger - Episode 01" in query
+    assert (
+        "Research time window: focus on developments from "
+        "2026-06-01T00:00:00Z through 2026-06-03T06:32:04Z"
+    ) in query
+    assert "(the current weekly reporting window)" in query
+    assert "Use older sources only for background" in query
+    assert f"Local story file: {story}" not in query
+    assert "Reporting cutoff:" not in query
+    assert "Content mode:" not in query
+    assert "Format:" not in query
+    assert "Story brief/source material:" in query
+    assert "A company filed a late update after a sharp market move." in query
+    assert "title: The Friday Ledger" not in query
+
+
+def test_gpt_researcher_resolves_calendar_time_windows(tmp_path: Path):
+    request = ResearchRequest(
+        query="Calendar windows",
+        content_path=tmp_path / "story.md",
+        reporting_cutoff="2026-06-03T06:32:04Z",
+    )
+
+    daily = _resolve_time_window(request, ResearchSettings(time_window="daily"))
+    weekly = _resolve_time_window(request, ResearchSettings(time_window="weekly"))
+    monthly = _resolve_time_window(request, ResearchSettings(time_window="monthly"))
+
+    assert daily
+    assert weekly
+    assert monthly
+    assert daily[0].isoformat().replace("+00:00", "Z") == "2026-06-03T00:00:00Z"
+    assert weekly[0].isoformat().replace("+00:00", "Z") == "2026-06-01T00:00:00Z"
+    assert monthly[0].isoformat().replace("+00:00", "Z") == "2026-06-01T00:00:00Z"
+    assert daily[1] == weekly[1] == monthly[1]
+
+
+def test_gpt_researcher_query_falls_back_when_story_file_is_missing(tmp_path: Path):
+    request = ResearchRequest(
+        query="Missing story",
+        content_path=tmp_path / "story.md",
+    )
+
+    query = _query_for_request(request)
+
+    assert "Research objective: Missing story" in query
+    assert "Story brief/source material:" not in query
+
+
 def test_gpt_researcher_provider_maps_sources_images_context_and_costs(tmp_path: Path, monkeypatch):
     captured_env = {}
     monkeypatch.setenv("FAST_LLM", "caller-fast")
@@ -165,6 +325,10 @@ def test_gpt_researcher_provider_maps_sources_images_context_and_costs(tmp_path:
                     "STRATEGIC_LLM": os.environ.get("STRATEGIC_LLM"),
                     "EMBEDDING": os.environ.get("EMBEDDING"),
                     "RETRIEVER": os.environ.get("RETRIEVER"),
+                    "DEEP_RESEARCH_BREADTH": os.environ.get("DEEP_RESEARCH_BREADTH"),
+                    "DEEP_RESEARCH_DEPTH": os.environ.get("DEEP_RESEARCH_DEPTH"),
+                    "DEEP_RESEARCH_CONCURRENCY": os.environ.get("DEEP_RESEARCH_CONCURRENCY"),
+                    "TOTAL_WORDS": os.environ.get("TOTAL_WORDS"),
                 }
             )
             return ["context one", "context two"]
@@ -220,13 +384,24 @@ def test_gpt_researcher_provider_maps_sources_images_context_and_costs(tmp_path:
     assert result.media_candidates[0]["source_id"] == "source_01"
     assert result.costs == {"estimated_total_usd": 0.25}
     assert result.metadata["provider"] == "gpt_researcher"
+    assert result.metadata["report_type"] == "deep"
     assert result.metadata["smart_llm"] == "openai:gpt-4o"
+    assert result.metadata["deep_research_breadth"] == 2
+    assert result.metadata["deep_research_depth"] == 1
+    assert result.metadata["timeout_sec"] == 900.0
+    assert result.metadata["time_window"] is None
+    assert result.metadata["time_window_start"] is None
+    assert result.metadata["time_window_end"] is None
     assert captured_env == {
         "FAST_LLM": "openai:gpt-4o-mini",
         "SMART_LLM": "openai:gpt-4o",
         "STRATEGIC_LLM": "openai:gpt-4.1",
         "EMBEDDING": "openai:text-embedding-3-small",
         "RETRIEVER": "tavily",
+        "DEEP_RESEARCH_BREADTH": "2",
+        "DEEP_RESEARCH_DEPTH": "1",
+        "DEEP_RESEARCH_CONCURRENCY": "2",
+        "TOTAL_WORDS": "1800",
     }
     assert os.environ.get("FAST_LLM") == "caller-fast"
 
@@ -264,6 +439,64 @@ def test_gpt_researcher_provider_quick_depth_uses_quick_search(tmp_path: Path):
     assert calls[1] == ("write_report", {"ext_context": [{"url": "https://example.com/source", "title": "Quick"}]})
 
 
+def test_gpt_researcher_provider_deep_depth_uses_recursive_mode(tmp_path: Path):
+    captured = {}
+
+    class FakeResearcher:
+        def __init__(self, **kwargs):
+            captured["kwargs"] = kwargs
+
+        async def conduct_research(self):
+            captured["env"] = {
+                "DEEP_RESEARCH_BREADTH": os.environ.get("DEEP_RESEARCH_BREADTH"),
+                "DEEP_RESEARCH_DEPTH": os.environ.get("DEEP_RESEARCH_DEPTH"),
+                "DEEP_RESEARCH_CONCURRENCY": os.environ.get("DEEP_RESEARCH_CONCURRENCY"),
+                "TOTAL_WORDS": os.environ.get("TOTAL_WORDS"),
+            }
+            return "Deep context."
+
+        async def write_report(self):
+            return "Deep report."
+
+    provider = GPTResearcherProvider(
+        ResearchSettings(depth="deep"),
+        researcher_cls=FakeResearcher,
+    )
+
+    result = asyncio.run(provider.research(_request(tmp_path)))
+
+    assert result.report == "Deep report."
+    assert captured["kwargs"]["report_type"] == "deep"
+    assert captured["env"] == {
+        "DEEP_RESEARCH_BREADTH": "4",
+        "DEEP_RESEARCH_DEPTH": "2",
+        "DEEP_RESEARCH_CONCURRENCY": "4",
+        "TOTAL_WORDS": "2500",
+    }
+    assert result.metadata["report_type"] == "deep"
+    assert result.metadata["deep_research_breadth"] == 4
+    assert result.metadata["deep_research_depth"] == 2
+    assert result.metadata["timeout_sec"] == 1800.0
+
+
+def test_gpt_researcher_provider_reports_research_timeout(tmp_path: Path):
+    class SlowResearcher:
+        def __init__(self, **kwargs):
+            del kwargs
+
+        async def conduct_research(self):
+            await asyncio.sleep(0.01)
+            return "Late context."
+
+    provider = GPTResearcherProvider(
+        ResearchSettings(depth="deep", timeout_sec=0.001),
+        researcher_cls=SlowResearcher,
+    )
+
+    with pytest.raises(TimeoutError, match="deep research timed out after"):
+        asyncio.run(provider.research(_request(tmp_path)))
+
+
 def test_gpt_researcher_readiness_reports_missing_package_and_keys(monkeypatch):
     import importlib.metadata
 
@@ -284,8 +517,28 @@ def test_gpt_researcher_readiness_reports_missing_package_and_keys(monkeypatch):
     assert "TAVILY_API_KEY is required for GPT Researcher Tavily access" in messages
 
 
+def test_gpt_researcher_readiness_reports_broken_package_dependency(monkeypatch):
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "0.12.3")
+    monkeypatch.setattr(
+        "obify.research.providers.gpt_researcher._load_gpt_researcher",
+        lambda: (_ for _ in ()).throw(
+            RuntimeError(
+                "gpt-researcher could not import one of its dependencies (langchain.docstore)"
+            )
+        ),
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "openai")
+    monkeypatch.setenv("TAVILY_API_KEY", "tavily")
+
+    issues = check_gpt_researcher_readiness(ResearchSettings())
+
+    assert len(issues) == 1
+    assert "langchain.docstore" in issues[0].message
+
+
 def test_gpt_researcher_readiness_requires_anthropic_key_when_anthropic_llm_selected(monkeypatch):
     monkeypatch.setattr("importlib.metadata.version", lambda name: "1.0.0")
+    monkeypatch.setattr("obify.research.providers.gpt_researcher._load_gpt_researcher", lambda: object)
     monkeypatch.setenv("OPENAI_API_KEY", "openai")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("TAVILY_API_KEY", "tavily")

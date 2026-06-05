@@ -5,6 +5,8 @@ from dataclasses import asdict, dataclass
 from typing import Any, Iterable
 
 from obify.presentation.catalog import PresentationCatalog
+from obify.presentation.contract import PresentationOperatingContract
+from obify.presentation.layout import LayoutZone, boxes_overlap
 from obify.presentation.models import PresentationPlan, ResolvedScenePresentation
 from obify.presentation.validation import validate_pattern_props
 
@@ -63,6 +65,7 @@ def check_presentation_quality(
     catalog: PresentationCatalog,
     *,
     scene_ids: Iterable[str] | None = None,
+    contract: PresentationOperatingContract | None = None,
 ) -> PresentationQAReport:
     """Check a compiled plan against registered design vocabulary and scenes."""
 
@@ -122,6 +125,8 @@ def check_presentation_quality(
         _check_scene(scene, catalog, family.patterns if family is not None else (), issues)
     _check_events(plan, catalog, family.patterns if family is not None else (), issues)
     _check_variation_policy(plan, catalog, issues)
+    if contract is not None:
+        _check_operating_contract(contract, assigned_scene_ids=assigned_scene_ids, issues=issues)
 
     return PresentationQAReport(
         template_family=plan.template_family,
@@ -244,6 +249,8 @@ def _check_events(
                 str(exc),
                 scene_id=event.scene_id,
             )
+
+
 def _issue(
     issues: list[PresentationQAIssue],
     level: str,
@@ -262,3 +269,199 @@ def _issue(
             pattern=scene.pattern if scene is not None else None,
         )
     )
+
+
+def _check_operating_contract(
+    contract: PresentationOperatingContract,
+    *,
+    assigned_scene_ids: set[str],
+    issues: list[PresentationQAIssue],
+) -> None:
+    layout = contract.layout
+    if layout.width <= 0 or layout.height <= 0:
+        _issue(
+            issues,
+            "error",
+            "contract_layout_dimensions",
+            "presentation operating contract layout dimensions must be positive",
+        )
+
+    layout_scene_ids = {scene.scene_id for scene in layout.scenes}
+    for scene_id in sorted(layout_scene_ids - assigned_scene_ids):
+        _issue(
+            issues,
+            "error",
+            "contract_scene_reference",
+            f"presentation operating contract references unknown scene: {scene_id}",
+            scene_id=scene_id,
+        )
+    for scene_id in sorted(assigned_scene_ids - layout_scene_ids):
+        _issue(
+            issues,
+            "error",
+            "contract_scene_reference",
+            f"presentation operating contract is missing scene layout: {scene_id}",
+            scene_id=scene_id,
+        )
+
+    critical_deferred: list[tuple[str, str]] = []
+    jobs_by_scene = {
+        scene.scene_id: {job.id: job for job in scene.jobs}
+        for scene in contract.communication.scenes
+    }
+    for scene in layout.scenes:
+        _check_scene_layout(
+            scene,
+            issues,
+            one_active_overlay=contract.profile.layout_rules.one_active_overlay,
+        )
+        scene_jobs = jobs_by_scene.get(scene.scene_id, {})
+        for job_id in scene.deferred_job_ids:
+            job = scene_jobs.get(job_id)
+            if job is not None and job.priority == "primary":
+                critical_deferred.append((scene.scene_id, job_id))
+    if critical_deferred:
+        scene_count = len({scene_id for scene_id, _ in critical_deferred})
+        _issue(
+            issues,
+            "warning",
+            "layout_deferred_critical_jobs",
+            (
+                "episode layout deferred "
+                f"{len(critical_deferred)} primary communication job(s) "
+                f"across {scene_count} scene(s)"
+            ),
+        )
+
+
+def _check_scene_layout(
+    scene,
+    issues: list[PresentationQAIssue],
+    *,
+    one_active_overlay: bool,
+) -> None:
+    zones = {zone.id: zone for zone in scene.zones}
+    if len(zones) != len(scene.zones):
+        _issue(
+            issues,
+            "error",
+            "layout_zone_duplicate",
+            "scene layout contains duplicate zone ids",
+            scene_id=scene.scene_id,
+        )
+    for zone in scene.zones:
+        _check_zone_bounds(zone, scene_id=scene.scene_id, width=scene.width, height=scene.height, issues=issues)
+
+    placed: list[tuple[str, LayoutZone, tuple[int, int] | None]] = []
+    for element in scene.elements:
+        zone = zones.get(element.zone_id)
+        if zone is None:
+            _issue(
+                issues,
+                "error",
+                "layout_element_zone",
+                f"layout element {element.id} references unknown zone: {element.zone_id}",
+                scene_id=scene.scene_id,
+            )
+            continue
+        active_window = _element_active_window(element)
+        for other_id, other_zone, other_window in placed:
+            if (
+                boxes_overlap(zone.box, other_zone.box, padding=16)
+                and _windows_overlap(active_window, other_window)
+            ):
+                _issue(
+                    issues,
+                    "error",
+                    "layout_collision",
+                    f"layout element {element.id} overlaps {other_id}",
+                    scene_id=scene.scene_id,
+                )
+        placed.append((element.id, zone, active_window))
+        if element.truncated:
+            _issue(
+                issues,
+                "warning",
+                "layout_text_truncated",
+                f"layout element {element.id} text was truncated",
+                scene_id=scene.scene_id,
+            )
+
+    if one_active_overlay:
+        _check_active_overlay_timing(scene, issues)
+
+    suppressed = scene.metadata.get("suppressed_job_ids")
+    if isinstance(suppressed, list) and suppressed:
+        _issue(
+            issues,
+            "warning",
+            "layout_suppressed_jobs",
+            f"scene layout suppressed {len(suppressed)} communication job(s)",
+            scene_id=scene.scene_id,
+        )
+
+
+def _check_active_overlay_timing(scene, issues: list[PresentationQAIssue]) -> None:
+    timed: list[tuple[str, tuple[int, int]]] = []
+    for element in scene.elements:
+        if element.metadata.get("timed_overlay") is not True:
+            continue
+        active_window = _element_active_window(element)
+        if active_window is None:
+            continue
+        for other_id, other_window in timed:
+            if _windows_overlap(active_window, other_window):
+                _issue(
+                    issues,
+                    "error",
+                    "layout_active_overlay_overlap",
+                    f"timed overlay {element.id} is active while {other_id} is still visible",
+                    scene_id=scene.scene_id,
+                )
+        timed.append((element.id, active_window))
+
+
+def _check_zone_bounds(
+    zone: LayoutZone,
+    *,
+    scene_id: str,
+    width: int,
+    height: int,
+    issues: list[PresentationQAIssue],
+) -> None:
+    if zone.x < 0 or zone.y < 0 or zone.width <= 0 or zone.height <= 0:
+        _issue(
+            issues,
+            "error",
+            "layout_zone_bounds",
+            f"layout zone {zone.id} has invalid dimensions",
+            scene_id=scene_id,
+        )
+        return
+    if zone.x + zone.width > width or zone.y + zone.height > height:
+        _issue(
+            issues,
+            "error",
+            "layout_zone_bounds",
+            f"layout zone {zone.id} exceeds scene bounds",
+            scene_id=scene_id,
+        )
+
+
+def _element_active_window(element) -> tuple[int, int] | None:
+    from_frame = element.metadata.get("from_frame")
+    duration = element.metadata.get("duration_in_frames")
+    if not isinstance(from_frame, int) or isinstance(from_frame, bool):
+        return None
+    if not isinstance(duration, int) or isinstance(duration, bool) or duration <= 0:
+        return None
+    return (from_frame, from_frame + duration)
+
+
+def _windows_overlap(
+    first: tuple[int, int] | None,
+    second: tuple[int, int] | None,
+) -> bool:
+    if first is None or second is None:
+        return True
+    return first[0] < second[1] and second[0] < first[1]

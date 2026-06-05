@@ -12,7 +12,7 @@ SPEC = RoleSpec(
     role="sound_music_designer",
     title="Sound & Music Designer",
     instructions=(
-        "Create generation-ready ambience/SFX cues and music arcs from the Story Editor's emotional arc, "
+        "Create generation-ready ambience/SFX cues and music arcs from the Editorial Story Editor's beat progression, "
         "audio_potential, and the Scene Writer's locked scenes. Respect production_constraints.media_limits. "
         "Use ambience for continuous location beds and SFX for discrete motivated actions. "
         "Ambience and SFX prompts must specify source, distance, texture, intensity, and acoustic space. "
@@ -20,7 +20,8 @@ SPEC = RoleSpec(
         "first clip, such as scene_01_clip_01. "
         "Music should be restrained under narration with a clear emotional role, instrumentation, tempo/pace, "
         "dynamic contour, mix position, and exclusions. Avoid trailer hits, busy percussion, pop vocals, and effects "
-        "that draw attention away from the story. "
+        "that draw attention away from the source material. For news, keep music and effects editorial, restrained, "
+        "and proportional to the verified facts; do not exaggerate stakes beyond the reporting. "
         "Put gain, ducking, fades, role, and priority in mix objects. Prompts must be self-contained; if a motif "
         "recurs, restate the exact sound instead of relying on previous cues."
     ),

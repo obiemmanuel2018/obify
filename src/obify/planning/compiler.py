@@ -42,9 +42,10 @@ def write_manifest_from_plan(
         audio_mix_floors=audio_mix_floors,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    data = _manifest_dump_for_write(manifest)
     output_path.write_text(
         yaml.safe_dump(
-            manifest.model_dump(mode="json", exclude_none=True),
+            data,
             sort_keys=False,
             allow_unicode=True,
             width=120,
@@ -52,6 +53,38 @@ def write_manifest_from_plan(
         encoding="utf-8",
     )
     return manifest
+
+
+def _manifest_dump_for_write(manifest: ManifestModel) -> dict[str, Any]:
+    data = manifest.model_dump(mode="json", exclude_none=True)
+    _strip_generated_audio_duration_fields(data)
+    return data
+
+
+def _strip_generated_audio_duration_fields(data: dict[str, Any]) -> None:
+    generation = data.get("generation")
+    if isinstance(generation, dict):
+        defaults = generation.get("defaults")
+        if isinstance(defaults, dict):
+            for key in ("music", "sfx"):
+                values = defaults.get(key)
+                if isinstance(values, dict):
+                    values.pop("duration_sec", None)
+
+    audio = data.get("audio")
+    if not isinstance(audio, dict):
+        return
+    for key in ("music", "sound_effects", "ambience"):
+        cues = audio.get(key)
+        if not isinstance(cues, list):
+            continue
+        for cue in cues:
+            if not isinstance(cue, dict):
+                continue
+            cue.pop("duration_sec", None)
+            generation = cue.get("generation")
+            if isinstance(generation, dict):
+                generation.pop("duration_sec", None)
 
 
 def manifest_from_plan(

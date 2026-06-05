@@ -49,6 +49,7 @@ class FalImageProvider:
             job,
             progress_callback=progress_callback,
         )
+        reference_model = _job_reference_model(job, self.settings.image_reference_model)
         try:
             result, request_model_id, used_reference_urls = _request_image_generation(
                 fal_client,
@@ -56,7 +57,7 @@ class FalImageProvider:
                 model_id=model_id,
                 default_size=self.settings.image_size,
                 reference_urls=reference_urls,
-                reference_model=self.settings.image_reference_model,
+                reference_model=reference_model,
                 reference_argument=self.settings.image_reference_argument,
                 reference_mode=self.settings.image_reference_mode,
                 progress_callback=progress_callback,
@@ -83,7 +84,7 @@ class FalImageProvider:
                         default_size=self.settings.image_size,
                         reference_urls=[],
                         use_text_character_references=True,
-                        reference_model=self.settings.image_reference_model,
+                        reference_model=reference_model,
                         reference_argument=self.settings.image_reference_argument,
                         reference_mode=self.settings.image_reference_mode,
                         progress_callback=progress_callback,
@@ -253,6 +254,15 @@ class FalImageProvider:
 def _fal_client(api_key: str):
     os.environ["FAL_KEY"] = api_key
     return importlib.import_module("fal_client")
+
+
+def _job_reference_model(job: GenerationJob, default: str | None) -> str | None:
+    value = job.params.get("reference_model")
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped:
+            return stripped
+    return default
 
 
 def _subscribe_with_progress(

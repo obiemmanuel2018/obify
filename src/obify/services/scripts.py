@@ -7,17 +7,19 @@ from pathlib import Path
 from obify.core.characters import write_developed_character_registry
 from obify.core.project import load_project_config
 from obify.core.settings import PlanningSettings, Settings
-from obify.editorial.profiles import default_profile_registry
+from obify.editorial.profiles import default_profile_registry, resolve_character_policy
 from obify.planning.development import (
     StoryDevelopmentService,
     parse_story_file,
     render_developed_script,
 )
 from obify.planning.development.providers.factory import build_story_development_provider
+from obify.planning.development.validation.normalizer import normalize_developed_script_budgets
 from obify.planning.development.validation.validator import validate_developed_script
 from obify.planning.development.models import DevelopedScript
 from obify.planning.script import ScriptDocument, ScriptIssue, parse_script, parse_script_file
 from obify.planning.script import validate_script as validate_script_document
+from obify.research import load_research_dossier
 from obify.services.projects import resolve_story_path, resolve_video_path
 
 
@@ -85,6 +87,7 @@ def develop_script(
 
     request = with_channel_context(parse_story_file(story_path))
     developed = _develop_story(request, settings.planning, mode=mode)
+    developed = normalize_developed_script_budgets(developed, settings=settings.planning)
     developed = stamp_script_generator(developed, settings.planning)
     development_errors = validate_developed_script(developed, settings=settings.planning)
     if development_errors:
@@ -137,9 +140,10 @@ def with_channel_context(request):
     try:
         project_config = load_project_config(request.path.parent)
     except (OSError, ValueError):
-        return request
+        return _with_cached_research_dossier(request)
     channel_name = _optional_str(project_config.channel_config.get("name"))
     opening = project_config.effective_config.get("opening")
+    presentation = project_config.effective_config.get("presentation")
     content_mode = _frontmatter_or_channel_content(
         request.frontmatter,
         project_config.effective_config,
@@ -156,13 +160,41 @@ def with_channel_context(request):
     )
     default_profile_registry().content(content_mode)
     default_profile_registry().format(format_profile)
+    character_policy = _frontmatter_or_channel_content(
+        request.frontmatter,
+        project_config.effective_config,
+        "character_policy",
+        "character_policy",
+        request.character_policy or "",
+    ) or None
+    if character_policy:
+        resolve_character_policy(replace(request, content_mode=content_mode, character_policy=character_policy))
     return replace(
         request,
         channel_name=channel_name,
         channel_opening=opening if isinstance(opening, dict) else {},
+        channel_presentation=presentation if isinstance(presentation, dict) else {},
         content_mode=content_mode,
         format_profile=format_profile,
+        character_policy=character_policy,
+        research_dossier=_research_dossier_for_request(request),
     )
+
+
+def _with_cached_research_dossier(request):
+    dossier = _research_dossier_for_request(request)
+    if dossier is request.research_dossier:
+        return request
+    return replace(request, research_dossier=dossier)
+
+
+def _research_dossier_for_request(request):
+    if isinstance(request.research_dossier, dict):
+        return request.research_dossier
+    path = request.path.parent / "cache" / "research" / "dossier.json"
+    if not path.exists():
+        return request.research_dossier
+    return load_research_dossier(path).to_dict()
 
 
 def _optional_str(value) -> str | None:

@@ -406,7 +406,7 @@ def _check_news_visual_labels(
             if clip.get("source_path"):
                 continue
             media_usage = _text(clip.get("media_usage"))
-            if media_usage != "illustrative_generation":
+            if media_usage and media_usage != "illustrative_generation":
                 unlabeled.append(f"{scene_id} clip {index}")
     if unlabeled:
         _issue(

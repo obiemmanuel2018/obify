@@ -61,6 +61,26 @@ def test_builtin_news_catalog_exposes_news_visual_grammar() -> None:
     assert style_pack.metadata["colors"]["accent"] == "#cc2936"
 
 
+def test_builtin_storytelling_catalog_exposes_story_visual_grammar() -> None:
+    catalog = load_builtin_catalog("storytelling")
+
+    family = catalog.template_family("storytelling")
+    assert family is not None
+    assert "full_frame_visual" in family.patterns
+    assert "chapter_card" in family.patterns
+    assert "kinetic_quote" in family.patterns
+    assert "source_lower_third" in family.patterns
+    assert "montage_grid" in family.patterns
+    assert "transition_bridge" in family.patterns
+    quote = catalog.pattern("kinetic_quote")
+    assert quote is not None
+    assert "inner_voice" in quote.variants
+    style_pack = catalog.style_pack("storytelling_editorial")
+    assert style_pack is not None
+    assert style_pack.template_families == ("storytelling",)
+    assert style_pack.metadata["colors"]["accent"] == "#c9634a"
+
+
 def test_load_catalog_supports_external_yaml_definitions(tmp_path: Path) -> None:
     path = tmp_path / "catalog.yaml"
     path.write_text(

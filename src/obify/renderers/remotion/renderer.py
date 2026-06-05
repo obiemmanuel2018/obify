@@ -22,12 +22,14 @@ class RemotionRenderer:
         self,
         *,
         workspace: Path,
-        composition: str = "DocumentaryEpisode",
-        concurrency: int = 2,
+        composition: str = "Episode",
+        concurrency: int = 1,
+        timeout_ms: int | None = None,
     ):
         self.workspace = workspace
         self.composition = composition
         self.concurrency = concurrency
+        self.timeout_ms = timeout_ms
 
     def render_visual_master(
         self,
@@ -55,6 +57,8 @@ class RemotionRenderer:
             f"--concurrency={self.concurrency}",
             f"--public-dir={public_dir.resolve()}",
         ]
+        if self.timeout_ms is not None:
+            cmd.append(f"--timeout={self.timeout_ms}")
         return _run_remotion_command(
             cmd,
             cwd=workspace,
@@ -92,6 +96,8 @@ class RemotionRenderer:
             f"--frame={frame}",
             f"--public-dir={public_dir.resolve()}",
         ]
+        if self.timeout_ms is not None:
+            cmd.append(f"--timeout={self.timeout_ms}")
         result = subprocess.run(
             cmd,
             cwd=workspace,
@@ -99,14 +105,59 @@ class RemotionRenderer:
             text=True,
         )
         if result.returncode != 0:
-            raise RemotionRendererError(
-                f"Remotion preview failed with exit {result.returncode}: {result.stderr}"
+            _raise_remotion_error(
+                "Remotion preview failed",
+                result.returncode,
+                result.stdout,
+                result.stderr,
             )
         if not output_path.exists():
             raise RemotionRendererError(
                 f"Remotion reported success but preview not found: {output_path}"
             )
         return output_path
+
+    def render_preview_clip(
+        self,
+        props_path: Path,
+        output_path: Path,
+        *,
+        public_dir: Path,
+        frames: tuple[int, int],
+    ) -> Path:
+        start, end = frames
+        if start < 0 or end < start:
+            raise RemotionRendererError("preview clip frames must be an inclusive non-negative range")
+        workspace = _resolve_workspace(self.workspace)
+        npm = shutil.which("npm")
+        if npm is None:
+            raise RemotionRendererError("npm not found on PATH")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            npm,
+            "exec",
+            "remotion",
+            "--",
+            "render",
+            "src/index.ts",
+            self.composition,
+            str(output_path.resolve()),
+            f"--props={props_path.resolve()}",
+            f"--public-dir={public_dir.resolve()}",
+            f"--frames={start}-{end}",
+            "--codec=h264",
+            "--crf=20",
+        ]
+        if self.timeout_ms is not None:
+            cmd.append(f"--timeout={self.timeout_ms}")
+        return _run_remotion_command(
+            cmd,
+            cwd=workspace,
+            output_path=output_path,
+            error_prefix="Remotion preview clip failed",
+            missing_output_message="Remotion reported success but preview clip not found",
+            progress_cb=None,
+        )
 
 
 def _resolve_workspace(workspace: Path) -> Path:
@@ -138,8 +189,11 @@ def _run_remotion_command(
             text=True,
         )
         if result.returncode != 0:
-            raise RemotionRendererError(
-                f"{error_prefix} with exit {result.returncode}: {result.stderr}"
+            _raise_remotion_error(
+                error_prefix,
+                result.returncode,
+                result.stdout,
+                result.stderr,
             )
     else:
         output_parts: list[str] = []
@@ -166,9 +220,7 @@ def _run_remotion_command(
 
         if proc.returncode != 0:
             output_text = "".join(output_parts)
-            raise RemotionRendererError(
-                f"{error_prefix} with exit {proc.returncode}: {output_text}"
-            )
+            _raise_remotion_error(error_prefix, proc.returncode, output_text, "")
 
     if not output_path.exists():
         raise RemotionRendererError(f"{missing_output_message}: {output_path}")
@@ -202,6 +254,46 @@ def _parse_remotion_progress(text: str) -> float | None:
     if not matches:
         return None
     return max(0.0, min(1.0, max(matches, key=lambda item: item[0])[1]))
+
+
+def _raise_remotion_error(
+    prefix: str,
+    returncode: int,
+    stdout: str | None,
+    stderr: str | None,
+) -> None:
+    output = "\n".join(part for part in (stdout, stderr) if part)
+    hint = _resource_failure_hint(output)
+    if hint:
+        raise RemotionRendererError(
+            f"{prefix} with exit {returncode}: {hint}\n\nRemotion output:\n{output}"
+        )
+    raise RemotionRendererError(f"{prefix} with exit {returncode}: {output}")
+
+
+def _resource_failure_hint(output: str) -> str | None:
+    lower = output.lower()
+    if any(
+        marker in lower
+        for marker in (
+            "out of memory",
+            "paging file is too small",
+            "heap arena map",
+            "the service was stopped",
+            "err_insufficient_resources",
+        )
+    ):
+        return (
+            "local render resources are exhausted. Close stale browser/render processes, "
+            "increase the Windows paging file or render on a larger machine, then retry "
+            "with remotion.concurrency=1."
+        )
+    if "timeout" in lower and "waiting for the page to render" in lower:
+        return (
+            "Remotion timed out while waiting for the React composition to render. "
+            "Increase remotion.timeout_ms or retry after freeing memory."
+        )
+    return None
 
 
 def _safe_progress(progress_cb: ProgressCallback, fraction: float) -> None:

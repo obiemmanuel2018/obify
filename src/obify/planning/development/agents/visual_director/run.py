@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from obify.core.settings import PlanningSettings
 from obify.planning.development.agents.base import RoleSpec
-from obify.planning.development.agents.visual_director.constraints import constraints
+from obify.planning.development.agents.visual_director.constraints import (
+    constraints,
+    contextual_constraints,
+)
 from obify.planning.development.pipeline.context import DevelopmentChainContext, StageResult
 
 
@@ -12,54 +15,47 @@ PROVIDER_POLICY_GUIDELINES = (
     "environmental shots that preserve the narrative meaning without depicting the restricted act directly. "
 )
 
-NEWS_GENERATED_VISUAL_GUIDELINES = (
-    "For news, never publish a discovered URL directly or imply a generated visual is real footage. "
-    "For generated news visuals, write prompts as high-quality photoreal editorial images, realistic b-roll frames, "
-    "or documentary/photojournalistic stills, not cartoons, vector art, stylized drawings, generic concept art, "
-    "or decorative illustrations. Generated news visuals should show concrete places, objects, evidence, processes, "
-    "documents, markets, weather, technology, or other verifiable visual facts from the story without inventing "
-    "unverified people or events. Do not use empty studio walls, blank newsroom sets, generic overlay plates, "
-    "or vacant presenter spaces as a substitute for a story visual; for headline cards and editorial resets, "
-    "anchor the background in concrete story-specific evidence such as the relevant product, document, market, "
-    "location, map, chart surface, facility, or policy object while leaving clean negative space for overlays. "
-    "Use a deliberately empty institutional space only when the narration is specifically about absence, "
-    "silence, no comment, uncertainty, or missing confirmation. If a direct "
-    "depiction would be unsafe, unsupported, or legally sensitive, use realistic neutral cutaway footage, archival-style "
-    "b-roll, environmental details, or abstracted evidence shots while staying visibly photoreal/editorial. "
+BASE_VISUAL_DIRECTOR_INSTRUCTIONS = (
+    "Create generation-ready visual clips for each locked scene. Use the validated Presentation Director "
+    "artifact as semantic layout guidance so generated assets suit the selected registered patterns. "
+    "Follow production_constraints.visuals exactly for clip types, counts, transitions, Ken Burns values, "
+    "fits, and motion limits. "
+    "Treat each scene voiceover as a sequence of visual beats and cover the narration from beginning to end with "
+    "anchored clips. Create a new clip when the narration introduces a distinct action, subject, object, setting, "
+    "concept, contrast, consequence, change in time or scale, emotional turn, or reveal, or when the current image "
+    "would otherwise remain on screen too long. Prefer concrete explanatory visuals when narration introduces an "
+    "idea that can be shown; use symbolic visuals when a direct depiction is unsupported, unsafe, or visually weak. "
+    "Do not add cuts merely to increase clip count. Reflective pauses, establishing moments, and climactic reveals "
+    "may intentionally hold on one image. Avoid adjacent clips that repeat the same subject, composition, and purpose. "
+    "For each clip, also choose directorial metadata using only production_constraints.visuals.directorial_metadata. "
+    "Each prompt must be self-contained and name the visible subject, action, environment, period, lighting, "
+    "mood, composition, and negative constraints: no readable text, captions, title cards, or watermarks. "
+    "When a scene lists characters, name the visible characters exactly and include distinguishing continuity "
+    "traits; if a listed character is not visible, say so in the prompt. "
+    "For motion clips, keep prompt as the source frame and put camera path, subject movement, pacing, and "
+    "continuity requirements in motion. Do not add cuts, subtitles, new story events, or renderer instructions. "
+    "Use anchor_text for exact voiceover phrases and visual_intent only to explain why the clip exists. "
+    "Do not change the Presentation Director's template family, style pack, patterns, or intensities. "
+)
+
+
+CHARACTER_POLICY_GUIDELINES = (
+    "Follow editorial_policy.character_policy: "
+    "when it is disabled, return characters=[] and do not invent anchors, reporters, officials, traders, "
+    "executives, bystanders, narrator personas, or other character identities; when it is presenter_only, include "
+    "only a locked recurring presenter/avatar explicitly configured by the channel or story. "
+)
+
+
+VISUAL_DIRECTOR_INSTRUCTIONS = (
+    BASE_VISUAL_DIRECTOR_INSTRUCTIONS + CHARACTER_POLICY_GUIDELINES + PROVIDER_POLICY_GUIDELINES
 )
 
 
 SPEC = RoleSpec(
     role="visual_director",
     title="Visual Director",
-    instructions=(
-        "Create generation-ready visual clips for each locked scene. Use the validated Presentation Director "
-        "artifact as semantic layout guidance so generated assets suit the selected registered patterns. "
-        "Follow production_constraints.visuals exactly for clip types, counts, transitions, Ken Burns values, "
-        "fits, and motion limits. "
-        "Treat each scene voiceover as a sequence of visual beats and cover the narration from beginning to end with "
-        "anchored clips. Create a new clip when the narration introduces a distinct action, subject, object, setting, "
-        "concept, contrast, consequence, change in time or scale, emotional turn, or reveal, or when the current image "
-        "would otherwise remain on screen too long. Prefer concrete explanatory visuals when narration introduces an "
-        "idea that can be shown; use symbolic visuals when a direct depiction is unsupported, unsafe, or visually weak. "
-        "Do not add cuts merely to increase clip count. Reflective pauses, establishing moments, and climactic reveals "
-        "may intentionally hold on one image. Avoid adjacent clips that repeat the same subject, composition, and purpose. "
-        "For each clip, also choose directorial metadata using only production_constraints.visuals.directorial_metadata. "
-        "Each prompt must be self-contained and name the visible subject, action, environment, period, lighting, "
-        "mood, composition, and negative constraints: no readable text, captions, title cards, or watermarks. "
-        "When a scene lists characters, name the visible characters exactly and include distinguishing continuity "
-        "traits; if a listed character is not visible, say so in the prompt. "
-        "For motion clips, keep prompt as the source frame and put camera path, subject movement, pacing, and "
-        "continuity requirements in motion. Do not add cuts, subtitles, new story events, or renderer instructions. "
-        "Use anchor_text for exact voiceover phrases and visual_intent only to explain why the clip exists. "
-        "Do not change the Presentation Director's template family, style pack, patterns, or intensities. "
-        + NEWS_GENERATED_VISUAL_GUIDELINES
-        + "Follow editorial_policy.character_policy: "
-        "when it is disabled, return characters=[] and do not invent anchors, reporters, officials, traders, "
-        "executives, bystanders, narrator personas, or other character identities; when it is presenter_only, include "
-        "only a locked recurring presenter/avatar explicitly configured by the channel or story. "
-        + PROVIDER_POLICY_GUIDELINES
-    ),
+    instructions=VISUAL_DIRECTOR_INSTRUCTIONS,
     expected_data={
         "visuals": [
             {
@@ -110,6 +106,7 @@ SPEC = RoleSpec(
         ],
     },
     constraints_factory=constraints,
+    contextual_constraints_factory=contextual_constraints,
 )
 
 

@@ -42,7 +42,6 @@ from obify.presentation import (
     load_presentation_history,
     plan_presentation_jobs,
     resolve_presentation_events,
-    shape_communication_text,
     write_presentation_history,
     write_presentation_artifacts,
 )
@@ -477,7 +476,6 @@ def _build_operating_contract(
         content_mode=profile.content_mode,
         format_profile=profile.id,
     )
-    communication = shape_communication_text(communication, profile)
     draft = plan_presentation_jobs(communication, profile, grammar)
     layout = compile_episode_layout_plan(draft, communication, profile)
     return build_presentation_contract(

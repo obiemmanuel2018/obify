@@ -37,28 +37,25 @@ SPEC = RoleSpec(
     title="Presentation Director",
     instructions=(
         "Choose semantic presentation intent for each locked Scene Writer scene. Use only "
-        "registered template families, style packs, scene patterns, intensities, and props "
-        "from production_constraints.presentation. Match each scene_id exactly once. "
-        "For each scene, choose one base pattern for the whole-scene visual bed and keep "
-        "base props sparse: stable labels or structural context only. Put text, quotes, "
-        "statistics, dates, list items, locations, and emphasis that should appear at a "
-        "specific spoken moment into scene.events instead. "
-        "Each event must use a registered component and an anchor copied exactly from that "
-        "scene's voiceover: 2-6 words preferred, 8 words maximum, preserving punctuation "
-        "and quotation marks when they are part of the spoken phrase. The event count is "
-        "editorial: use none, one, or several as the voiceover warrants, especially for "
-        "evidence, chronology, news, lists, or explainers. For events, choose semantic "
-        "overlay direction: variant, placement, and weight. Use "
-        "lower_left/lower_right/center_low for quotes, right_rail for evidence, "
-        "top_right for data, lower_left for identity/source labels, and "
-        "bottom_strip for section bridges. Use strong/climax sparingly. Do not invent "
-        "content; copy factual text only from locked artifacts. For news treatments, "
-        "prefer headline_card for editorial resets, source_lower_third for source labels, "
-        "fact_card for one verified value, comparison_card for two verified values, and "
-        "simple_chart only for verified numeric series. Format simple_chart items as "
-        "'Label: numeric value'. "
-        "Do not return JSX, CSS, asset paths, renderer instructions, animation code, frame "
-        "numbers, transitions, or visual-generation prompts."
+        "the registered template family, style pack, scene patterns, variants, intensities, "
+        "and props listed in production_constraints.presentation. Match each scene_id "
+        "exactly once. "
+        "For each scene, choose one base pattern for the whole-scene visual bed using the "
+        "catalog pattern purposes and supported asset kinds. Keep base props sparse: stable "
+        "labels or structural context only. Put spoken-moment text, quotes, statistics, "
+        "dates, list items, locations, source labels, and emphasis into scene.events. "
+        "Each event must use a registered scene pattern as its component, a registered "
+        "variant when useful, and an anchor copied exactly from that scene's voiceover: 2-6 "
+        "words preferred, 8 words maximum, preserving punctuation and quotation marks. "
+        "The event count is editorial: use no event when the visual should breathe; use "
+        "one or several events when the narration needs evidence, chronology, data, source "
+        "context, comparison, or explanation. For each event, choose semantic overlay direction: variant, placement, and weight. "
+        "Use placements semantically: identity/source labels low, data or facts top/right, "
+        "right_rail for evidence or comparisons, top_right for data, and bottom_strip "
+        "for section bridges. Use "
+        "strong/climax sparingly. Do not invent content; copy factual text only from locked "
+        "artifacts. Do not return JSX, CSS, React component names, asset paths, renderer "
+        "instructions, animation code, frame numbers, transitions, or visual-generation prompts."
     ),
     expected_data={
         "version": 1,
@@ -81,10 +78,7 @@ SPEC = RoleSpec(
                         "id": "stable event id unique within the episode",
                         "anchor": "exact 2-6 word phrase copied from this scene's voiceover",
                         "component": "registered scene pattern id to show briefly",
-                        "variant": (
-                            "whisper|revelation|scripture|interrogation|mourning|"
-                            "evidence|record|identity|detail|chapter or null"
-                        ),
+                        "variant": "registered variant id for that component, or null",
                         "placement": (
                             "lower_left|lower_right|center_low|right_rail|top_right|"
                             "bottom_strip or null"

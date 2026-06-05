@@ -14,6 +14,9 @@ from obify.planning.development.agents.presentation_director.run import (
     normalize_artifact,
     run,
 )
+from obify.planning.development.agents.presentation_director.constraints import (
+    presentation_constraints,
+)
 from obify.planning.development.pipeline.context import (
     DevelopmentChainContext,
     StageResult,
@@ -122,6 +125,17 @@ def test_presentation_director_fallback_prefers_channel_presentation():
 
     assert artifact.data["treatment"]["template_family"] == "news"
     assert artifact.data["treatment"]["style_pack"] == "news_editorial"
+
+
+def test_presentation_director_constraints_expose_pattern_semantics():
+    constraints = presentation_constraints("news")
+    presentation = constraints
+
+    assert "pattern_variants" in presentation
+    assert "pattern_purposes" in presentation
+    assert "pattern_asset_kinds" in presentation
+    assert "headline_card" in presentation["pattern_variants"]
+    assert presentation["pattern_purposes"]["headline_card"]
 
 
 def test_presentation_director_normalizes_episode_treatment_alias():

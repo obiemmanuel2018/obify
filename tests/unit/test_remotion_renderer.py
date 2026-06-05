@@ -299,6 +299,10 @@ brand:
     tertiaryColor: "#3f6570"
     backgroundColor: "#f4efe6"
     foregroundColor: "#17191c"
+  fonts:
+    display: "Newsreader"
+    bodyFont: "Inter"
+    monospace: "IBM Plex Mono"
 """.lstrip(),
         encoding="utf-8",
     )
@@ -318,6 +322,32 @@ brand:
     assert payload["stylePack"]["colors"]["ink"] == "#17191c"
     assert payload["stylePack"]["colors"]["primary"] == "#7a2f27"
     assert payload["stylePack"]["colors"]["secondary"] == "#d0a64f"
+    assert payload["stylePack"]["fonts"]["display"] == "Newsreader"
+    assert payload["stylePack"]["fonts"]["body"] == "Inter"
+    assert payload["stylePack"]["fonts"]["mono"] == "IBM Plex Mono"
+
+
+def test_export_remotion_props_rejects_invalid_channel_brand_fonts(tmp_path: Path):
+    channel = tmp_path / "channels" / "the-footnoted"
+    video_dir = channel / "videos" / "episode-01"
+    video_dir.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        """
+name: The Footnoted
+brand:
+  fonts:
+    display: ""
+""".lstrip(),
+        encoding="utf-8",
+    )
+    _write_plan(video_dir)
+
+    with pytest.raises(RemotionExportError, match="brand.fonts.display"):
+        export_remotion_props(
+            video_dir,
+            _scene_list(tmp_path),
+            public_dir=tmp_path / "video" / "assets",
+        )
 
 
 def test_export_remotion_props_maps_presentation_events(tmp_path: Path):

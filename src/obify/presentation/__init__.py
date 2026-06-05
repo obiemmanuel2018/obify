@@ -112,10 +112,6 @@ from obify.presentation.planner import (
     ScenePresentationPlanDraft,
     plan_presentation_jobs,
 )
-from obify.presentation.text_shaping import (
-    TEXT_SHAPER_VERSION,
-    shape_communication_text,
-)
 from obify.presentation.artifacts import write_presentation_artifacts
 from obify.presentation.variation import (
     PresentationVariationIssue,
@@ -207,13 +203,11 @@ __all__ = [
     "SourcePolicy",
     "TemplateFamily",
     "TextLimits",
-    "TEXT_SHAPER_VERSION",
     "catalog_from_dict",
     "DEFAULT_EVENT_DURATION_SEC",
     "EventWindow",
     "presentation_constraints_from_catalog",
     "presentation_grammar_from_dict",
-    "shape_communication_text",
     "plan_presentation_jobs",
     "assert_presentation_prepared",
     "boxes_overlap",

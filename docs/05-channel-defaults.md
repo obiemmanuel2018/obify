@@ -20,6 +20,17 @@ content/
 
 ```yaml
 name: The Footnoted
+brand:
+  colors:
+    primary: "#b4493d"
+    secondary: "#d8a94a"
+    tertiary: "#536c7a"
+    background: "#f4efe7"
+    foreground: "#17191c"
+  fonts:
+    display: "Georgia"
+    body: "Inter"
+    mono: "IBM Plex Mono"
 content:
   mode: documentary
   default_format: long_form_narrative
@@ -90,6 +101,65 @@ The default episode format for the channel, such as `long_form_narrative`,
 Episode `story.md` frontmatter can override these with `content_mode` and
 `format_profile`. For example, a news channel can default to
 `reported_update`, while one episode uses `format_profile: explainer`.
+
+`brand`
+
+The channel identity passed into Remotion renders. Obify starts with the
+selected presentation `style_pack`, then applies `brand.colors` and
+`brand.fonts` from `channel.yaml` or an episode override.
+
+Supported color keys:
+
+```yaml
+brand:
+  colors:
+    primary: "#cc2936"
+    secondary: "#d8a94a"
+    tertiary: "#536c7a"
+    background: "#080a0d"
+    foreground: "#f5f7fa"
+```
+
+These map into Remotion style tokens:
+
+- `primary` -> accent color
+- `secondary` -> signal/support color
+- `tertiary` -> cool/support color
+- `background` -> paper/surface color
+- `foreground` -> ink/text color
+
+You can also use the explicit Remotion token names directly:
+
+```yaml
+brand:
+  colors:
+    accent: "#cc2936"
+    signal: "#d8a94a"
+    cool: "#536c7a"
+    paper: "#080a0d"
+    ink: "#f5f7fa"
+```
+
+Supported font keys:
+
+```yaml
+brand:
+  fonts:
+    display: "Newsreader"
+    body: "Inter"
+    mono: "IBM Plex Mono"
+```
+
+Remotion receives these as CSS `font-family` values. Use fonts that are
+available to the Remotion render environment, or include fallbacks in the value:
+
+```yaml
+brand:
+  fonts:
+    display: "Newsreader, Georgia, serif"
+    body: "Inter, Arial, sans-serif"
+    mono: "IBM Plex Mono, Consolas, monospace"
+```
 
 `presentation`
 

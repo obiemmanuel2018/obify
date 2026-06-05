@@ -133,6 +133,7 @@ def _props_payload(
     if style_pack is None:
         raise RemotionExportError(f"unknown style pack: {style_pack_id!r}")
     metadata = style_pack.metadata
+    fonts = _style_pack_fonts(video_dir, _required_mapping(metadata, "fonts"))
     colors = _style_pack_colors(video_dir, _required_mapping(metadata, "colors"))
     payload = {
         "timeline": {
@@ -169,7 +170,7 @@ def _props_payload(
         },
         "stylePack": {
             "id": style_pack.id,
-            "fonts": _required_mapping(metadata, "fonts"),
+            "fonts": fonts,
             "colors": colors,
         },
         "assets": {
@@ -187,6 +188,47 @@ def _props_payload(
     if operating_contract is not None:
         payload["presentationOperatingContract"] = operating_contract
     return payload
+
+
+def _style_pack_fonts(video_dir: Path, base_fonts: dict[str, Any]) -> dict[str, Any]:
+    fonts = dict(base_fonts)
+    try:
+        project_config = load_project_config(video_dir)
+    except ValueError as exc:
+        raise RemotionExportError(str(exc)) from exc
+    brand = project_config.effective_config.get("brand")
+    if brand is None:
+        return fonts
+    if not isinstance(brand, dict):
+        raise RemotionExportError("brand must be an object")
+    raw_fonts = brand.get("fonts")
+    if raw_fonts is None:
+        return fonts
+    if not isinstance(raw_fonts, dict):
+        raise RemotionExportError("brand.fonts must be an object")
+
+    aliases = {
+        "displayFont": "display",
+        "bodyFont": "body",
+        "monoFont": "mono",
+        "monospace": "mono",
+    }
+    allowed = {"display", "body", "mono"}
+    for key, value in raw_fonts.items():
+        if not isinstance(key, str):
+            continue
+        normalized_key = aliases.get(key, key)
+        if normalized_key not in allowed:
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise RemotionExportError(f"brand.fonts.{key} must be a non-empty string")
+        fonts[normalized_key] = value.strip()
+
+    for key in allowed:
+        value = fonts.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise RemotionExportError(f"style pack font {key!r} must be a non-empty string")
+    return fonts
 
 
 def _optional_operating_contract(

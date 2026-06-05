@@ -1,6 +1,7 @@
 import json
 import sys
 import types
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,6 @@ from obify.planning.development.agents.scene_writer.run import run as run_scene_
 from obify.planning.development.agents.sound_music_designer.run import run as run_sound_music_designer
 from obify.planning.development.agents.story_editor.run import run as run_story_editor
 from obify.planning.development.agents.visual_director.run import (
-    NEWS_GENERATED_VISUAL_GUIDELINES,
     PROVIDER_POLICY_GUIDELINES,
     run as run_visual_director,
 )
@@ -1434,6 +1434,39 @@ def test_visual_director_agent_input_explains_unlimited_still_density(tmp_path: 
 def test_visual_director_agent_input_includes_provider_policy_guidelines(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Visual Policy\n---\n\nA small source idea.", encoding="utf-8")
+    request = replace(
+        parse_story_file(story),
+        content_mode="news",
+        format_profile="reported_update",
+        reporting_cutoff="2026-06-05T00:00:00Z",
+    )
+
+    agent_input = build_stage_agent_input(
+        "visual_director",
+        context=DevelopmentChainContext(request=request),
+        settings=PlanningSettings(),
+    )
+
+    assert PROVIDER_POLICY_GUIDELINES in agent_input["system"]
+    assert "distressing depictions of children" in agent_input["system"]
+    assert "symbolic or environmental shots" in agent_input["system"]
+    assert "high-quality photoreal editorial images" not in agent_input["system"]
+    assert "the image must carry the news" not in agent_input["system"]
+    payload = json.loads(agent_input["input"])
+    visual_rules = payload["production_constraints"]["visuals"]["rules"]
+    assert any("high-quality photoreal editorial images" in rule for rule in visual_rules)
+    assert any("avoid cartoons, vector art" in rule for rule in visual_rules)
+    assert any("carry the story" in rule for rule in visual_rules)
+    assert any("broadcast-safe" in rule for rule in visual_rules)
+    assert any("empty studio walls" in rule for rule in visual_rules)
+    assert any("copyrighted photos" in rule for rule in visual_rules)
+    assert any("UI screens" in rule for rule in visual_rules)
+    assert any("approved production media" in rule for rule in visual_rules)
+
+
+def test_visual_director_agent_input_omits_news_policy_for_documentary(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Visual Policy\n---\n\nA small source idea.", encoding="utf-8")
     request = parse_story_file(story)
 
     agent_input = build_stage_agent_input(
@@ -1443,14 +1476,11 @@ def test_visual_director_agent_input_includes_provider_policy_guidelines(tmp_pat
     )
 
     assert PROVIDER_POLICY_GUIDELINES in agent_input["system"]
-    assert NEWS_GENERATED_VISUAL_GUIDELINES in agent_input["system"]
-    assert "distressing depictions of children" in agent_input["system"]
-    assert "symbolic or environmental shots" in agent_input["system"]
-    assert "high-quality photoreal editorial images" in agent_input["system"]
-    assert "not cartoons, vector art, stylized drawings" in agent_input["system"]
-    assert "Do not use empty studio walls" in agent_input["system"]
-    assert "for headline cards and editorial resets" in agent_input["system"]
-    assert "Use a deliberately empty institutional space only when" in agent_input["system"]
+    assert "the image must carry the news" not in agent_input["system"]
+    payload = json.loads(agent_input["input"])
+    visual_rules = payload["production_constraints"]["visuals"]["rules"]
+    assert not any("For news" in rule for rule in visual_rules)
+    assert any("Documentary visuals" in rule for rule in visual_rules)
 
 
 def test_role_response_size_validation_rejects_oversized_stage_output():

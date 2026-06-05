@@ -41,6 +41,9 @@ class RoleSpec:
     role: str
     title: str
     instructions: str
+    contextual_instructions_factory: (
+        Callable[[PlanningSettings, DevelopmentChainContext], str] | None
+    ) = None
     expected_data: dict[str, Any] = field(default_factory=dict)
     constraints_factory: Callable[[PlanningSettings], dict[str, Any]] | None = None
     contextual_constraints_factory: (
@@ -167,8 +170,13 @@ def build_role_agent_input(
     media_context = media_context_for_role(spec.role, context.artifacts)
     if media_context is not None:
         payload["media_context"] = media_context
+    instructions = (
+        spec.contextual_instructions_factory(settings, context)
+        if spec.contextual_instructions_factory is not None
+        else spec.instructions
+    )
     system = (
-        f"You are Obify's {spec.title}. {spec.instructions} "
+        f"You are Obify's {spec.title}. {instructions} "
         "Use locked artifacts as the source of truth. Return only the requested JSON object."
     )
     serialized_payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))

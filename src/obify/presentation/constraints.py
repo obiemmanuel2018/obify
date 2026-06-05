@@ -23,6 +23,19 @@ def presentation_constraints_from_catalog(
             for style_pack in catalog.style_packs
         },
         "scene_patterns": [pattern.id for pattern in catalog.patterns],
+        "pattern_variants": {
+            pattern.id: list(pattern.variants)
+            for pattern in catalog.patterns
+        },
+        "pattern_purposes": {
+            pattern.id: pattern.metadata.get("purpose")
+            for pattern in catalog.patterns
+            if isinstance(pattern.metadata.get("purpose"), str)
+        },
+        "pattern_asset_kinds": {
+            pattern.id: list(pattern.supported_asset_kinds)
+            for pattern in catalog.patterns
+        },
         "pattern_props": {
             pattern.id: pattern.props.to_dict()
             for pattern in catalog.patterns

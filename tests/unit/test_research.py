@@ -277,6 +277,64 @@ def test_gpt_researcher_query_includes_story_source_material(tmp_path: Path):
     assert "title: The Friday Ledger" not in query
 
 
+def test_gpt_researcher_query_uses_sectioned_research_context(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text(
+        "---\ntitle: Sectioned Brief\n---\n\n"
+        "# Episode Brief\n\nProducer context.\n\n"
+        "# Research Direction\n\nUse recent evidence.\n\n"
+        "## What To Investigate\n\n- current policy change\n\n"
+        "## Source Priorities\n\n- official sources\n\n"
+        "# Visual Direction\n\nDo not send this to research.",
+        encoding="utf-8",
+    )
+    request = ResearchRequest(query="Sectioned Brief", content_path=story)
+
+    query = _query_for_request(request)
+
+    assert "Use recent evidence." in query
+    assert "current policy change" in query
+    assert "official sources" in query
+    assert "Producer context." in query
+    assert "Do not send this to research." not in query
+
+
+def test_gpt_researcher_query_includes_channel_operating_brief(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("# Research Direction\n\nFind the strongest update.", encoding="utf-8")
+    request = ResearchRequest(
+        query="Latest update",
+        content_path=story,
+        metadata={
+            "channel": {
+                "mode": "discovery_led",
+                "beat": "US-China economy",
+                "audience": "policy viewers",
+                "episode_goal": "explain the strongest current development",
+            },
+            "discovery": {
+                "enabled": True,
+                "coverage_lanes": ["trade", "chips"],
+                "selection_rules": ["freshness", "source strength"],
+            },
+            "research": {
+                "source_priorities": ["official releases", "Reuters"],
+                "avoid_sources": ["rumors"],
+            },
+        },
+    )
+
+    query = _query_for_request(request)
+
+    assert "Channel operating brief:" in query
+    assert "Beat: US-China economy" in query
+    assert "Discovery enabled: True" in query
+    assert "Coverage lanes: trade; chips" in query
+    assert "Source priorities: official releases; Reuters" in query
+    assert "identify multiple candidate episode stories" in query
+    assert "recommend the strongest episode angle" in query
+
+
 def test_gpt_researcher_resolves_calendar_time_windows(tmp_path: Path):
     request = ResearchRequest(
         query="Calendar windows",

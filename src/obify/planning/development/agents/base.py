@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from obify.core.settings import PlanningSettings
+from obify.core.story_sections import planning_story_context
 from obify.editorial.contracts import role_editorial_policy, role_research_context
 from obify.media.resolution import media_context_for_role
 
@@ -343,6 +344,7 @@ def _estimated_tokens(chars: int) -> int:
 
 
 def _story_context(role: str, context: DevelopmentChainContext) -> dict[str, Any]:
+    sectioned = planning_story_context(context.request.body, role)
     story = {
         "path": str(context.request.path),
         "title": context.request.title,
@@ -351,10 +353,11 @@ def _story_context(role: str, context: DevelopmentChainContext) -> dict[str, Any
         "visual_style": context.request.visual_style,
         "audience": context.request.audience,
         "constraints": list(context.request.constraints),
+        "sections": sectioned,
     }
     if role in _SOURCE_TEXT_ROLES:
         story["frontmatter"] = context.request.frontmatter
-        story["body"] = context.request.body
+        story["body"] = sectioned.get("body") or context.request.body
     return _without_empty(story)
 
 

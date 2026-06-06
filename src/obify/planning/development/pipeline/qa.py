@@ -9,6 +9,7 @@ from obify.planning.development.validation.validator import (
     validate_developed_script,
     validate_rendered_script,
 )
+from obify.planning.development.agents.visual_director.constraints import visual_pacing_contract
 from obify.planning.development.pipeline.context import DevelopmentChainContext
 from obify.planning.development.models import DevelopedScript
 
@@ -43,7 +44,7 @@ def run_chain_qa(
         contract_warnings, contract_recommendations = _agent_contract_feedback(script)
         warnings.extend(contract_warnings)
         recommendations.extend(contract_recommendations)
-        pacing_warnings, pacing_recommendations = _pacing_feedback(script)
+        pacing_warnings, pacing_recommendations = _pacing_feedback(script, settings)
         warnings.extend(pacing_warnings)
         recommendations.extend(pacing_recommendations)
         duration_warnings, duration_recommendations = _duration_feedback(script)
@@ -249,14 +250,45 @@ def _character_warnings(script: DevelopedScript) -> list[str]:
     return warnings
 
 
-def _pacing_feedback(script: DevelopedScript) -> tuple[list[str], list[str]]:
+def _pacing_feedback(
+    script: DevelopedScript,
+    settings: PlanningSettings,
+) -> tuple[list[str], list[str]]:
     warnings: list[str] = []
     recommendations: list[str] = []
+    contract = visual_pacing_contract(
+        content_mode=_frontmatter_string(script, "content_mode"),
+        format_profile=_frontmatter_string(script, "format_profile"),
+    )
+    max_clips = settings.development.budgets.still_clips_per_scene.count
+    max_clips = None if max_clips < 0 else max_clips
     for scene in script.scenes:
         voiceover = scene.voiceover or ""
-        if len(scene.visual_clips) > 1 and len(voiceover.split()) < 14:
+        word_count = len(voiceover.split())
+        scene_duration_sec = _duration_seconds(scene.duration) or _estimated_voiceover_seconds(word_count)
+        expected_beats = _expected_visual_beats(
+            word_count=word_count,
+            duration_sec=scene_duration_sec,
+            contract=contract,
+            max_clips=max_clips,
+        )
+        if len(scene.visual_clips) > 1 and word_count < 14:
             warnings.append(f"{scene.id} short voiceover may not support multiple visual clips.")
             recommendations.append(f"{scene.id}: Use one strong visual or add clearer narration anchors.")
+        if (
+            expected_beats > 1
+            and len(scene.visual_clips) <= 1
+            and not _single_clip_can_hold(scene, contract)
+        ):
+            warnings.append(
+                f"{scene.id} has {len(scene.visual_clips)} visual clip for about "
+                f"{round(scene_duration_sec, 1)}s/{word_count} words; {contract['profile']} pacing expects roughly "
+                f"{expected_beats} distinct visual beats."
+            )
+            recommendations.append(
+                f"{scene.id}: Add anchored visual beats every {contract['max_seconds_per_beat']}s or "
+                f"{contract['max_words_per_beat']} words, unless this is an evidence hold."
+            )
         for index, clip in enumerate(scene.visual_clips, start=1):
             anchor = (clip.anchor or "").strip()
             if not anchor:
@@ -266,6 +298,81 @@ def _pacing_feedback(script: DevelopedScript) -> tuple[list[str], list[str]]:
                 warnings.append(f"{scene.id} visual clip {index} anchor may not appear in the narration: {anchor}")
                 recommendations.append(f"{scene.id}: Use an exact phrase from the scene voiceover for visual clip {index}.")
     return warnings, recommendations
+
+
+def _frontmatter_string(script: DevelopedScript, key: str) -> str | None:
+    value = script.frontmatter.get(key)
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _duration_seconds(value: str | None) -> float | None:
+    if not value:
+        return None
+    normalized = value.strip().lower()
+    if normalized.endswith("sec"):
+        normalized = normalized[:-3]
+    elif normalized.endswith("secs"):
+        normalized = normalized[:-4]
+    elif normalized.endswith("seconds"):
+        normalized = normalized[:-7]
+    elif normalized.endswith("s"):
+        normalized = normalized[:-1]
+    try:
+        seconds = float(normalized.strip())
+    except ValueError:
+        return None
+    return seconds if seconds > 0 else None
+
+
+def _estimated_voiceover_seconds(word_count: int) -> float:
+    if word_count <= 0:
+        return 0.0
+    return word_count / 2.45
+
+
+def _expected_visual_beats(
+    *,
+    word_count: int,
+    duration_sec: float,
+    contract: dict[str, Any],
+    max_clips: int | None,
+) -> int:
+    by_duration = int(duration_sec // float(contract["max_seconds_per_beat"]))
+    if duration_sec % float(contract["max_seconds_per_beat"]) > 0:
+        by_duration += 1
+    by_words = (word_count + int(contract["max_words_per_beat"]) - 1) // int(contract["max_words_per_beat"])
+    expected = max(1, by_duration, by_words)
+    if max_clips is not None:
+        expected = min(expected, max_clips)
+    return expected
+
+
+def _single_clip_can_hold(scene, contract: dict[str, Any]) -> bool:
+    word_count = len((scene.voiceover or "").split())
+    duration_sec = _duration_seconds(scene.duration) or _estimated_voiceover_seconds(word_count)
+    if duration_sec <= float(contract["single_clip_max_seconds"]):
+        return True
+    if not scene.visual_clips:
+        return False
+    prompt = " ".join((clip.prompt or "") for clip in scene.visual_clips).lower()
+    evidence_terms = (
+        "chart",
+        "graph",
+        "map",
+        "document",
+        "filing",
+        "report",
+        "court",
+        "policy",
+        "invoice",
+        "terminal",
+        "dashboard",
+        "satellite",
+        "timeline",
+    )
+    if any(term in prompt for term in evidence_terms):
+        return duration_sec <= float(contract["evidence_hold_max_seconds"])
+    return False
 
 
 def _duration_feedback(script: DevelopedScript) -> tuple[list[str], list[str]]:

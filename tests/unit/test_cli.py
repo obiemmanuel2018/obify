@@ -309,6 +309,82 @@ def test_research_run_stamps_cutoff_for_news_channel_default(tmp_path: Path, mon
     assert captured["request"].reporting_cutoff in story_text
 
 
+def test_discover_episode_writes_discovery_result_to_story(tmp_path: Path, monkeypatch):
+    content = tmp_path / "content"
+    channel = content / "channels" / "news-desk"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "name: News Desk\n"
+        "channel:\n"
+        "  mode: discovery_led\n"
+        "  beat: global economy\n"
+        "content:\n"
+        "  mode: news\n"
+        "  default_format: reported_update\n"
+        "discovery:\n"
+        "  enabled: true\n",
+        encoding="utf-8",
+    )
+    (video / "story.md").write_text("# Episode Brief\n\nFind the strongest update.", encoding="utf-8")
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(
+        f"content_root: {content.as_posix()}\n"
+        "research:\n"
+        "  provider: gpt_researcher\n",
+        encoding="utf-8",
+    )
+    captured = {}
+
+    class FakeResearchService:
+        def __init__(self, provider):
+            del provider
+
+        async def research(self, request):
+            captured["request"] = request
+            return SimpleNamespace(
+                request=request,
+                report="Candidate story report.",
+                claims=(
+                    SimpleNamespace(
+                        id="claim_01",
+                        text="A supported current update happened.",
+                        source_ids=("source_01",),
+                        status="supported",
+                    ),
+                ),
+                sources=(
+                    SimpleNamespace(
+                        id="source_01",
+                        title="Official update",
+                        publisher="Official",
+                        published_at="2026-06-06T00:00:00Z",
+                        url="https://example.com/update",
+                    ),
+                ),
+                open_questions=("What changes next?",),
+                conflicts=(),
+            )
+
+    monkeypatch.setattr("obify.cli.discover_commands._research_readiness", lambda settings: ())
+    monkeypatch.setattr("obify.cli.discover_commands.GPTResearcherProvider", lambda settings: object())
+    monkeypatch.setattr("obify.cli.discover_commands.ResearchService", FakeResearchService)
+
+    result = CliRunner().invoke(
+        cli,
+        ["--settings", str(settings), "discover", "episode", "episode-01", "--write-story"],
+    )
+
+    story_text = (video / "story.md").read_text(encoding="utf-8")
+    discovery_text = (video / "cache" / "research" / "discovery.md").read_text(encoding="utf-8")
+    assert result.exit_code == 0, result.output
+    assert "Discovery complete" in result.output
+    assert captured["request"].metadata["channel"]["mode"] == "discovery_led"
+    assert "# Discovery Result" in story_text
+    assert "A supported current update happened." in story_text
+    assert "Candidate story report." in discovery_text
+
+
 def test_research_settings_for_story_uses_channel_time_window(tmp_path: Path):
     content = tmp_path / "content"
     channel = content / "channels" / "news-desk"
@@ -2025,12 +2101,14 @@ def test_create_channel_accepts_content_defaults(tmp_path: Path):
         "mode": "news",
         "default_format": "reported_update",
     }
-    assert "presentation" not in data
+    assert data["channel"]["mode"] == "discovery_led"
+    assert data["discovery"]["enabled"] is True
+    assert data["presentation"]["profile"] == "news"
     command_text = (channel / "command.md").read_text(encoding="utf-8")
     assert "next commands:" not in result.output
     assert "research run stamps reporting_cutoff into story.md" not in result.output
-    assert "obify research readiness" in command_text
-    assert "obify research run episode-01" in command_text
+    assert "obify discover episode episode-01 --write-story" in command_text
+    assert "obify research run episode-01" not in command_text
     assert "obify script develop episode-01" in command_text
     assert "obify presentation" not in command_text
     assert "obify build episode-01 --force" in command_text

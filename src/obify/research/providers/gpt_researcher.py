@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Iterable
 
+from obify.core.story_sections import research_story_context
 from obify.core.settings import ResearchSettings
 from obify.research.models import RawResearchResult, ResearchRequest
 
@@ -195,6 +196,9 @@ def _query_for_request(
     instruction = _time_window_instruction(request, settings)
     if instruction:
         parts.append(instruction)
+    channel_context = _channel_context_for_request(request)
+    if channel_context:
+        parts.extend(["", "Channel operating brief:", channel_context])
     story_context = _story_context_for_request(request)
     if story_context:
         parts.extend(
@@ -203,13 +207,84 @@ def _query_for_request(
                 "Story brief/source material:",
                 story_context,
                 "",
-                "Research task: find current, citable, public sources that verify, "
-                "update, contextualize, or challenge the story brief. Prioritize "
-                "primary sources and reputable reporting. Surface conflicts, dates, "
-                "open questions, and media leads that would help produce the episode.",
+                _research_task_for_request(request),
             ]
         )
     return "\n".join(part for part in parts if part)
+
+
+def _research_task_for_request(request: ResearchRequest) -> str:
+    channel = request.metadata.get("channel")
+    discovery = request.metadata.get("discovery")
+    discovery_enabled = (
+        isinstance(channel, dict)
+        and channel.get("mode") == "discovery_led"
+        or isinstance(discovery, dict)
+        and bool(discovery.get("enabled"))
+    )
+    base = (
+        "Research task: find current, citable, public sources that verify, update, "
+        "contextualize, or challenge the story brief. Prioritize primary sources "
+        "and reputable reporting. Surface conflicts, dates, open questions, and "
+        "media leads that would help produce the episode."
+    )
+    if not discovery_enabled:
+        return base
+    return (
+        base
+        + " Because this is a discovery-led channel, identify multiple candidate episode stories "
+        "inside the channel beat, compare them by freshness, source strength, audience relevance, "
+        "consequence, visual potential, and unresolved tension, then recommend the strongest episode "
+        "angle. Include the recommended angle, why it wins, what evidence supports it, what remains "
+        "uncertain, and what viewers should watch next."
+    )
+
+
+def _channel_context_for_request(request: ResearchRequest) -> str | None:
+    lines: list[str] = []
+    channel = request.metadata.get("channel")
+    if isinstance(channel, dict):
+        for label, key in (
+            ("Mode", "mode"),
+            ("Beat", "beat"),
+            ("Audience", "audience"),
+            ("Episode goal", "episode_goal"),
+        ):
+            value = _metadata_text(channel.get(key))
+            if value:
+                lines.append(f"{label}: {value}")
+    discovery = request.metadata.get("discovery")
+    if isinstance(discovery, dict):
+        enabled = discovery.get("enabled")
+        if enabled is not None:
+            lines.append(f"Discovery enabled: {bool(enabled)}")
+        for label, key in (
+            ("Cadence", "cadence"),
+            ("Selection rules", "selection_rules"),
+            ("Coverage lanes", "coverage_lanes"),
+        ):
+            value = _metadata_text(discovery.get(key))
+            if value:
+                lines.append(f"{label}: {value}")
+    research = request.metadata.get("research")
+    if isinstance(research, dict):
+        for label, key in (
+            ("Source priorities", "source_priorities"),
+            ("Avoid sources", "avoid_sources"),
+        ):
+            value = _metadata_text(research.get(key))
+            if value:
+                lines.append(f"{label}: {value}")
+    return "\n".join(lines) if lines else None
+
+
+def _metadata_text(value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    if isinstance(value, list):
+        items = [str(item).strip() for item in value if str(item).strip()]
+        return "; ".join(items) if items else None
+    return None
 
 
 def _time_window_instruction(
@@ -277,6 +352,9 @@ def _story_context_for_request(request: ResearchRequest) -> str | None:
     text = _strip_story_frontmatter(text).strip()
     if not text:
         return None
+    sectioned = research_story_context(text)
+    if sectioned:
+        text = sectioned
     if len(text) <= _MAX_STORY_CONTEXT_CHARS:
         return text
     return f"{text[:_MAX_STORY_CONTEXT_CHARS].rstrip()}\n\n[Story brief truncated.]"

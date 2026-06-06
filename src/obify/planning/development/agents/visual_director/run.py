@@ -19,13 +19,14 @@ BASE_VISUAL_DIRECTOR_INSTRUCTIONS = (
     "Create generation-ready visual clips for each locked scene. "
     "Follow production_constraints.visuals exactly for clip types, counts, transitions, Ken Burns values, "
     "fits, and motion limits. "
-    "Treat each scene voiceover as a sequence of visual beats and cover the narration from beginning to end with "
-    "anchored clips. Create a new clip when the narration introduces a distinct action, subject, object, setting, "
-    "concept, contrast, consequence, change in time or scale, emotional turn, or reveal, or when the current image "
-    "would otherwise remain on screen too long. Prefer concrete explanatory visuals when narration introduces an "
-    "idea that can be shown; use symbolic visuals when a direct depiction is unsupported, unsafe, or visually weak. "
-    "Do not add cuts merely to increase clip count. Reflective pauses, establishing moments, and climactic reveals "
-    "may intentionally hold on one image. Avoid adjacent clips that repeat the same subject, composition, and purpose. "
+    "Use production_constraints.visuals.visual_beat_pacing as the timing contract for each profile. "
+    "Start every scene with one strong hero clip, then add distinct visual beats when the narration reaches a new "
+    "subject, evidence item, location, time period, process step, consequence, contrast, or reveal. "
+    "Do not let a long scene sit on one still unless the scene is short or the visual is a chart, document, map, "
+    "or key evidence image that needs a readable hold. Avoid adjacent clips that repeat the same subject, "
+    "composition, and purpose. "
+    "Prefer concrete explanatory visuals when narration introduces an idea that can be shown; use symbolic visuals "
+    "only when direct depiction is unsupported, unsafe, or visually weak. "
     "For each clip, also choose directorial metadata using only production_constraints.visuals.directorial_metadata. "
     "Each prompt must be self-contained and name the visible subject, action, environment, period, lighting, "
     "mood, and composition. Generated images and motion must be visual-only scene media: never bake in headlines, "
@@ -66,7 +67,7 @@ SPEC = RoleSpec(
                         "prompt": "string",
                         "motion": "string or null",
                         "anchor_text": "exact voiceover phrase where this visual beat begins, or null only when no voiceover exists",
-                        "visual_intent": "short reason this clip supports the narration and differs from adjacent clips, or null",
+                        "visual_intent": "short reason this clip supports this timed visual beat and differs from adjacent clips, or null",
                         "ken_burns": "one supported ken_burns value or null",
                         "fit": "cover|contain for still clips; loop|trim|stretch for motion clips",
                         "shot_type": "one supported directorial_metadata.shot_type value or null",

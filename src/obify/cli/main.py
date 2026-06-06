@@ -4,6 +4,7 @@ from obify.cli.root import cli
 
 # Import command modules for Click registration side effects.
 from obify.cli import base_commands as _base_commands  # noqa: F401
+from obify.cli import discover_commands as _discover_commands  # noqa: F401
 from obify.cli import generation_commands as _generation_commands  # noqa: F401
 from obify.cli import operations_commands as _operations_commands  # noqa: F401
 from obify.cli import plan_commands as _plan_commands  # noqa: F401

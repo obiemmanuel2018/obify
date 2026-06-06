@@ -304,7 +304,9 @@ def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
         "mode": "news",
         "default_format": "reported_update",
     }
-    assert "presentation" not in channel_config
+    assert channel_config["channel"]["mode"] == "discovery_led"
+    assert channel_config["discovery"]["enabled"] is True
+    assert channel_config["presentation"]["profile"] == "news"
     story_template = (
         content_root / "channels" / "news-desk" / "inputs" / "references" / "story-template.md"
     )
@@ -312,13 +314,14 @@ def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
     story_template_text = story_template.read_text(encoding="utf-8")
     assert "content_mode: news" in story_template_text
     assert "format_profile: reported_update" in story_template_text
-    assert "Add the episode source material here." in story_template_text
-    assert "links, research direction, or a clear topic to investigate" in story_template_text
+    assert "# Episode Assignment" in story_template_text
+    assert "# Research Direction" in story_template_text
+    assert "# Visual Direction" in story_template_text
     command_text = (content_root / "channels" / "news-desk" / "command.md").read_text(
         encoding="utf-8"
     )
-    assert "obify research readiness" in command_text
-    assert "obify research run episode-01" in command_text
+    assert "obify discover episode episode-01 --write-story" in command_text
+    assert "obify research run episode-01" not in command_text
     assert "obify presentation" not in command_text
     assert "obify build episode-01 --force" in command_text
     assert "obify generate all episode-01" not in command_text
@@ -349,7 +352,8 @@ def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
     ).read_text(encoding="utf-8")
     assert "title: Episode 01" in story_text
     assert "content_mode: news" in story_text
-    assert "Story Draft" in story_text
+    assert "Episode Assignment" in story_text
+    assert "Research Direction" in story_text
 
 
 def test_mcp_tools_prepare_project_from_story(tmp_path: Path, monkeypatch):
@@ -604,4 +608,3 @@ def test_mcp_render_tools_check_readiness_and_build_with_fake_renderer(
     report = tools.production_report(str(video))
     assert report["ok"], report
     assert (video / "cache" / "production" / "report.json").exists()
-

@@ -20,6 +20,11 @@ content/
 
 ```yaml
 name: The Footnoted
+channel:
+  mode: source_led
+  beat: biblical stories, faith lessons, and historical context
+  audience: reflective viewers who want cinematic story-driven teaching
+  episode_goal: turn source material into an emotionally clear, grounded narrative
 brand:
   colors:
     primary: "#b4493d"
@@ -34,6 +39,32 @@ brand:
 content:
   mode: documentary
   default_format: long_form_narrative
+discovery:
+  enabled: false
+  cadence: weekly
+  selection_rules:
+    - source strength
+    - audience relevance
+    - visual potential
+  coverage_lanes:
+    - supplied source material
+research:
+  source_priorities:
+    - primary sources
+    - official documents
+    - reputable reporting
+    - expert context with clear attribution
+  avoid_sources:
+    - unsourced social posts
+    - rumor accounts
+presentation:
+  profile: documentary
+  visual_style: realistic, evidence-led, visual-first
+  avoid:
+    - baked-in text
+    - fake lower-thirds
+    - generic illustrations
+    - dark overlays hiding visuals
 opening:
   channel_announcement:
     enabled: true
@@ -78,6 +109,27 @@ defaults:
 
 ## What This Means
 
+`channel.mode`
+
+How the channel chooses episodes.
+
+- `discovery_led`: Obify research scans the channel beat and recommends the
+  strongest current episode angle. Use this for news, markets, sports updates,
+  and other recurring-current channels.
+- `source_led`: the user supplies the episode material, topic, lesson, product,
+  story, or documents. Research can verify or enrich the source, but it does not
+  choose the topic by itself.
+
+`channel.beat`
+
+The permanent subject area for the channel. This is the reusable channel brain:
+US-China economy, Premier League injuries and tactics, consumer tech reviews,
+Bible storytelling, history explainers, and so on.
+
+`channel.episode_goal`
+
+The recurring promise every episode should fulfill for the audience.
+
 `content.mode`
 
 The channel's default editorial profile. Use this for the channel niche, such
@@ -86,11 +138,53 @@ as `documentary`, `storytelling`, `fictional`, or `news`.
 `content.default_format`
 
 The default episode format for the channel, such as `long_form_narrative`,
-`reported_update`, `explainer`, `recap`, or `timeline`.
+`reported_update`, `explainer`, `market_explainer`, `macro`, `tech_review`,
+`educational_explainer`, `sports_report`, `recap`, or `timeline`.
 
 Episode `story.md` frontmatter can override these with `content_mode` and
 `format_profile`. For example, a news channel can default to
 `reported_update`, while one episode uses `format_profile: explainer`.
+
+Remotion chooses the screen design from the effective format/profile:
+
+- `reported_update`, `news_report` -> news
+- `market_explainer`, `macro`, business/economics aliases -> finance
+- `tech_review`, `product_review`, technology aliases -> tech review
+- `educational_explainer`, `explainer` -> education
+- `sports_report` -> sports
+- `storytelling` content -> storytelling
+- `documentary` content -> documentary unless a specialized format is set
+
+The agent still writes only a compact presentation hint per scene: one headline,
+one short supporting line, and an optional single highlight. Remotion owns all
+screen typography and overlays; generated visuals should not contain baked-in
+headlines, labels, charts, lower-thirds, source boxes, or UI panels.
+
+`discovery`
+
+Controls topic discovery for recurring-current channels. `selection_rules` tell
+research and producer how to rank candidate episode ideas. `coverage_lanes`
+define what the channel should scan repeatedly.
+
+Run discovery for an episode with:
+
+```powershell
+obify discover episode episode-01 --write-story
+```
+
+This writes `cache/research/discovery.md` and adds a `Discovery Result` section
+to `story.md` for the development agents.
+
+`research`
+
+Defines reusable source priorities and blocked/weak source types for the
+channel. These are included in research prompts so every episode does not need
+to repeat them.
+
+`presentation`
+
+Defines the default Remotion profile and visual guardrails. Episode frontmatter
+or scene output can still specialize the presentation profile when needed.
 
 `brand`
 

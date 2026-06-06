@@ -1,11 +1,13 @@
 import {AbsoluteFill, Easing, interpolate, useCurrentFrame, useVideoConfig} from "remotion";
-import type {PresentationScene, StylePack} from "../schema";
+import type {PresentationScene, SceneAsset, StylePack} from "../schema";
 import {clampText, fadeUp, PresentationMedia, sceneText} from "./shared";
 
 export const EducationScene = ({
+  assets,
   scene,
   stylePack,
 }: {
+  assets: SceneAsset[];
   scene: PresentationScene;
   stylePack: StylePack;
 }) => {
@@ -26,7 +28,7 @@ export const EducationScene = ({
   );
 
   return (
-    <PresentationMedia scene={scene} stylePack={stylePack}>
+    <PresentationMedia assets={assets} scene={scene} stylePack={stylePack}>
       <AbsoluteFill
         style={{
           padding: `${scene.safe_area.top}px ${scene.safe_area.right}px ${scene.safe_area.bottom}px ${scene.safe_area.left}px`,

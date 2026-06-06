@@ -34,16 +34,47 @@ Formats remain independent from topics:
 - `long_form_narrative`
 - `reported_update`
 - `explainer`
+- `market_explainer`
+- `macro`
+- `tech_review`
+- `educational_explainer`
+- `sports_report`
 - `recap`
 - `timeline`
 
 Channel-level editorial defaults live in `channel.yaml`:
 
 ```yaml
+channel:
+  mode: discovery_led
+  beat: US-China economic power, trade, markets, technology policy, industrial strategy
+  audience: viewers tracking global economic power and policy risk
+  episode_goal: explain the most important current development and why it matters beyond the headline
 content:
   mode: news
-  default_format: reported_update
+  default_format: market_explainer
   character_policy: disabled
+discovery:
+  enabled: true
+  cadence: weekly
+  selection_rules:
+    - freshness
+    - source strength
+    - audience relevance
+    - consequence
+    - visual potential
+  coverage_lanes:
+    - trade policy
+    - export controls
+    - chips and AI
+research:
+  source_priorities:
+    - official government releases
+    - company filings
+    - Reuters
+    - Bloomberg
+presentation:
+  profile: finance
 ```
 
 Episode `story.md` frontmatter can override those defaults:
@@ -53,6 +84,21 @@ content_mode: news
 format_profile: explainer
 character_policy: presenter_only
 ```
+
+The story body is section-aware. Research consumes research-relevant sections,
+planning agents receive role-specific sections, and old unstructured stories
+fall back to the full body. The recommended section names are:
+
+- `Episode Assignment`
+- `Episode Brief`
+- `Core Question`
+- `Profile Intent`
+- `Source Material`
+- `Research Direction`
+- `Editorial Shape`
+- `Narration Direction`
+- `Visual Direction`
+- `Avoid`
 
 ## Character Policy
 
@@ -177,6 +223,22 @@ brand fonts and colors
 timing and motion mood
 safe area
 ```
+
+Specialized formats resolve to presentation profiles without new renderer
+instructions in the agent prompt:
+
+- general reported updates -> `news`
+- market, macro, economics, and business updates -> `finance`
+- product and technology reviews -> `tech_review`
+- explainers and teaching segments -> `education`
+- sports reports -> `sports`
+- evidence-led long form -> `documentary`
+- narrative/emotional sequences -> `storytelling`
+
+The first visual clip for each scene is the hero media Remotion presents. Extra
+visual clips should be rare and story-driven. Generated media stays visual-only:
+no baked-in headlines, lower-thirds, captions, chart labels, source boxes,
+screenshots, article pages, watermarks, or fake broadcast UI.
 
 This keeps the screen visual-first. Remotion chooses the profile treatment
 (`news`, `documentary`, `storytelling`, and future profiles) while Obify decides

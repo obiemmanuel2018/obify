@@ -64,7 +64,8 @@ the Obify server reloads provider keys.
 obify create channel `
   --name "The Friday Ledger" `
   --content-mode documentary `
-  --format-profile long_form_narrative
+  --format-profile long_form_narrative `
+  --channel-mode source_led
 ```
 
 Creates:
@@ -104,7 +105,8 @@ Create a reported-news channel:
 obify create channel `
   --name "News Desk" `
   --content-mode news `
-  --format-profile reported_update
+  --format-profile reported_update `
+  --channel-mode discovery_led
 ```
 
 Options:
@@ -117,8 +119,13 @@ Options:
 --content-mode [documentary|storytelling|fictional|news]
   Default editorial profile for episodes in this channel.
 
---format-profile [long_form_narrative|reported_update|explainer|recap|timeline]
+--format-profile [long_form_narrative|reported_update|explainer|market_explainer|macro|tech_review|educational_explainer|sports_report|recap|timeline]
   Default episode format for this channel.
+
+--channel-mode [discovery_led|source_led]
+  How episodes are chosen. `discovery_led` lets research find the strongest
+  current story inside the channel beat. `source_led` expects the user to supply
+  the episode material, topic, product, lesson, or story.
 
 --ken-burns-quality [standard|premium]
   Default still-image motion quality for the channel.
@@ -130,6 +137,11 @@ These write channel-level editorial defaults to `channel.yaml`:
 content:
   mode: news
   default_format: reported_update
+channel:
+  mode: discovery_led
+  beat: Describe the recurring subject area this channel covers.
+discovery:
+  enabled: true
 ```
 
 Individual episodes can still override the channel default in `story.md` with
@@ -137,10 +149,27 @@ Individual episodes can still override the channel default in `story.md` with
 
 After creating a channel, Obify writes `command.md` next to `channel.yaml`.
 That guide lists the common commands with short explanations, including the
-individual asset generation commands. For news channels, it includes the
-research commands before script development.
-`obify research run` stamps `reporting_cutoff` into `story.md` when the story
-does not already have one.
+individual asset generation commands. For discovery-led channels, it includes
+the discovery command before script development.
+`obify discover episode` and `obify research run` stamp `reporting_cutoff` into
+`story.md` when a news story does not already have one.
+
+## Discover Episode
+
+```powershell
+obify discover episode episode-01 --write-story
+```
+
+Runs research for a discovery-led channel, writes
+`cache/research/discovery.md`, and adds a `Discovery Result` section to
+`story.md`. The Producer then uses that discovery result as the episode seed.
+
+Use without `--write-story` when you want to review the discovery summary before
+updating the story:
+
+```powershell
+obify discover episode episode-01
+```
 
 ## Create Video
 

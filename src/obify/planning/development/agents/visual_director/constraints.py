@@ -55,6 +55,26 @@ def _constraints(
         "When motion is not allowed, express camera movement through ken_burns on still clips.",
         "Choose directorial metadata only from directorial_metadata.",
     ]
+    pacing = visual_pacing_contract(content_mode=content_mode, format_profile=format_profile)
+    visual_rules.extend(
+        [
+            (
+                "Plan visual beats at the pace of narration: create a new clip every "
+                f"{pacing['min_seconds_per_beat']}-{pacing['max_seconds_per_beat']} seconds, or roughly every "
+                f"{pacing['min_words_per_beat']}-{pacing['max_words_per_beat']} spoken words, unless an evidence image "
+                "needs a longer readable hold."
+            ),
+            (
+                "Never rely on one still for a long scene; a single-clip scene is acceptable only when the scene is "
+                f"under {pacing['single_clip_max_seconds']} seconds or the visual is a chart, document, map, or key evidence hold."
+            ),
+            "Every clip must have an exact anchor_text phrase from the voiceover so timing can be inferred.",
+            (
+                "When max_visual_clips_per_scene conflicts with pacing, keep the strongest distinct beats and avoid "
+                "repeating the same subject or composition."
+            ),
+        ]
+    )
     visual_rules.extend(_profile_visual_rules(content_mode=content_mode, format_profile=format_profile))
     if max_visual_clips_per_scene is not None:
         visual_rules.insert(3, "Do not exceed max_visual_clips_per_scene.")
@@ -73,6 +93,7 @@ def _constraints(
             "max_visual_clips_per_scene": max_visual_clips_per_scene,
             "motion_selection_strategy": motion_budget.strategy,
             "still_clip_density_strategy": still_clip_budget.strategy,
+            "visual_beat_pacing": pacing,
             "supported_transitions": list(get_args(TransitionIn)),
             "supported_ken_burns": list(KEN_BURNS_VARIANTS),
             "supported_still_fits": list(get_args(StillFit)),
@@ -102,6 +123,87 @@ def _constraints(
             "rules": visual_rules,
         }
     }
+
+
+def visual_pacing_contract(
+    *,
+    content_mode: str | None,
+    format_profile: str | None,
+) -> dict[str, Any]:
+    profile = _presentation_profile(content_mode=content_mode, format_profile=format_profile)
+    contracts: dict[str, dict[str, Any]] = {
+        "news": {
+            "profile": "news",
+            "min_seconds_per_beat": 5,
+            "max_seconds_per_beat": 8,
+            "min_words_per_beat": 22,
+            "max_words_per_beat": 36,
+            "single_clip_max_seconds": 8,
+            "evidence_hold_max_seconds": 14,
+            "rhythm": "direct evidence and current consequence",
+        },
+        "finance": {
+            "profile": "finance",
+            "min_seconds_per_beat": 7,
+            "max_seconds_per_beat": 12,
+            "min_words_per_beat": 30,
+            "max_words_per_beat": 52,
+            "single_clip_max_seconds": 10,
+            "evidence_hold_max_seconds": 18,
+            "rhythm": "markets, documents, charts, and business impact",
+        },
+        "tech_review": {
+            "profile": "tech_review",
+            "min_seconds_per_beat": 5,
+            "max_seconds_per_beat": 9,
+            "min_words_per_beat": 22,
+            "max_words_per_beat": 40,
+            "single_clip_max_seconds": 8,
+            "evidence_hold_max_seconds": 14,
+            "rhythm": "product, process, feature, and comparison beats",
+        },
+        "education": {
+            "profile": "education",
+            "min_seconds_per_beat": 8,
+            "max_seconds_per_beat": 14,
+            "min_words_per_beat": 34,
+            "max_words_per_beat": 60,
+            "single_clip_max_seconds": 10,
+            "evidence_hold_max_seconds": 18,
+            "rhythm": "one concept per visual example",
+        },
+        "sports": {
+            "profile": "sports",
+            "min_seconds_per_beat": 4,
+            "max_seconds_per_beat": 7,
+            "min_words_per_beat": 18,
+            "max_words_per_beat": 32,
+            "single_clip_max_seconds": 7,
+            "evidence_hold_max_seconds": 12,
+            "rhythm": "faster momentum, tactics, action, and reaction",
+        },
+        "documentary": {
+            "profile": "documentary",
+            "min_seconds_per_beat": 9,
+            "max_seconds_per_beat": 16,
+            "min_words_per_beat": 40,
+            "max_words_per_beat": 70,
+            "single_clip_max_seconds": 12,
+            "evidence_hold_max_seconds": 22,
+            "rhythm": "slower cinematic observation and source context",
+        },
+        "storytelling": {
+            "profile": "storytelling",
+            "min_seconds_per_beat": 8,
+            "max_seconds_per_beat": 14,
+            "min_words_per_beat": 34,
+            "max_words_per_beat": 62,
+            "single_clip_max_seconds": 12,
+            "evidence_hold_max_seconds": 18,
+            "rhythm": "emotional continuity and meaningful story turns",
+        },
+    }
+    return contracts.get(profile, contracts["documentary"])
 
 
 def _profile_visual_rules(
@@ -163,30 +265,22 @@ def _profile_visual_rules(
         ]
     if content_mode == "news":
         return [
-            "News visuals: never publish a discovered URL directly or imply a generated visual is real footage.",
+            "Never publish a discovered URL directly or imply a generated visual is real footage.",
             (
-                "Use high-quality photoreal editorial images, realistic b-roll frames, or documentary/photojournalistic "
-                "stills; avoid cartoons, vector art, generic concept art, decorative illustrations, glossy advertising, "
-                "and fake cinematic fantasy."
+                "Use photoreal editorial b-roll, documentary stills, or evidence-led cutaways that show the story through "
+                "places, objects, processes, documents, markets, weather, technology, facilities, or public spaces."
             ),
             (
-                "Make each image carry the story with concrete places, objects, evidence, processes, documents, "
-                "markets, weather, technology, facilities, public spaces, charts, maps, or other verifiable visual facts."
+                "Generated media must be visual-only: no headlines, lower-thirds, broadcast frames, article pages, screenshots, "
+                "social posts, watermarks, source boxes, readable documents, exact logos, UI screens, chart labels, or fake maps."
             ),
             (
                 "Do not invent unverified people, quotes, officials, crowds, disasters, crime scenes, protests, arrests, "
-                "explosions, product defects, events, exact logos, readable documents, UI screens, charts, badges, or labels "
-                "unless supplied as approved production media."
+                "explosions, product defects, or events unless supplied as approved production media."
             ),
             (
-                "Keep frames alive and broadcast-safe with real-world detail, purposeful foreground objects, active "
-                "workspaces, natural light, credible camera perspective, environmental motion cues, and clean negative "
-                "space for overlays."
-            ),
-            (
-                "Avoid empty studio walls, blank newsroom sets, generic overlay plates, recreated copyrighted photos, "
-                "screenshots, article pages, broadcast frames, social posts, celebrity likenesses, and publication-specific "
-                "styles; use neutral cutaways or abstracted evidence when direct depiction is unsafe or unsupported."
+                "Keep frames alive and broadcast-safe with real-world detail, purposeful foreground objects, active workspaces, "
+                "natural light, credible camera perspective, environmental motion cues, and clean negative space for Remotion text."
             ),
         ]
     if content_mode == "review" or format_profile in {"tech_review"}:
@@ -233,6 +327,7 @@ def _presentation_profile(*, content_mode: str | None, format_profile: str | Non
             "product_review": "tech_review",
             "review": "tech_review",
             "explainer": "education",
+            "educational_explainer": "education",
             "educational": "education",
             "sports_report": "sports",
             "sport": "sports",

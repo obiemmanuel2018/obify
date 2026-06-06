@@ -70,6 +70,26 @@ FORMAT_PROFILES = (
         structure=("question", "background", "evidence", "implications"),
     ),
     FormatProfile(
+        id="market_explainer",
+        structure=("market_move", "drivers", "evidence", "audience_impact"),
+    ),
+    FormatProfile(
+        id="macro",
+        structure=("headline_signal", "policy_or_data_context", "evidence", "outlook"),
+    ),
+    FormatProfile(
+        id="tech_review",
+        structure=("use_case", "test_evidence", "tradeoffs", "verdict"),
+    ),
+    FormatProfile(
+        id="educational_explainer",
+        structure=("question", "concept", "example", "takeaway"),
+    ),
+    FormatProfile(
+        id="sports_report",
+        structure=("result_or_moment", "key_sequence", "context", "next_step"),
+    ),
+    FormatProfile(
         id="recap",
         structure=("result", "key_moments", "context", "next_step"),
     ),

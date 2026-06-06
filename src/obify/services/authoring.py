@@ -153,6 +153,7 @@ def create_channel(
     ken_burns_quality: str = "premium",
     content_mode: str = "documentary",
     format_profile: str = "long_form_narrative",
+    channel_mode: str | None = None,
 ) -> ChannelCreateResult:
     channel_slug = ensure_slug(channel_slug, label="channel slug")
     default_profile_registry().content(content_mode)
@@ -166,13 +167,61 @@ def create_channel(
     command_guide_path = channel_dir / "command.md"
     story_template_path = channel_dir / "inputs" / "references" / "story-template.md"
     channel_name = name or title_from_slug(channel_slug)
+    channel_mode = channel_mode or ("discovery_led" if content_mode == "news" else "source_led")
+    if channel_mode not in {"discovery_led", "source_led"}:
+        raise AuthoringError("channel_mode must be discovery_led or source_led")
+    presentation_profile = _default_presentation_profile(content_mode, format_profile)
     _write_yaml_new(
         channel_config_path,
         {
             "name": channel_name,
+            "channel": {
+                "mode": channel_mode,
+                "beat": "Describe the recurring subject area this channel covers.",
+                "audience": "Describe the viewers this channel serves.",
+                "episode_goal": "Describe what each episode should help viewers understand or feel.",
+            },
             "content": {
                 "mode": content_mode,
                 "default_format": format_profile,
+            },
+            "discovery": {
+                "enabled": channel_mode == "discovery_led",
+                "cadence": "weekly",
+                "selection_rules": [
+                    "freshness",
+                    "source strength",
+                    "audience relevance",
+                    "consequence",
+                    "visual potential",
+                    "unresolved tension",
+                ],
+                "coverage_lanes": [
+                    "Add the recurring topic lanes Obify should scan for this channel.",
+                ],
+            },
+            "research": {
+                "source_priorities": [
+                    "primary sources",
+                    "official documents",
+                    "reputable reporting",
+                    "expert context with clear attribution",
+                ],
+                "avoid_sources": [
+                    "unsourced social posts",
+                    "rumor accounts",
+                    "anonymous screenshots",
+                ],
+            },
+            "presentation": {
+                "profile": presentation_profile,
+                "visual_style": "realistic, evidence-led, visual-first",
+                "avoid": [
+                    "baked-in text",
+                    "fake lower-thirds",
+                    "generic illustrations",
+                    "dark overlays hiding visuals",
+                ],
             },
             "opening": {
                 "channel_announcement": {
@@ -201,6 +250,7 @@ def create_channel(
             channel_slug,
             name=channel_name,
             content_mode=content_mode,
+            channel_mode=channel_mode,
         ),
     )
     _write_text_new(
@@ -218,6 +268,23 @@ def create_channel(
         story_template_path=story_template_path,
         created_dirs=layout.created_dirs,
     )
+
+
+def _default_presentation_profile(content_mode: str, format_profile: str) -> str:
+    normalized = format_profile.strip().lower().replace("-", "_")
+    aliases = {
+        "market_explainer": "finance",
+        "macro": "finance",
+        "tech_review": "tech_review",
+        "educational_explainer": "education",
+        "explainer": "education",
+        "sports_report": "sports",
+    }
+    if normalized in aliases:
+        return aliases[normalized]
+    if content_mode in {"documentary", "storytelling"}:
+        return content_mode
+    return "news"
 
 
 def rename_channel(
@@ -450,36 +517,40 @@ def _replace_frontmatter_title(markdown: str, title: str) -> str:
     return "\n".join(lines) + suffix
 
 
-def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str) -> str:
+def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str, channel_mode: str) -> str:
     episode_slug = "episode-01"
     lines = [
         f"# {name} Commands",
         "",
-        "Run these from the Obify project folder after activating the virtual environment.",
+        "Run from the Obify project folder.",
         "",
-        "## 1. Create an Episode",
+        "## 1. Create Episode",
         "",
         f"```powershell\nobify create video {channel_slug} --title \"Episode 01\"\n```",
         "",
-        "Creates the episode folder with `story.md`, `obify.yaml`, assets, cache, and output folders.",
+        "## 2. Prepare Story",
         "",
-        "## 2. Draft the Story",
-        "",
-        f"Edit `content/channels/{channel_slug}/videos/{episode_slug}/story.md` with the episode source material.",
+        f"Edit `content/channels/{channel_slug}/videos/{episode_slug}/story.md` if this episode needs extra direction.",
         "",
     ]
-    if content_mode == "news":
+    if channel_mode == "discovery_led":
+        lines.extend(
+            [
+                "## 3. Discover Angle",
+                "",
+                "```powershell\nobify discover episode episode-01 --write-story\n```",
+                "",
+            ]
+        )
+        next_step = 4
+    elif content_mode == "news":
         lines.extend(
             [
                 "## 3. Run Research",
                 "",
                 "```powershell\nobify research readiness\n```",
                 "",
-                "Checks whether the configured research provider is ready.",
-                "",
                 f"```powershell\nobify research run {episode_slug}\n```",
-                "",
-                "Collects research for the episode and stamps `reporting_cutoff` into `story.md` when it is missing.",
                 "",
             ]
         )
@@ -488,29 +559,21 @@ def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str) -
         next_step = 3
     lines.extend(
         [
-            f"## {next_step}. Develop the Script",
+            f"## {next_step}. Develop Script",
             "",
             f"```powershell\nobify script develop {episode_slug}\n```",
             "",
-            "Turns the story into a production-ready script.",
-            "",
-            f"## {next_step + 1}. Build the Plan",
+            f"## {next_step + 1}. Build Plan",
             "",
             f"```powershell\nobify plan {episode_slug}\n```",
             "",
-            "Creates the production plan used by asset generation and manifest compilation.",
-            "",
-            f"## {next_step + 2}. Compile the Manifest",
+            f"## {next_step + 2}. Compile Manifest",
             "",
             f"```powershell\nobify manifest compile {episode_slug} --force\n```",
             "",
-            "Writes `manifest.yaml` from the current story, script, and plan.",
-            "",
-            f"## {next_step + 3}. Check Generation Readiness",
+            f"## {next_step + 3}. Check Generation",
             "",
             f"```powershell\nobify generate readiness {episode_slug}\n```",
-            "",
-            "Reports missing inputs before spending generation budget.",
             "",
             f"## {next_step + 4}. Generate Assets",
             "",
@@ -526,13 +589,9 @@ def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str) -
                 ]
             ),
             "",
-            "Generates stills, voiceover, sound effects, music, and motion in order.",
-            "",
-            f"## {next_step + 5}. Build the Video",
+            f"## {next_step + 5}. Build Video",
             "",
             f"```powershell\nobify build {episode_slug} --force\n```",
-            "",
-            "Renders the final MP4 output.",
             "",
         ]
     )

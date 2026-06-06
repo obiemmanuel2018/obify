@@ -174,14 +174,7 @@ def _presentation_default_profile(video_dir: Path) -> str | None:
         project_config = load_project_config(video_dir)
     except ValueError as exc:
         raise RemotionExportError(str(exc)) from exc
-    for key in (
-        "presentation_profile",
-        "content_profile",
-        "content_mode",
-        "format_profile",
-        "default_content",
-        "default_format",
-    ):
+    for key in ("presentation_profile", "default_profile"):
         value = project_config.effective_config.get(key)
         if isinstance(value, str) and value.strip():
             return value.strip()
@@ -196,10 +189,55 @@ def _presentation_default_profile(video_dir: Path) -> str | None:
             return value.strip()
     content = project_config.effective_config.get("content")
     if isinstance(content, dict):
+        value = content.get("default_format")
+        if _is_specialized_presentation_format(value):
+            return value.strip()
+    for key in ("format_profile", "default_format"):
+        value = project_config.effective_config.get(key)
+        if _is_specialized_presentation_format(value):
+            return value.strip()
+    for key in (
+        "content_profile",
+        "content_mode",
+        "default_content",
+    ):
+        value = project_config.effective_config.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    if isinstance(content, dict):
         value = content.get("mode") or content.get("default_format")
         if isinstance(value, str) and value.strip():
             return value.strip()
+    for key in ("format_profile", "default_format"):
+        value = project_config.effective_config.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
     return None
+
+
+def _is_specialized_presentation_format(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    normalized = value.strip().lower().replace("-", "_")
+    return normalized in {
+        "market_explainer",
+        "macro",
+        "macroeconomic",
+        "microeconomic",
+        "economics",
+        "business",
+        "markets",
+        "tech_review",
+        "product_review",
+        "tech",
+        "technology",
+        "educational_explainer",
+        "education",
+        "educational",
+        "sports_report",
+        "sport",
+        "sports",
+    }
 
 
 def _presentation_source_label(video_dir: Path) -> str | None:
@@ -227,13 +265,7 @@ def _presentation_scene_contexts(video_dir: Path) -> dict[str, dict[str, Any]]:
         presentation = getattr(scene, "presentation", None)
         voiceover_text = _voiceover_text(scene.voiceover)
         headline = _presentation_value(presentation, "headline") or _headline_from_voiceover(voiceover_text)
-        highlight = _presentation_value(presentation, "highlight") or _highlight_from_anchors(
-            [
-                getattr(clip, "anchor", None)
-                for clip in scene.visuals
-            ],
-            headline=headline,
-        )
+        highlight = _presentation_value(presentation, "highlight")
         context = _drop_none(
             {
                 "profile": _presentation_value(presentation, "profile"),
@@ -274,20 +306,6 @@ def _headline_from_voiceover(text: str | None) -> str | None:
     return None
 
 
-def _highlight_from_anchors(anchors: list[Any], *, headline: str | None) -> str | None:
-    headline_key = _comparison_key(headline)
-    for value in anchors:
-        if not isinstance(value, str):
-            continue
-        clean = _clean_sentence(value)
-        if not _usable_highlight(clean):
-            continue
-        if _comparison_key(clean) == headline_key:
-            continue
-        return clean
-    return None
-
-
 def _sentences(text: str) -> list[str]:
     normalized = " ".join(text.split())
     parts = []
@@ -315,19 +333,6 @@ def _usable_headline(value: str) -> bool:
         "here is what happened",
     }
     return lowered not in generic
-
-
-def _usable_highlight(value: str) -> bool:
-    if not (24 <= len(value) <= 130):
-        return False
-    lowered = value.lower().strip(".")
-    if lowered in {
-        "that is the headline this week",
-        "this is the story",
-        "here is what happened",
-    }:
-        return False
-    return True
 
 
 def _comparison_key(value: str | None) -> str:

@@ -21,6 +21,9 @@ SPEC = RoleSpec(
         "legal, financial, or documentary sources, keep truth_sensitivity high when claims need grounding. "
         "For news content, frame the package around the strongest verified development, evidence, stakes, friction, "
         "affected sides, uncertainty, and what to watch next; do not treat it as fictional or character-led drama. "
+        "When content.metadata.channel.mode is discovery_led or content.metadata.discovery.enabled is true, treat research "
+        "as the episode-selection stage: compare candidate stories, choose the strongest supported angle, and make the "
+        "chosen angle explicit before downstream agents write scenes. "
         "The brief should prevent drift before scripting, visuals, audio, or asset generation begin."
     ),
     expected_data={
@@ -35,6 +38,12 @@ SPEC = RoleSpec(
         "tone": "string or null",
         "route": "enhance_then_script | ask_user",
         "production_goal": "string",
+        "selected_story": {
+            "title": "optional selected discovery/source angle",
+            "reason": "why this angle is strongest",
+            "evidence_basis": ["claim ids, source ids, or evidence notes"],
+            "uncertainty": ["limits or open questions"],
+        },
         "risk_level": "low | medium | high",
         "truth_sensitivity": "low | medium | high",
         "source_strengths": ["string"],

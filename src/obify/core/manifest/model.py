@@ -303,6 +303,7 @@ class PresentationHintSpec(_Strict):
             "technology": "tech_review",
             "product_review": "tech_review",
             "explainer": "education",
+            "educational_explainer": "education",
             "educational": "education",
             "sports_report": "sports",
             "sport": "sports",

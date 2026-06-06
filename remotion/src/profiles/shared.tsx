@@ -8,24 +8,34 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import type {PresentationScene, StylePack} from "../schema";
+import {SceneMedia} from "../components/SceneMedia";
+import type {PresentationScene, SceneAsset, StylePack} from "../schema";
 
 export const assetSource = (src: string) =>
   src.startsWith("public:") ? staticFile(src.slice("public:".length)) : src;
 
 export const PresentationMedia = ({
+  assets = [],
   scene,
   stylePack,
   children,
 }: {
+  assets?: SceneAsset[];
   scene: PresentationScene;
   stylePack: StylePack;
   children: ReactNode;
 }) => {
   const visual = scene.visual;
+  const mediaAssets = assets.filter((asset) => asset.src);
   return (
     <AbsoluteFill style={{backgroundColor: stylePack.colors.ink, overflow: "hidden"}}>
-      {visual ? <VisualLayer scene={scene} /> : <MissingVisual stylePack={stylePack} />}
+      {mediaAssets.length > 0 ? (
+        <SceneMedia assets={mediaAssets} stylePack={stylePack} />
+      ) : visual ? (
+        <VisualLayer scene={scene} />
+      ) : (
+        <MissingVisual stylePack={stylePack} />
+      )}
       {children}
     </AbsoluteFill>
   );

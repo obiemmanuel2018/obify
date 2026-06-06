@@ -168,6 +168,7 @@ def with_channel_context(request):
     ) or None
     if character_policy:
         resolve_character_policy(replace(request, content_mode=content_mode, character_policy=character_policy))
+    channel_metadata = _channel_operating_metadata(project_config.effective_config)
     return replace(
         request,
         channel_name=channel_name,
@@ -175,8 +176,18 @@ def with_channel_context(request):
         content_mode=content_mode,
         format_profile=format_profile,
         character_policy=character_policy,
+        metadata={**request.metadata, **channel_metadata},
         research_dossier=_research_dossier_for_request(request),
     )
+
+
+def _channel_operating_metadata(config: dict[str, object]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key in ("channel", "discovery", "research", "presentation"):
+        value = config.get(key)
+        if isinstance(value, dict):
+            result[key] = value
+    return result
 
 
 def _with_cached_research_dossier(request):

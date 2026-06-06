@@ -1291,6 +1291,8 @@ def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_typ
     assert visual_constraints["max_motion_clips"] == 0
     assert visual_constraints["max_visual_clips_per_scene"] == 4
     assert visual_constraints["still_clip_density_strategy"] == "balanced"
+    assert visual_constraints["visual_beat_pacing"]["profile"] == "documentary"
+    assert visual_constraints["visual_beat_pacing"]["max_seconds_per_beat"] == 16
     assert "slow_zoom_in" in visual_constraints["supported_ken_burns"]
     assert "dissolve" in visual_constraints["supported_transitions"]
     assert visual_constraints["directorial_metadata"]["shot_type"] == [
@@ -1408,6 +1410,38 @@ def test_visual_director_agent_input_explains_unlimited_still_density(tmp_path: 
     assert payload["production_constraints"]["visuals"]["still_clip_density_strategy"] == "dense_anchors"
 
 
+def test_visual_director_agent_input_uses_news_pacing_contract(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: News Visual Rhythm\n---\n\nA small source idea.", encoding="utf-8")
+    request = replace(
+        parse_story_file(story),
+        content_mode="news",
+        format_profile="reported_update",
+        reporting_cutoff="2026-06-06T00:00:00Z",
+    )
+
+    agent_input = build_stage_agent_input(
+        "visual_director",
+        context=DevelopmentChainContext(request=request),
+        settings=PlanningSettings(),
+    )
+    payload = json.loads(agent_input["input"])
+    visual_constraints = payload["production_constraints"]["visuals"]
+
+    assert visual_constraints["visual_beat_pacing"] == {
+        "profile": "news",
+        "min_seconds_per_beat": 5,
+        "max_seconds_per_beat": 8,
+        "min_words_per_beat": 22,
+        "max_words_per_beat": 36,
+        "single_clip_max_seconds": 8,
+        "evidence_hold_max_seconds": 14,
+        "rhythm": "direct evidence and current consequence",
+    }
+    assert any("5-8 seconds" in rule for rule in visual_constraints["rules"])
+    assert any("Never rely on one still for a long scene" in rule for rule in visual_constraints["rules"])
+
+
 def test_visual_director_agent_input_includes_provider_policy_guidelines(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Visual Policy\n---\n\nA small source idea.", encoding="utf-8")
@@ -1431,12 +1465,9 @@ def test_visual_director_agent_input_includes_provider_policy_guidelines(tmp_pat
     assert "the image must carry the news" not in agent_input["system"]
     payload = json.loads(agent_input["input"])
     visual_rules = payload["production_constraints"]["visuals"]["rules"]
-    assert any("high-quality photoreal editorial images" in rule for rule in visual_rules)
-    assert any("avoid cartoons, vector art" in rule for rule in visual_rules)
-    assert any("carry the story" in rule for rule in visual_rules)
+    assert any("photoreal editorial b-roll" in rule for rule in visual_rules)
+    assert any("visual-only" in rule for rule in visual_rules)
     assert any("broadcast-safe" in rule for rule in visual_rules)
-    assert any("empty studio walls" in rule for rule in visual_rules)
-    assert any("copyrighted photos" in rule for rule in visual_rules)
     assert any("UI screens" in rule for rule in visual_rules)
     assert any("approved production media" in rule for rule in visual_rules)
 
@@ -1597,6 +1628,62 @@ def test_visual_director_fallback_does_not_choose_visual_density(tmp_path: Path)
     result = run_visual_director(context, settings)
 
     assert result.data == {"visuals": [], "characters": []}
+
+
+def test_chain_qa_warns_when_news_scene_holds_one_visual_too_long(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: One Clip News\n---\n\nA source idea.", encoding="utf-8")
+    request = replace(
+        parse_story_file(story),
+        content_mode="news",
+        format_profile="reported_update",
+    )
+    voiceover = (
+        "Washington moved first with another trade signal, and Beijing answered by pointing to its own leverage. "
+        "The immediate issue is not only tariffs, but who controls the critical inputs behind chips, electric vehicles, "
+        "and advanced manufacturing. For companies caught between both governments, the next few weeks could decide "
+        "whether supply chains stay stable or become more expensive."
+    )
+    script = DevelopedScript(
+        title="One Clip News",
+        frontmatter={"content_mode": "news", "format_profile": "reported_update"},
+        scenes=(
+            DevelopedScene(
+                id="scene_01",
+                title="Trade Signal",
+                voiceover=voiceover,
+                duration="26s",
+                visual_clips=(
+                    VisualClip(
+                        type="still",
+                        prompt="A realistic port and semiconductor logistics scene at dusk.",
+                        anchor="Washington moved first",
+                        fit="cover",
+                    ),
+                ),
+            ),
+        ),
+    )
+    context = DevelopmentChainContext(
+        request=request,
+        artifacts=tuple(
+            StageResult(stage, "ok", {})
+            for stage in (
+                "producer",
+                "story_editor",
+                "scene_writer",
+                "visual_director",
+                "sound_music_designer",
+                "script_assembly",
+            )
+        ),
+        developed_script=script,
+    )
+
+    report = run_chain_qa(context, PlanningSettings())
+
+    assert any("news pacing expects roughly" in warning for warning in report.warnings)
+    assert any("Add anchored visual beats every 8s" in item for item in report.recommendations)
 
 
 def test_sound_music_designer_fallback_does_not_invent_audio_prompts(tmp_path: Path):

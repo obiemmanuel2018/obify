@@ -183,6 +183,7 @@ def create_channel(
     ken_burns_quality: str = "premium",
     content_mode: str = "documentary",
     format_profile: str = "long_form_narrative",
+    channel_mode: str | None = None,
     settings_path: str | None = None,
     content_root: str | None = None,
 ) -> dict[str, Any]:
@@ -203,6 +204,7 @@ def create_channel(
             ken_burns_quality=ken_burns_quality,
             content_mode=content_mode,
             format_profile=format_profile,
+            channel_mode=channel_mode,
         )
         return ok(
             channel_dir=result.channel_dir,

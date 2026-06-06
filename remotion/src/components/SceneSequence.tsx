@@ -27,6 +27,7 @@ export const SceneSequence = ({
     >
       {presentationScene ? (
         <PresentationSceneRenderer
+          assets={assets}
           scene={presentationScene}
           stylePack={props.stylePack}
         />

@@ -141,11 +141,28 @@ def create_cmd() -> None:
 @click.option(
     "--format-profile",
     type=click.Choice(
-        ["long_form_narrative", "reported_update", "explainer", "recap", "timeline"]
+        [
+            "long_form_narrative",
+            "reported_update",
+            "explainer",
+            "market_explainer",
+            "macro",
+            "tech_review",
+            "educational_explainer",
+            "sports_report",
+            "recap",
+            "timeline",
+        ]
     ),
     default="long_form_narrative",
     show_default=True,
     help="Default episode format for this channel.",
+)
+@click.option(
+    "--channel-mode",
+    type=click.Choice(["discovery_led", "source_led"]),
+    default=None,
+    help="How episodes are chosen: recurring discovery or user-supplied source material.",
 )
 @click.pass_context
 def create_channel_cmd(
@@ -155,6 +172,7 @@ def create_channel_cmd(
     ken_burns_quality: str,
     content_mode: str,
     format_profile: str,
+    channel_mode: str | None,
 ) -> None:
     """Create a channel folder and channel.yaml."""
     from obify.services import create_channel
@@ -173,6 +191,7 @@ def create_channel_cmd(
             ken_burns_quality=ken_burns_quality,
             content_mode=content_mode,
             format_profile=format_profile,
+            channel_mode=channel_mode,
         )
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc

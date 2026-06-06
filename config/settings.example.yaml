@@ -99,7 +99,6 @@ research:
   discovery:
     # Used by `obify discover topics`. Channels can override this under
     # research.discovery in channel.yaml.
-    enabled: false
     depth: standard              # one of: quick, standard, deep
     max_topics: 5
   selected_topic:

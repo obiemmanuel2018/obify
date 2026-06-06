@@ -348,9 +348,7 @@ def test_discover_topics_writes_ranked_shortlist(tmp_path: Path, monkeypatch):
         "  beat: global economy\n"
         "content:\n"
         "  mode: news\n"
-        "  default_format: reported_update\n"
-        "discovery:\n"
-        "  enabled: true\n",
+        "  default_format: reported_update\n",
         encoding="utf-8",
     )
     (video / "story.md").write_text("# Episode Brief\n\nPlaceholder.", encoding="utf-8")
@@ -446,7 +444,6 @@ def test_discover_topics_uses_research_discovery_config(tmp_path: Path, monkeypa
         "  default_format: reported_update\n"
         "research:\n"
         "  discovery:\n"
-        "    enabled: true\n"
         "    depth: quick\n"
         "    max_topics: 3\n",
         encoding="utf-8",
@@ -512,8 +509,7 @@ def test_discover_topics_extracts_topics_from_wrapped_gpt_researcher_report(
         "  mode: discovery_led\n"
         "  beat: global economy\n"
         "research:\n"
-        "  discovery:\n"
-        "    enabled: true\n",
+        "  discovery: {}\n",
         encoding="utf-8",
     )
     (video / "story.md").write_text("# Episode Brief\n\nPlaceholder.", encoding="utf-8")
@@ -2424,7 +2420,6 @@ def test_create_channel_accepts_content_defaults(tmp_path: Path):
     }
     assert data["channel"]["mode"] == "discovery_led"
     assert "discovery" not in data
-    assert data["research"]["discovery"]["enabled"] is True
     assert data["research"]["discovery"]["depth"] == "standard"
     assert data["research"]["discovery"]["max_topics"] == 5
     assert data["research"]["selected_topic"]["depth"] == "deep"

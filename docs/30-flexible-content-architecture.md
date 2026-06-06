@@ -56,7 +56,6 @@ content:
   character_policy: disabled
 research:
   discovery:
-    enabled: true
     depth: standard
     max_topics: 5
     cadence: weekly

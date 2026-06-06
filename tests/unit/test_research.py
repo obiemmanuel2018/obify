@@ -348,7 +348,6 @@ def test_gpt_researcher_discovery_query_ignores_story_context(tmp_path: Path):
         content_path=story,
         metadata={
             "channel": {"mode": "discovery_led", "beat": "US-China economy"},
-            "discovery": {"enabled": True},
         },
     )
 
@@ -373,7 +372,6 @@ def test_gpt_researcher_discovery_query_uses_channel_beat_as_objective(tmp_path:
                 "mode": "discovery_led",
                 "beat": "Weekly US-China power economy updates",
             },
-            "discovery": {"enabled": True},
         },
     )
 
@@ -399,7 +397,6 @@ def test_gpt_researcher_discovery_query_allows_manual_query_override(tmp_path: P
                 "mode": "discovery_led",
                 "beat": "Weekly US-China power economy updates",
             },
-            "discovery": {"enabled": True},
         },
     )
 
@@ -430,7 +427,6 @@ def test_gpt_researcher_selected_topic_query_uses_story_context(tmp_path: Path):
                 "mode": "discovery_led",
                 "beat": "Weekly US-China power economy updates",
             },
-            "discovery": {"enabled": True},
         },
     )
 
@@ -459,7 +455,6 @@ def test_gpt_researcher_query_includes_channel_operating_brief(tmp_path: Path):
                 "episode_goal": "explain the strongest current development",
             },
             "discovery": {
-                "enabled": True,
                 "coverage_lanes": ["trade", "chips"],
                 "selection_rules": ["freshness", "source strength"],
             },
@@ -474,7 +469,6 @@ def test_gpt_researcher_query_includes_channel_operating_brief(tmp_path: Path):
 
     assert "Channel operating brief:" in query
     assert "Beat: US-China economy" in query
-    assert "Discovery enabled: True" in query
     assert "Coverage lanes: trade; chips" in query
     assert "Source priorities: official releases; Reuters" in query
     assert "identify multiple candidate episode stories" in query

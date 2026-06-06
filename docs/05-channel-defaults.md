@@ -41,7 +41,6 @@ content:
   default_format: long_form_narrative
 research:
   discovery:
-    enabled: false
     depth: standard
     max_topics: 5
     cadence: weekly

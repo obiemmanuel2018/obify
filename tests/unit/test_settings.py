@@ -107,7 +107,6 @@ def test_research_settings_parsed(tmp_path: Path):
         "  similarity_threshold: 0.5\n"
         "  user_agent: Obify Research Bot\n"
         "  discovery:\n"
-        "    enabled: true\n"
         "    depth: standard\n"
         "    max_topics: 7\n"
         "  selected_topic:\n"
@@ -150,7 +149,7 @@ def test_research_settings_parsed(tmp_path: Path):
         summary_token_limit=500,
         similarity_threshold=0.5,
         user_agent="Obify Research Bot",
-        discovery=ResearchDiscoverySettings(enabled=True, depth="standard", max_topics=7),
+        discovery=ResearchDiscoverySettings(depth="standard", max_topics=7),
         selected_topic=ResearchSelectedTopicSettings(depth="deep"),
     )
 

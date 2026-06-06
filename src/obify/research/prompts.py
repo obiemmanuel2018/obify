@@ -57,9 +57,6 @@ def channel_context(request: ResearchRequest) -> str | None:
                 lines.append(f"{label}: {value}")
     discovery = request.metadata.get("discovery")
     if isinstance(discovery, dict):
-        enabled = discovery.get("enabled")
-        if enabled is not None:
-            lines.append(f"Discovery enabled: {bool(enabled)}")
         for label, key in (
             ("Cadence", "cadence"),
             ("Selection rules", "selection_rules"),

@@ -184,7 +184,6 @@ def create_channel(
             },
             "research": {
                 "discovery": {
-                    "enabled": channel_mode == "discovery_led",
                     "depth": "standard",
                     "max_topics": 5,
                     "cadence": "weekly",

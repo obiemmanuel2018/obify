@@ -143,7 +143,6 @@ channel:
   beat: Describe the recurring subject area this channel covers.
 research:
   discovery:
-    enabled: true
     depth: standard
     max_topics: 5
   selected_topic:

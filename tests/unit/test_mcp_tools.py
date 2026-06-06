@@ -305,7 +305,6 @@ def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
     }
     assert channel_config["channel"]["mode"] == "discovery_led"
     assert "discovery" not in channel_config
-    assert channel_config["research"]["discovery"]["enabled"] is True
     assert channel_config["research"]["discovery"]["max_topics"] == 5
     assert channel_config["research"]["selected_topic"]["depth"] == "deep"
     assert channel_config["presentation"]["profile"] == "news"

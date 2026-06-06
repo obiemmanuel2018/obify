@@ -19,7 +19,7 @@ class ResearchBrief:
     time_window_end: str | None = None
 
 
-_MAX_QUERY_CHARS = 5500
+_MAX_QUERY_CHARS = 7000
 
 
 def build_research_brief(
@@ -45,10 +45,11 @@ def build_research_brief(
     if story:
         parts.extend(["", "Story brief/source material:", story])
 
-    parts.extend(["", research_task(request)])
+    report_shape = report_prompt(request)
+    parts.extend(["", research_task(request), "", "Expected report shape:", report_shape])
     return ResearchBrief(
         query=_trim_query("\n".join(part for part in parts if part)),
-        report_prompt=report_prompt(request),
+        report_prompt=report_shape,
         time_window_start=format_datetime(resolved_window[0]) if resolved_window else None,
         time_window_end=format_datetime(resolved_window[1]) if resolved_window else None,
     )

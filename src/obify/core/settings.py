@@ -156,6 +156,22 @@ class ResearchSettings:
     max_subtopics: int = 5
     timeout_sec: float | None = None
     time_window: str | None = None
+    source_urls: tuple[str, ...] = ()
+    document_urls: tuple[str, ...] = ()
+    query_domains: tuple[str, ...] = ()
+    complement_source_urls: bool = True
+    max_iterations: int | None = None
+    max_search_results_per_query: int | None = None
+    curate_sources: bool | None = None
+    scraper: str | None = None
+    language: str | None = None
+    fast_token_limit: int | None = None
+    smart_token_limit: int | None = None
+    strategic_token_limit: int | None = None
+    browse_chunk_max_length: int | None = None
+    summary_token_limit: int | None = None
+    similarity_threshold: float | None = None
+    user_agent: str | None = None
     discovery: ResearchDiscoverySettings = field(default_factory=ResearchDiscoverySettings)
     selected_topic: ResearchSelectedTopicSettings = field(default_factory=ResearchSelectedTopicSettings)
 
@@ -332,6 +348,22 @@ def _research_settings(value) -> ResearchSettings:
         "max_subtopics",
         "timeout_sec",
         "time_window",
+        "source_urls",
+        "document_urls",
+        "query_domains",
+        "complement_source_urls",
+        "max_iterations",
+        "max_search_results_per_query",
+        "curate_sources",
+        "scraper",
+        "language",
+        "fast_token_limit",
+        "smart_token_limit",
+        "strategic_token_limit",
+        "browse_chunk_max_length",
+        "summary_token_limit",
+        "similarity_threshold",
+        "user_agent",
         "discovery",
         "selected_topic",
     }
@@ -423,6 +455,82 @@ def _research_settings(value) -> ResearchSettings:
             default=None,
             label="research.time_window",
             choices={"daily", "weekly", "monthly"},
+        ),
+        source_urls=_string_tuple(value.get("source_urls"), label="research.source_urls"),
+        document_urls=_string_tuple(value.get("document_urls"), label="research.document_urls"),
+        query_domains=_string_tuple(value.get("query_domains"), label="research.query_domains"),
+        complement_source_urls=_bool(
+            value.get("complement_source_urls"),
+            default=True,
+            label="research.complement_source_urls",
+        ),
+        max_iterations=_int_at_least(
+            value.get("max_iterations"),
+            default=None,
+            label="research.max_iterations",
+            minimum=1,
+        ),
+        max_search_results_per_query=_int_at_least(
+            value.get("max_search_results_per_query"),
+            default=None,
+            label="research.max_search_results_per_query",
+            minimum=1,
+        ),
+        curate_sources=_optional_bool(
+            value.get("curate_sources"),
+            default=None,
+            label="research.curate_sources",
+        ),
+        scraper=_optional_non_empty_string(
+            value.get("scraper"),
+            default=None,
+            label="research.scraper",
+        ),
+        language=_optional_non_empty_string(
+            value.get("language"),
+            default=None,
+            label="research.language",
+        ),
+        fast_token_limit=_int_at_least(
+            value.get("fast_token_limit"),
+            default=None,
+            label="research.fast_token_limit",
+            minimum=1,
+        ),
+        smart_token_limit=_int_at_least(
+            value.get("smart_token_limit"),
+            default=None,
+            label="research.smart_token_limit",
+            minimum=1,
+        ),
+        strategic_token_limit=_int_at_least(
+            value.get("strategic_token_limit"),
+            default=None,
+            label="research.strategic_token_limit",
+            minimum=1,
+        ),
+        browse_chunk_max_length=_int_at_least(
+            value.get("browse_chunk_max_length"),
+            default=None,
+            label="research.browse_chunk_max_length",
+            minimum=1,
+        ),
+        summary_token_limit=_int_at_least(
+            value.get("summary_token_limit"),
+            default=None,
+            label="research.summary_token_limit",
+            minimum=1,
+        ),
+        similarity_threshold=_float_at_least(
+            value.get("similarity_threshold"),
+            default=None,
+            label="research.similarity_threshold",
+            minimum=0.0,
+        ),
+        user_agent=_optional_non_empty_string(
+            value.get("user_agent"),
+            default=None,
+            label="research.user_agent",
         ),
         discovery=_research_discovery_settings(value.get("discovery", {}) or {}),
         selected_topic=_research_selected_topic_settings(
@@ -1204,6 +1312,23 @@ def _optional_non_empty_string(value, *, default: str | None, label: str) -> str
     return value.strip()
 
 
+def _string_tuple(value, *, label: str) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        items = [value]
+    elif isinstance(value, list):
+        items = value
+    else:
+        raise SettingsError(f"{label} must be a string or list of strings")
+    parsed = []
+    for item in items:
+        if not isinstance(item, str) or not item.strip():
+            raise SettingsError(f"{label} must contain only non-empty strings")
+        parsed.append(item.strip())
+    return tuple(parsed)
+
+
 def _optional_choice(
     value,
     *,
@@ -1234,6 +1359,14 @@ def _optional_string_tuple(value, *, label: str) -> tuple[str, ...] | None:
 
 
 def _bool(value, *, default: bool, label: str) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise SettingsError(f"{label} must be true or false")
+
+
+def _optional_bool(value, *, default: bool | None, label: str) -> bool | None:
     if value is None:
         return default
     if isinstance(value, bool):

@@ -22,12 +22,23 @@ class ResearchReadinessIssue:
 
 
 _RECURSIVE_RESEARCH_PRESETS = {
+    "quick": {
+        "breadth": 1,
+        "depth": 1,
+        "concurrency": 1,
+        "total_words": 900,
+        "timeout_sec": 180,
+        "max_iterations": 1,
+        "max_search_results_per_query": 3,
+    },
     "standard": {
         "breadth": 2,
         "depth": 1,
         "concurrency": 2,
         "total_words": 1800,
         "timeout_sec": 900,
+        "max_iterations": 2,
+        "max_search_results_per_query": 5,
     },
     "deep": {
         "breadth": 4,
@@ -35,10 +46,10 @@ _RECURSIVE_RESEARCH_PRESETS = {
         "concurrency": 4,
         "total_words": 2500,
         "timeout_sec": 1800,
+        "max_iterations": 4,
+        "max_search_results_per_query": 6,
     },
 }
-
-_QUICK_RESEARCH_TIMEOUT_SEC = 180
 
 
 class GPTResearcherProvider:
@@ -58,42 +69,22 @@ class GPTResearcherProvider:
         brief = build_research_brief(request, self.settings)
         recursive_config = _recursive_config(self.settings)
         timeout_sec = _timeout_sec(self.settings)
+        constructor_kwargs = _researcher_kwargs(self.settings, request, brief.query)
 
         with _temporary_env(_provider_env(self.settings)):
-            researcher = cls(
-                query=brief.query,
-                report_format=self.settings.report_format,
-                report_type=_report_type(self.settings),
-                report_source="web",
-                tone=self.settings.tone,
-                max_subtopics=self.settings.max_subtopics,
-            )
-            if self.settings.depth == "quick":
-                context = await _call_maybe_async(
-                    researcher.quick_search,
-                    query=brief.query,
+            researcher = cls(**_supported_kwargs(cls, constructor_kwargs))
+            try:
+                context = await asyncio.wait_for(
+                    _call_maybe_async(researcher.conduct_research),
+                    timeout=timeout_sec,
                 )
-                report = await _call_maybe_async(
-                    researcher.write_report,
-                    ext_context=context,
-                    custom_prompt=brief.report_prompt,
-                )
-            else:
-                try:
-                    context = await asyncio.wait_for(
-                        _call_maybe_async(researcher.conduct_research),
-                        timeout=timeout_sec,
-                    )
-                except asyncio.TimeoutError as exc:
-                    raise TimeoutError(
-                        f"GPT Researcher {self.settings.depth} research timed out "
-                        f"after {timeout_sec:.0f} seconds. Increase "
-                        "research.timeout_sec or use a shallower research depth."
-                    ) from exc
-                report = await _call_maybe_async(
-                    researcher.write_report,
-                    custom_prompt=brief.report_prompt,
-                )
+            except asyncio.TimeoutError as exc:
+                raise TimeoutError(
+                    f"GPT Researcher {self.settings.depth} research timed out "
+                    f"after {timeout_sec:.0f} seconds. Increase "
+                    "research.timeout_sec or use a shallower research depth."
+                ) from exc
+            report = await _call_maybe_async(researcher.write_report)
 
         report_text = str(report or "")
         context_text = _context_text(researcher, context)
@@ -122,6 +113,20 @@ class GPTResearcherProvider:
                 "deep_research_depth": recursive_config["depth"],
                 "deep_research_concurrency": recursive_config["concurrency"],
                 "total_words": recursive_config["total_words"],
+                "max_iterations": _setting_or_preset(
+                    self.settings.max_iterations,
+                    recursive_config,
+                    "max_iterations",
+                ),
+                "max_search_results_per_query": _setting_or_preset(
+                    self.settings.max_search_results_per_query,
+                    recursive_config,
+                    "max_search_results_per_query",
+                ),
+                "source_url_count": len(constructor_kwargs.get("source_urls") or ()),
+                "document_url_count": len(constructor_kwargs.get("document_urls") or ()),
+                "query_domains": tuple(constructor_kwargs.get("query_domains") or ()),
+                "complement_source_urls": constructor_kwargs.get("complement_source_urls"),
                 "timeout_sec": timeout_sec,
                 "time_window": self.settings.time_window,
                 "time_window_start": brief.time_window_start,
@@ -192,6 +197,12 @@ def _load_gpt_researcher() -> Any:
 
 
 def _report_type(settings: ResearchSettings) -> str:
+    if settings.depth == "quick" and settings.report_type in {
+        "research_report",
+        "deep_research",
+        "deep",
+    }:
+        return "research_report"
     if settings.depth in {"standard", "deep"} and settings.report_type in {
         "research_report",
         "deep_research",
@@ -207,12 +218,11 @@ def _recursive_config(settings: ResearchSettings) -> dict[str, int]:
 def _timeout_sec(settings: ResearchSettings) -> float:
     if settings.timeout_sec is not None:
         return settings.timeout_sec
-    if settings.depth == "quick":
-        return float(_QUICK_RESEARCH_TIMEOUT_SEC)
     return float(_recursive_config(settings)["timeout_sec"])
 
 
 def _provider_env(settings: ResearchSettings) -> dict[str, str]:
+    recursive_config = _recursive_config(settings)
     values = {
         "RETRIEVER": settings.retriever,
         "REPORT_FORMAT": settings.report_format,
@@ -220,18 +230,143 @@ def _provider_env(settings: ResearchSettings) -> dict[str, str]:
         "SMART_LLM": settings.smart_llm,
         "STRATEGIC_LLM": settings.strategic_llm,
         "EMBEDDING": settings.embedding,
+        "TOTAL_WORDS": str(recursive_config["total_words"]),
+        "MAX_ITERATIONS": str(
+            _setting_or_preset(settings.max_iterations, recursive_config, "max_iterations")
+        ),
+        "MAX_SEARCH_RESULTS_PER_QUERY": str(
+            _setting_or_preset(
+                settings.max_search_results_per_query,
+                recursive_config,
+                "max_search_results_per_query",
+            )
+        ),
     }
     if settings.depth in {"standard", "deep"}:
-        recursive_config = _recursive_config(settings)
         values.update(
             {
                 "DEEP_RESEARCH_BREADTH": str(recursive_config["breadth"]),
                 "DEEP_RESEARCH_DEPTH": str(recursive_config["depth"]),
                 "DEEP_RESEARCH_CONCURRENCY": str(recursive_config["concurrency"]),
-                "TOTAL_WORDS": str(recursive_config["total_words"]),
             }
         )
+    optional_values: dict[str, Any] = {
+        "CURATE_SOURCES": settings.curate_sources,
+        "SCRAPER": settings.scraper,
+        "LANGUAGE": settings.language,
+        "FAST_TOKEN_LIMIT": settings.fast_token_limit,
+        "SMART_TOKEN_LIMIT": settings.smart_token_limit,
+        "STRATEGIC_TOKEN_LIMIT": settings.strategic_token_limit,
+        "BROWSE_CHUNK_MAX_LENGTH": settings.browse_chunk_max_length,
+        "SUMMARY_TOKEN_LIMIT": settings.summary_token_limit,
+        "SIMILARITY_THRESHOLD": settings.similarity_threshold,
+        "USER_AGENT": settings.user_agent,
+    }
+    values.update(
+        {key: _env_text(value) for key, value in optional_values.items() if value is not None}
+    )
     return values
+
+
+def _setting_or_preset(value: int | None, preset: dict[str, int], key: str) -> int:
+    return value if value is not None else preset[key]
+
+
+def _env_text(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _researcher_kwargs(
+    settings: ResearchSettings,
+    request: ResearchRequest,
+    query: str,
+) -> dict[str, Any]:
+    source_urls = _metadata_string_tuple(
+        request,
+        "source_urls",
+        default=settings.source_urls,
+    )
+    document_urls = _metadata_string_tuple(
+        request,
+        "document_urls",
+        default=settings.document_urls,
+    )
+    query_domains = _metadata_string_tuple(
+        request,
+        "query_domains",
+        default=settings.query_domains,
+    )
+    metadata_research = request.metadata.get("research")
+    headers = metadata_research.get("headers") if isinstance(metadata_research, dict) else None
+    agent = metadata_research.get("agent") if isinstance(metadata_research, dict) else None
+    role = metadata_research.get("role") if isinstance(metadata_research, dict) else None
+    config_path = metadata_research.get("config_path") if isinstance(metadata_research, dict) else None
+    kwargs: dict[str, Any] = {
+        "query": query,
+        "report_format": settings.report_format,
+        "report_type": _report_type(settings),
+        "report_source": "hybrid" if document_urls else "web",
+        "tone": _tone(settings.tone),
+        "max_subtopics": settings.max_subtopics,
+    }
+    if source_urls:
+        kwargs["source_urls"] = list(source_urls)
+        kwargs["complement_source_urls"] = settings.complement_source_urls
+    if document_urls:
+        kwargs["document_urls"] = list(document_urls)
+    if query_domains:
+        kwargs["query_domains"] = list(query_domains)
+    if isinstance(headers, dict):
+        kwargs["headers"] = headers
+    if isinstance(agent, str) and agent.strip():
+        kwargs["agent"] = agent.strip()
+    if isinstance(role, str) and role.strip():
+        kwargs["role"] = role.strip()
+    if isinstance(config_path, str) and config_path.strip():
+        kwargs["config_path"] = config_path.strip()
+    return kwargs
+
+
+def _metadata_string_tuple(
+    request: ResearchRequest,
+    key: str,
+    *,
+    default: tuple[str, ...],
+) -> tuple[str, ...]:
+    research = request.metadata.get("research")
+    value = (
+        research.get(key)
+        if isinstance(research, dict) and key in research
+        else request.metadata.get(key)
+    )
+    return _string_tuple(value, default=default)
+
+
+def _string_tuple(value: Any, *, default: tuple[str, ...]) -> tuple[str, ...]:
+    if value is None:
+        return default
+    if isinstance(value, str):
+        items = [value]
+    elif isinstance(value, (list, tuple)):
+        items = value
+    else:
+        return default
+    parsed = tuple(str(item).strip() for item in items if str(item).strip())
+    return parsed or default
+
+
+def _tone(value: str) -> Any:
+    try:
+        from gpt_researcher.utils.enum import Tone  # type: ignore
+    except ImportError:
+        return value
+    normalized = value.strip().lower().replace("-", "_").replace(" ", "_")
+    for tone in Tone:
+        if tone.name.lower() == normalized or tone.value.lower().startswith(normalized):
+            return tone
+    return Tone.Objective
 
 
 def _uses_provider(ref: str, provider: str) -> bool:

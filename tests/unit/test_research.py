@@ -439,6 +439,8 @@ def test_gpt_researcher_query_includes_channel_operating_brief(tmp_path: Path):
     assert "Source priorities: official releases; Reuters" in query
     assert "identify multiple candidate episode stories" in query
     assert "recommend the strongest episode angle" in query
+    assert "Expected report shape:" in query
+    assert "Write a discovery memo for a news episode." in query
 
 
 def test_gpt_researcher_resolves_calendar_time_windows(tmp_path: Path):
@@ -495,6 +497,12 @@ def test_gpt_researcher_provider_maps_sources_images_context_and_costs(tmp_path:
                     "DEEP_RESEARCH_DEPTH": os.environ.get("DEEP_RESEARCH_DEPTH"),
                     "DEEP_RESEARCH_CONCURRENCY": os.environ.get("DEEP_RESEARCH_CONCURRENCY"),
                     "TOTAL_WORDS": os.environ.get("TOTAL_WORDS"),
+                    "MAX_ITERATIONS": os.environ.get("MAX_ITERATIONS"),
+                    "MAX_SEARCH_RESULTS_PER_QUERY": os.environ.get(
+                        "MAX_SEARCH_RESULTS_PER_QUERY"
+                    ),
+                    "CURATE_SOURCES": os.environ.get("CURATE_SOURCES"),
+                    "SCRAPER": os.environ.get("SCRAPER"),
                 }
             )
             return ["context one", "context two"]
@@ -536,6 +544,8 @@ def test_gpt_researcher_provider_maps_sources_images_context_and_costs(tmp_path:
             smart_llm="openai:gpt-4o",
             strategic_llm="openai:gpt-4.1",
             embedding="openai:text-embedding-3-small",
+            curate_sources=True,
+            scraper="tavily_extract",
         ),
         researcher_cls=FakeResearcher,
     )
@@ -560,6 +570,10 @@ def test_gpt_researcher_provider_maps_sources_images_context_and_costs(tmp_path:
     assert result.metadata["time_window_end"] is None
     assert captured_kwargs["report_source"] == "web"
     assert captured_kwargs["report_type"] == "deep"
+    assert getattr(captured_kwargs["tone"], "name", captured_kwargs["tone"]) in {
+        "Objective",
+        "objective",
+    }
     assert captured_env == {
         "FAST_LLM": "openai:gpt-4o-mini",
         "SMART_LLM": "openai:gpt-4o",
@@ -570,23 +584,39 @@ def test_gpt_researcher_provider_maps_sources_images_context_and_costs(tmp_path:
         "DEEP_RESEARCH_DEPTH": "1",
         "DEEP_RESEARCH_CONCURRENCY": "2",
         "TOTAL_WORDS": "1800",
+        "MAX_ITERATIONS": "2",
+        "MAX_SEARCH_RESULTS_PER_QUERY": "5",
+        "CURATE_SOURCES": "true",
+        "SCRAPER": "tavily_extract",
     }
     assert os.environ.get("FAST_LLM") == "caller-fast"
 
 
-def test_gpt_researcher_provider_quick_depth_uses_quick_search(tmp_path: Path):
+def test_gpt_researcher_provider_quick_depth_uses_shallow_research(tmp_path: Path):
     calls = []
+    captured_env = {}
+    captured_kwargs = {}
 
     class FakeResearcher:
         def __init__(self, **kwargs):
-            del kwargs
+            captured_kwargs.update(kwargs)
 
-        async def quick_search(self, *, query):
-            calls.append(("quick_search", query))
+        async def conduct_research(self):
+            captured_env.update(
+                {
+                    "MAX_ITERATIONS": os.environ.get("MAX_ITERATIONS"),
+                    "MAX_SEARCH_RESULTS_PER_QUERY": os.environ.get(
+                        "MAX_SEARCH_RESULTS_PER_QUERY"
+                    ),
+                    "TOTAL_WORDS": os.environ.get("TOTAL_WORDS"),
+                    "DEEP_RESEARCH_BREADTH": os.environ.get("DEEP_RESEARCH_BREADTH"),
+                }
+            )
+            calls.append(("conduct_research", None))
             return [{"url": "https://example.com/source", "title": "Quick"}]
 
-        async def write_report(self, **kwargs):
-            calls.append(("write_report", kwargs))
+        async def write_report(self):
+            calls.append(("write_report", None))
             return "Quick report."
 
         def get_research_sources(self):
@@ -603,10 +633,63 @@ def test_gpt_researcher_provider_quick_depth_uses_quick_search(tmp_path: Path):
     result = asyncio.run(provider.research(_request(tmp_path)))
 
     assert result.report == "Quick report."
-    assert calls[0][0] == "quick_search"
+    assert captured_kwargs["report_type"] == "research_report"
+    assert captured_kwargs["query"].endswith(
+        "Do not cite generic publisher homepages."
+    )
+    assert calls[0][0] == "conduct_research"
     assert calls[1][0] == "write_report"
-    assert calls[1][1]["ext_context"] == [{"url": "https://example.com/source", "title": "Quick"}]
-    assert "article-level or document-level source URLs" in calls[1][1]["custom_prompt"]
+    assert captured_env == {
+        "MAX_ITERATIONS": "1",
+        "MAX_SEARCH_RESULTS_PER_QUERY": "3",
+        "TOTAL_WORDS": "900",
+        "DEEP_RESEARCH_BREADTH": None,
+    }
+
+
+def test_gpt_researcher_provider_uses_source_document_and_domain_controls(tmp_path: Path):
+    captured = {}
+
+    class FakeResearcher:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        async def conduct_research(self):
+            return "Seeded context."
+
+        async def write_report(self):
+            return "Seeded report."
+
+    request = ResearchRequest(
+        query="Seeded story",
+        content_path=tmp_path / "story.md",
+        metadata={
+            "research": {
+                "source_urls": ["https://example.com/source"],
+                "document_urls": ["https://example.com/doc.pdf"],
+                "query_domains": ["commerce.gov", "ustr.gov"],
+                "agent": "Investigative news researcher",
+                "role": "Prioritize primary public records.",
+                "headers": {"retrievers": "tavily,duckduckgo"},
+            }
+        },
+    )
+    provider = GPTResearcherProvider(
+        ResearchSettings(depth="standard", complement_source_urls=False),
+        researcher_cls=FakeResearcher,
+    )
+
+    result = asyncio.run(provider.research(request))
+
+    assert result.report == "Seeded report."
+    assert captured["report_source"] == "hybrid"
+    assert captured["source_urls"] == ["https://example.com/source"]
+    assert captured["document_urls"] == ["https://example.com/doc.pdf"]
+    assert captured["query_domains"] == ["commerce.gov", "ustr.gov"]
+    assert captured["complement_source_urls"] is False
+    assert captured["agent"] == "Investigative news researcher"
+    assert captured["role"] == "Prioritize primary public records."
+    assert captured["headers"] == {"retrievers": "tavily,duckduckgo"}
 
 
 def test_gpt_researcher_provider_recovers_sources_from_report_links(tmp_path: Path):

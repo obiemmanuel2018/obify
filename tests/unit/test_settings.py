@@ -87,6 +87,25 @@ def test_research_settings_parsed(tmp_path: Path):
         "  max_subtopics: 3\n"
         "  timeout_sec: 90\n"
         "  time_window: weekly\n"
+        "  source_urls:\n"
+        "    - https://example.com/source\n"
+        "  document_urls: https://example.com/doc.pdf\n"
+        "  query_domains:\n"
+        "    - commerce.gov\n"
+        "    - ustr.gov\n"
+        "  complement_source_urls: false\n"
+        "  max_iterations: 2\n"
+        "  max_search_results_per_query: 4\n"
+        "  curate_sources: true\n"
+        "  scraper: tavily_extract\n"
+        "  language: english\n"
+        "  fast_token_limit: 1000\n"
+        "  smart_token_limit: 3000\n"
+        "  strategic_token_limit: 2000\n"
+        "  browse_chunk_max_length: 4096\n"
+        "  summary_token_limit: 500\n"
+        "  similarity_threshold: 0.5\n"
+        "  user_agent: Obify Research Bot\n"
         "  discovery:\n"
         "    enabled: true\n"
         "    depth: standard\n"
@@ -115,6 +134,22 @@ def test_research_settings_parsed(tmp_path: Path):
         max_subtopics=3,
         timeout_sec=90.0,
         time_window="weekly",
+        source_urls=("https://example.com/source",),
+        document_urls=("https://example.com/doc.pdf",),
+        query_domains=("commerce.gov", "ustr.gov"),
+        complement_source_urls=False,
+        max_iterations=2,
+        max_search_results_per_query=4,
+        curate_sources=True,
+        scraper="tavily_extract",
+        language="english",
+        fast_token_limit=1000,
+        smart_token_limit=3000,
+        strategic_token_limit=2000,
+        browse_chunk_max_length=4096,
+        summary_token_limit=500,
+        similarity_threshold=0.5,
+        user_agent="Obify Research Bot",
         discovery=ResearchDiscoverySettings(enabled=True, depth="standard", max_topics=7),
         selected_topic=ResearchSelectedTopicSettings(depth="deep"),
     )

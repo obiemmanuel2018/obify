@@ -385,6 +385,247 @@ def test_discover_episode_writes_discovery_result_to_story(tmp_path: Path, monke
     assert "Candidate story report." in discovery_text
 
 
+def test_discover_episode_query_sets_manual_override(tmp_path: Path, monkeypatch):
+    content = tmp_path / "content"
+    channel = content / "channels" / "news-desk"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "name: News Desk\n"
+        "channel:\n"
+        "  mode: discovery_led\n"
+        "  beat: global economy\n"
+        "content:\n"
+        "  mode: news\n"
+        "  default_format: reported_update\n"
+        "discovery:\n"
+        "  enabled: true\n",
+        encoding="utf-8",
+    )
+    (video / "story.md").write_text("# Episode Brief\n\nFind the strongest update.", encoding="utf-8")
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(
+        f"content_root: {content.as_posix()}\n"
+        "research:\n"
+        "  provider: gpt_researcher\n",
+        encoding="utf-8",
+    )
+    captured = {}
+
+    class FakeResearchService:
+        def __init__(self, provider):
+            del provider
+
+        async def research(self, request):
+            captured["request"] = request
+            return SimpleNamespace(
+                request=request,
+                report="Manual focus report.",
+                claims=(),
+                sources=(),
+                open_questions=(),
+                conflicts=(),
+            )
+
+    monkeypatch.setattr("obify.cli.discover_commands._research_readiness", lambda settings: ())
+    monkeypatch.setattr("obify.cli.discover_commands.GPTResearcherProvider", lambda settings: object())
+    monkeypatch.setattr("obify.cli.discover_commands.ResearchService", FakeResearchService)
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--settings",
+            str(settings),
+            "discover",
+            "episode",
+            "episode-01",
+            "--query",
+            "rare earth export controls",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert captured["request"].query == "rare earth export controls"
+    assert captured["request"].metadata["query_override"] is True
+
+
+def test_discover_topics_writes_ranked_shortlist(tmp_path: Path, monkeypatch):
+    content = tmp_path / "content"
+    channel = content / "channels" / "news-desk"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "name: News Desk\n"
+        "channel:\n"
+        "  mode: discovery_led\n"
+        "  beat: global economy\n"
+        "content:\n"
+        "  mode: news\n"
+        "  default_format: reported_update\n"
+        "discovery:\n"
+        "  enabled: true\n",
+        encoding="utf-8",
+    )
+    (video / "story.md").write_text("# Episode Brief\n\nPlaceholder.", encoding="utf-8")
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(
+        f"content_root: {content.as_posix()}\n"
+        "research:\n"
+        "  provider: gpt_researcher\n",
+        encoding="utf-8",
+    )
+    captured = {}
+
+    class FakeResearchService:
+        def __init__(self, provider):
+            del provider
+
+        async def research(self, request):
+            captured["request"] = request
+            return SimpleNamespace(
+                request=request,
+                report=(
+                    "## Topic 1: Tariff uncertainty returns\n\n"
+                    "Why it matters: Importers face planning risk.\n\n"
+                    "## Topic 2: Rare earth controls tighten\n\n"
+                    "Why it matters: Supply chains feel pressure."
+                ),
+                sources=(),
+            )
+
+    monkeypatch.setattr("obify.cli.discover_commands._research_readiness", lambda settings: ())
+    monkeypatch.setattr("obify.cli.discover_commands.GPTResearcherProvider", lambda settings: object())
+    monkeypatch.setattr("obify.cli.discover_commands.ResearchService", FakeResearchService)
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--settings",
+            str(settings),
+            "discover",
+            "topics",
+            "episode-01",
+            "--query",
+            "rare earths",
+            "--max-topics",
+            "2",
+        ],
+    )
+
+    topics_text = (video / "cache" / "research" / "topics.md").read_text(encoding="utf-8")
+    topics_json = json.loads((video / "cache" / "research" / "topics.json").read_text(encoding="utf-8"))
+    assert result.exit_code == 0, result.output
+    assert "Topic discovery complete" in result.output
+    assert "1. Tariff uncertainty returns" in result.output
+    assert captured["request"].metadata["discovery_stage"] == "topics"
+    assert captured["request"].metadata["max_topics"] == 2
+    assert captured["request"].metadata["query_focus"] == "rare earths"
+    assert captured["request"].metadata.get("query_override") is None
+    assert "# Discovery Topics" in topics_text
+    assert topics_json[1]["title"] == "Rare earth controls tighten"
+
+
+def test_discover_topics_uses_research_discovery_config(tmp_path: Path, monkeypatch):
+    content = tmp_path / "content"
+    channel = content / "channels" / "news-desk"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "name: News Desk\n"
+        "channel:\n"
+        "  mode: discovery_led\n"
+        "  beat: global economy\n"
+        "content:\n"
+        "  mode: news\n"
+        "  default_format: reported_update\n"
+        "research:\n"
+        "  discovery:\n"
+        "    enabled: true\n"
+        "    depth: quick\n"
+        "    max_topics: 3\n",
+        encoding="utf-8",
+    )
+    (video / "story.md").write_text("# Episode Brief\n\nPlaceholder.", encoding="utf-8")
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(
+        f"content_root: {content.as_posix()}\n"
+        "research:\n"
+        "  provider: gpt_researcher\n"
+        "  depth: deep\n",
+        encoding="utf-8",
+    )
+    captured = {}
+
+    class FakeResearchService:
+        def __init__(self, provider):
+            captured["provider"] = provider
+
+        async def research(self, request):
+            captured["request"] = request
+            return SimpleNamespace(
+                request=request,
+                report=(
+                    "## Topic 1: One\n\nEvidence.\n\n"
+                    "## Topic 2: Two\n\nEvidence.\n\n"
+                    "## Topic 3: Three\n\nEvidence."
+                ),
+                sources=(),
+            )
+
+    def fake_provider(research_settings):
+        captured["settings"] = research_settings
+        return object()
+
+    monkeypatch.setattr("obify.cli.discover_commands._research_readiness", lambda settings: ())
+    monkeypatch.setattr("obify.cli.discover_commands.GPTResearcherProvider", fake_provider)
+    monkeypatch.setattr("obify.cli.discover_commands.ResearchService", FakeResearchService)
+
+    result = CliRunner().invoke(
+        cli,
+        ["--settings", str(settings), "discover", "topics", "episode-01"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert captured["request"].metadata["max_topics"] == 3
+    assert captured["settings"].depth == "quick"
+    assert "topics: 3" in result.output
+
+
+def test_discover_select_writes_selected_topic_to_story(tmp_path: Path):
+    content = tmp_path / "content"
+    channel = content / "channels" / "news-desk"
+    video = channel / "videos" / "episode-01"
+    cache = video / "cache" / "research"
+    cache.mkdir(parents=True)
+    (channel / "channel.yaml").write_text("name: News Desk\n", encoding="utf-8")
+    (video / "story.md").write_text("# Episode Brief\n\nPlaceholder.", encoding="utf-8")
+    (cache / "topics.json").write_text(
+        json.dumps(
+            [
+                {"index": 1, "title": "Tariff uncertainty returns", "body": "Importers face risk."},
+                {"index": 2, "title": "Rare earth controls tighten", "body": "Supply chains feel pressure."},
+            ],
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+
+    result = CliRunner().invoke(
+        cli,
+        ["--settings", str(settings), "discover", "select", "episode-01", "--topic", "2"],
+    )
+
+    story_text = (video / "story.md").read_text(encoding="utf-8")
+    assert result.exit_code == 0, result.output
+    assert "Topic selected" in result.output
+    assert "topic: 2. Rare earth controls tighten" in result.output
+    assert "## Selected Topic 2: Rare earth controls tighten" in story_text
+    assert "Supply chains feel pressure." in story_text
+
+
 def test_research_settings_for_story_uses_channel_time_window(tmp_path: Path):
     content = tmp_path / "content"
     channel = content / "channels" / "news-desk"
@@ -405,6 +646,35 @@ def test_research_settings_for_story_uses_channel_time_window(tmp_path: Path):
     )
 
     assert research.time_window == "weekly"
+
+
+def test_research_settings_for_story_uses_channel_depth_overrides(tmp_path: Path):
+    content = tmp_path / "content"
+    channel = content / "channels" / "news-desk"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "name: News Desk\n"
+        "research:\n"
+        "  depth: quick\n"
+        "  discovery:\n"
+        "    depth: standard\n"
+        "    max_topics: 4\n"
+        "  selected_topic:\n"
+        "    depth: deep\n",
+        encoding="utf-8",
+    )
+    story = video / "story.md"
+    story.write_text(
+        "# Story\n\n# Discovery Result\n\n## Selected Topic 2: Tariffs\n\nEvidence.",
+        encoding="utf-8",
+    )
+
+    base = Settings(research=ResearchSettings(depth="standard"))
+
+    assert _research_settings_for_story(base, story).depth == "quick"
+    assert _research_settings_for_story(base, story, stage="discovery").depth == "standard"
+    assert _research_settings_for_story(base, story, stage="selected_topic").depth == "deep"
 
 
 def test_research_settings_for_story_rejects_invalid_channel_time_window(tmp_path: Path):
@@ -2022,6 +2292,16 @@ def test_create_channel_uses_content_root(tmp_path: Path):
         "default_format": "long_form_narrative",
     }
     assert data["defaults"]["output"]["ken_burns_quality"] == "premium"
+    assert data["publishing"]["youtube"]["thumbnail"]["default_count"] == 1
+    assert "cinematic" in data["publishing"]["youtube"]["thumbnail"]["default_brief"]
+    assert data["publishing"]["youtube"]["thumbnail"]["public_figures"]["enabled"] is True
+    assert (
+        data["publishing"]["youtube"]["thumbnail"]["public_figures"][
+            "require_episode_relevance"
+        ]
+        is True
+    )
+    assert data["publishing"]["youtube"]["description"]["include_sources"] is True
     command_guide = channel / "command.md"
     assert command_guide.exists()
     command_text = command_guide.read_text(encoding="utf-8")
@@ -2031,6 +2311,17 @@ def test_create_channel_uses_content_root(tmp_path: Path):
     assert "obify script develop episode-01" in command_text
     assert "obify presentation" not in command_text
     assert "obify build episode-01 --force" in command_text
+    assert "obify timeline export episode-01" in command_text
+    assert "cache/timeline/timeline.json" in command_text
+    assert "accurate YouTube chapters" in command_text
+    assert "obify publish plan episode-01" in command_text
+    assert '--brief "..."' in command_text
+    assert "source links when available" in command_text
+    assert "`channel.yaml` under `publishing.youtube`" in command_text
+    assert "obify publish thumbnail episode-01" in command_text
+    assert "By default this generates one thumbnail image" in command_text
+    assert "obify publish review episode-01" in command_text
+    assert "obify publish package episode-01" in command_text
     assert "obify generate all episode-01" not in command_text
     generation_commands = [
         "obify generate stills episode-01",
@@ -2045,6 +2336,12 @@ def test_create_channel_uses_content_root(tmp_path: Path):
     )
     assert command_text.index("obify build episode-01 --force") > command_text.index(
         "obify generate motion episode-01"
+    )
+    assert command_text.index("obify timeline export episode-01") > command_text.index(
+        "obify build episode-01 --force"
+    )
+    assert command_text.index("obify publish plan episode-01") > command_text.index(
+        "obify timeline export episode-01"
     )
     assert "obify research run" not in result.output
 
@@ -2102,16 +2399,34 @@ def test_create_channel_accepts_content_defaults(tmp_path: Path):
         "default_format": "reported_update",
     }
     assert data["channel"]["mode"] == "discovery_led"
-    assert data["discovery"]["enabled"] is True
+    assert "discovery" not in data
+    assert data["research"]["discovery"]["enabled"] is True
+    assert data["research"]["discovery"]["depth"] == "standard"
+    assert data["research"]["discovery"]["max_topics"] == 5
+    assert data["research"]["selected_topic"]["depth"] == "deep"
     assert data["presentation"]["profile"] == "news"
+    assert data["publishing"]["youtube"]["thumbnail"]["default_count"] == 1
+    assert data["publishing"]["youtube"]["thumbnail"]["public_figures"]["enabled"] is True
     command_text = (channel / "command.md").read_text(encoding="utf-8")
     assert "next commands:" not in result.output
     assert "research run stamps reporting_cutoff into story.md" not in result.output
-    assert "obify discover episode episode-01 --write-story" in command_text
+    assert "obify discover topics episode-01" in command_text
+    assert "obify discover select episode-01 --topic 1" in command_text
     assert "obify research run episode-01" not in command_text
     assert "obify script develop episode-01" in command_text
     assert "obify presentation" not in command_text
     assert "obify build episode-01 --force" in command_text
+    assert "obify timeline export episode-01" in command_text
+    assert "cache/timeline/timeline.json" in command_text
+    assert "accurate YouTube chapters" in command_text
+    assert "obify publish plan episode-01" in command_text
+    assert '--brief "..."' in command_text
+    assert "source links when available" in command_text
+    assert "`channel.yaml` under `publishing.youtube`" in command_text
+    assert "obify publish thumbnail episode-01" in command_text
+    assert "By default this generates one thumbnail image" in command_text
+    assert "obify publish review episode-01" in command_text
+    assert "obify publish package episode-01" in command_text
     assert "obify generate all episode-01" not in command_text
     generation_commands = [
         "obify generate stills episode-01",
@@ -2127,6 +2442,252 @@ def test_create_channel_accepts_content_defaults(tmp_path: Path):
     assert command_text.index("obify build episode-01 --force") > command_text.index(
         "obify generate motion episode-01"
     )
+    assert command_text.index("obify timeline export episode-01") > command_text.index(
+        "obify build episode-01 --force"
+    )
+    assert command_text.index("obify publish plan episode-01") > command_text.index(
+        "obify timeline export episode-01"
+    )
+
+
+def test_publish_plan_writes_youtube_package(tmp_path: Path):
+    video = tmp_path / "episode-01"
+    video.mkdir()
+    (video / "story.md").write_text(
+        "---\n"
+        "title: Widow of Zarephath\n"
+        "---\n"
+        "\n"
+        "A widow faces a impossible choice during famine.",
+        encoding="utf-8",
+    )
+
+    with patch(
+        "obify.planning.development.providers.factory.build_story_development_provider",
+        return_value=_FakePublisherProvider(),
+    ):
+        result = CliRunner().invoke(cli, ["publish", "plan", str(video)])
+
+    assert result.exit_code == 0, result.output
+    package_path = video / "publish" / "youtube-package.json"
+    prompt_path = video / "publish" / "thumbnail-prompt.md"
+    assert package_path.exists()
+    assert prompt_path.exists()
+    package = json.loads(package_path.read_text(encoding="utf-8"))
+    assert package["selected_title"] == "Widow of Zarephath"
+    assert "thumbnail" in package
+    assert "prompt" in package["thumbnail"]
+
+
+class _FakePublisherProvider:
+    def invoke_stage(self, agent_input, context):
+        metadata = context.request.metadata
+        title = context.request.title or "Episode"
+        brief = metadata.get("publish_brief") or ""
+        settings = metadata.get("publishing_settings") or {}
+        public_figures = metadata.get("public_figures") or {}
+        chapters = metadata.get("chapter_candidates") or [{"time": "0:00", "title": "Opening"}]
+        sources = metadata.get("source_candidates") or []
+        return {
+            "structured_response": {
+                "stage": "publisher",
+                "summary": "Prepared YouTube package.",
+                "data": {
+                    "selected_title": title,
+                    "title_options": [title, f"Why {title} Matters", f"{title} Explained"],
+                    "description": f"{title}\n\nChapters:\n0:00 Opening",
+                    "thumbnail": {
+                        "concept": "Cinematic episode tension.",
+                        "brief": brief,
+                        "prompt": (
+                            f"Create a cinematic YouTube thumbnail for {title}. "
+                            f"{brief} {public_figures.get('policy', '')}"
+                        ).strip(),
+                        "negative_prompt": "misleading evidence, fake documents, clutter",
+                        "text_overlay": title.upper(),
+                        "composition_notes": "One clear subject and strong contrast.",
+                        "public_figures": public_figures,
+                    },
+                    "tags": ["story", "documentary"],
+                    "hashtags": ["#Story", "#Documentary"],
+                    "chapters": chapters,
+                    "sources": sources,
+                    "pinned_comment": "What stood out to you?",
+                    "seo_notes": ["Clear title and honest thumbnail."],
+                    "upload_checklist": ["Watch the MP4.", "Check thumbnail readability."],
+                },
+            }
+        }
+
+
+def test_publish_plan_uses_channel_thumbnail_defaults(tmp_path: Path):
+    content = tmp_path / "content"
+    channel = content / "channels" / "ledger"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "name: Ledger\n"
+        "publishing:\n"
+        "  youtube:\n"
+        "    thumbnail:\n"
+        "      default_brief: cinematic geopolitical cover with public figures only if central\n"
+        "      default_count: 2\n"
+        "      public_figures:\n"
+        "        enabled: true\n"
+        "        require_episode_relevance: true\n"
+        "        policy: Use presidents only when the episode is directly about them.\n",
+        encoding="utf-8",
+    )
+    (video / "story.md").write_text("---\ntitle: Trade War\n---\n\nStory.", encoding="utf-8")
+
+    with patch(
+        "obify.planning.development.providers.factory.build_story_development_provider",
+        return_value=_FakePublisherProvider(),
+    ):
+        result = CliRunner().invoke(cli, ["publish", "plan", str(video)])
+
+    assert result.exit_code == 0, result.output
+    package = json.loads((video / "publish" / "youtube-package.json").read_text(encoding="utf-8"))
+    assert package["thumbnail"]["brief"] == (
+        "cinematic geopolitical cover with public figures only if central"
+    )
+    assert package["thumbnail"]["public_figures"]["enabled"] is True
+    assert "Use presidents only" in package["thumbnail"]["prompt"]
+    assert package["publishing_settings"]["thumbnail"]["default_count"] == 2
+
+
+def test_publish_plan_cli_brief_overrides_channel_default(tmp_path: Path):
+    content = tmp_path / "content"
+    channel = content / "channels" / "ledger"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "name: Ledger\n"
+        "publishing:\n"
+        "  youtube:\n"
+        "    thumbnail:\n"
+        "      default_brief: channel default brief\n",
+        encoding="utf-8",
+    )
+    (video / "story.md").write_text("---\ntitle: Trade War\n---\n\nStory.", encoding="utf-8")
+
+    with patch(
+        "obify.planning.development.providers.factory.build_story_development_provider",
+        return_value=_FakePublisherProvider(),
+    ):
+        result = CliRunner().invoke(
+            cli,
+            [
+                "publish",
+                "plan",
+                str(video),
+                "--brief",
+                "Focus on betrayal and make it cinematic",
+            ],
+        )
+
+    assert result.exit_code == 0, result.output
+    package = json.loads((video / "publish" / "youtube-package.json").read_text(encoding="utf-8"))
+    assert package["thumbnail"]["brief"] == "Focus on betrayal and make it cinematic"
+    assert "channel default brief" not in package["thumbnail"]["prompt"]
+
+
+def test_publish_thumbnail_defaults_to_one_image_with_fake_provider(tmp_path: Path):
+    video = tmp_path / "episode-01"
+    video.mkdir()
+    (video / "story.md").write_text("---\ntitle: Episode One\n---\n\nStory.", encoding="utf-8")
+
+    with patch(
+        "obify.planning.development.providers.factory.build_story_development_provider",
+        return_value=_FakePublisherProvider(),
+    ):
+        planned = CliRunner().invoke(cli, ["publish", "plan", str(video)])
+    assert planned.exit_code == 0, planned.output
+
+    result = CliRunner().invoke(cli, ["publish", "thumbnail", str(video), "--provider", "fake"])
+
+    assert result.exit_code == 0, result.output
+    assert "Thumbnail jobs complete: 1" in result.output
+    assert (video / "assets" / "thumbnails" / "thumbnail-01.png").exists()
+    assert not (video / "assets" / "thumbnails" / "thumbnail-02.png").exists()
+    package = json.loads((video / "publish" / "youtube-package.json").read_text(encoding="utf-8"))
+    assert package["thumbnail"]["generated_paths"] == ["assets/thumbnails/thumbnail-01.png"]
+
+
+def test_publish_thumbnail_uses_channel_default_count_when_count_is_omitted(tmp_path: Path):
+    content = tmp_path / "content"
+    channel = content / "channels" / "ledger"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "name: Ledger\n"
+        "publishing:\n"
+        "  youtube:\n"
+        "    thumbnail:\n"
+        "      default_count: 2\n",
+        encoding="utf-8",
+    )
+    (video / "story.md").write_text("---\ntitle: Episode One\n---\n\nStory.", encoding="utf-8")
+
+    with patch(
+        "obify.planning.development.providers.factory.build_story_development_provider",
+        return_value=_FakePublisherProvider(),
+    ):
+        planned = CliRunner().invoke(cli, ["publish", "plan", str(video)])
+    assert planned.exit_code == 0, planned.output
+
+    result = CliRunner().invoke(cli, ["publish", "thumbnail", str(video), "--provider", "fake"])
+
+    assert result.exit_code == 0, result.output
+    assert "Thumbnail jobs complete: 2" in result.output
+    assert (video / "assets" / "thumbnails" / "thumbnail-01.png").exists()
+    assert (video / "assets" / "thumbnails" / "thumbnail-02.png").exists()
+
+
+def test_publish_thumbnail_count_generates_multiple_images_with_fake_provider(tmp_path: Path):
+    video = tmp_path / "episode-01"
+    video.mkdir()
+    (video / "story.md").write_text("---\ntitle: Episode One\n---\n\nStory.", encoding="utf-8")
+
+    with patch(
+        "obify.planning.development.providers.factory.build_story_development_provider",
+        return_value=_FakePublisherProvider(),
+    ):
+        planned = CliRunner().invoke(cli, ["publish", "plan", str(video)])
+    assert planned.exit_code == 0, planned.output
+
+    result = CliRunner().invoke(
+        cli,
+        ["publish", "thumbnail", str(video), "--provider", "fake", "--count", "3"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Thumbnail jobs complete: 3" in result.output
+    assert (video / "assets" / "thumbnails" / "thumbnail-01.png").exists()
+    assert (video / "assets" / "thumbnails" / "thumbnail-02.png").exists()
+    assert (video / "assets" / "thumbnails" / "thumbnail-03.png").exists()
+
+
+def test_publish_review_and_package_write_upload_files(tmp_path: Path):
+    video = tmp_path / "episode-01"
+    video.mkdir()
+    (video / "story.md").write_text("---\ntitle: Episode One\n---\n\nStory.", encoding="utf-8")
+
+    with patch(
+        "obify.planning.development.providers.factory.build_story_development_provider",
+        return_value=_FakePublisherProvider(),
+    ):
+        planned = CliRunner().invoke(cli, ["publish", "plan", str(video)])
+    assert planned.exit_code == 0, planned.output
+
+    reviewed = CliRunner().invoke(cli, ["publish", "review", str(video)])
+    packaged = CliRunner().invoke(cli, ["publish", "package", str(video)])
+
+    assert reviewed.exit_code == 0, reviewed.output
+    assert packaged.exit_code == 0, packaged.output
+    assert (video / "publish" / "youtube-review.md").exists()
+    assert (video / "publish" / "youtube-final.json").exists()
+    assert (video / "publish" / "youtube-final.md").exists()
 
 
 def test_create_video_creates_expected_episode_skeleton(tmp_path: Path):

@@ -96,6 +96,16 @@ research:
   # Optional recency scope for news research: daily, weekly, or monthly.
   # weekly starts on Monday and all windows end at reporting_cutoff.
   time_window: weekly
+  discovery:
+    # Used by `obify discover topics`. Channels can override this under
+    # research.discovery in channel.yaml.
+    enabled: false
+    depth: standard              # one of: quick, standard, deep
+    max_topics: 5
+  selected_topic:
+    # Used by `obify research run` after `obify discover select` writes a
+    # Discovery Result into story.md.
+    depth: deep                  # one of: quick, standard, deep
   # quick uses GPT Researcher's quick_search. standard and deep both use
   # recursive research; deep uses a wider, deeper internal preset.
   # Optional override. Defaults are quick=180, standard=900, deep=1800.

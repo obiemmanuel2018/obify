@@ -54,20 +54,24 @@ content:
   mode: news
   default_format: market_explainer
   character_policy: disabled
-discovery:
-  enabled: true
-  cadence: weekly
-  selection_rules:
-    - freshness
-    - source strength
-    - audience relevance
-    - consequence
-    - visual potential
-  coverage_lanes:
-    - trade policy
-    - export controls
-    - chips and AI
 research:
+  discovery:
+    enabled: true
+    depth: standard
+    max_topics: 5
+    cadence: weekly
+    selection_rules:
+      - freshness
+      - source strength
+      - audience relevance
+      - consequence
+      - visual potential
+    coverage_lanes:
+      - trade policy
+      - export controls
+      - chips and AI
+  selected_topic:
+    depth: deep
   source_priorities:
     - official government releases
     - company filings

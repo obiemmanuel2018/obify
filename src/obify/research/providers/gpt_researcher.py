@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import importlib.metadata
+import inspect
 import os
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
 from typing import Any, Iterable
+from urllib.parse import urlparse
 
-from obify.core.story_sections import research_story_context
 from obify.core.settings import ResearchSettings
+from obify.research.briefs import build_research_brief
 from obify.research.models import RawResearchResult, ResearchRequest
 
 
@@ -37,7 +39,6 @@ _RECURSIVE_RESEARCH_PRESETS = {
 }
 
 _QUICK_RESEARCH_TIMEOUT_SEC = 180
-_MAX_STORY_CONTEXT_CHARS = 12000
 
 
 class GPTResearcherProvider:
@@ -54,26 +55,28 @@ class GPTResearcherProvider:
 
     async def research(self, request: ResearchRequest) -> RawResearchResult:
         cls = self._researcher_cls or _load_gpt_researcher()
-        query = _query_for_request(request, self.settings)
+        brief = build_research_brief(request, self.settings)
         recursive_config = _recursive_config(self.settings)
         timeout_sec = _timeout_sec(self.settings)
-        resolved_window = _resolve_time_window(request, self.settings)
+
         with _temporary_env(_provider_env(self.settings)):
             researcher = cls(
-                query=query,
+                query=brief.query,
                 report_format=self.settings.report_format,
                 report_type=_report_type(self.settings),
+                report_source="web",
                 tone=self.settings.tone,
                 max_subtopics=self.settings.max_subtopics,
             )
             if self.settings.depth == "quick":
                 context = await _call_maybe_async(
                     researcher.quick_search,
-                    query=query,
+                    query=brief.query,
                 )
                 report = await _call_maybe_async(
                     researcher.write_report,
                     ext_context=context,
+                    custom_prompt=brief.report_prompt,
                 )
             else:
                 try:
@@ -87,13 +90,18 @@ class GPTResearcherProvider:
                         f"after {timeout_sec:.0f} seconds. Increase "
                         "research.timeout_sec or use a shallower research depth."
                     ) from exc
-                report = await _call_maybe_async(researcher.write_report)
+                report = await _call_maybe_async(
+                    researcher.write_report,
+                    custom_prompt=brief.report_prompt,
+                )
 
-        sources = _sources(researcher)
+        report_text = str(report or "")
+        context_text = _context_text(researcher, context)
+        sources = _sources(researcher, report=report_text, context=context_text)
         images = _images(researcher)
         return RawResearchResult(
-            report=str(report or ""),
-            context=_context_text(researcher, context),
+            report=report_text,
+            context=context_text,
             sources=tuple(sources),
             claims=(),
             quotes=(),
@@ -116,12 +124,9 @@ class GPTResearcherProvider:
                 "total_words": recursive_config["total_words"],
                 "timeout_sec": timeout_sec,
                 "time_window": self.settings.time_window,
-                "time_window_start": _format_datetime(resolved_window[0])
-                if resolved_window
-                else None,
-                "time_window_end": _format_datetime(resolved_window[1])
-                if resolved_window
-                else None,
+                "time_window_start": brief.time_window_start,
+                "time_window_end": brief.time_window_end,
+                "query_override": bool(request.metadata.get("query_override")),
             },
         )
 
@@ -184,190 +189,6 @@ def _load_gpt_researcher() -> Any:
             "gpt-researcher package is required for research.provider=gpt_researcher"
         ) from exc
     return GPTResearcher
-
-
-def _query_for_request(
-    request: ResearchRequest,
-    settings: ResearchSettings | None = None,
-) -> str:
-    parts = [
-        f"Research objective: {request.query.strip()}",
-    ]
-    instruction = _time_window_instruction(request, settings)
-    if instruction:
-        parts.append(instruction)
-    channel_context = _channel_context_for_request(request)
-    if channel_context:
-        parts.extend(["", "Channel operating brief:", channel_context])
-    story_context = _story_context_for_request(request)
-    if story_context:
-        parts.extend(
-            [
-                "",
-                "Story brief/source material:",
-                story_context,
-                "",
-                _research_task_for_request(request),
-            ]
-        )
-    return "\n".join(part for part in parts if part)
-
-
-def _research_task_for_request(request: ResearchRequest) -> str:
-    channel = request.metadata.get("channel")
-    discovery = request.metadata.get("discovery")
-    discovery_enabled = (
-        isinstance(channel, dict)
-        and channel.get("mode") == "discovery_led"
-        or isinstance(discovery, dict)
-        and bool(discovery.get("enabled"))
-    )
-    base = (
-        "Research task: find current, citable, public sources that verify, update, "
-        "contextualize, or challenge the story brief. Prioritize primary sources "
-        "and reputable reporting. Surface conflicts, dates, open questions, and "
-        "media leads that would help produce the episode."
-    )
-    if not discovery_enabled:
-        return base
-    return (
-        base
-        + " Because this is a discovery-led channel, identify multiple candidate episode stories "
-        "inside the channel beat, compare them by freshness, source strength, audience relevance, "
-        "consequence, visual potential, and unresolved tension, then recommend the strongest episode "
-        "angle. Include the recommended angle, why it wins, what evidence supports it, what remains "
-        "uncertain, and what viewers should watch next."
-    )
-
-
-def _channel_context_for_request(request: ResearchRequest) -> str | None:
-    lines: list[str] = []
-    channel = request.metadata.get("channel")
-    if isinstance(channel, dict):
-        for label, key in (
-            ("Mode", "mode"),
-            ("Beat", "beat"),
-            ("Audience", "audience"),
-            ("Episode goal", "episode_goal"),
-        ):
-            value = _metadata_text(channel.get(key))
-            if value:
-                lines.append(f"{label}: {value}")
-    discovery = request.metadata.get("discovery")
-    if isinstance(discovery, dict):
-        enabled = discovery.get("enabled")
-        if enabled is not None:
-            lines.append(f"Discovery enabled: {bool(enabled)}")
-        for label, key in (
-            ("Cadence", "cadence"),
-            ("Selection rules", "selection_rules"),
-            ("Coverage lanes", "coverage_lanes"),
-        ):
-            value = _metadata_text(discovery.get(key))
-            if value:
-                lines.append(f"{label}: {value}")
-    research = request.metadata.get("research")
-    if isinstance(research, dict):
-        for label, key in (
-            ("Source priorities", "source_priorities"),
-            ("Avoid sources", "avoid_sources"),
-        ):
-            value = _metadata_text(research.get(key))
-            if value:
-                lines.append(f"{label}: {value}")
-    return "\n".join(lines) if lines else None
-
-
-def _metadata_text(value: Any) -> str | None:
-    if isinstance(value, str) and value.strip():
-        return value.strip()
-    if isinstance(value, list):
-        items = [str(item).strip() for item in value if str(item).strip()]
-        return "; ".join(items) if items else None
-    return None
-
-
-def _time_window_instruction(
-    request: ResearchRequest,
-    settings: ResearchSettings | None,
-) -> str | None:
-    if not settings or not settings.time_window:
-        return None
-    window = settings.time_window
-    resolved = _resolve_time_window(request, settings)
-    if resolved is None:
-        return (
-            f"Research time window: focus on the current {window} reporting "
-            "window. Use older sources only for background or long-running context."
-        )
-    start, cutoff = resolved
-    return (
-        "Research time window: focus on developments from "
-        f"{_format_datetime(start)} through {_format_datetime(cutoff)} "
-        f"(the current {window} reporting window). Use older sources only "
-        "for background or long-running context."
-    )
-
-
-def _resolve_time_window(
-    request: ResearchRequest,
-    settings: ResearchSettings | None,
-) -> tuple[datetime, datetime] | None:
-    if not settings or not settings.time_window:
-        return None
-    cutoff = _parse_datetime(request.reporting_cutoff)
-    if cutoff is None:
-        return None
-    window = settings.time_window
-    if window == "daily":
-        start = cutoff.replace(hour=0, minute=0, second=0, microsecond=0)
-    elif window == "weekly":
-        day_start = cutoff.replace(hour=0, minute=0, second=0, microsecond=0)
-        start = day_start - timedelta(days=day_start.weekday())
-    elif window == "monthly":
-        start = cutoff.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    else:
-        return None
-    return start, cutoff
-
-
-def _parse_datetime(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-
-
-def _format_datetime(value: datetime) -> str:
-    return value.isoformat().replace("+00:00", "Z")
-
-
-def _story_context_for_request(request: ResearchRequest) -> str | None:
-    try:
-        text = request.content_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-    text = _strip_story_frontmatter(text).strip()
-    if not text:
-        return None
-    sectioned = research_story_context(text)
-    if sectioned:
-        text = sectioned
-    if len(text) <= _MAX_STORY_CONTEXT_CHARS:
-        return text
-    return f"{text[:_MAX_STORY_CONTEXT_CHARS].rstrip()}\n\n[Story brief truncated.]"
-
-
-def _strip_story_frontmatter(text: str) -> str:
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return text
-    for index, line in enumerate(lines[1:], start=1):
-        if line.strip() == "---":
-            return "\n".join(lines[index + 1 :])
-    return text
 
 
 def _report_type(settings: ResearchSettings) -> str:
@@ -434,55 +255,187 @@ def _temporary_env(values: dict[str, str]):
 
 
 async def _call_maybe_async(func, *args, **kwargs):
+    kwargs = _supported_kwargs(func, kwargs)
     result = func(*args, **kwargs)
     if hasattr(result, "__await__"):
         return await result
     return result
 
 
-def _sources(researcher: Any) -> list[dict[str, Any]]:
-    raw = _safe_call(researcher, "get_research_sources")
-    if raw is None:
-        urls = _safe_call(researcher, "get_source_urls") or []
-        raw = [{"url": url} for url in urls]
-    parsed: list[dict[str, Any]] = []
-    for index, item in enumerate(_iter_mappings(raw), start=1):
-        url = _text(item, "url") or _text(item, "link")
-        if not url:
-            continue
-        title = _text(item, "title") or _text(item, "name") or url
-        parsed.append(
-            {
-                "id": _safe_id(_text(item, "id") or f"source_{index:02d}"),
-                "url": url,
-                "title": title,
-                "publisher": _text(item, "publisher") or _text(item, "source"),
-                "published_at": _text(item, "published_at") or _text(item, "date"),
-                "retrieved_at": _text(item, "retrieved_at"),
-                "source_type": _source_type(item),
-                "content_excerpt": _text(item, "content") or _text(item, "raw_content"),
-                "metadata": {
-                    key: value
-                    for key, value in item.items()
-                    if key
-                    not in {
-                        "id",
-                        "url",
-                        "link",
-                        "title",
-                        "name",
-                        "publisher",
-                        "source",
-                        "published_at",
-                        "date",
-                        "retrieved_at",
-                        "content",
-                        "raw_content",
-                    }
-                },
+def _supported_kwargs(func: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    if not kwargs:
+        return kwargs
+    try:
+        signature = inspect.signature(func)
+    except (TypeError, ValueError):
+        return kwargs
+    if any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in signature.parameters.values()):
+        return kwargs
+    return {key: value for key, value in kwargs.items() if key in signature.parameters}
+
+
+def _sources(
+    researcher: Any,
+    *,
+    report: str | None = None,
+    context: str | None = None,
+) -> list[dict[str, Any]]:
+    raw_items = _source_items_from_researcher(researcher)
+    parsed = [_source_from_mapping(index, item) for index, item in enumerate(raw_items, start=1)]
+    parsed = [source for source in parsed if source]
+    recovered = _sources_from_text(report, context, start_index=len(parsed) + 1)
+    return _merge_sources(parsed, recovered)
+
+
+def _source_items_from_researcher(researcher: Any) -> list[dict[str, Any]]:
+    sources = list(_iter_mappings(_safe_call(researcher, "get_research_sources") or []))
+    if sources:
+        return sources
+
+    urls = _safe_call(researcher, "get_source_urls") or []
+    sources = [{"url": url} for url in urls if isinstance(url, str) and url.strip()]
+    if sources:
+        return sources
+
+    return _source_items_from_attributes(researcher)
+
+
+def _source_from_mapping(index: int, item: dict[str, Any]) -> dict[str, Any] | None:
+    url = _text(item, "url") or _text(item, "link")
+    if not url:
+        return None
+    title = _text(item, "title") or _text(item, "name") or url
+    return {
+        "id": _safe_id(_text(item, "id") or f"source_{index:02d}"),
+        "url": url,
+        "title": title,
+        "publisher": _text(item, "publisher") or _text(item, "source"),
+        "published_at": _text(item, "published_at") or _text(item, "date"),
+        "retrieved_at": _text(item, "retrieved_at"),
+        "source_type": _source_type(item),
+        "content_excerpt": _text(item, "content") or _text(item, "raw_content"),
+        "metadata": {
+            key: value
+            for key, value in item.items()
+            if key
+            not in {
+                "id",
+                "url",
+                "link",
+                "title",
+                "name",
+                "publisher",
+                "source",
+                "published_at",
+                "date",
+                "retrieved_at",
+                "content",
+                "raw_content",
             }
-        )
-    return parsed
+        },
+    }
+
+
+def _source_items_from_attributes(researcher: Any) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for name in (
+        "research_sources",
+        "sources",
+        "source_urls",
+        "visited_urls",
+        "visited_source_urls",
+        "scraped_sources",
+    ):
+        value = getattr(researcher, name, None)
+        if not value:
+            continue
+        if isinstance(value, set):
+            value = list(value)
+        if isinstance(value, str):
+            items.append({"url": value})
+        elif isinstance(value, (list, tuple)):
+            for entry in value:
+                if isinstance(entry, str):
+                    items.append({"url": entry})
+                elif isinstance(entry, dict):
+                    items.append(entry)
+    return items
+
+
+def _sources_from_text(
+    *values: str | None,
+    start_index: int,
+) -> list[dict[str, Any]]:
+    sources: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for value in values:
+        if not value:
+            continue
+        for title, url in _markdown_links(value):
+            clean = _clean_url(url)
+            if not clean or clean in seen:
+                continue
+            seen.add(clean)
+            sources.append(_source_from_url(clean, start_index + len(sources), title=title))
+        for url in _bare_urls(value):
+            clean = _clean_url(url)
+            if not clean or clean in seen:
+                continue
+            seen.add(clean)
+            sources.append(_source_from_url(clean, start_index + len(sources)))
+    return sources
+
+
+def _markdown_links(value: str) -> list[tuple[str, str]]:
+    return [
+        (title.strip(), url.strip())
+        for title, url in re.findall(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", value)
+    ]
+
+
+def _bare_urls(value: str) -> list[str]:
+    return re.findall(r"(?<!\()https?://[^\s<>\]\)]+", value)
+
+
+def _clean_url(value: str) -> str | None:
+    url = value.strip().rstrip(".,;:)]}")
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    return url
+
+
+def _source_from_url(url: str, index: int, *, title: str | None = None) -> dict[str, Any]:
+    parsed = urlparse(url)
+    fallback_title = parsed.netloc.removeprefix("www.")
+    return {
+        "id": f"source_{index:02d}",
+        "url": url,
+        "title": title or fallback_title,
+        "publisher": fallback_title,
+        "source_type": "unknown",
+        "metadata": {"recovered_from": "report_text"},
+    }
+
+
+def _merge_sources(
+    primary: list[dict[str, Any]],
+    recovered: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for source in [*primary, *recovered]:
+        url = source.get("url")
+        if not isinstance(url, str) or not url.strip():
+            continue
+        normalized = url.strip()
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        item = dict(source)
+        item["id"] = f"source_{len(merged) + 1:02d}"
+        merged.append(item)
+    return merged
 
 
 def _images(researcher: Any) -> list[dict[str, Any]]:

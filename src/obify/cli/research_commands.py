@@ -21,6 +21,7 @@ from obify.research.providers import (
 from obify.services.scripts import with_channel_context
 
 _RESEARCH_TIME_WINDOWS = {"daily", "weekly", "monthly"}
+_RESEARCH_DEPTHS = {"quick", "standard", "deep"}
 
 
 @cli.group(name="research")
@@ -86,7 +87,9 @@ def research_run_cmd(
     )
     click.echo(f"Research: {story}")
     click.echo(f"provider: {selected_provider}")
-    service = ResearchService(GPTResearcherProvider(_research_settings_for_story(settings, story)))
+    service = ResearchService(
+        GPTResearcherProvider(_research_settings_for_story(settings, story, stage="selected_topic"))
+    )
     dossier = asyncio.run(service.research(research_request))
     if generated_cutoff:
         _write_story_frontmatter_value(story, "reporting_cutoff", generated_cutoff)
@@ -107,7 +110,7 @@ def _research_readiness(settings: Settings):
     return ()
 
 
-def _research_settings_for_story(settings: Settings, story: Path):
+def _research_settings_for_story(settings: Settings, story: Path, *, stage: str | None = None):
     try:
         project_config = load_project_config(story.parent)
     except (OSError, ValueError):
@@ -115,15 +118,77 @@ def _research_settings_for_story(settings: Settings, story: Path):
     research = project_config.effective_config.get("research")
     if not isinstance(research, dict):
         return settings.research
+    selected = settings.research
     time_window = research.get("time_window")
-    if not isinstance(time_window, str) or not time_window.strip():
-        return settings.research
-    normalized = time_window.strip()
-    if normalized not in _RESEARCH_TIME_WINDOWS:
-        raise click.ClickException(
-            "research.time_window must be one of: daily, monthly, weekly"
+    if isinstance(time_window, str) and time_window.strip():
+        normalized = time_window.strip()
+        if normalized not in _RESEARCH_TIME_WINDOWS:
+            raise click.ClickException(
+                "research.time_window must be one of: daily, monthly, weekly"
+            )
+        selected = replace(selected, time_window=normalized)
+    depth = _research_depth_from_config(research, "research.depth")
+    if depth:
+        selected = replace(selected, depth=depth)
+    if stage == "discovery":
+        selected = _with_research_stage_depth(
+            selected,
+            research.get("discovery"),
+            label="research.discovery.depth",
+            fallback=selected.discovery.depth,
         )
-    return replace(settings.research, time_window=normalized)
+    elif stage == "selected_topic" and _story_has_selected_discovery_topic(story):
+        selected = _with_research_stage_depth(
+            selected,
+            research.get("selected_topic"),
+            label="research.selected_topic.depth",
+            fallback=selected.selected_topic.depth,
+        )
+    return selected
+
+
+def _research_discovery_max_topics(settings: Settings, story: Path) -> int:
+    try:
+        project_config = load_project_config(story.parent)
+    except (OSError, ValueError):
+        return settings.research.discovery.max_topics
+    research = project_config.effective_config.get("research")
+    if not isinstance(research, dict):
+        return settings.research.discovery.max_topics
+    discovery = research.get("discovery")
+    if not isinstance(discovery, dict) or "max_topics" not in discovery:
+        return settings.research.discovery.max_topics
+    value = discovery.get("max_topics")
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
+    raise click.ClickException("research.discovery.max_topics must be an integer of at least 1")
+
+
+def _with_research_stage_depth(settings, value, *, label: str, fallback: str | None):
+    depth = _research_depth_from_config(value, label)
+    if not depth and fallback:
+        depth = fallback
+    return replace(settings, depth=depth) if depth else settings
+
+
+def _research_depth_from_config(value, label: str) -> str | None:
+    if not isinstance(value, dict):
+        return None
+    raw = value.get("depth")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    depth = raw.strip()
+    if depth not in _RESEARCH_DEPTHS:
+        raise click.ClickException(f"{label} must be one of: deep, quick, standard")
+    return depth
+
+
+def _story_has_selected_discovery_topic(story: Path) -> bool:
+    try:
+        text = story.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return "## Selected Topic " in text or "# Discovery Result" in text
 
 
 def _utc_reporting_cutoff() -> str:

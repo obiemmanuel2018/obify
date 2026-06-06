@@ -123,9 +123,10 @@ Options:
   Default episode format for this channel.
 
 --channel-mode [discovery_led|source_led]
-  How episodes are chosen. `discovery_led` lets research find the strongest
-  current story inside the channel beat. `source_led` expects the user to supply
-  the episode material, topic, product, lesson, or story.
+  How episodes are chosen. `discovery_led` lets research create a ranked topic
+  shortlist inside the channel beat, then you select one with
+  `obify discover select --topic N`. `source_led` expects the user to supply the
+  episode material, topic, product, lesson, or story.
 
 --ken-burns-quality [standard|premium]
   Default still-image motion quality for the channel.
@@ -140,8 +141,25 @@ content:
 channel:
   mode: discovery_led
   beat: Describe the recurring subject area this channel covers.
-discovery:
-  enabled: true
+research:
+  discovery:
+    enabled: true
+    depth: standard
+    max_topics: 5
+  selected_topic:
+    depth: deep
+publishing:
+  youtube:
+    thumbnail:
+      default_brief: cinematic, evidence-led, high-contrast documentary thumbnail
+      default_count: 1
+      public_figures:
+        enabled: true
+        require_episode_relevance: true
+        policy: Use public figures only when they are central to the episode. Avoid fake events, fake documents, implied endorsements, or misleading evidence.
+    description:
+      include_sources: true
+      max_sources: 5
 ```
 
 Individual episodes can still override the channel default in `story.md` with
@@ -150,25 +168,42 @@ Individual episodes can still override the channel default in `story.md` with
 After creating a channel, Obify writes `command.md` next to `channel.yaml`.
 That guide lists the common commands with short explanations, including the
 individual asset generation commands. For discovery-led channels, it includes
-the discovery command before script development.
-`obify discover episode` and `obify research run` stamp `reporting_cutoff` into
+topic discovery and selection before script development.
+`obify discover topics` and `obify research run` stamp `reporting_cutoff` into
 `story.md` when a news story does not already have one.
 
-## Discover Episode
+## Discover Topics
 
 ```powershell
-obify discover episode episode-01 --write-story
+obify discover topics episode-01
 ```
 
-Runs research for a discovery-led channel, writes
-`cache/research/discovery.md`, and adds a `Discovery Result` section to
-`story.md`. The Producer then uses that discovery result as the episode seed.
+Runs a shortlist discovery pass for a discovery-led channel and writes
+`cache/research/topics.md` plus `cache/research/topics.json`. The default topic
+count comes from `research.discovery.max_topics` in `channel.yaml` or
+`settings.yaml`.
 
-Use without `--write-story` when you want to review the discovery summary before
-updating the story:
+You can narrow the scan without replacing the channel beat:
 
 ```powershell
-obify discover episode episode-01
+obify discover topics episode-01 --query "rare earth export controls"
+```
+
+After reviewing the shortlist, select the episode topic by number:
+
+```powershell
+obify discover select episode-01 --topic 2
+```
+
+Selection writes a `Discovery Result` section into `story.md`. The Producer then
+uses that selected topic as the episode seed.
+
+If you already know the episode topic, skip topic discovery. Put the topic,
+source material, and research direction in `story.md`, then run:
+
+```powershell
+obify research run episode-01
+obify script develop episode-01
 ```
 
 ## Create Video
@@ -211,6 +246,116 @@ explicit slug for compatibility:
 
 ```powershell
 obify create video the-footnoted episode-01-shiphrah-puah --title "Episode 01"
+```
+
+## Timeline Export
+
+Export the final edit timeline after the video has been built:
+
+```powershell
+obify timeline export episode-01
+```
+
+Creates:
+
+```text
+cache/timeline/
+  timeline.json
+  timeline.md
+```
+
+The publishing package should use `timeline.json` for exact YouTube chapter
+start times. These times come from the assembled edit timeline instead of rough
+script estimates.
+
+## Publish Package
+
+Create the YouTube upload package:
+
+```powershell
+obify publish plan episode-01
+```
+
+This runs the configured Publisher agent. Obify does not create a deterministic
+fallback package for this step; if the planning provider is unavailable or
+returns invalid structured data, the command fails.
+
+Add an episode-specific packaging brief when needed:
+
+```powershell
+obify publish plan episode-01 --brief "Focus on the betrayal angle and make the thumbnail feel cinematic"
+```
+
+Brief priority:
+
+```text
+1. `obify publish plan --brief "..."`
+2. episode `obify.yaml` under `publishing.youtube.thumbnail.default_brief`
+3. channel `channel.yaml` under `publishing.youtube.thumbnail.default_brief`
+4. Obify default
+```
+
+Public figures may be used in thumbnail prompts when they are central to the
+episode. The generated channel config enables this with a guardrail policy that
+avoids fake events, fake documents, implied endorsements, and misleading
+evidence.
+
+Creates:
+
+```text
+publish/
+  youtube-package.json
+  youtube-package.md
+  thumbnail-prompt.md
+```
+
+The agent package includes title options, selected title, description, tags,
+hashtags, chapters when available, source links when available, pinned comment,
+SEO notes, upload checklist, and a thumbnail prompt.
+
+Generate the thumbnail image:
+
+```powershell
+obify publish thumbnail episode-01
+```
+
+By default, this generates one image unless the channel or episode sets
+`publishing.youtube.thumbnail.default_count`:
+
+```text
+assets/thumbnails/thumbnail-01.png
+```
+
+Generate multiple options:
+
+```powershell
+obify publish thumbnail episode-01 --count 3
+```
+
+This writes:
+
+```text
+assets/thumbnails/thumbnail-01.png
+assets/thumbnails/thumbnail-02.png
+assets/thumbnails/thumbnail-03.png
+```
+
+Review the upload package:
+
+```powershell
+obify publish review episode-01
+```
+
+Finalize upload-ready files:
+
+```powershell
+obify publish package episode-01
+```
+
+Run the whole publishing flow:
+
+```powershell
+obify publish all episode-01
 ```
 
 ## Script Validate

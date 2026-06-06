@@ -305,7 +305,10 @@ def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
         "default_format": "reported_update",
     }
     assert channel_config["channel"]["mode"] == "discovery_led"
-    assert channel_config["discovery"]["enabled"] is True
+    assert "discovery" not in channel_config
+    assert channel_config["research"]["discovery"]["enabled"] is True
+    assert channel_config["research"]["discovery"]["max_topics"] == 5
+    assert channel_config["research"]["selected_topic"]["depth"] == "deep"
     assert channel_config["presentation"]["profile"] == "news"
     story_template = (
         content_root / "channels" / "news-desk" / "inputs" / "references" / "story-template.md"
@@ -320,7 +323,8 @@ def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
     command_text = (content_root / "channels" / "news-desk" / "command.md").read_text(
         encoding="utf-8"
     )
-    assert "obify discover episode episode-01 --write-story" in command_text
+    assert "obify discover topics episode-01" in command_text
+    assert "obify discover select episode-01 --topic 1" in command_text
     assert "obify research run episode-01" not in command_text
     assert "obify presentation" not in command_text
     assert "obify build episode-01 --force" in command_text

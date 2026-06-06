@@ -33,7 +33,7 @@ _ARTIFACT_DEPENDENCIES = {
     "sound_music_designer": ("story_editor", "scene_writer", "visual_director"),
 }
 
-_SOURCE_TEXT_ROLES = {"producer", "story_editor"}
+_SOURCE_TEXT_ROLES = {"producer", "story_editor", "publisher"}
 
 
 @dataclass(frozen=True)

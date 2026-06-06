@@ -39,16 +39,20 @@ brand:
 content:
   mode: documentary
   default_format: long_form_narrative
-discovery:
-  enabled: false
-  cadence: weekly
-  selection_rules:
-    - source strength
-    - audience relevance
-    - visual potential
-  coverage_lanes:
-    - supplied source material
 research:
+  discovery:
+    enabled: false
+    depth: standard
+    max_topics: 5
+    cadence: weekly
+    selection_rules:
+      - source strength
+      - audience relevance
+      - visual potential
+    coverage_lanes:
+      - supplied source material
+  selected_topic:
+    depth: deep
   source_priorities:
     - primary sources
     - official documents
@@ -113,9 +117,9 @@ defaults:
 
 How the channel chooses episodes.
 
-- `discovery_led`: Obify research scans the channel beat and recommends the
-  strongest current episode angle. Use this for news, markets, sports updates,
-  and other recurring-current channels.
+- `discovery_led`: Obify research scans the channel beat, writes a ranked topic
+  shortlist, and lets you select the episode topic by number. Use this for news,
+  markets, sports updates, and other recurring-current channels.
 - `source_led`: the user supplies the episode material, topic, lesson, product,
   story, or documents. Research can verify or enrich the source, but it does not
   choose the topic by itself.
@@ -160,20 +164,39 @@ one short supporting line, and an optional single highlight. Remotion owns all
 screen typography and overlays; generated visuals should not contain baked-in
 headlines, labels, charts, lower-thirds, source boxes, or UI panels.
 
-`discovery`
+`research.discovery`
 
 Controls topic discovery for recurring-current channels. `selection_rules` tell
-research and producer how to rank candidate episode ideas. `coverage_lanes`
-define what the channel should scan repeatedly.
+research how to rank the shortlist. `coverage_lanes` define what the channel
+should scan repeatedly. `depth` controls how hard the topic shortlist pass works,
+and `max_topics` is the default number returned by `obify discover topics`.
 
 Run discovery for an episode with:
 
 ```powershell
-obify discover episode episode-01 --write-story
+obify discover topics episode-01
 ```
 
-This writes `cache/research/discovery.md` and adds a `Discovery Result` section
-to `story.md` for the development agents.
+This writes `cache/research/topics.md` and `cache/research/topics.json`. Review
+the shortlist, then select the episode topic:
+
+```powershell
+obify discover select episode-01 --topic 2
+```
+
+Selection adds a `Discovery Result` section to `story.md` for the development
+agents.
+
+`research.selected_topic.depth` controls the follow-up `obify research run`
+pass after a discovered topic has been selected.
+
+If the user already knows the episode topic, skip discovery for that episode.
+Write the topic and research direction in `story.md`, then run:
+
+```powershell
+obify research run episode-01
+obify script develop episode-01
+```
 
 `research`
 

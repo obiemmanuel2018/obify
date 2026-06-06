@@ -14,6 +14,8 @@ from obify.core.settings import (
     FalProviderSettings,
     FFmpegSettings,
     GenerationRetrySettings,
+    ResearchDiscoverySettings,
+    ResearchSelectedTopicSettings,
     PlanningSettings,
     ResearchSettings,
     RemotionSettings,
@@ -84,7 +86,13 @@ def test_research_settings_parsed(tmp_path: Path):
         "  tavily_api_key_env: OBIFY_TAVILY_KEY\n"
         "  max_subtopics: 3\n"
         "  timeout_sec: 90\n"
-        "  time_window: weekly\n",
+        "  time_window: weekly\n"
+        "  discovery:\n"
+        "    enabled: true\n"
+        "    depth: standard\n"
+        "    max_topics: 7\n"
+        "  selected_topic:\n"
+        "    depth: deep\n",
         encoding="utf-8",
     )
 
@@ -107,6 +115,8 @@ def test_research_settings_parsed(tmp_path: Path):
         max_subtopics=3,
         timeout_sec=90.0,
         time_window="weekly",
+        discovery=ResearchDiscoverySettings(enabled=True, depth="standard", max_topics=7),
+        selected_topic=ResearchSelectedTopicSettings(depth="deep"),
     )
 
 

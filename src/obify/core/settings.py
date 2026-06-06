@@ -127,6 +127,18 @@ class GenerationSettings:
 
 
 @dataclass(frozen=True)
+class ResearchDiscoverySettings:
+    enabled: bool = False
+    depth: str | None = None
+    max_topics: int = 5
+
+
+@dataclass(frozen=True)
+class ResearchSelectedTopicSettings:
+    depth: str | None = None
+
+
+@dataclass(frozen=True)
 class ResearchSettings:
     provider: str = "gpt_researcher"
     depth: str = "standard"
@@ -144,6 +156,8 @@ class ResearchSettings:
     max_subtopics: int = 5
     timeout_sec: float | None = None
     time_window: str | None = None
+    discovery: ResearchDiscoverySettings = field(default_factory=ResearchDiscoverySettings)
+    selected_topic: ResearchSelectedTopicSettings = field(default_factory=ResearchSelectedTopicSettings)
 
 
 @dataclass(frozen=True)
@@ -318,6 +332,8 @@ def _research_settings(value) -> ResearchSettings:
         "max_subtopics",
         "timeout_sec",
         "time_window",
+        "discovery",
+        "selected_topic",
     }
     unknown = sorted(set(value) - allowed)
     if unknown:
@@ -407,6 +423,57 @@ def _research_settings(value) -> ResearchSettings:
             default=None,
             label="research.time_window",
             choices={"daily", "weekly", "monthly"},
+        ),
+        discovery=_research_discovery_settings(value.get("discovery", {}) or {}),
+        selected_topic=_research_selected_topic_settings(
+            value.get("selected_topic", {}) or {}
+        ),
+    )
+
+
+def _research_discovery_settings(value) -> ResearchDiscoverySettings:
+    if not isinstance(value, dict):
+        raise SettingsError("research.discovery must be a mapping")
+    allowed = {"enabled", "depth", "max_topics"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "research.discovery contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    return ResearchDiscoverySettings(
+        enabled=_bool(value.get("enabled"), default=False, label="research.discovery.enabled"),
+        depth=_optional_choice(
+            value.get("depth"),
+            default=None,
+            label="research.discovery.depth",
+            choices={"quick", "standard", "deep"},
+        ),
+        max_topics=_int_at_least(
+            value.get("max_topics"),
+            default=5,
+            label="research.discovery.max_topics",
+            minimum=1,
+        ),
+    )
+
+
+def _research_selected_topic_settings(value) -> ResearchSelectedTopicSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("research.selected_topic must be a mapping")
+    allowed = {"depth"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "research.selected_topic contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    return ResearchSelectedTopicSettings(
+        depth=_optional_choice(
+            value.get("depth"),
+            default=None,
+            label="research.selected_topic.depth",
+            choices={"quick", "standard", "deep"},
         ),
     )
 

@@ -20,11 +20,16 @@ class ResearchNormalizationError(ValueError):
     pass
 
 
+_FALLBACK_CONTEXT_MAX_CHARS = 12000
+_FALLBACK_SOURCE_LIMIT = 20
+
+
 def normalize_research_result(
     request: ResearchRequest,
     result: RawResearchResult,
 ) -> ResearchDossier:
     try:
+        report = _report_text(result)
         sources = tuple(
             _source(index, item)
             for index, item in enumerate(result.sources, start=1)
@@ -51,13 +56,13 @@ def normalize_research_result(
             quotes=quotes,
             media=media,
             conflicts=conflicts,
-            report=result.report,
+            report=report,
         )
         dossier_claims = claims or _report_source_claims(referenced_sources)
         return ResearchDossier(
             version=1,
             request=request,
-            report=result.report,
+            report=report,
             sources=referenced_sources,
             claims=dossier_claims,
             quotes=quotes,
@@ -69,11 +74,40 @@ def normalize_research_result(
                 "raw_source_count": len(sources),
                 "dossier_source_count": len(referenced_sources),
                 "derived_claim_count": len(dossier_claims) - len(claims),
+                "report_fallback": not bool(result.report.strip()),
                 "normalized_at": datetime.now(timezone.utc).isoformat(),
             },
         )
     except (ResearchDossierError, TypeError, ValueError) as exc:
         raise ResearchNormalizationError(f"could not normalize research result: {exc}") from exc
+
+
+def _report_text(result: RawResearchResult) -> str:
+    if result.report.strip():
+        return result.report.strip()
+    context = (result.context or "").strip()
+    if not context and not result.sources:
+        raise ResearchNormalizationError(
+            "research provider returned no report, context, or sources"
+        )
+    parts = [
+        "GPT Researcher did not return a written report. Obify preserved the retrieved research context for review.",
+    ]
+    if context:
+        excerpt = context[:_FALLBACK_CONTEXT_MAX_CHARS].rstrip()
+        if len(context) > _FALLBACK_CONTEXT_MAX_CHARS:
+            excerpt += "\n\n[Retrieved context truncated.]"
+        parts.extend(["", "## Retrieved Context", excerpt])
+    if result.sources:
+        parts.extend(["", "## Retrieved Sources"])
+        for index, source in enumerate(result.sources[:_FALLBACK_SOURCE_LIMIT], start=1):
+            title = _optional_text(source, "title", "name") or _optional_text(source, "url", "link") or "Untitled source"
+            url = _optional_text(source, "url", "link")
+            line = f"{index}. {title}"
+            if url:
+                line += f" - {url}"
+            parts.append(line)
+    return "\n".join(parts).strip()
 
 
 def _source(index: int, item: dict[str, Any]) -> ResearchSource:

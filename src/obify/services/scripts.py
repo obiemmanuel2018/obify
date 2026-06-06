@@ -183,10 +183,17 @@ def with_channel_context(request):
 
 def _channel_operating_metadata(config: dict[str, object]) -> dict[str, object]:
     result: dict[str, object] = {}
-    for key in ("channel", "discovery", "research", "presentation"):
+    for key in ("channel", "research", "presentation"):
         value = config.get(key)
         if isinstance(value, dict):
             result[key] = value
+    discovery = config.get("discovery")
+    research = config.get("research")
+    research_discovery = research.get("discovery") if isinstance(research, dict) else None
+    if isinstance(research_discovery, dict):
+        result["discovery"] = research_discovery
+    elif isinstance(discovery, dict):
+        result["discovery"] = discovery
     return result
 
 

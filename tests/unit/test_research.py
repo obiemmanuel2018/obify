@@ -13,10 +13,9 @@ from obify.research import (
     normalize_research_result,
 )
 from obify.research.providers import ManualResearchProvider
+from obify.research.briefs import build_research_brief, resolve_time_window
 from obify.research.providers.gpt_researcher import (
     GPTResearcherProvider,
-    _query_for_request,
-    _resolve_time_window,
     check_gpt_researcher_readiness,
 )
 from obify.core.settings import ResearchSettings
@@ -136,6 +135,35 @@ def test_normalize_research_result_derives_claims_for_report_only_dossier(tmp_pa
     assert dossier.claims[0].requires_attribution is True
     assert dossier.claims[0].metadata == {"derived_from": "report_source"}
     assert dossier.metadata["derived_claim_count"] == 1
+
+
+def test_normalize_research_result_falls_back_to_context_when_report_is_empty(tmp_path: Path):
+    result = RawResearchResult(
+        report="",
+        context="Retrieved note from https://example.com/referenced about the discovery angle.",
+        sources=(
+            {
+                "id": "source_01",
+                "url": "https://example.com/referenced",
+                "title": "Referenced report",
+            },
+        ),
+    )
+
+    dossier = normalize_research_result(_request(tmp_path), result)
+
+    assert dossier.report.startswith("GPT Researcher did not return a written report.")
+    assert "Retrieved note" in dossier.report
+    assert dossier.sources[0].id == "source_01"
+    assert dossier.claims[0].metadata == {"derived_from": "report_source"}
+    assert dossier.metadata["report_fallback"] is True
+
+
+def test_normalize_research_result_rejects_empty_provider_result(tmp_path: Path):
+    result = RawResearchResult(report="")
+
+    with pytest.raises(ResearchNormalizationError, match="no report, context, or sources"):
+        normalize_research_result(_request(tmp_path), result)
 
 
 def test_normalize_research_result_rejects_unknown_claim_source(tmp_path: Path):
@@ -259,7 +287,7 @@ def test_gpt_researcher_query_includes_story_source_material(tmp_path: Path):
         format_profile="reported_update",
     )
 
-    query = _query_for_request(request, ResearchSettings(time_window="weekly"))
+    query = build_research_brief(request, ResearchSettings(time_window="weekly")).query
 
     assert "Research objective: The Friday Ledger - Episode 01" in query
     assert (
@@ -290,13 +318,91 @@ def test_gpt_researcher_query_uses_sectioned_research_context(tmp_path: Path):
     )
     request = ResearchRequest(query="Sectioned Brief", content_path=story)
 
-    query = _query_for_request(request)
+    query = build_research_brief(request).query
 
     assert "Use recent evidence." in query
     assert "current policy change" in query
     assert "official sources" in query
     assert "Producer context." in query
     assert "Do not send this to research." not in query
+
+
+def test_gpt_researcher_discovery_query_ignores_story_context(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text(
+        "# Episode Brief\n\n"
+        "This episode belongs to The Friday Ledger.\n\n"
+        "Describe the episode-specific idea, source material, or approved discovery result.\n\n"
+        "# Research Direction\n\n"
+        "- Track the strongest current US-China power economy update.\n"
+        "- unsupported claims\n"
+        "- generic filler\n",
+        encoding="utf-8",
+    )
+    request = ResearchRequest(
+        query="Episode 01",
+        content_path=story,
+        metadata={
+            "channel": {"mode": "discovery_led", "beat": "US-China economy"},
+            "discovery": {"enabled": True},
+        },
+    )
+
+    query = build_research_brief(request).query
+
+    assert "Research objective: Discover the strongest current episode angle on this channel beat: US-China economy" in query
+    assert "Story brief/source material:" not in query
+    assert "strongest current US-China power economy update" not in query
+
+
+def test_gpt_researcher_discovery_query_uses_channel_beat_as_objective(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text(
+        "# Episode Brief\n\nDescribe the episode-specific idea.",
+        encoding="utf-8",
+    )
+    request = ResearchRequest(
+        query="Episode 01",
+        content_path=story,
+        metadata={
+            "channel": {
+                "mode": "discovery_led",
+                "beat": "Weekly US-China power economy updates",
+            },
+            "discovery": {"enabled": True},
+        },
+    )
+
+    query = build_research_brief(request).query
+
+    assert (
+        "Research objective: Discover the strongest current episode angle on this channel beat: "
+        "Weekly US-China power economy updates"
+    ) in query
+    assert "Research objective: Episode 01" not in query
+    assert "Story brief/source material:" not in query
+
+
+def test_gpt_researcher_discovery_query_allows_manual_query_override(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("# Episode Brief\n\nDescribe the episode-specific idea.", encoding="utf-8")
+    request = ResearchRequest(
+        query="Focus only on rare earth export controls this week",
+        content_path=story,
+        metadata={
+            "query_override": True,
+            "channel": {
+                "mode": "discovery_led",
+                "beat": "Weekly US-China power economy updates",
+            },
+            "discovery": {"enabled": True},
+        },
+    )
+
+    query = build_research_brief(request).query
+
+    assert "Research objective: Focus only on rare earth export controls this week" in query
+    assert "Discover the strongest current episode angle on this channel beat" not in query
 
 
 def test_gpt_researcher_query_includes_channel_operating_brief(tmp_path: Path):
@@ -324,7 +430,7 @@ def test_gpt_researcher_query_includes_channel_operating_brief(tmp_path: Path):
         },
     )
 
-    query = _query_for_request(request)
+    query = build_research_brief(request).query
 
     assert "Channel operating brief:" in query
     assert "Beat: US-China economy" in query
@@ -342,9 +448,9 @@ def test_gpt_researcher_resolves_calendar_time_windows(tmp_path: Path):
         reporting_cutoff="2026-06-03T06:32:04Z",
     )
 
-    daily = _resolve_time_window(request, ResearchSettings(time_window="daily"))
-    weekly = _resolve_time_window(request, ResearchSettings(time_window="weekly"))
-    monthly = _resolve_time_window(request, ResearchSettings(time_window="monthly"))
+    daily = resolve_time_window(request, ResearchSettings(time_window="daily"))
+    weekly = resolve_time_window(request, ResearchSettings(time_window="weekly"))
+    monthly = resolve_time_window(request, ResearchSettings(time_window="monthly"))
 
     assert daily
     assert weekly
@@ -361,7 +467,7 @@ def test_gpt_researcher_query_falls_back_when_story_file_is_missing(tmp_path: Pa
         content_path=tmp_path / "story.md",
     )
 
-    query = _query_for_request(request)
+    query = build_research_brief(request).query
 
     assert "Research objective: Missing story" in query
     assert "Story brief/source material:" not in query
@@ -369,10 +475,12 @@ def test_gpt_researcher_query_falls_back_when_story_file_is_missing(tmp_path: Pa
 
 def test_gpt_researcher_provider_maps_sources_images_context_and_costs(tmp_path: Path, monkeypatch):
     captured_env = {}
+    captured_kwargs = {}
     monkeypatch.setenv("FAST_LLM", "caller-fast")
 
     class FakeResearcher:
         def __init__(self, **kwargs):
+            captured_kwargs.update(kwargs)
             self.kwargs = kwargs
 
         async def conduct_research(self):
@@ -450,6 +558,8 @@ def test_gpt_researcher_provider_maps_sources_images_context_and_costs(tmp_path:
     assert result.metadata["time_window"] is None
     assert result.metadata["time_window_start"] is None
     assert result.metadata["time_window_end"] is None
+    assert captured_kwargs["report_source"] == "web"
+    assert captured_kwargs["report_type"] == "deep"
     assert captured_env == {
         "FAST_LLM": "openai:gpt-4o-mini",
         "SMART_LLM": "openai:gpt-4o",
@@ -494,7 +604,66 @@ def test_gpt_researcher_provider_quick_depth_uses_quick_search(tmp_path: Path):
 
     assert result.report == "Quick report."
     assert calls[0][0] == "quick_search"
-    assert calls[1] == ("write_report", {"ext_context": [{"url": "https://example.com/source", "title": "Quick"}]})
+    assert calls[1][0] == "write_report"
+    assert calls[1][1]["ext_context"] == [{"url": "https://example.com/source", "title": "Quick"}]
+    assert "article-level or document-level source URLs" in calls[1][1]["custom_prompt"]
+
+
+def test_gpt_researcher_provider_recovers_sources_from_report_links(tmp_path: Path):
+    class FakeResearcher:
+        def __init__(self, **kwargs):
+            del kwargs
+
+        async def conduct_research(self):
+            return ""
+
+        async def write_report(self):
+            return (
+                "The update cites [Commerce release](https://www.commerce.gov/news/export-controls) "
+                "and background from https://www.csis.org/analysis/us-china-technology-rivalry."
+            )
+
+        def get_research_sources(self):
+            return []
+
+    provider = GPTResearcherProvider(
+        ResearchSettings(depth="standard"),
+        researcher_cls=FakeResearcher,
+    )
+
+    result = asyncio.run(provider.research(_request(tmp_path)))
+
+    assert [source["url"] for source in result.sources] == [
+        "https://www.commerce.gov/news/export-controls",
+        "https://www.csis.org/analysis/us-china-technology-rivalry",
+    ]
+    assert result.sources[0]["title"] == "Commerce release"
+    assert result.sources[0]["metadata"] == {"recovered_from": "report_text"}
+
+
+def test_gpt_researcher_provider_recovers_sources_from_common_attributes(tmp_path: Path):
+    class FakeResearcher:
+        def __init__(self, **kwargs):
+            del kwargs
+            self.visited_urls = ["https://ustr.gov/source"]
+
+        async def conduct_research(self):
+            return ""
+
+        async def write_report(self):
+            return "Report text."
+
+        def get_research_sources(self):
+            return []
+
+    provider = GPTResearcherProvider(
+        ResearchSettings(depth="standard"),
+        researcher_cls=FakeResearcher,
+    )
+
+    result = asyncio.run(provider.research(_request(tmp_path)))
+
+    assert result.sources[0]["url"] == "https://ustr.gov/source"
 
 
 def test_gpt_researcher_provider_deep_depth_uses_recursive_mode(tmp_path: Path):

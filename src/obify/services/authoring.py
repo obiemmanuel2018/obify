@@ -185,22 +185,27 @@ def create_channel(
                 "mode": content_mode,
                 "default_format": format_profile,
             },
-            "discovery": {
-                "enabled": channel_mode == "discovery_led",
-                "cadence": "weekly",
-                "selection_rules": [
-                    "freshness",
-                    "source strength",
-                    "audience relevance",
-                    "consequence",
-                    "visual potential",
-                    "unresolved tension",
-                ],
-                "coverage_lanes": [
-                    "Add the recurring topic lanes Obify should scan for this channel.",
-                ],
-            },
             "research": {
+                "discovery": {
+                    "enabled": channel_mode == "discovery_led",
+                    "depth": "standard",
+                    "max_topics": 5,
+                    "cadence": "weekly",
+                    "selection_rules": [
+                        "freshness",
+                        "source strength",
+                        "audience relevance",
+                        "consequence",
+                        "visual potential",
+                        "unresolved tension",
+                    ],
+                    "coverage_lanes": [
+                        "Add the recurring topic lanes Obify should scan for this channel.",
+                    ],
+                },
+                "selected_topic": {
+                    "depth": "deep",
+                },
                 "source_priorities": [
                     "primary sources",
                     "official documents",
@@ -222,6 +227,29 @@ def create_channel(
                     "generic illustrations",
                     "dark overlays hiding visuals",
                 ],
+            },
+            "publishing": {
+                "youtube": {
+                    "thumbnail": {
+                        "default_brief": (
+                            "cinematic, evidence-led, high-contrast documentary thumbnail"
+                        ),
+                        "default_count": 1,
+                        "public_figures": {
+                            "enabled": True,
+                            "require_episode_relevance": True,
+                            "policy": (
+                                "Use public figures only when they are central to the episode. "
+                                "Avoid fake events, fake documents, implied endorsements, or "
+                                "misleading evidence."
+                            ),
+                        },
+                    },
+                    "description": {
+                        "include_sources": True,
+                        "max_sources": 5,
+                    },
+                },
             },
             "opening": {
                 "channel_announcement": {
@@ -536,9 +564,17 @@ def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str, c
     if channel_mode == "discovery_led":
         lines.extend(
             [
-                "## 3. Discover Angle",
+                "## 3. Discover Topics",
                 "",
-                "```powershell\nobify discover episode episode-01 --write-story\n```",
+                "```powershell\nobify discover topics episode-01\n```",
+                "",
+                "Optional: narrow the scan inside the channel beat.",
+                "",
+                "```powershell\nobify discover topics episode-01 --query \"...\"\n```",
+                "",
+                "Review `cache/research/topics.md`, then select one topic.",
+                "",
+                "```powershell\nobify discover select episode-01 --topic 1\n```",
                 "",
             ]
         )
@@ -592,6 +628,40 @@ def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str, c
             f"## {next_step + 5}. Build Video",
             "",
             f"```powershell\nobify build {episode_slug} --force\n```",
+            "",
+            f"## {next_step + 6}. Export Timeline For Chapters",
+            "",
+            f"```powershell\nobify timeline export {episode_slug}\n```",
+            "",
+            "This writes `cache/timeline/timeline.json` and `cache/timeline/timeline.md`. "
+            "The publish package uses these scene start times for accurate YouTube chapters.",
+            "",
+            f"## {next_step + 7}. Prepare YouTube Package",
+            "",
+            f"```powershell\nobify publish plan {episode_slug}\n```",
+            "",
+            "This runs the Publisher agent to create title options, description, tags, chapters, a pinned comment, "
+            "source links when available, and the thumbnail prompt. Add `--brief \"...\"` "
+            "when you want a specific thumbnail or packaging angle. Channel defaults live in "
+            "`channel.yaml` under `publishing.youtube`.",
+            "",
+            f"## {next_step + 8}. Generate Thumbnail",
+            "",
+            f"```powershell\nobify publish thumbnail {episode_slug}\n```",
+            "",
+            "By default this generates one thumbnail image. Use `--count 3` or another "
+            "number when you want multiple options.",
+            "",
+            f"## {next_step + 9}. Review And Finalize Upload Package",
+            "",
+            "\n".join(
+                [
+                    "```powershell",
+                    f"obify publish review {episode_slug}",
+                    f"obify publish package {episode_slug}",
+                    "```",
+                ]
+            ),
             "",
         ]
     )

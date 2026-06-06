@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from obify.core.settings import Settings
+from obify.generation.models import AssetType, GenerationJob, GenerationPlan, JobStatus
+from obify.generation.providers import build_provider_registry
+from obify.generation.providers.base import ProgressCallback, ProviderRegistry
+from obify.generation.runner import RetryPolicy, run_generation_plan
+from obify.publishing.files import load_publish_plan, relative_to_video
+from obify.publishing.models import ThumbnailGenerationResult
+from obify.publishing.package import package_markdown
+from obify.publishing.thumbnails import (
+    thumbnail_default_count,
+    thumbnail_model,
+    thumbnail_variant_prompt,
+)
+
+
+def generate_publish_thumbnails(
+    video_dir: Path,
+    *,
+    settings: Settings,
+    count: int | None = None,
+    provider: str = "fal",
+    force: bool = False,
+    dry_run: bool = False,
+    providers: ProviderRegistry | None = None,
+    retry_policy: RetryPolicy | None = None,
+    progress_callback: ProgressCallback | None = None,
+) -> ThumbnailGenerationResult:
+    video_dir = Path(video_dir)
+    plan_result = load_publish_plan(video_dir)
+    package = plan_result.package
+    count = count if count is not None else thumbnail_default_count(package)
+    if count < 1:
+        raise ValueError("count must be at least 1")
+    prompt = str(package.get("thumbnail", {}).get("prompt") or "").strip()
+    if not prompt:
+        raise ValueError("publish package is missing thumbnail.prompt")
+
+    thumbnails_dir = video_dir / "assets" / "thumbnails"
+    thumbnails_dir.mkdir(parents=True, exist_ok=True)
+    jobs: list[GenerationJob] = []
+    for index in range(1, count + 1):
+        output_path = thumbnails_dir / f"thumbnail-{index:02d}.png"
+        status = JobStatus.PENDING
+        if output_path.exists() and not force:
+            status = JobStatus.SKIPPED
+        jobs.append(
+            GenerationJob(
+                scene_id=f"thumbnail-{index:02d}",
+                asset_type=AssetType.STILL,
+                output_path=output_path,
+                provider=provider,
+                model=thumbnail_model(settings, provider),
+                prompt=thumbnail_variant_prompt(prompt, index=index, count=count),
+                status=status,
+                params={
+                    "purpose": "youtube_thumbnail",
+                    "aspect_ratio": "16:9",
+                    "recommended_size": "1280x720",
+                    "package_path": str(plan_result.package_json_path),
+                },
+            )
+        )
+    registry = providers or build_provider_registry(
+        settings,
+        include_fake=provider == "fake",
+        include_fal=provider == "fal",
+        include_elevenlabs=False,
+        include_elevenlabs_music=False,
+        include_elevenlabs_sfx=False,
+        include_depthflow=False,
+    )
+    run = run_generation_plan(
+        GenerationPlan(video_dir=video_dir, jobs=jobs),
+        force=force,
+        dry_run=dry_run,
+        providers=registry,
+        retry_policy=retry_policy,
+        progress_callback=progress_callback,
+    )
+    output_paths = tuple(job.output_path for job in jobs)
+    if not dry_run:
+        package.setdefault("thumbnail", {})["generated_paths"] = [
+            relative_to_video(path, video_dir) for path in output_paths if path.exists()
+        ]
+        plan_result.package_json_path.write_text(
+            json.dumps(package, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        plan_result.package_markdown_path.write_text(package_markdown(package), encoding="utf-8")
+    return ThumbnailGenerationResult(
+        video_dir=video_dir,
+        package_json_path=plan_result.package_json_path,
+        output_paths=output_paths,
+        run=run,
+    )

@@ -70,6 +70,28 @@ obify script develop episode-04-widow-of-zarephath
 If story development cannot run the configured agent, the command fails instead of
 writing a lower-quality fallback script.
 
+For a discovery-led channel, choose the episode topic before script development:
+
+```powershell
+obify discover topics episode-01
+obify discover select episode-01 --topic 1
+obify script develop episode-01
+```
+
+Use `--query` when you want to narrow the scan inside the channel beat:
+
+```powershell
+obify discover topics episode-01 --query "rare earth export controls"
+```
+
+If you already know the episode topic, skip discovery. Put the topic and
+research direction in `story.md`, then run research before script development:
+
+```powershell
+obify research run episode-01
+obify script develop episode-01
+```
+
 Use `script validate`, `plan`, and `manifest compile` to turn `script.md` into
 the executable `manifest.yaml`.
 

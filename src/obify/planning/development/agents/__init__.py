@@ -7,6 +7,7 @@ from obify.planning.development.agents.base import (
     run_role_agent,
 )
 from obify.planning.development.agents.producer.run import SPEC as PRODUCER_SPEC
+from obify.planning.development.agents.publisher.run import SPEC as PUBLISHER_SPEC
 from obify.planning.development.agents.scene_writer.run import SPEC as SCENE_WRITER_SPEC
 from obify.planning.development.agents.sound_music_designer.run import SPEC as SOUND_MUSIC_DESIGNER_SPEC
 from obify.planning.development.agents.story_editor.run import SPEC as STORY_EDITOR_SPEC
@@ -16,6 +17,7 @@ STAGE_PROMPTS = {
     spec.role: spec
     for spec in (
         PRODUCER_SPEC,
+        PUBLISHER_SPEC,
         STORY_EDITOR_SPEC,
         SCENE_WRITER_SPEC,
         VISUAL_DIRECTOR_SPEC,

@@ -309,144 +309,31 @@ def test_research_run_stamps_cutoff_for_news_channel_default(tmp_path: Path, mon
     assert captured["request"].reporting_cutoff in story_text
 
 
-def test_discover_episode_writes_discovery_result_to_story(tmp_path: Path, monkeypatch):
-    content = tmp_path / "content"
-    channel = content / "channels" / "news-desk"
-    video = channel / "videos" / "episode-01"
-    video.mkdir(parents=True)
-    (channel / "channel.yaml").write_text(
-        "name: News Desk\n"
-        "channel:\n"
-        "  mode: discovery_led\n"
-        "  beat: global economy\n"
-        "content:\n"
-        "  mode: news\n"
-        "  default_format: reported_update\n"
-        "discovery:\n"
-        "  enabled: true\n",
-        encoding="utf-8",
-    )
-    (video / "story.md").write_text("# Episode Brief\n\nFind the strongest update.", encoding="utf-8")
+def test_discover_episode_command_is_removed(tmp_path: Path):
     settings = tmp_path / "settings.yaml"
-    settings.write_text(
-        f"content_root: {content.as_posix()}\n"
-        "research:\n"
-        "  provider: gpt_researcher\n",
-        encoding="utf-8",
-    )
-    captured = {}
-
-    class FakeResearchService:
-        def __init__(self, provider):
-            del provider
-
-        async def research(self, request):
-            captured["request"] = request
-            return SimpleNamespace(
-                request=request,
-                report="Candidate story report.",
-                claims=(
-                    SimpleNamespace(
-                        id="claim_01",
-                        text="A supported current update happened.",
-                        source_ids=("source_01",),
-                        status="supported",
-                    ),
-                ),
-                sources=(
-                    SimpleNamespace(
-                        id="source_01",
-                        title="Official update",
-                        publisher="Official",
-                        published_at="2026-06-06T00:00:00Z",
-                        url="https://example.com/update",
-                    ),
-                ),
-                open_questions=("What changes next?",),
-                conflicts=(),
-            )
-
-    monkeypatch.setattr("obify.cli.discover_commands._research_readiness", lambda settings: ())
-    monkeypatch.setattr("obify.cli.discover_commands.GPTResearcherProvider", lambda settings: object())
-    monkeypatch.setattr("obify.cli.discover_commands.ResearchService", FakeResearchService)
+    settings.write_text(f"content_root: {tmp_path.as_posix()}\n", encoding="utf-8")
 
     result = CliRunner().invoke(
         cli,
-        ["--settings", str(settings), "discover", "episode", "episode-01", "--write-story"],
+        ["--settings", str(settings), "discover", "episode", "episode-01"],
     )
 
-    story_text = (video / "story.md").read_text(encoding="utf-8")
-    discovery_text = (video / "cache" / "research" / "discovery.md").read_text(encoding="utf-8")
-    assert result.exit_code == 0, result.output
-    assert "Discovery complete" in result.output
-    assert captured["request"].metadata["channel"]["mode"] == "discovery_led"
-    assert "# Discovery Result" in story_text
-    assert "A supported current update happened." in story_text
-    assert "Candidate story report." in discovery_text
+    assert result.exit_code == 2
+    assert "No such command 'episode'" in result.output
 
 
-def test_discover_episode_query_sets_manual_override(tmp_path: Path, monkeypatch):
-    content = tmp_path / "content"
-    channel = content / "channels" / "news-desk"
-    video = channel / "videos" / "episode-01"
-    video.mkdir(parents=True)
-    (channel / "channel.yaml").write_text(
-        "name: News Desk\n"
-        "channel:\n"
-        "  mode: discovery_led\n"
-        "  beat: global economy\n"
-        "content:\n"
-        "  mode: news\n"
-        "  default_format: reported_update\n"
-        "discovery:\n"
-        "  enabled: true\n",
-        encoding="utf-8",
-    )
-    (video / "story.md").write_text("# Episode Brief\n\nFind the strongest update.", encoding="utf-8")
+def test_discover_topics_help_uses_limit_option(tmp_path: Path):
     settings = tmp_path / "settings.yaml"
-    settings.write_text(
-        f"content_root: {content.as_posix()}\n"
-        "research:\n"
-        "  provider: gpt_researcher\n",
-        encoding="utf-8",
-    )
-    captured = {}
-
-    class FakeResearchService:
-        def __init__(self, provider):
-            del provider
-
-        async def research(self, request):
-            captured["request"] = request
-            return SimpleNamespace(
-                request=request,
-                report="Manual focus report.",
-                claims=(),
-                sources=(),
-                open_questions=(),
-                conflicts=(),
-            )
-
-    monkeypatch.setattr("obify.cli.discover_commands._research_readiness", lambda settings: ())
-    monkeypatch.setattr("obify.cli.discover_commands.GPTResearcherProvider", lambda settings: object())
-    monkeypatch.setattr("obify.cli.discover_commands.ResearchService", FakeResearchService)
+    settings.write_text(f"content_root: {tmp_path.as_posix()}\n", encoding="utf-8")
 
     result = CliRunner().invoke(
         cli,
-        [
-            "--settings",
-            str(settings),
-            "discover",
-            "episode",
-            "episode-01",
-            "--query",
-            "rare earth export controls",
-        ],
+        ["--settings", str(settings), "discover", "topics", "--help"],
     )
 
-    assert result.exit_code == 0, result.output
-    assert captured["request"].query == "rare earth export controls"
-    assert captured["request"].metadata["query_override"] is True
+    assert result.exit_code == 0
+    assert "--limit" in result.output
+    assert "--max-topics" not in result.output
 
 
 def test_discover_topics_writes_ranked_shortlist(tmp_path: Path, monkeypatch):
@@ -493,8 +380,22 @@ def test_discover_topics_writes_ranked_shortlist(tmp_path: Path, monkeypatch):
                 sources=(),
             )
 
-    monkeypatch.setattr("obify.cli.discover_commands._research_readiness", lambda settings: ())
-    monkeypatch.setattr("obify.cli.discover_commands.GPTResearcherProvider", lambda settings: object())
+    monkeypatch.setattr("obify.cli.discover_commands._topic_discovery_readiness", lambda settings: ())
+    def fake_tavily_provider(settings, **kwargs):
+        del settings
+        progress = kwargs.get("progress_callback")
+        if progress:
+            progress("planning", {"query_count": 2, "max_topics": 2})
+            progress("search_start", {"index": 1, "total": 2, "query": "rare earths latest news"})
+            progress(
+                "search_done",
+                {"index": 1, "total": 2, "query": "rare earths latest news", "result_count": 4},
+            )
+            progress("ranking", {"response_count": 2})
+            progress("complete", {"topic_count": 2, "candidate_count": 8})
+        return object()
+
+    monkeypatch.setattr("obify.cli.discover_commands.TavilyTopicDiscoveryProvider", fake_tavily_provider)
     monkeypatch.setattr("obify.cli.discover_commands.ResearchService", FakeResearchService)
 
     result = CliRunner().invoke(
@@ -507,7 +408,7 @@ def test_discover_topics_writes_ranked_shortlist(tmp_path: Path, monkeypatch):
             "episode-01",
             "--query",
             "rare earths",
-            "--max-topics",
+            "--limit",
             "2",
         ],
     )
@@ -516,6 +417,11 @@ def test_discover_topics_writes_ranked_shortlist(tmp_path: Path, monkeypatch):
     topics_json = json.loads((video / "cache" / "research" / "topics.json").read_text(encoding="utf-8"))
     assert result.exit_code == 0, result.output
     assert "Topic discovery complete" in result.output
+    assert "provider: tavily" in result.output
+    assert "Tavily: running 2 news search queries" in result.output
+    assert "Tavily: searching 1/2 - rare earths latest news" in result.output
+    assert "Tavily: query 1/2 returned 4 results" in result.output
+    assert "Tavily: built 2 topics from 8 candidates" in result.output
     assert "1. Tariff uncertainty returns" in result.output
     assert captured["request"].metadata["discovery_stage"] == "topics"
     assert captured["request"].metadata["max_topics"] == 2
@@ -572,12 +478,13 @@ def test_discover_topics_uses_research_discovery_config(tmp_path: Path, monkeypa
                 sources=(),
             )
 
-    def fake_provider(research_settings):
+    def fake_provider(research_settings, **kwargs):
+        del kwargs
         captured["settings"] = research_settings
         return object()
 
-    monkeypatch.setattr("obify.cli.discover_commands._research_readiness", lambda settings: ())
-    monkeypatch.setattr("obify.cli.discover_commands.GPTResearcherProvider", fake_provider)
+    monkeypatch.setattr("obify.cli.discover_commands._topic_discovery_readiness", lambda settings: ())
+    monkeypatch.setattr("obify.cli.discover_commands.TavilyTopicDiscoveryProvider", fake_provider)
     monkeypatch.setattr("obify.cli.discover_commands.ResearchService", FakeResearchService)
 
     result = CliRunner().invoke(
@@ -589,6 +496,75 @@ def test_discover_topics_uses_research_discovery_config(tmp_path: Path, monkeypa
     assert captured["request"].metadata["max_topics"] == 3
     assert captured["settings"].depth == "quick"
     assert "topics: 3" in result.output
+
+
+def test_discover_topics_extracts_topics_from_wrapped_gpt_researcher_report(
+    tmp_path: Path,
+    monkeypatch,
+):
+    content = tmp_path / "content"
+    channel = content / "channels" / "news-desk"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "name: News Desk\n"
+        "channel:\n"
+        "  mode: discovery_led\n"
+        "  beat: global economy\n"
+        "research:\n"
+        "  discovery:\n"
+        "    enabled: true\n",
+        encoding="utf-8",
+    )
+    (video / "story.md").write_text("# Episode Brief\n\nPlaceholder.", encoding="utf-8")
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+
+    class FakeResearchService:
+        def __init__(self, provider):
+            del provider
+
+        async def research(self, request):
+            return SimpleNamespace(
+                request=request,
+                report=(
+                    "### Topic 1: Research shortlist\n\n"
+                    "This synthetic wrapper should be ignored.\n\n"
+                    "# Comprehensive Research Report\n\n"
+                    "## Topic Shortlist\n\n"
+                    "### ## Topic 1: Tariff talks stall\n\n"
+                    "Why it matters: Importers face planning risk.\n\n"
+                    "### ## Topic 2: Chip controls tighten\n\n"
+                    "Why it matters: AI supply chains feel pressure.\n\n"
+                    "### ## Topic 3: Deflation risk rises\n\n"
+                    "Why it matters: Global markets may feel drag.\n\n"
+                    "## Conclusion\n\n"
+                    "This should not become topic body."
+                ),
+                sources=(),
+            )
+
+    monkeypatch.setattr("obify.cli.discover_commands._topic_discovery_readiness", lambda settings: ())
+    monkeypatch.setattr(
+        "obify.cli.discover_commands.TavilyTopicDiscoveryProvider",
+        lambda settings, **kwargs: object(),
+    )
+    monkeypatch.setattr("obify.cli.discover_commands.ResearchService", FakeResearchService)
+
+    result = CliRunner().invoke(
+        cli,
+        ["--settings", str(settings), "discover", "topics", "episode-01", "--limit", "3"],
+    )
+
+    topics_json = json.loads((video / "cache" / "research" / "topics.json").read_text(encoding="utf-8"))
+    assert result.exit_code == 0, result.output
+    assert "topics: 3" in result.output
+    assert [topic["title"] for topic in topics_json] == [
+        "Tariff talks stall",
+        "Chip controls tighten",
+        "Deflation risk rises",
+    ]
+    assert "Conclusion" not in topics_json[-1]["body"]
 
 
 def test_discover_select_writes_selected_topic_to_story(tmp_path: Path):
@@ -675,6 +651,53 @@ def test_research_settings_for_story_uses_channel_depth_overrides(tmp_path: Path
     assert _research_settings_for_story(base, story).depth == "quick"
     assert _research_settings_for_story(base, story, stage="discovery").depth == "standard"
     assert _research_settings_for_story(base, story, stage="selected_topic").depth == "deep"
+
+
+def test_research_run_passes_selected_topic_urls_to_provider(tmp_path: Path, monkeypatch):
+    content = tmp_path / "content"
+    channel = content / "channels" / "news-desk"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text("name: News Desk\n", encoding="utf-8")
+    story = video / "story.md"
+    story.write_text(
+        "# Story\n\n"
+        "# Discovery Result\n\n"
+        "## Selected Topic 1: Rare earth talks\n\n"
+        "Sources: https://www.reuters.com/world/china/rare-earth-talks\n",
+        encoding="utf-8",
+    )
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+    captured = {}
+
+    class FakeResearchService:
+        def __init__(self, provider):
+            del provider
+
+        async def research(self, request):
+            captured["request"] = request
+            return SimpleNamespace(
+                sources=(),
+                claims=(),
+                media_candidates=(),
+            )
+
+    monkeypatch.setattr("obify.cli.research_commands._research_readiness", lambda settings: ())
+    monkeypatch.setattr("obify.cli.research_commands.GPTResearcherProvider", lambda settings: object())
+    monkeypatch.setattr("obify.cli.research_commands.ResearchService", FakeResearchService)
+
+    result = CliRunner().invoke(
+        cli,
+        ["--settings", str(settings), "research", "run", "episode-01"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert captured["request"].query == "Rare earth talks"
+    assert captured["request"].metadata["discovery_stage"] == "selected_topic"
+    assert captured["request"].metadata["research"]["source_urls"] == [
+        "https://www.reuters.com/world/china/rare-earth-talks"
+    ]
 
 
 def test_research_settings_for_story_rejects_invalid_channel_time_window(tmp_path: Path):
@@ -2302,6 +2325,7 @@ def test_create_channel_uses_content_root(tmp_path: Path):
         is True
     )
     assert data["publishing"]["youtube"]["description"]["include_sources"] is True
+    assert not (channel / "inputs" / "references" / "story-template.md").exists()
     command_guide = channel / "command.md"
     assert command_guide.exists()
     command_text = command_guide.read_text(encoding="utf-8")
@@ -2411,9 +2435,18 @@ def test_create_channel_accepts_content_defaults(tmp_path: Path):
     assert "next commands:" not in result.output
     assert "research run stamps reporting_cutoff into story.md" not in result.output
     assert "obify discover topics episode-01" in command_text
+    assert 'obify discover topics episode-01 --query "..." --limit 5' in command_text
     assert "obify discover select episode-01 --topic 1" in command_text
-    assert "obify research run episode-01" not in command_text
+    assert "obify research run episode-01" in command_text
+    assert "obify discover episode" not in command_text
+    assert "--write-story" not in command_text
     assert "obify script develop episode-01" in command_text
+    assert command_text.index("obify research run episode-01") > command_text.index(
+        "obify discover select episode-01 --topic 1"
+    )
+    assert command_text.index("obify script develop episode-01") > command_text.index(
+        "obify research run episode-01"
+    )
     assert "obify presentation" not in command_text
     assert "obify build episode-01 --force" in command_text
     assert "obify timeline export episode-01" in command_text
@@ -2759,7 +2792,7 @@ def test_create_video_derives_episode_slug_from_title(tmp_path: Path):
     assert video_config["slug"] == "episode-01"
 
 
-def test_create_video_copies_channel_story_template(tmp_path: Path):
+def test_create_video_ignores_legacy_channel_story_template(tmp_path: Path):
     content = tmp_path / "content"
     channel = content / "channels" / "the-friday-ledger"
     template = channel / "inputs" / "references" / "story-template.md"
@@ -2783,7 +2816,12 @@ def test_create_video_copies_channel_story_template(tmp_path: Path):
 
     story = channel / "videos" / "episode-01" / "story.md"
     assert result.exit_code == 0, result.output
-    assert story.read_text(encoding="utf-8") == template.read_text(encoding="utf-8")
+    story_text = story.read_text(encoding="utf-8")
+    assert story_text != template.read_text(encoding="utf-8")
+    assert "title: Episode 01" in story_text
+    assert "# Story Details" in story_text
+    assert "# Existing Research" in story_text
+    assert "Friday Ledger Story" not in story_text
 
 
 def test_create_video_rejects_missing_channel(tmp_path: Path):

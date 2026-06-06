@@ -58,10 +58,12 @@ def research_story_context(markdown: str) -> str | None:
     return parse_story_sections(markdown).select(
         "episode assignment",
         "episode brief",
+        "story details",
         "core question",
         "discovery result",
         "approved discovery result",
         "discovery brief",
+        "existing research",
         "research direction",
         "research instructions",
         "what to investigate",

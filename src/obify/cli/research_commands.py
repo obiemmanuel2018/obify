@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -77,13 +78,19 @@ def research_run_cmd(
             reporting_cutoff=generated_cutoff,
             frontmatter={**request.frontmatter, "reporting_cutoff": generated_cutoff},
         )
+    selected_topic_query = _selected_discovery_topic_query(request.body)
+    metadata = _metadata_with_story_source_urls(request.metadata, request.body)
+    if query:
+        metadata = {**metadata, "query_override": True}
+    elif selected_topic_query:
+        metadata = {**metadata, "discovery_stage": "selected_topic"}
     research_request = ResearchRequest(
-        query=query or request.topic or request.title or request.body[:240],
+        query=query or selected_topic_query or request.topic or request.title or request.body[:240],
         content_path=request.path,
         reporting_cutoff=request.reporting_cutoff,
         content_mode=request.content_mode,
         format_profile=request.format_profile,
-        metadata=request.metadata,
+        metadata=metadata,
     )
     click.echo(f"Research: {story}")
     click.echo(f"provider: {selected_provider}")
@@ -189,6 +196,47 @@ def _story_has_selected_discovery_topic(story: Path) -> bool:
     except OSError:
         return False
     return "## Selected Topic " in text or "# Discovery Result" in text
+
+
+def _selected_discovery_topic_query(body: str) -> str | None:
+    match = re.search(r"(?im)^##\s+Selected Topic\s+\d+\s*:\s*(.+?)\s*$", body)
+    if not match:
+        return None
+    title = match.group(1).strip()
+    return title or None
+
+
+def _metadata_with_story_source_urls(metadata: dict[str, Any], body: str) -> dict[str, Any]:
+    urls = _source_urls_from_text(body)
+    if not urls:
+        return metadata
+    research = metadata.get("research")
+    existing = research.get("source_urls") if isinstance(research, dict) else ()
+    source_urls = tuple(dict.fromkeys([*_text_items(existing), *urls]))
+    return {
+        **metadata,
+        "research": {
+            **(research if isinstance(research, dict) else {}),
+            "source_urls": list(source_urls),
+        },
+    }
+
+
+def _source_urls_from_text(text: str) -> tuple[str, ...]:
+    urls = []
+    for match in re.finditer(r"https?://[^\s<>\]\)]+", text):
+        url = match.group(0).rstrip(".,;:)]}")
+        if url and "example.com" not in url:
+            urls.append(url)
+    return tuple(dict.fromkeys(urls))
+
+
+def _text_items(value: object) -> list[str]:
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return []
 
 
 def _utc_reporting_cutoff() -> str:

@@ -128,7 +128,6 @@ class GenerationSettings:
 
 @dataclass(frozen=True)
 class ResearchDiscoverySettings:
-    enabled: bool = False
     depth: str | None = None
     max_topics: int = 5
 
@@ -542,7 +541,7 @@ def _research_settings(value) -> ResearchSettings:
 def _research_discovery_settings(value) -> ResearchDiscoverySettings:
     if not isinstance(value, dict):
         raise SettingsError("research.discovery must be a mapping")
-    allowed = {"enabled", "depth", "max_topics"}
+    allowed = {"depth", "max_topics"}
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise SettingsError(
@@ -550,7 +549,6 @@ def _research_discovery_settings(value) -> ResearchDiscoverySettings:
             + ", ".join(unknown)
         )
     return ResearchDiscoverySettings(
-        enabled=_bool(value.get("enabled"), default=False, label="research.discovery.enabled"),
         depth=_optional_choice(
             value.get("depth"),
             default=None,

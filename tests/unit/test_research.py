@@ -18,6 +18,10 @@ from obify.research.providers.gpt_researcher import (
     GPTResearcherProvider,
     check_gpt_researcher_readiness,
 )
+from obify.research.providers.tavily_topic_discovery import (
+    TavilyTopicDiscoveryProvider,
+    check_tavily_topic_discovery_readiness,
+)
 from obify.core.settings import ResearchSettings
 
 
@@ -405,6 +409,42 @@ def test_gpt_researcher_discovery_query_allows_manual_query_override(tmp_path: P
     assert "Discover the strongest current episode angle on this channel beat" not in query
 
 
+def test_gpt_researcher_selected_topic_query_uses_story_context(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text(
+        "# Story Details\n\n"
+        "Use the selected discovery angle.\n\n"
+        "# Discovery Result\n\n"
+        "## Selected Topic 1: Rare earth talks\n\n"
+        "Sources: https://www.reuters.com/world/china/rare-earth-talks\n\n"
+        "# Existing Research\n\n"
+        "A supplied analyst note says export licenses remain uncertain.",
+        encoding="utf-8",
+    )
+    request = ResearchRequest(
+        query="Rare earth talks",
+        content_path=story,
+        metadata={
+            "discovery_stage": "selected_topic",
+            "channel": {
+                "mode": "discovery_led",
+                "beat": "Weekly US-China power economy updates",
+            },
+            "discovery": {"enabled": True},
+        },
+    )
+
+    query = build_research_brief(request).query
+
+    assert "Research objective: Rare earth talks" in query
+    assert "Discover the strongest current episode angle on this channel beat" not in query
+    assert "Story brief/source material:" in query
+    assert "Selected Topic 1: Rare earth talks" in query
+    assert "supplied analyst note" in query
+    assert "Write a production research memo" in query
+    assert "Write a discovery memo" not in query
+
+
 def test_gpt_researcher_query_includes_channel_operating_brief(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("# Research Direction\n\nFind the strongest update.", encoding="utf-8")
@@ -441,6 +481,120 @@ def test_gpt_researcher_query_includes_channel_operating_brief(tmp_path: Path):
     assert "recommend the strongest episode angle" in query
     assert "Expected report shape:" in query
     assert "Write a discovery memo for a news episode." in query
+
+
+def test_tavily_topic_discovery_provider_builds_topic_shortlist(tmp_path: Path, monkeypatch):
+    captured_payloads = []
+    progress_events = []
+
+    def fake_search(payload, api_key):
+        captured_payloads.append(payload)
+        assert api_key == "tavily-key"
+        return {
+            "results": [
+                {
+                    "title": "US and China reopen rare earth talks",
+                    "url": "https://www.reuters.com/world/china/rare-earth-talks",
+                    "content": "Negotiators returned to rare earth supply concerns this week.",
+                    "score": 0.91,
+                    "published_date": "2026-06-05",
+                },
+                {
+                    "title": "Placeholder should be ignored",
+                    "url": "https://example.com/fake",
+                    "content": "Fake.",
+                    "score": 0.99,
+                },
+            ],
+            "images": [
+                {
+                    "url": "https://static.reuters.com/image.jpg",
+                    "source_url": "https://www.reuters.com/world/china/rare-earth-talks",
+                    "description": "Rare earth processing.",
+                }
+            ],
+        }
+
+    monkeypatch.setenv("TAVILY_API_KEY", "tavily-key")
+    request = ResearchRequest(
+        query="Episode 01",
+        content_path=tmp_path / "story.md",
+        reporting_cutoff="2026-06-06T14:05:00Z",
+        metadata={
+            "discovery_stage": "topics",
+            "max_topics": 1,
+            "channel": {"mode": "discovery_led", "beat": "Weekly US-China updates"},
+            "discovery": {"coverage_lanes": ["rare earths"]},
+        },
+    )
+    provider = TavilyTopicDiscoveryProvider(
+        ResearchSettings(time_window="weekly"),
+        search_client=fake_search,
+        progress_callback=lambda event, data: progress_events.append((event, data)),
+    )
+
+    result = asyncio.run(provider.research(request))
+
+    assert result.metadata["provider"] == "tavily"
+    assert result.report.startswith("Topic shortlist for:")
+    assert "## Topic 1: US and China reopen rare earth talks" in result.report
+    assert "example.com" not in result.report
+    assert result.sources[0]["url"] == "https://www.reuters.com/world/china/rare-earth-talks"
+    assert result.media_candidates[0]["source_id"] == "source_01"
+    assert captured_payloads[0]["topic"] == "news"
+    assert captured_payloads[0]["start_date"] == "2026-06-01"
+    assert captured_payloads[0]["end_date"] == "2026-06-06"
+    events = [event for event, _data in progress_events]
+    assert events[0] == "planning"
+    assert events[-2:] == ["ranking", "complete"]
+    assert events.count("search_start") == 2
+    assert events.count("search_done") == 2
+
+
+def test_tavily_topic_discovery_caps_lane_queries_by_default(tmp_path: Path, monkeypatch):
+    captured_payloads = []
+
+    def fake_search(payload, api_key):
+        del api_key
+        captured_payloads.append(payload)
+        return {
+            "results": [
+                {
+                    "title": f"Result {len(captured_payloads)}",
+                    "url": f"https://www.reuters.com/world/result-{len(captured_payloads)}",
+                    "content": "Current update.",
+                    "score": 0.5,
+                }
+            ]
+        }
+
+    monkeypatch.setenv("TAVILY_API_KEY", "tavily-key")
+    request = ResearchRequest(
+        query="Episode 01",
+        content_path=tmp_path / "story.md",
+        metadata={
+            "discovery_stage": "topics",
+            "channel": {"mode": "discovery_led", "beat": "Weekly US-China updates"},
+            "discovery": {
+                "coverage_lanes": [
+                    "tariffs",
+                    "chips",
+                    "rare earths",
+                    "macro",
+                    "companies",
+                    "geopolitics",
+                ]
+            },
+        },
+    )
+    provider = TavilyTopicDiscoveryProvider(
+        ResearchSettings(),
+        search_client=fake_search,
+    )
+
+    asyncio.run(provider.research(request))
+
+    assert len(captured_payloads) == 3
 
 
 def test_gpt_researcher_resolves_calendar_time_windows(tmp_path: Path):
@@ -864,3 +1018,12 @@ def test_gpt_researcher_readiness_requires_anthropic_key_when_anthropic_llm_sele
     messages = [issue.message for issue in issues]
 
     assert messages == ["ANTHROPIC_API_KEY is required for GPT Researcher Anthropic access"]
+
+
+def test_tavily_topic_discovery_readiness_requires_tavily_key(monkeypatch):
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+
+    issues = check_tavily_topic_discovery_readiness(ResearchSettings())
+
+    assert len(issues) == 1
+    assert issues[0].message == "TAVILY_API_KEY is required for Tavily topic discovery"

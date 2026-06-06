@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from obify.research.models import ResearchRequest
-from obify.research.modes import discovery_enabled, topic_discovery_enabled
+from obify.research.modes import discovery_enabled
 
 
 _DISCOVERY_REPORT_PROMPT = (
@@ -16,30 +16,12 @@ _STANDARD_REPORT_PROMPT = (
     "Write a production research memo with supported facts, dates, open questions, media leads, "
     "and article-level or document-level source URLs. Do not cite generic publisher homepages."
 )
-_TOPIC_DISCOVERY_REPORT_PROMPT = (
-    "Write a topic shortlist, not a full episode report. Return up to the requested number of topics. "
-    "Use this exact markdown shape for each topic: '## Topic N: <title>', followed by 'Why it matters:', "
-    "'Freshness:', 'Evidence:', 'Visual potential:', 'Uncertainty:', and 'Sources:'. Use article-level "
-    "or document-level source URLs, not publisher homepages."
-)
-
 
 def report_prompt(request: ResearchRequest) -> str:
-    if topic_discovery_enabled(request):
-        return _TOPIC_DISCOVERY_REPORT_PROMPT
     return _DISCOVERY_REPORT_PROMPT if discovery_enabled(request) else _STANDARD_REPORT_PROMPT
 
 
 def research_task(request: ResearchRequest) -> str:
-    if topic_discovery_enabled(request):
-        max_topics = int(request.metadata.get("max_topics") or 5)
-        return (
-            "Research task: find the latest candidate episode topics inside the channel beat. "
-            f"Return the top {max_topics} topics only. Do not expand into a final episode report yet. "
-            "Rank topics by freshness, source strength, audience relevance, consequence, visual potential, "
-            "unresolved tension, and clear takeaway. For every topic, include what happened, why it matters, "
-            "what remains uncertain, and article-level or document-level source URLs."
-        )
     base = (
         "Research task: find current, citable, public sources that verify, update, "
         "contextualize, or challenge the assignment. Prioritize primary sources "

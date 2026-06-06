@@ -8,7 +8,6 @@ import click
 
 from obify.cli.research_commands import (
     _research_discovery_max_topics,
-    _research_readiness,
     _research_settings_for_story,
     _utc_reporting_cutoff,
     _write_story_frontmatter_value,
@@ -17,10 +16,12 @@ from obify.cli.root import _resolve_story_path, cli
 from obify.core.settings import Settings
 from obify.planning.development.story import parse_story_file
 from obify.research import ResearchRequest, ResearchService
-from obify.research.providers import GPTResearcherProvider
+from obify.research.providers import (
+    TavilyTopicDiscoveryProvider,
+    check_tavily_topic_discovery_readiness,
+)
 from obify.services.discovery import (
     select_discovery_topic,
-    write_discovery_result,
     write_topic_discovery,
 )
 from obify.services.scripts import with_channel_context
@@ -36,10 +37,18 @@ def discover_cmd() -> None:
 @click.option("--provider", "provider_override", default=None, help="Research provider override.")
 @click.option("--query", default=None, help="Optional focus inside the channel beat.")
 @click.option(
-    "--max-topics",
+    "--limit",
+    "topic_limit",
     default=None,
     type=click.IntRange(1, 20),
     help="Number of topics to return. Defaults to research.discovery.max_topics.",
+)
+@click.option(
+    "--max-topics",
+    "legacy_max_topics",
+    default=None,
+    type=click.IntRange(1, 20),
+    hidden=True,
 )
 @click.pass_context
 def discover_topics_cmd(
@@ -47,21 +56,28 @@ def discover_topics_cmd(
     story_path: Path,
     provider_override: str | None,
     query: str | None,
-    max_topics: int | None,
+    topic_limit: int | None,
+    legacy_max_topics: int | None,
 ) -> None:
     """Find and rank candidate episode topics for a recurring channel."""
     settings: Settings = ctx.obj["settings"]
-    selected_provider = provider_override or settings.research.provider
-    if selected_provider != "gpt_researcher":
-        raise click.UsageError("discover topics currently supports provider 'gpt_researcher'")
-    issues = _research_readiness(settings)
+    selected_provider = provider_override or "tavily"
+    if selected_provider != "tavily":
+        raise click.UsageError("discover topics currently supports provider 'tavily'")
+    issues = _topic_discovery_readiness(settings)
     if issues:
         for issue in issues:
             click.secho(f"blocked: {issue.message}", fg="red")
         raise click.ClickException("research provider is not ready")
 
     story = _resolve_story_path(story_path, settings)
-    selected_max_topics = max_topics or _research_discovery_max_topics(settings, story)
+    if topic_limit is not None and legacy_max_topics is not None:
+        raise click.UsageError("use --limit; --max-topics is deprecated")
+    selected_max_topics = (
+        topic_limit
+        if topic_limit is not None
+        else legacy_max_topics or _research_discovery_max_topics(settings, story)
+    )
     request = _story_request_with_cutoff(story)
     metadata = {
         **request.metadata,
@@ -82,8 +98,12 @@ def discover_topics_cmd(
     click.echo(f"provider: {selected_provider}")
     if query:
         click.echo(f"focus: {query}")
+    research_settings = _research_settings_for_story(settings, story, stage="discovery")
     service = ResearchService(
-        GPTResearcherProvider(_research_settings_for_story(settings, story, stage="discovery"))
+        TavilyTopicDiscoveryProvider(
+            research_settings,
+            progress_callback=_tavily_progress,
+        )
     )
     dossier = asyncio.run(service.research(research_request))
     if request.generated_cutoff:
@@ -115,64 +135,6 @@ def discover_select_cmd(ctx: click.Context, story_path: Path, topic_number: int)
     click.echo(f"story updated: {result.story_path}")
 
 
-@discover_cmd.command(name="episode")
-@click.argument("story_path", type=click.Path(path_type=Path))
-@click.option("--provider", "provider_override", default=None, help="Research provider override.")
-@click.option("--query", default=None, help="Override the query derived from story.md.")
-@click.option(
-    "--write-story",
-    is_flag=True,
-    help="Write the discovery result into story.md as a Discovery Result section.",
-)
-@click.pass_context
-def discover_episode_cmd(
-    ctx: click.Context,
-    story_path: Path,
-    provider_override: str | None,
-    query: str | None,
-    write_story: bool,
-) -> None:
-    """Run discovery research and write a reusable discovery summary."""
-    settings: Settings = ctx.obj["settings"]
-    selected_provider = provider_override or settings.research.provider
-    if selected_provider != "gpt_researcher":
-        raise click.UsageError("discover episode currently supports provider 'gpt_researcher'")
-    issues = _research_readiness(settings)
-    if issues:
-        for issue in issues:
-            click.secho(f"blocked: {issue.message}", fg="red")
-        raise click.ClickException("research provider is not ready")
-
-    story = _resolve_story_path(story_path, settings)
-    request = _story_request_with_cutoff(story)
-
-    research_request = ResearchRequest(
-        query=query or request.topic or request.title or request.body[:240],
-        content_path=request.path,
-        reporting_cutoff=request.reporting_cutoff,
-        content_mode=request.content_mode,
-        format_profile=request.format_profile,
-        metadata={**request.metadata, "query_override": True} if query else request.metadata,
-    )
-    click.echo(f"Discover: {story}")
-    click.echo(f"provider: {selected_provider}")
-    service = ResearchService(GPTResearcherProvider(_research_settings_for_story(settings, story)))
-    dossier = asyncio.run(service.research(research_request))
-    if request.generated_cutoff:
-        _write_story_frontmatter_value(story, "reporting_cutoff", request.reporting_cutoff)
-    result = write_discovery_result(dossier, story_path=story, write_story=write_story)
-    click.secho("Discovery complete", fg="green")
-    if request.generated_cutoff:
-        click.echo(f"reporting_cutoff: {request.reporting_cutoff}")
-    click.echo(f"sources: {len(dossier.sources)}")
-    click.echo(f"claims: {len(dossier.claims)}")
-    click.echo(f"discovery: {result.discovery_path}")
-    if result.wrote_story:
-        click.echo(f"story updated: {story}")
-    else:
-        click.echo("story unchanged: pass --write-story to add the Discovery Result section")
-
-
 class _StoryRequestWithCutoff:
     def __init__(self, request, generated_cutoff: bool):
         self._request = request
@@ -195,3 +157,35 @@ def _story_request_with_cutoff(story: Path) -> _StoryRequestWithCutoff:
         ),
         True,
     )
+
+
+def _topic_discovery_readiness(settings: Settings):
+    return check_tavily_topic_discovery_readiness(settings.research)
+
+
+def _tavily_progress(event: str, data: dict) -> None:
+    if event == "planning":
+        click.echo(f"Tavily: running {data['query_count']} news search queries")
+    elif event == "search_start":
+        click.echo(
+            f"Tavily: searching {data['index']}/{data['total']} - "
+            f"{_short_query(data['query'])}"
+        )
+    elif event == "search_done":
+        click.echo(
+            f"Tavily: query {data['index']}/{data['total']} returned "
+            f"{data['result_count']} results"
+        )
+    elif event == "ranking":
+        click.echo("Tavily: ranking and deduplicating candidate sources")
+    elif event == "complete":
+        click.echo(
+            f"Tavily: built {data['topic_count']} topics from {data['candidate_count']} candidates"
+        )
+
+
+def _short_query(value: str, *, limit: int = 96) -> str:
+    query = " ".join(str(value).split())
+    if len(query) <= limit:
+        return query
+    return query[: limit - 3].rstrip() + "..."

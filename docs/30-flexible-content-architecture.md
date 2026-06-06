@@ -89,20 +89,14 @@ format_profile: explainer
 character_policy: presenter_only
 ```
 
-The story body is section-aware. Research consumes research-relevant sections,
-planning agents receive role-specific sections, and old unstructured stories
-fall back to the full body. The recommended section names are:
+New episodes start with a compact `story.md`: frontmatter, `Story Details`,
+and `Existing Research`. Use `Story Details` for the episode idea, selected
+angle, or supplied source material. Use `Existing Research` for links, notes,
+documents, claims, or excerpts the user already has.
 
-- `Episode Assignment`
-- `Episode Brief`
-- `Core Question`
-- `Profile Intent`
-- `Source Material`
-- `Research Direction`
-- `Editorial Shape`
-- `Narration Direction`
-- `Visual Direction`
-- `Avoid`
+Discovery-led channels add `Discovery Result` when you run
+`obify discover select`. Older section-rich `story.md` files continue to work;
+research and development still fall back to compatible body parsing.
 
 ## Character Policy
 

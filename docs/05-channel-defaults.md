@@ -170,6 +170,7 @@ Controls topic discovery for recurring-current channels. `selection_rules` tell
 research how to rank the shortlist. `coverage_lanes` define what the channel
 should scan repeatedly. `depth` controls how hard the topic shortlist pass works,
 and `max_topics` is the default number returned by `obify discover topics`.
+Use `obify discover topics --limit` to override it for a single run.
 
 Run discovery for an episode with:
 
@@ -189,6 +190,11 @@ agents.
 
 `research.selected_topic.depth` controls the follow-up `obify research run`
 pass after a discovered topic has been selected.
+
+```powershell
+obify research run episode-01
+obify script develop episode-01
+```
 
 If the user already knows the episode topic, skip discovery for that episode.
 Write the topic and research direction in `story.md`, then run:

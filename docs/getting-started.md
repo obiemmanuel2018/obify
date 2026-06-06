@@ -75,13 +75,14 @@ For a discovery-led channel, choose the episode topic before script development:
 ```powershell
 obify discover topics episode-01
 obify discover select episode-01 --topic 1
+obify research run episode-01
 obify script develop episode-01
 ```
 
 Use `--query` when you want to narrow the scan inside the channel beat:
 
 ```powershell
-obify discover topics episode-01 --query "rare earth export controls"
+obify discover topics episode-01 --query "rare earth export controls" --limit 5
 ```
 
 If you already know the episode topic, skip discovery. Put the topic and

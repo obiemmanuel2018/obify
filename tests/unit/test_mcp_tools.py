@@ -138,10 +138,9 @@ def test_mcp_authoring_tools_create_channel_episode_and_story(tmp_path: Path, mo
     channel = content_root / "channels" / "the-footnoted"
     assert (channel / "channel.yaml").exists()
     assert (channel / "command.md").exists()
-    story_template = channel / "inputs" / "references" / "story-template.md"
-    assert story_template.exists()
     assert created_channel["command_guide_path"] == str(channel / "command.md")
-    assert created_channel["story_template_path"] == str(story_template)
+    assert "story_template_path" not in created_channel
+    assert not (channel / "inputs" / "references" / "story-template.md").exists()
     assert (channel / "videos").is_dir()
 
     channels = tools.list_channels(content_root=str(content_root))
@@ -310,22 +309,22 @@ def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
     assert channel_config["research"]["discovery"]["max_topics"] == 5
     assert channel_config["research"]["selected_topic"]["depth"] == "deep"
     assert channel_config["presentation"]["profile"] == "news"
-    story_template = (
+    assert "story_template_path" not in created_channel
+    assert not (
         content_root / "channels" / "news-desk" / "inputs" / "references" / "story-template.md"
-    )
-    assert created_channel["story_template_path"] == str(story_template)
-    story_template_text = story_template.read_text(encoding="utf-8")
-    assert "content_mode: news" in story_template_text
-    assert "format_profile: reported_update" in story_template_text
-    assert "# Episode Assignment" in story_template_text
-    assert "# Research Direction" in story_template_text
-    assert "# Visual Direction" in story_template_text
+    ).exists()
     command_text = (content_root / "channels" / "news-desk" / "command.md").read_text(
         encoding="utf-8"
     )
     assert "obify discover topics episode-01" in command_text
+    assert 'obify discover topics episode-01 --query "..." --limit 5' in command_text
     assert "obify discover select episode-01 --topic 1" in command_text
-    assert "obify research run episode-01" not in command_text
+    assert "obify research run episode-01" in command_text
+    assert "obify discover episode" not in command_text
+    assert "--write-story" not in command_text
+    assert command_text.index("obify research run episode-01") > command_text.index(
+        "obify discover select episode-01 --topic 1"
+    )
     assert "obify presentation" not in command_text
     assert "obify build episode-01 --force" in command_text
     assert "obify generate all episode-01" not in command_text
@@ -356,8 +355,11 @@ def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
     ).read_text(encoding="utf-8")
     assert "title: Episode 01" in story_text
     assert "content_mode: news" in story_text
-    assert "Episode Assignment" in story_text
-    assert "Research Direction" in story_text
+    assert "format_profile: reported_update" in story_text
+    assert "# Story Details" in story_text
+    assert "# Existing Research" in story_text
+    assert "Episode Assignment" not in story_text
+    assert "Research Direction" not in story_text
 
 
 def test_mcp_tools_prepare_project_from_story(tmp_path: Path, monkeypatch):

@@ -210,7 +210,6 @@ def create_channel(
             channel_dir=result.channel_dir,
             channel_config_path=result.channel_config_path,
             command_guide_path=result.command_guide_path,
-            story_template_path=result.story_template_path,
             created_dirs=result.created_dirs,
             next_tools=["create_episode", "list_episodes"],
         )

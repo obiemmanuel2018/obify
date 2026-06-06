@@ -181,12 +181,13 @@ obify discover topics episode-01
 Runs a shortlist discovery pass for a discovery-led channel and writes
 `cache/research/topics.md` plus `cache/research/topics.json`. The default topic
 count comes from `research.discovery.max_topics` in `channel.yaml` or
-`settings.yaml`.
+`settings.yaml`. Use `--limit` when you want a different shortlist size for one
+run.
 
 You can narrow the scan without replacing the channel beat:
 
 ```powershell
-obify discover topics episode-01 --query "rare earth export controls"
+obify discover topics episode-01 --query "rare earth export controls" --limit 5
 ```
 
 After reviewing the shortlist, select the episode topic by number:
@@ -195,8 +196,13 @@ After reviewing the shortlist, select the episode topic by number:
 obify discover select episode-01 --topic 2
 ```
 
-Selection writes a `Discovery Result` section into `story.md`. The Producer then
-uses that selected topic as the episode seed.
+Selection writes a `Discovery Result` section into `story.md`. Then run GPT
+Researcher on that selected topic before script development:
+
+```powershell
+obify research run episode-01
+obify script develop episode-01
+```
 
 If you already know the episode topic, skip topic discovery. Put the topic,
 source material, and research direction in `story.md`, then run:

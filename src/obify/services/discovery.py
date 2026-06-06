@@ -10,13 +10,6 @@ from obify.research.models import ResearchDossier
 
 
 @dataclass(frozen=True)
-class DiscoveryWriteResult:
-    discovery_path: Path
-    story_path: Path | None = None
-    wrote_story: bool = False
-
-
-@dataclass(frozen=True)
 class DiscoveryTopic:
     index: int
     title: str
@@ -34,25 +27,6 @@ class TopicDiscoveryWriteResult:
 class TopicSelectionResult:
     story_path: Path
     topic: DiscoveryTopic
-
-
-def write_discovery_result(
-    dossier: ResearchDossier,
-    *,
-    story_path: Path,
-    write_story: bool = False,
-) -> DiscoveryWriteResult:
-    discovery_markdown = render_discovery_markdown(dossier)
-    discovery_path = story_path.parent / "cache" / "research" / "discovery.md"
-    discovery_path.parent.mkdir(parents=True, exist_ok=True)
-    discovery_path.write_text(discovery_markdown, encoding="utf-8")
-    if write_story:
-        _write_story_discovery_section(story_path, discovery_markdown)
-    return DiscoveryWriteResult(
-        discovery_path=discovery_path,
-        story_path=story_path if write_story else None,
-        wrote_story=write_story,
-    )
 
 
 def write_topic_discovery(
@@ -155,61 +129,35 @@ def render_selected_topic_markdown(topic: DiscoveryTopic) -> str:
     )
 
 
-def render_discovery_markdown(dossier: ResearchDossier) -> str:
-    lines = [
-        "# Discovery Result",
-        "",
-        "Use this research result as the episode seed. The Producer should select the strongest supported angle, "
-        "preserve uncertainty, and avoid unsupported claims.",
-        "",
-        "## Research Query",
-        "",
-        dossier.request.query,
-        "",
-    ]
-    if dossier.claims:
-        lines.extend(["## Supported Evidence", ""])
-        for claim in dossier.claims[:12]:
-            source_ids = ", ".join(claim.source_ids) or "no source id"
-            lines.append(f"- [{claim.id}] {claim.text} (sources: {source_ids}; status: {claim.status})")
-        lines.append("")
-    if dossier.open_questions:
-        lines.extend(["## Open Questions", ""])
-        lines.extend(f"- {question}" for question in dossier.open_questions[:10])
-        lines.append("")
-    if dossier.conflicts:
-        lines.extend(["## Conflicts Or Uncertainty", ""])
-        lines.extend(f"- [{conflict.id}] {conflict.summary}" for conflict in dossier.conflicts[:8])
-        lines.append("")
-    if dossier.sources:
-        lines.extend(["## Source List", ""])
-        for source in dossier.sources[:20]:
-            published = f", {source.published_at}" if source.published_at else ""
-            publisher = f", {source.publisher}" if source.publisher else ""
-            lines.append(f"- [{source.id}] {source.title}{publisher}{published}: {source.url}")
-        lines.append("")
-    report = dossier.report.strip()
-    if report:
-        lines.extend(["## Research Report", "", report, ""])
-    return "\n".join(lines).strip() + "\n"
-
-
 def _topics_from_headings(text: str, *, max_topics: int) -> tuple[DiscoveryTopic, ...]:
-    pattern = re.compile(r"(?im)^##+\s+Topic\s+(\d+)\s*:\s*(.+?)\s*$")
+    pattern = re.compile(r"(?im)^#{1,6}\s+(?:#{1,6}\s+)?Topic\s+(\d+)\s*:\s*(.+?)\s*$")
     matches = list(pattern.finditer(text))
     topics: list[DiscoveryTopic] = []
-    for position, match in enumerate(matches[:max_topics]):
+    for position, match in enumerate(matches):
+        if len(topics) >= max_topics:
+            break
+        title = match.group(2).strip()
+        if title.lower() == "research shortlist":
+            continue
         start = match.end()
         end = matches[position + 1].start() if position + 1 < len(matches) else len(text)
-        body = text[start:end].strip()
+        body = _strip_trailing_report_sections(text[start:end].strip())
         topics.append(
             DiscoveryTopic(
                 index=int(match.group(1)),
-                title=match.group(2).strip(),
+                title=title,
                 body=body,
             )
         )
     return tuple(topics)
+
+
+def _strip_trailing_report_sections(body: str) -> str:
+    return re.split(
+        r"(?im)^#{1,6}\s+(?:Conclusion|References|Source List)\s*$",
+        body,
+        maxsplit=1,
+    )[0].strip()
 
 
 def _topics_from_numbered_list(text: str, *, max_topics: int) -> tuple[DiscoveryTopic, ...]:

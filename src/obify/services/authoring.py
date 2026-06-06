@@ -10,7 +10,6 @@ import yaml
 from obify.core.project import (
     create_channel_layout,
     create_video_layout,
-    default_channel_story_template,
     default_story_template,
     default_video_config,
 )
@@ -47,7 +46,6 @@ class ChannelCreateResult:
     channel_dir: Path
     channel_config_path: Path
     command_guide_path: Path
-    story_template_path: Path
     created_dirs: tuple[Path, ...]
 
 
@@ -165,7 +163,6 @@ def create_channel(
     layout = create_channel_layout(channel_dir)
     channel_config_path = channel_dir / "channel.yaml"
     command_guide_path = channel_dir / "command.md"
-    story_template_path = channel_dir / "inputs" / "references" / "story-template.md"
     channel_name = name or title_from_slug(channel_slug)
     channel_mode = channel_mode or ("discovery_led" if content_mode == "news" else "source_led")
     if channel_mode not in {"discovery_led", "source_led"}:
@@ -281,19 +278,10 @@ def create_channel(
             channel_mode=channel_mode,
         ),
     )
-    _write_text_new(
-        story_template_path,
-        default_channel_story_template(
-            channel_name=channel_name,
-            content_mode=content_mode,
-            format_profile=format_profile,
-        ),
-    )
     return ChannelCreateResult(
         channel_dir=channel_dir,
         channel_config_path=channel_config_path,
         command_guide_path=command_guide_path,
-        story_template_path=story_template_path,
         created_dirs=layout.created_dirs,
     )
 
@@ -406,7 +394,7 @@ def create_episode(
     _write_yaml_new(config_path, default_video_config(title, resolved_slug))
     story_content = story
     if story_content is None:
-        story_content = _story_from_channel_template(channel_dir, title)
+        story_content = _story_from_channel_defaults(channel_dir, title)
     _write_text_new(story_path, story_content)
     return EpisodeCreateResult(
         video_dir=video_dir,
@@ -517,32 +505,23 @@ def _write_text_new(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _story_from_channel_template(channel_dir: Path, title: str) -> str:
-    template_path = channel_dir / "inputs" / "references" / "story-template.md"
-    if not template_path.exists():
-        return default_story_template(title)
-    template = template_path.read_text(encoding="utf-8")
-    return _replace_frontmatter_title(template, title)
-
-
-def _replace_frontmatter_title(markdown: str, title: str) -> str:
-    lines = markdown.splitlines()
-    if not lines or lines[0] != "---":
-        return markdown
-    try:
-        end_index = lines.index("---", 1)
-    except ValueError:
-        return markdown
-    replaced = False
-    for index in range(1, end_index):
-        if lines[index].startswith("title:"):
-            lines[index] = f"title: {title}"
-            replaced = True
-            break
-    if not replaced:
-        lines.insert(1, f"title: {title}")
-    suffix = "\n" if markdown.endswith("\n") else ""
-    return "\n".join(lines) + suffix
+def _story_from_channel_defaults(channel_dir: Path, title: str) -> str:
+    config = _read_yaml_mapping(channel_dir / "channel.yaml")
+    content = config.get("content")
+    content_mode = "documentary"
+    format_profile = "long_form_narrative"
+    if isinstance(content, dict):
+        raw_mode = content.get("mode")
+        raw_format = content.get("default_format")
+        if isinstance(raw_mode, str) and raw_mode.strip():
+            content_mode = raw_mode.strip()
+        if isinstance(raw_format, str) and raw_format.strip():
+            format_profile = raw_format.strip()
+    return default_story_template(
+        title,
+        content_mode=content_mode,
+        format_profile=format_profile,
+    )
 
 
 def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str, channel_mode: str) -> str:
@@ -570,15 +549,21 @@ def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str, c
                 "",
                 "Optional: narrow the scan inside the channel beat.",
                 "",
-                "```powershell\nobify discover topics episode-01 --query \"...\"\n```",
+                "```powershell\nobify discover topics episode-01 --query \"...\" --limit 5\n```",
                 "",
                 "Review `cache/research/topics.md`, then select one topic.",
                 "",
                 "```powershell\nobify discover select episode-01 --topic 1\n```",
                 "",
+                "## 4. Run Research",
+                "",
+                "Run full research on the selected topic before script development.",
+                "",
+                f"```powershell\nobify research run {episode_slug}\n```",
+                "",
             ]
         )
-        next_step = 4
+        next_step = 5
     elif content_mode == "news":
         lines.extend(
             [

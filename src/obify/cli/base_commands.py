@@ -198,7 +198,6 @@ def create_channel_cmd(
     click.secho(f"created channel: {result.channel_dir}", fg="green")
     click.echo(f"config: {result.channel_config_path}")
     click.echo(f"commands: {result.command_guide_path}")
-    click.echo(f"story template: {result.story_template_path}")
 
 
 @create_cmd.command(name="video")

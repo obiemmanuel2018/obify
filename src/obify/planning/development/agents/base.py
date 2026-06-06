@@ -28,8 +28,7 @@ _ARTIFACT_DEPENDENCIES = {
     "producer": (),
     "story_editor": ("producer",),
     "scene_writer": ("story_editor",),
-    "presentation_director": ("scene_writer",),
-    "visual_director": ("scene_writer", "presentation_director"),
+    "visual_director": ("scene_writer",),
     "sound_music_designer": ("story_editor", "scene_writer", "visual_director"),
 }
 

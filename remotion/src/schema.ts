@@ -1,64 +1,5 @@
 import {z} from "zod";
 
-export const templateFamilySchema = z.enum(["documentary", "news", "storytelling"]);
-
-export const presentationIntensitySchema = z.enum([
-  "restrained",
-  "low",
-  "medium",
-  "high",
-]);
-
-export const presentationEventVariantSchema = z.enum([
-  "whisper",
-  "revelation",
-  "scripture",
-  "interrogation",
-  "mourning",
-  "evidence",
-  "record",
-  "identity",
-  "detail",
-  "chapter",
-]);
-
-export const presentationEventPlacementSchema = z.enum([
-  "lower_left",
-  "lower_right",
-  "center_low",
-  "right_rail",
-  "top_right",
-  "bottom_strip",
-]);
-
-export const presentationEventWeightSchema = z.enum([
-  "subtle",
-  "normal",
-  "strong",
-  "climax",
-]);
-
-export const presentationComponentSchema = z.enum([
-  "full_frame_visual",
-  "archive_focus",
-  "kinetic_quote",
-  "map_focus",
-  "timeline_beat",
-  "evidence_split",
-  "chapter_card",
-  "montage_grid",
-  "source_lower_third",
-  "data_moment",
-  "transition_bridge",
-  "ambient_particles",
-  "typewritten_record",
-  "cinematic_3d_board",
-  "headline_card",
-  "fact_card",
-  "comparison_card",
-  "simple_chart",
-]);
-
 export const cameraMoveSchema = z.enum([
   "slow_push",
   "pull_back",
@@ -123,79 +64,88 @@ export const sceneAssetSchema = z.object({
   edit: editSchema.nullable().optional(),
 });
 
-export const presentationChildTimingSchema = z.object({
-  key: z.string().min(1),
-  index: z.number().int().nonnegative().optional(),
-  text: z.string().min(1).optional(),
-  anchor: z.string().min(1).optional(),
-  from_frame: z.number().int().nonnegative(),
-  start_sec: z.number().nonnegative().optional(),
-  local_start_sec: z.number().nonnegative().optional(),
-  resolution: z.string().min(1).optional(),
+export const presentationProfileSchema = z.enum([
+  "news",
+  "documentary",
+  "storytelling",
+  "finance",
+  "tech_review",
+  "education",
+  "sports",
+]);
+
+export const presentationVisualSchema = z.object({
+  kind: z.enum(["image", "motion", "video"]),
+  src: z.string().min(1),
+  role: z.enum([
+    "hero",
+    "evidence",
+    "background_context",
+    "comparison",
+    "portrait",
+    "timeline",
+  ]),
+  focus: z.enum(["center", "left", "right", "top", "bottom", "face", "object"]),
+  fit: z.string().min(1),
+  asset_id: z.string().min(1).optional(),
 });
 
-export const presentationEventSchema = z.object({
-  id: z.string().min(1),
-  sceneId: z.string().min(1),
-  component: presentationComponentSchema,
-  from: z.number().int().nonnegative(),
-  durationInFrames: z.number().int().positive(),
-  variant: presentationEventVariantSchema.optional(),
-  placement: presentationEventPlacementSchema.optional(),
-  weight: presentationEventWeightSchema.optional(),
-  props: z.record(z.string(), z.unknown()).default({}),
-  display: z.record(z.string(), z.unknown()).default({}),
-  childTimings: z.array(presentationChildTimingSchema).default([]),
-  metadata: z.record(z.string(), z.unknown()).default({}),
+export const presentationMessageSchema = z.object({
+  headline: z.string().min(1),
+  supporting_line: z.string().min(1).optional(),
 });
 
-export const layoutZoneSchema = z.object({
-  id: z.string().min(1),
-  x: z.number().int().nonnegative(),
-  y: z.number().int().nonnegative(),
-  width: z.number().int().positive(),
-  height: z.number().int().positive(),
-  role: z.string().min(1),
+export const presentationHighlightSchema = z.object({
+  kind: z.enum(["callout", "quote", "number", "location", "fact"]),
+  text: z.string().min(1),
+  anchor: z.string().min(1),
 });
 
-export const layoutElementSchema = z.object({
-  id: z.string().min(1),
+export const presentationTimingSchema = z.object({
+  duration_in_frames: z.number().int().positive(),
+  headline_in_frame: z.number().int().nonnegative(),
+  highlight_in_frame: z.number().int().nonnegative().optional(),
+});
+
+export const presentationMotionSchema = z.object({
+  mood: z.enum(["calm", "broadcast", "cinematic", "emotional", "data"]),
+  visual_move: z.string().min(1),
+  text_reveal: z.string().min(1),
+});
+
+export const presentationSafeAreaSchema = z.object({
+  top: z.number().int().nonnegative(),
+  right: z.number().int().nonnegative(),
+  bottom: z.number().int().nonnegative(),
+  left: z.number().int().nonnegative(),
+});
+
+export const presentationBrandSchema = z.object({
+  fonts: z.record(z.string(), z.string().min(1)),
+  colors: z.record(z.string(), z.string().min(1)),
+  logo: z.string().min(1).optional(),
+});
+
+export const presentationSceneSchema = z.object({
   scene_id: z.string().min(1),
-  job_id: z.string().min(1),
-  component: presentationComponentSchema,
-  zone_id: z.string().min(1),
-  text: z.string().optional(),
-  props: z.record(z.string(), z.unknown()).default({}),
-  max_chars: z.number().int().positive().optional(),
-  truncated: z.boolean().default(false),
-  metadata: z.record(z.string(), z.unknown()).default({}),
+  profile: presentationProfileSchema,
+  visual: presentationVisualSchema.nullable().optional(),
+  message: presentationMessageSchema,
+  supporting_line: z.string().min(1).optional(),
+  highlight: presentationHighlightSchema.nullable().optional(),
+  data_blocks: z.array(z.record(z.string(), z.unknown())),
+  timing: presentationTimingSchema.nullable().optional(),
+  motion: presentationMotionSchema,
+  safe_area: presentationSafeAreaSchema,
+  layout_variant: z.string().min(1).optional(),
 });
 
-export const sceneLayoutPlanSchema = z.object({
-  version: z.number().int().positive(),
-  width: z.number().int().positive(),
-  height: z.number().int().positive(),
-  scene_id: z.string().min(1),
-  zones: z.array(layoutZoneSchema),
-  elements: z.array(layoutElementSchema),
-  deferred_job_ids: z.array(z.string().min(1)).default([]),
-  metadata: z.record(z.string(), z.unknown()).default({}),
+export const presentationContractSchema = z.object({
+  version: z.literal(1),
+  default_profile: presentationProfileSchema,
+  brand: presentationBrandSchema,
+  scenes: z.array(presentationSceneSchema),
 });
-
-export const episodeLayoutPlanSchema = z.object({
-  version: z.number().int().positive(),
-  width: z.number().int().positive(),
-  height: z.number().int().positive(),
-  scenes: z.array(sceneLayoutPlanSchema),
-  metadata: z.record(z.string(), z.unknown()).default({}),
-});
-
-export const presentationOperatingContractSchema = z.object({
-  version: z.number().int().positive(),
-  content_mode: z.string().min(1),
-  format_profile: z.string().min(1),
-  layout: episodeLayoutPlanSchema,
-}).passthrough();
 
 export const episodePropsSchema = z.object({
   timeline: z.object({
@@ -210,23 +160,6 @@ export const episodePropsSchema = z.object({
         durationInFrames: z.number().int().positive(),
       }),
     ),
-  }),
-  presentation: z.object({
-    version: z.number().int().positive(),
-    templateFamily: templateFamilySchema,
-    stylePack: z.string().min(1),
-    seed: z.string().min(1),
-    scenes: z.array(
-      z.object({
-        sceneId: z.string().min(1),
-        pattern: presentationComponentSchema,
-        variant: z.string().min(1),
-        intensity: presentationIntensitySchema,
-        props: z.record(z.string(), z.unknown()).default({}),
-        metadata: z.record(z.string(), z.unknown()).default({}),
-      }),
-    ),
-    events: z.record(z.string(), z.array(presentationEventSchema)).default({}),
   }),
   stylePack: z.object({
     id: z.string().min(1),
@@ -249,19 +182,14 @@ export const episodePropsSchema = z.object({
     }),
   }),
   assets: z.record(z.string(), z.array(sceneAssetSchema)),
+  presentation: presentationContractSchema.optional(),
   render: z.object({
     publicDir: z.string().min(1),
   }).optional(),
-  presentationOperatingContract: presentationOperatingContractSchema.optional(),
 });
 
 export type EpisodeProps = z.infer<typeof episodePropsSchema>;
-export type TemplateFamily = z.infer<typeof templateFamilySchema>;
 export type SceneAsset = z.infer<typeof sceneAssetSchema>;
-export type PresentationEvent = z.infer<typeof presentationEventSchema>;
-export type LayoutElement = z.infer<typeof layoutElementSchema>;
-export type LayoutZone = z.infer<typeof layoutZoneSchema>;
-export type SceneLayoutPlan = z.infer<typeof sceneLayoutPlanSchema>;
-export type PresentationOperatingContract = z.infer<typeof presentationOperatingContractSchema>;
-export type ResolvedScene = EpisodeProps["presentation"]["scenes"][number];
 export type StylePack = EpisodeProps["stylePack"];
+export type PresentationContract = z.infer<typeof presentationContractSchema>;
+export type PresentationScene = z.infer<typeof presentationSceneSchema>;

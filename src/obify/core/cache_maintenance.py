@@ -10,7 +10,6 @@ CACHE_AREAS = {
     "editorial": Path("cache/editorial"),
     "media": Path("cache/media"),
     "planning": Path("cache/planning"),
-    "presentation": Path("cache/presentation"),
     "generation": Path("cache/generation"),
     "research": Path("cache/research"),
     "render": Path("cache/render"),

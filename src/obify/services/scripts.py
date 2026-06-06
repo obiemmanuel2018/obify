@@ -143,7 +143,6 @@ def with_channel_context(request):
         return _with_cached_research_dossier(request)
     channel_name = _optional_str(project_config.channel_config.get("name"))
     opening = project_config.effective_config.get("opening")
-    presentation = project_config.effective_config.get("presentation")
     content_mode = _frontmatter_or_channel_content(
         request.frontmatter,
         project_config.effective_config,
@@ -173,7 +172,6 @@ def with_channel_context(request):
         request,
         channel_name=channel_name,
         channel_opening=opening if isinstance(opening, dict) else {},
-        channel_presentation=presentation if isinstance(presentation, dict) else {},
         content_mode=content_mode,
         format_profile=format_profile,
         character_policy=character_policy,

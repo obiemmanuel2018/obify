@@ -137,8 +137,8 @@ Individual episodes can still override the channel default in `story.md` with
 
 After creating a channel, Obify writes `command.md` next to `channel.yaml`.
 That guide lists the common commands with short explanations, including the
-presentation prepare step and individual asset generation commands. For news channels, it
-includes the research commands before script development.
+individual asset generation commands. For news channels, it includes the
+research commands before script development.
 `obify research run` stamps `reporting_cutoff` into `story.md` when the story
 does not already have one.
 
@@ -737,8 +737,8 @@ Renders the MP4. Non-dry-run builds require `manifest.yaml` to contain current
 plan provenance, the same gate used by `generate all`.
 
 `--scene` renders one scene through the production renderer, including
-Remotion presentation patterns and overlapping voiceover, music, ambience, and
-SFX. Unrelated assets are not required, but earlier scenes need measured timing
+Remotion visuals and overlapping voiceover, music, ambience, and SFX.
+Unrelated assets are not required, but earlier scenes need measured timing
 or manifest duration hints so overlapping audio can be positioned accurately.
 The MP4 is written to `cache/build/scenes/<scene_id>.mp4`.
 

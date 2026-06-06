@@ -14,11 +14,6 @@ from obify.media.artifacts import default_media_artifact_dir, write_media_resolu
 from obify.media.resolution import MediaResolutionError, resolve_media, validate_visual_media_usage
 from obify.planning.development.agents import RoleAgentProvider, resolve_stage_prompt, run_role_agent
 from obify.planning.development.agents.producer import run as producer
-from obify.planning.development.agents.presentation_director.run import (
-    SPEC as PRESENTATION_DIRECTOR_SPEC,
-    normalize_artifact as normalize_presentation_director_artifact,
-    run as run_presentation_director,
-)
 from obify.planning.development.agents.scene_writer import run as scene_writer
 from obify.planning.development.agents.sound_music_designer import run as sound_music_designer
 from obify.planning.development.agents.story_editor import run as story_editor
@@ -42,14 +37,8 @@ ROLE_AGENT_SPECS = (
     ("01-producer.json", "producer", producer.SPEC, producer.run),
     ("02-story-editor.json", "story_editor", story_editor.SPEC, story_editor.run),
     ("03-scene-writer.json", "scene_writer", scene_writer.SPEC, scene_writer.run),
-    (
-        "04-presentation-director.json",
-        "presentation_director",
-        PRESENTATION_DIRECTOR_SPEC,
-        run_presentation_director,
-    ),
-    ("05-visual-director.json", "visual_director", visual_director.SPEC, visual_director.run),
-    ("06-sound-music-designer.json", "sound_music_designer", sound_music_designer.SPEC, sound_music_designer.run),
+    ("04-visual-director.json", "visual_director", visual_director.SPEC, visual_director.run),
+    ("05-sound-music-designer.json", "sound_music_designer", sound_music_designer.SPEC, sound_music_designer.run),
 )
 DEVELOPMENT_STAGE_SPECS = ROLE_AGENT_SPECS
 DEVELOPMENT_STAGE_NAMES = tuple(role for _, role, _, _ in ROLE_AGENT_SPECS)
@@ -130,8 +119,6 @@ class DevelopmentPipelineRunner:
                         )
                     ),
                 )
-            if role_name == "presentation_director":
-                artifact = normalize_presentation_director_artifact(artifact, context)
             if role_name == "visual_director":
                 _validate_visual_media_artifact(context, artifact)
             context = context.add(artifact)
@@ -139,7 +126,7 @@ class DevelopmentPipelineRunner:
             self._emit_stage("development_role_complete", filename, artifact.stage)
             if role_name == "scene_writer":
                 context = _with_editorial_verification(context)
-            if role_name == "presentation_director":
+            if role_name == "visual_director":
                 context = _with_media_resolution(context)
 
         script = normalize_developed_script_budgets(
@@ -156,7 +143,7 @@ class DevelopmentPipelineRunner:
             },
         )
         context = context.add(assembly_artifact).with_script(script)
-        write_stage_artifact(cache_dir, "07-script-assembly.json", _public_artifact(assembly_artifact))
+        write_stage_artifact(cache_dir, "06-script-assembly.json", _public_artifact(assembly_artifact))
 
         report = run_chain_qa(context, self.settings)
         if not report.ok and self.settings.max_repair_attempts > 0:
@@ -269,7 +256,7 @@ def run_development_stage(
         context = context.add(artifact)
         if role_name == "scene_writer":
             context = _with_editorial_verification(context)
-        if role_name == "presentation_director":
+        if role_name == "visual_director":
             context = _with_media_resolution(context)
 
     filename, role_name, _, fallback = target
@@ -284,14 +271,12 @@ def run_development_stage(
         stream_callback=stream_callback,
         allow_fallback=selected_settings.development.allow_deterministic_fallback,
     )
-    if role_name == "presentation_director":
-        artifact = normalize_presentation_director_artifact(artifact, context)
     if role_name == "visual_director":
         _validate_visual_media_artifact(context, artifact)
     write_stage_artifact(cache_dir, filename, _public_artifact(artifact))
     if role_name == "scene_writer":
         _with_editorial_verification(context.add(artifact))
-    if role_name == "presentation_director":
+    if role_name == "visual_director":
         _with_media_resolution(context.add(artifact))
     _emit_stage_event(stream_callback, "development_role_complete", filename, role_name)
     return artifact

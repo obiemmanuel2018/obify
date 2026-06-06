@@ -24,14 +24,11 @@ from obify.services import (
     inspect_characters,
     inspect_final_production_status,
     inspect_generation_readiness,
-    inspect_presentation_status,
     inspect_render_readiness,
     list_character_references as list_character_references_service,
     list_channels as list_channels_service,
     list_episodes as list_episodes_service,
     plan_generation_assets as plan_generation_assets_service,
-    prepare_presentation,
-    render_presentation_preview,
     rename_channel as rename_channel_service,
     rename_episode as rename_episode_service,
     resolve_story_path,
@@ -621,89 +618,6 @@ def compile_project_manifest(
             slug=result.manifest.slug,
             scene_count=len(result.manifest.scenes),
             manifest=result.manifest if dry_run else None,
-        )
-    except Exception as exc:
-        return error(exc)
-
-
-def prepare_project_presentation(
-    project: str,
-    *,
-    settings_path: str | None = None,
-    content_root: str | None = None,
-) -> dict[str, Any]:
-    """Compile presentation plan, variation report, and review sheet.
-
-    Use after manifest compilation and before Remotion preview or hybrid
-    rendering. This is deterministic and writes inspectable artifacts under
-    cache/presentation without calling paid providers.
-    """
-    try:
-        settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
-        result = prepare_presentation(Path(project), settings=settings)
-        return ok(
-            video_dir=result.video_dir,
-            artifact_paths=result.artifact_paths,
-            template_family=result.plan.template_family,
-            style_pack=result.plan.style_pack,
-            scene_count=len(result.plan.scenes),
-            qa=result.qa.to_dict(),
-            variation=result.variation.to_dict(),
-            next_tools=["preview_project_presentation", "render_readiness"],
-        )
-    except Exception as exc:
-        return error(exc)
-
-
-def preview_project_presentation(
-    project: str,
-    *,
-    frame: int = 0,
-    output_path: str | None = None,
-    settings_path: str | None = None,
-    content_root: str | None = None,
-) -> dict[str, Any]:
-    """Render one Remotion still for presentation review.
-
-    Use after prepare_project_presentation and generated visual assets exist.
-    This writes props under cache/render/remotion and a PNG preview under
-    cache/presentation/previews by default.
-    """
-    try:
-        settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
-        result = render_presentation_preview(
-            Path(project),
-            settings=settings,
-            frame=frame,
-            output_path=Path(output_path) if output_path else None,
-        )
-        return ok(
-            video_dir=result.video_dir,
-            props_path=result.props_path,
-            preview_path=result.preview_path,
-            frame=result.frame,
-            next_tools=["render_readiness"],
-        )
-    except Exception as exc:
-        return error(exc)
-
-
-def presentation_status(
-    project: str,
-    *,
-    settings_path: str | None = None,
-    content_root: str | None = None,
-) -> dict[str, Any]:
-    """Inspect whether the current presentation plan is prepared."""
-    try:
-        settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
-        status = inspect_presentation_status(Path(project), settings=settings)
-        return ok(
-            video_dir=status.video_dir,
-            ready=status.ready,
-            plan_exists=status.plan_exists,
-            plan_hash=status.plan_hash,
-            issues=status.issues,
         )
     except Exception as exc:
         return error(exc)

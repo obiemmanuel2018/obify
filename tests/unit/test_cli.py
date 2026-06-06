@@ -1953,10 +1953,8 @@ def test_create_channel_uses_content_root(tmp_path: Path):
     assert "next commands:" not in result.output
     assert 'obify create video the-footnoted --title "Episode 01"' in command_text
     assert "obify script develop episode-01" in command_text
-    assert "obify presentation prepare episode-01" in command_text
-    assert "obify presentation status episode-01" not in command_text
-    assert "obify presentation preview episode-01 --frame 90" not in command_text
-    assert "obify presentation review episode-01" not in command_text
+    assert "obify presentation" not in command_text
+    assert "obify build episode-01 --force" in command_text
     assert "obify generate all episode-01" not in command_text
     generation_commands = [
         "obify generate stills episode-01",
@@ -1969,7 +1967,7 @@ def test_create_channel_uses_content_root(tmp_path: Path):
     assert [command_text.index(command) for command in generation_commands] == sorted(
         command_text.index(command) for command in generation_commands
     )
-    assert command_text.index("obify presentation prepare episode-01") > command_text.index(
+    assert command_text.index("obify build episode-01 --force") > command_text.index(
         "obify generate motion episode-01"
     )
     assert "obify research run" not in result.output
@@ -2027,20 +2025,15 @@ def test_create_channel_accepts_content_defaults(tmp_path: Path):
         "mode": "news",
         "default_format": "reported_update",
     }
-    assert data["presentation"] == {
-        "template_family": "news",
-        "style_pack": "news_editorial",
-    }
+    assert "presentation" not in data
     command_text = (channel / "command.md").read_text(encoding="utf-8")
     assert "next commands:" not in result.output
     assert "research run stamps reporting_cutoff into story.md" not in result.output
     assert "obify research readiness" in command_text
     assert "obify research run episode-01" in command_text
     assert "obify script develop episode-01" in command_text
-    assert "obify presentation prepare episode-01" in command_text
-    assert "obify presentation status episode-01" not in command_text
-    assert "obify presentation preview episode-01 --frame 90" not in command_text
-    assert "obify presentation review episode-01" not in command_text
+    assert "obify presentation" not in command_text
+    assert "obify build episode-01 --force" in command_text
     assert "obify generate all episode-01" not in command_text
     generation_commands = [
         "obify generate stills episode-01",
@@ -2053,7 +2046,7 @@ def test_create_channel_accepts_content_defaults(tmp_path: Path):
     assert [command_text.index(command) for command in generation_commands] == sorted(
         command_text.index(command) for command in generation_commands
     )
-    assert command_text.index("obify presentation prepare episode-01") > command_text.index(
+    assert command_text.index("obify build episode-01 --force") > command_text.index(
         "obify generate motion episode-01"
     )
 

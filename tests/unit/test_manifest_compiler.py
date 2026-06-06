@@ -8,6 +8,9 @@ from obify.core.settings import AudioMixFloorSettings, AudioMixLoudnessFloorSett
 from obify.core.manifest import ManifestModel, load_manifest
 from obify.planning import (
     ManifestCompileError,
+    PlannedAsset,
+    ProductionPlan,
+    ScenePlan,
     build_production_plan,
     load_plan_json,
     manifest_dict_from_plan,
@@ -109,6 +112,82 @@ def test_parse_duration_hint():
     assert parse_duration_hint("2 minutes") == 120
     assert parse_duration_hint("4.5") == 4.5
     assert parse_duration_hint(None) is None
+
+
+def test_manifest_dict_from_plan_cleans_renderer_title_card_prefixes():
+    plan = ProductionPlan(
+        version=1,
+        title="Episode",
+        slug="episode",
+        source_script="script.md",
+        defaults={},
+        scenes=(
+            ScenePlan(
+                id="scene_01",
+                title="The Headline: Control Follows the Company",
+                duration="10s",
+                voiceover=PlannedAsset(
+                    kind="voiceover",
+                    output="assets/voiceover/scene_01.mp3",
+                    text="Narration.",
+                ),
+                still=PlannedAsset(
+                    kind="still",
+                    output="assets/stills/scene_01.png",
+                    prompt="A newsroom visual.",
+                ),
+            ),
+        ),
+    )
+
+    data = manifest_dict_from_plan(plan)
+
+    assert data["scenes"][0]["title_card"] == "Control Follows the Company"
+
+
+def test_manifest_dict_from_plan_preserves_presentation_hints():
+    plan = ProductionPlan(
+        version=1,
+        title="Episode",
+        slug="episode",
+        source_script="script.md",
+        defaults={},
+        scenes=(
+            ScenePlan(
+                id="scene_01",
+                title="Rates Reprice the Market",
+                duration="10s",
+                voiceover=PlannedAsset(
+                    kind="voiceover",
+                    output="assets/voiceover/scene_01.mp3",
+                    text="Bond yields moved after policy guidance.",
+                ),
+                still=PlannedAsset(
+                    kind="still",
+                    output="assets/stills/scene_01.png",
+                    prompt="A realistic trading desk without readable text.",
+                ),
+                metadata={
+                    "presentation": {
+                        "profile": "macro",
+                        "supporting_line": "Bond yields move",
+                        "highlight": "2.1% inflation path",
+                        "highlight_kind": "number",
+                    }
+                },
+            ),
+        ),
+    )
+
+    data = manifest_dict_from_plan(plan)
+    manifest = ManifestModel.model_validate(data)
+
+    presentation = data["scenes"][0]["presentation"]
+    assert presentation["profile"] == "macro"
+    assert presentation["supporting_line"] == "Bond yields move"
+    assert presentation["highlight"] == "2.1% inflation path"
+    assert manifest.scenes[0].presentation is not None
+    assert manifest.scenes[0].presentation.profile == "finance"
 
 
 def test_manifest_dict_from_plan_compiles_generated_assets(tmp_path: Path):

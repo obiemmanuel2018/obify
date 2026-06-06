@@ -6,18 +6,31 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 
+from obify.core.manifest import GeneratedVoiceoverSpec, load_manifest
 from obify.core.models import MotionVisual, SceneList, StillVisual
 from obify.core.project import load_project_config
-from obify.presentation.loader import load_builtin_catalog
-from obify.renderers.remotion.registry_contract import (
-    RemotionRegistryContractError,
-    assert_operating_contract_alignment,
-    assert_plan_alignment,
-)
+from obify.renderers.remotion.contract import build_presentation_contract
 
 
 class RemotionExportError(ValueError):
     pass
+
+
+DEFAULT_STYLE_PACK = {
+    "id": "default",
+    "fonts": {
+        "display": "Arial",
+        "body": "Arial",
+        "mono": "Courier New",
+    },
+    "colors": {
+        "ink": "#111111",
+        "paper": "#f5f5f5",
+        "accent": "#c84b3f",
+        "signal": "#d6a43d",
+        "cool": "#4f7b86",
+    },
+}
 
 
 def export_remotion_props(
@@ -25,7 +38,6 @@ def export_remotion_props(
     scene_list: SceneList,
     *,
     plan_path: Path | None = None,
-    operating_contract_path: Path | None = None,
     output_path: Path | None = None,
     public_dir: Path | None = None,
 ) -> Path:
@@ -33,25 +45,12 @@ def export_remotion_props(
 
     if scene_list.intro is not None or scene_list.outro is not None:
         raise RemotionExportError("hybrid rendering does not yet support intro/outro segments")
-    plan = _read_json(plan_path or video_dir / "cache" / "presentation" / "plan.json")
-    try:
-        assert_plan_alignment(plan)
-    except RemotionRegistryContractError as exc:
-        raise RemotionExportError(str(exc)) from exc
-    template_family = _required_text(plan, "template_family")
+    del plan_path
     public_dir = public_dir or remotion_public_dir(video_dir, scene_list)
-    operating_contract = _optional_operating_contract(
-        video_dir,
-        operating_contract_path=operating_contract_path,
-        scene_ids=[scene.id for scene in scene_list.scenes],
-        render_family=template_family,
-    )
     props = _props_payload(
         video_dir,
         scene_list,
-        plan,
         public_dir=public_dir,
-        operating_contract=operating_contract,
     )
     destination = output_path or video_dir / "cache" / "render" / "remotion" / "props.json"
     _write_json(destination, props)
@@ -114,27 +113,11 @@ def _common_asset_root(video_dir: Path, scene_list: SceneList) -> Path | None:
 def _props_payload(
     video_dir: Path,
     scene_list: SceneList,
-    plan: dict[str, Any],
     *,
     public_dir: Path,
-    operating_contract: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    scene_plans = _scene_plans(plan, operating_contract=operating_contract)
-    scene_ids = [scene.id for scene in scene_list.scenes]
-    missing = sorted(set(scene_ids) - set(scene_plans))
-    if missing:
-        raise RemotionExportError(
-            "presentation plan scene ids must match the SceneList scope; missing: "
-            + ", ".join(missing)
-        )
-    template_family = _required_text(plan, "template_family")
-    style_pack_id = _required_text(plan, "style_pack")
-    style_pack = load_builtin_catalog(template_family).style_pack(style_pack_id)
-    if style_pack is None:
-        raise RemotionExportError(f"unknown style pack: {style_pack_id!r}")
-    metadata = style_pack.metadata
-    fonts = _style_pack_fonts(video_dir, _required_mapping(metadata, "fonts"))
-    colors = _style_pack_colors(video_dir, _required_mapping(metadata, "colors"))
+    fonts = _style_pack_fonts(video_dir, dict(DEFAULT_STYLE_PACK["fonts"]))
+    colors = _style_pack_colors(video_dir, dict(DEFAULT_STYLE_PACK["colors"]))
     payload = {
         "timeline": {
             "width": scene_list.output.width,
@@ -156,20 +139,8 @@ def _props_payload(
                 for scene in scene_list.scenes
             ],
         },
-        "presentation": {
-            "version": plan.get("version", 1),
-            "templateFamily": template_family,
-            "stylePack": style_pack_id,
-            "seed": _required_text(plan, "seed"),
-            "scenes": [scene_plans[scene_id] for scene_id in scene_ids],
-            "events": _presentation_events(
-                plan,
-                scene_ids,
-                plan_scene_ids=list(scene_plans),
-            ),
-        },
         "stylePack": {
-            "id": style_pack.id,
+            "id": DEFAULT_STYLE_PACK["id"],
             "fonts": fonts,
             "colors": colors,
         },
@@ -181,13 +152,192 @@ def _props_payload(
             )
             for scene in scene_list.scenes
         },
+        "presentation": build_presentation_contract(
+            scene_list=scene_list,
+            public_dir=public_dir,
+            fps=scene_list.output.framerate,
+            fonts=fonts,
+            colors=colors,
+            default_profile=_presentation_default_profile(video_dir),
+            source_label=_presentation_source_label(video_dir),
+            scene_contexts=_presentation_scene_contexts(video_dir),
+        ),
         "render": {
             "publicDir": str(public_dir.resolve()),
         },
     }
-    if operating_contract is not None:
-        payload["presentationOperatingContract"] = operating_contract
     return payload
+
+
+def _presentation_default_profile(video_dir: Path) -> str | None:
+    try:
+        project_config = load_project_config(video_dir)
+    except ValueError as exc:
+        raise RemotionExportError(str(exc)) from exc
+    for key in (
+        "presentation_profile",
+        "content_profile",
+        "content_mode",
+        "format_profile",
+        "default_content",
+        "default_format",
+    ):
+        value = project_config.effective_config.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    presentation = project_config.effective_config.get("presentation")
+    if isinstance(presentation, dict):
+        value = (
+            presentation.get("profile")
+            or presentation.get("default_profile")
+            or presentation.get("template_family")
+        )
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    content = project_config.effective_config.get("content")
+    if isinstance(content, dict):
+        value = content.get("mode") or content.get("default_format")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _presentation_source_label(video_dir: Path) -> str | None:
+    try:
+        project_config = load_project_config(video_dir)
+    except ValueError as exc:
+        raise RemotionExportError(str(exc)) from exc
+    for key in ("source_label", "name", "title"):
+        value = project_config.effective_config.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _presentation_scene_contexts(video_dir: Path) -> dict[str, dict[str, Any]]:
+    manifest_path = video_dir / "manifest.yaml"
+    if not manifest_path.exists():
+        return {}
+    try:
+        manifest = load_manifest(manifest_path)
+    except Exception:
+        return {}
+    contexts: dict[str, dict[str, Any]] = {}
+    for scene in manifest.scenes:
+        presentation = getattr(scene, "presentation", None)
+        voiceover_text = _voiceover_text(scene.voiceover)
+        headline = _presentation_value(presentation, "headline") or _headline_from_voiceover(voiceover_text)
+        highlight = _presentation_value(presentation, "highlight") or _highlight_from_anchors(
+            [
+                getattr(clip, "anchor", None)
+                for clip in scene.visuals
+            ],
+            headline=headline,
+        )
+        context = _drop_none(
+            {
+                "profile": _presentation_value(presentation, "profile"),
+                "headline": headline,
+                "supporting_line": _presentation_value(presentation, "supporting_line"),
+                "highlight": highlight,
+                "highlight_kind": _presentation_value(presentation, "highlight_kind") or ("fact" if highlight else None),
+                "highlight_anchor": _presentation_value(presentation, "highlight_anchor"),
+            }
+        )
+        if context:
+            contexts[scene.id] = context
+    return contexts
+
+
+def _presentation_value(presentation: Any, key: str) -> str | None:
+    if presentation is None:
+        return None
+    value = getattr(presentation, key, None)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _voiceover_text(voiceover: Any) -> str | None:
+    if isinstance(voiceover, GeneratedVoiceoverSpec):
+        return voiceover.generation.text
+    return None
+
+
+def _headline_from_voiceover(text: str | None) -> str | None:
+    if not text:
+        return None
+    for sentence in _sentences(text):
+        clean = _clean_sentence(sentence)
+        if _usable_headline(clean):
+            return clean
+    return None
+
+
+def _highlight_from_anchors(anchors: list[Any], *, headline: str | None) -> str | None:
+    headline_key = _comparison_key(headline)
+    for value in anchors:
+        if not isinstance(value, str):
+            continue
+        clean = _clean_sentence(value)
+        if not _usable_highlight(clean):
+            continue
+        if _comparison_key(clean) == headline_key:
+            continue
+        return clean
+    return None
+
+
+def _sentences(text: str) -> list[str]:
+    normalized = " ".join(text.split())
+    parts = []
+    start = 0
+    for index, char in enumerate(normalized):
+        if char in ".!?":
+            parts.append(normalized[start:index + 1])
+            start = index + 1
+    if start < len(normalized):
+        parts.append(normalized[start:])
+    return parts
+
+
+def _clean_sentence(value: str) -> str:
+    return " ".join(value.strip(" \t\r\n\"'").split())
+
+
+def _usable_headline(value: str) -> bool:
+    if not (18 <= len(value) <= 92):
+        return False
+    lowered = value.lower().strip(".")
+    generic = {
+        "that is the headline this week",
+        "this is the story",
+        "here is what happened",
+    }
+    return lowered not in generic
+
+
+def _usable_highlight(value: str) -> bool:
+    if not (24 <= len(value) <= 130):
+        return False
+    lowered = value.lower().strip(".")
+    if lowered in {
+        "that is the headline this week",
+        "this is the story",
+        "here is what happened",
+    }:
+        return False
+    return True
+
+
+def _comparison_key(value: str | None) -> str:
+    if not value:
+        return ""
+    return "".join(char.lower() for char in value if char.isalnum())
+
+
+def _drop_none(value: dict[str, Any]) -> dict[str, Any]:
+    return {key: item for key, item in value.items() if item is not None}
 
 
 def _style_pack_fonts(video_dir: Path, base_fonts: dict[str, Any]) -> dict[str, Any]:
@@ -229,43 +379,6 @@ def _style_pack_fonts(video_dir: Path, base_fonts: dict[str, Any]) -> dict[str, 
         if not isinstance(value, str) or not value.strip():
             raise RemotionExportError(f"style pack font {key!r} must be a non-empty string")
     return fonts
-
-
-def _optional_operating_contract(
-    video_dir: Path,
-    *,
-    operating_contract_path: Path | None,
-    scene_ids: list[str],
-    render_family: str,
-) -> dict[str, Any] | None:
-    path = operating_contract_path or video_dir / "cache" / "presentation" / "contract.json"
-    if operating_contract_path is None and not path.exists():
-        return None
-    contract = _read_json(path)
-    _validate_operating_contract(contract, scene_ids=scene_ids)
-    try:
-        assert_operating_contract_alignment(contract, render_family=render_family)
-    except RemotionRegistryContractError as exc:
-        raise RemotionExportError(str(exc)) from exc
-    return contract
-
-
-def _validate_operating_contract(contract: dict[str, Any], *, scene_ids: list[str]) -> None:
-    layout = _required_mapping(contract, "layout")
-    raw_scenes = layout.get("scenes")
-    if not isinstance(raw_scenes, list):
-        raise RemotionExportError("presentation operating contract layout.scenes must be a list")
-    contract_scene_ids: list[str] = []
-    for item in raw_scenes:
-        if not isinstance(item, dict):
-            raise RemotionExportError("presentation operating contract layout scenes must be objects")
-        contract_scene_ids.append(_required_text(item, "scene_id"))
-    missing = sorted(set(scene_ids) - set(contract_scene_ids))
-    if missing:
-        raise RemotionExportError(
-            "presentation operating contract scene ids must match the SceneList scope; missing: "
-            + ", ".join(missing)
-        )
 
 
 def _style_pack_colors(video_dir: Path, base_colors: dict[str, Any]) -> dict[str, Any]:
@@ -328,135 +441,6 @@ def _style_pack_colors(video_dir: Path, base_colors: dict[str, Any]) -> dict[str
     colors.setdefault("background", colors["paper"])
     colors.setdefault("foreground", colors["ink"])
     return colors
-
-
-def _scene_plans(
-    plan: dict[str, Any],
-    *,
-    operating_contract: dict[str, Any] | None = None,
-) -> dict[str, dict[str, Any]]:
-    raw = plan.get("scenes")
-    if not isinstance(raw, list):
-        raise RemotionExportError("presentation plan scenes must be a list")
-    tone_metadata = _contract_scene_metadata(operating_contract)
-    scenes: dict[str, dict[str, Any]] = {}
-    for item in raw:
-        if not isinstance(item, dict):
-            raise RemotionExportError("presentation plan scene entries must be objects")
-        scene_id = _required_text(item, "scene_id")
-        if scene_id in scenes:
-            raise RemotionExportError(f"duplicate presentation scene: {scene_id!r}")
-        scenes[scene_id] = {
-            "sceneId": scene_id,
-            "pattern": _required_text(item, "pattern"),
-            "variant": _required_text(item, "variant"),
-            "intensity": item.get("intensity", "medium"),
-            "props": item.get("props", {}),
-            "metadata": {
-                **tone_metadata.get("_global", {}),
-                **tone_metadata.get(scene_id, {}),
-                **item.get("metadata", {}),
-            },
-        }
-    return scenes
-
-
-def _contract_scene_metadata(contract: dict[str, Any] | None) -> dict[str, dict[str, str]]:
-    if contract is None:
-        return {}
-    result: dict[str, dict[str, str]] = {"_global": _tone_metadata_from_mapping(contract.get("metadata"))}
-    draft = contract.get("draft")
-    if isinstance(draft, dict):
-        result["_global"] = {
-            **result["_global"],
-            **_tone_metadata_from_mapping(draft.get("metadata")),
-        }
-        raw_draft_scenes = draft.get("scenes")
-        if isinstance(raw_draft_scenes, list):
-            for scene in raw_draft_scenes:
-                if not isinstance(scene, dict):
-                    continue
-                scene_id = scene.get("scene_id")
-                if isinstance(scene_id, str):
-                    result.setdefault(scene_id, {}).update(
-                        _tone_metadata_from_mapping(scene.get("metadata"))
-                    )
-    layout = contract.get("layout")
-    if isinstance(layout, dict):
-        raw_layout_scenes = layout.get("scenes")
-        if isinstance(raw_layout_scenes, list):
-            for scene in raw_layout_scenes:
-                if not isinstance(scene, dict):
-                    continue
-                scene_id = scene.get("scene_id")
-                if isinstance(scene_id, str):
-                    result.setdefault(scene_id, {}).update(
-                        _tone_metadata_from_mapping(scene.get("metadata"))
-                    )
-    return {key: value for key, value in result.items() if value}
-
-
-def _tone_metadata_from_mapping(value: Any) -> dict[str, str]:
-    if not isinstance(value, dict):
-        return {}
-    result: dict[str, str] = {}
-    for key in ("news_tone", "channel_kind", "content_profile"):
-        item = value.get(key)
-        if isinstance(item, str) and item.strip():
-            result[key] = item.strip()
-    return result
-
-
-def _presentation_events(
-    plan: dict[str, Any],
-    scene_ids: list[str],
-    *,
-    plan_scene_ids: list[str],
-) -> dict[str, list[dict[str, Any]]]:
-    scoped_scene_ids = set(scene_ids)
-    known_scene_ids = set(plan_scene_ids)
-    events_by_scene = {scene_id: [] for scene_id in scene_ids}
-    raw = plan.get("events", [])
-    if raw is None:
-        return events_by_scene
-    if not isinstance(raw, list):
-        raise RemotionExportError("presentation plan events must be a list")
-    seen: set[str] = set()
-    for item in raw:
-        if not isinstance(item, dict):
-            raise RemotionExportError("presentation plan event entries must be objects")
-        event_id = _required_text(item, "id")
-        if event_id in seen:
-            raise RemotionExportError(f"duplicate presentation event: {event_id!r}")
-        seen.add(event_id)
-        scene_id = _required_text(item, "scene_id")
-        if scene_id not in known_scene_ids:
-            raise RemotionExportError(
-                f"presentation event {event_id!r} references unknown scene: {scene_id!r}"
-            )
-        if scene_id not in scoped_scene_ids:
-            continue
-        event_payload = {
-            "id": event_id,
-            "sceneId": scene_id,
-            "component": _required_text(item, "component"),
-            "from": _required_non_negative_int(item, "from_frame"),
-            "durationInFrames": _required_positive_int(item, "duration_in_frames"),
-            "props": item.get("props", {}),
-            "metadata": item.get("metadata", {}),
-        }
-        display = item.get("display")
-        if isinstance(display, dict):
-            event_payload["display"] = display
-        child_timings = item.get("child_timings")
-        if isinstance(child_timings, list):
-            event_payload["childTimings"] = child_timings
-        for key in ("variant", "placement", "weight"):
-            value = item.get(key)
-            if isinstance(value, str) and value.strip():
-                event_payload[key] = value
-        events_by_scene[scene_id].append(event_payload)
-    return events_by_scene
 
 
 def _scene_assets(scene, *, public_dir: Path, fps: int) -> list[dict[str, Any]]:
@@ -527,46 +511,6 @@ def _settings_dict(value: Any) -> dict[str, Any] | None:
     if isinstance(value, dict):
         return dict(value)
     return None
-
-
-def _required_text(data: dict[str, Any], key: str) -> str:
-    value = data.get(key)
-    if not isinstance(value, str) or not value.strip():
-        raise RemotionExportError(f"{key} must be a non-empty string")
-    return value
-
-
-def _required_mapping(data: dict[str, Any], key: str) -> dict[str, Any]:
-    value = data.get(key)
-    if not isinstance(value, dict):
-        raise RemotionExportError(f"{key} must be an object")
-    return value
-
-
-def _required_positive_int(data: dict[str, Any], key: str) -> int:
-    value = data.get(key)
-    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-        raise RemotionExportError(f"{key} must be a positive integer")
-    return value
-
-
-def _required_non_negative_int(data: dict[str, Any], key: str) -> int:
-    value = data.get(key)
-    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        raise RemotionExportError(f"{key} must be a non-negative integer")
-    return value
-
-
-def _read_json(path: Path) -> dict[str, Any]:
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise RemotionExportError(f"presentation plan not found: {path}") from exc
-    except json.JSONDecodeError as exc:
-        raise RemotionExportError(f"invalid presentation plan JSON: {path}") from exc
-    if not isinstance(payload, dict):
-        raise RemotionExportError("presentation plan must be an object")
-    return payload
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:

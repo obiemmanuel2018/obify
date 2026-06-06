@@ -261,6 +261,68 @@ class TextOverlaySpec(_Strict):
         return self
 
 
+class PresentationHintSpec(_Strict):
+    profile: Literal[
+        "news",
+        "documentary",
+        "storytelling",
+        "finance",
+        "tech_review",
+        "education",
+        "sports",
+    ] | None = None
+    headline: str | None = None
+    supporting_line: str | None = None
+    highlight: str | None = None
+    highlight_kind: Literal["callout", "quote", "number", "location", "fact"] | None = None
+    highlight_anchor: str | None = None
+
+    @field_validator("profile", mode="before")
+    @classmethod
+    def _normalise_profile(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        normalized = value.strip().lower().replace("-", "_")
+        aliases = {
+            "general_news": "news",
+            "current_affairs": "news",
+            "reported_update": "news",
+            "news_report": "news",
+            "market_explainer": "finance",
+            "macro": "finance",
+            "macroeconomic": "finance",
+            "microeconomic": "finance",
+            "economics": "finance",
+            "business": "finance",
+            "markets": "finance",
+            "documentary_narrative": "documentary",
+            "long_form_narrative": "storytelling",
+            "narrative": "storytelling",
+            "story": "storytelling",
+            "tech": "tech_review",
+            "technology": "tech_review",
+            "product_review": "tech_review",
+            "explainer": "education",
+            "educational": "education",
+            "sports_report": "sports",
+            "sport": "sports",
+        }
+        return aliases.get(normalized, normalized)
+
+    @field_validator(
+        "headline",
+        "supporting_line",
+        "highlight",
+        "highlight_anchor",
+    )
+    @classmethod
+    def _strip_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+
 # ---------------------------------------------------------------------------
 # Scene spec - accepts singular visual OR plural visuals; normalizes to visuals.
 # We use a mode="before" validator on the raw dict so we can mutate before
@@ -270,6 +332,7 @@ class TextOverlaySpec(_Strict):
 class SceneSpec(_Strict):
     id: str
     duration_sec: float | None = Field(default=None, gt=0)
+    presentation: PresentationHintSpec | None = None
     voiceover: VoiceoverSpec | None = None
     characters: list[str] = Field(default_factory=list)
     still: GeneratedStillSpec | None = None

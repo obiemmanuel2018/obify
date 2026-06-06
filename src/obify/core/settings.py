@@ -6,13 +6,6 @@ from pathlib import Path
 
 import yaml
 
-from obify.presentation.grammar import (
-    ChannelPresentationGrammar,
-    PresentationGrammarError,
-    presentation_grammar_from_dict,
-)
-
-
 @dataclass(frozen=True)
 class FFmpegSettings:
     exe: str | None = None  # None means use "ffmpeg" from PATH
@@ -192,13 +185,6 @@ class DevelopmentSettings:
 
 
 @dataclass(frozen=True)
-class PresentationPlanningSettings:
-    template_family: str = "documentary"
-    style_pack: str = "documentary_editorial"
-    grammar: ChannelPresentationGrammar = field(default_factory=ChannelPresentationGrammar)
-
-
-@dataclass(frozen=True)
 class PlanningSettings:
     planner: str = "script"
     fallback: str = "fail"
@@ -207,9 +193,6 @@ class PlanningSettings:
     max_tokens: int | None = None
     max_repair_attempts: int = 1
     development: DevelopmentSettings = field(default_factory=DevelopmentSettings)
-    presentation: PresentationPlanningSettings = field(
-        default_factory=PresentationPlanningSettings
-    )
 
     @property
     def provider(self) -> str:
@@ -442,7 +425,6 @@ def _planning_settings(value) -> PlanningSettings:
         "max_tokens",
         "max_repair_attempts",
         "development",
-        "presentation",
     }
     unknown = sorted(set(value) - allowed)
     if unknown:
@@ -491,56 +473,6 @@ def _planning_settings(value) -> PlanningSettings:
             minimum=0,
         ),
         development=_development_settings(value.get("development", {}) or {}),
-        presentation=_presentation_planning_settings(value.get("presentation", {}) or {}),
-    )
-
-
-def _presentation_planning_settings(value) -> PresentationPlanningSettings:
-    if not isinstance(value, dict):
-        raise SettingsError("planning.presentation must be a mapping")
-    allowed = {
-        "template_family",
-        "style_pack",
-        "format_profile",
-        "density",
-        "max_active_overlays",
-        "source_policy",
-        "chart_policy",
-        "motion_style",
-        "darkness_limit",
-        "avoid",
-    }
-    unknown = sorted(set(value) - allowed)
-    if unknown:
-        raise SettingsError(
-            "planning.presentation contains unsupported key(s): "
-            + ", ".join(unknown)
-        )
-    template_family = _non_empty_string(
-        value.get("template_family"),
-        default="documentary",
-        label="planning.presentation.template_family",
-    )
-    default_style_pack = (
-        "news_editorial" if template_family == "news" else "documentary_editorial"
-    )
-    grammar_data = {
-        key: item
-        for key, item in value.items()
-        if key not in {"template_family", "style_pack"}
-    }
-    try:
-        grammar = presentation_grammar_from_dict(grammar_data)
-    except PresentationGrammarError as exc:
-        raise SettingsError(f"planning.presentation.{exc}") from exc
-    return PresentationPlanningSettings(
-        template_family=template_family,
-        style_pack=_non_empty_string(
-            value.get("style_pack"),
-            default=default_style_pack,
-            label="planning.presentation.style_pack",
-        ),
-        grammar=grammar,
     )
 
 
@@ -571,7 +503,6 @@ _DEVELOPMENT_STAGE_NAMES = {
     "producer",
     "story_editor",
     "scene_writer",
-    "presentation_director",
     "visual_director",
     "sound_music_designer",
 }

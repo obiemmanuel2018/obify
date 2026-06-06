@@ -43,25 +43,6 @@ planning:
   # Repair attempts are used by script development when the agent returns
   # invalid JSON or invalid script output. Keep low to control LLM spend.
   max_repair_attempts: 1
-  # Fallback Presentation Director catalog for ad hoc runs. Prefer setting
-  # channel-specific presentation in each channel.yaml:
-  #
-  # presentation:
-  #   template_family: news
-  #   style_pack: news_editorial
-  #   format_profile: reported_update
-  #   density: low_to_medium
-  #   max_active_overlays: 1
-  #   source_policy: compact
-  #   chart_policy: prefer_renderer_charts
-  #   motion_style: restrained
-  #   darkness_limit: medium
-  #   avoid:
-  #     - theatrical_red_boxes
-  #     - paragraph_overlays
-  presentation:
-    template_family: documentary
-    style_pack: documentary_editorial
   development:
     # True agentic development is the default. Leave this false so missing or
     # empty role-agent output fails instead of silently using deterministic

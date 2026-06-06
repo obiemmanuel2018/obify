@@ -23,7 +23,6 @@ CONTENT_PROFILES = (
         research_policy="optional",
         editorial_contract="narrative",
         verification_policy="source_sensitive",
-        presentation_catalog="documentary",
         media_policy="immersive",
         audio_policy="cinematic_restrained",
         character_policy="allowed",
@@ -33,7 +32,6 @@ CONTENT_PROFILES = (
         research_policy="optional",
         editorial_contract="narrative",
         verification_policy="source_sensitive",
-        presentation_catalog="storytelling",
         media_policy="expressive",
         audio_policy="cinematic",
         character_policy="required",
@@ -43,7 +41,6 @@ CONTENT_PROFILES = (
         research_policy="disabled",
         editorial_contract="fictional_narrative",
         verification_policy="internal_consistency",
-        presentation_catalog="storytelling",
         media_policy="generated_allowed",
         audio_policy="cinematic",
         character_policy="required",
@@ -53,7 +50,6 @@ CONTENT_PROFILES = (
         research_policy="required",
         editorial_contract="reported",
         verification_policy="cited_claims",
-        presentation_catalog="news",
         media_policy="source_first",
         audio_policy="editorial_clean",
         character_policy="disabled",
@@ -130,18 +126,6 @@ def resolve_character_policy(request, *, registry: ProfileRegistry | None = None
     policy = _request_character_policy(request) or content.character_policy
     _validate_character_policy(policy)
     return policy
-
-
-def default_presentation_for_content_mode(content_mode: str) -> dict[str, str]:
-    content = default_profile_registry().content(content_mode)
-    style_pack = {
-        "documentary": "documentary_editorial",
-        "news": "news_editorial",
-    }.get(content.presentation_catalog, f"{content.presentation_catalog}_editorial")
-    return {
-        "template_family": content.presentation_catalog,
-        "style_pack": style_pack,
-    }
 
 
 def _has_text(value: object) -> bool:

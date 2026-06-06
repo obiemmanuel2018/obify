@@ -109,6 +109,58 @@ def _profile_visual_rules(
     content_mode: str | None,
     format_profile: str | None,
 ) -> list[str]:
+    profile = _presentation_profile(content_mode=content_mode, format_profile=format_profile)
+    if profile == "finance":
+        return [
+            (
+                "Finance visuals: show markets, policy, business operations, prices, documents, charts, terminals, "
+                "trading desks, factories, consumers, logistics, or macroeconomic evidence as realistic scene media."
+            ),
+            (
+                "Do not bake chart labels, tickers, lower-thirds, headlines, source boxes, or numbers into generated images; "
+                "Remotion owns all screen text and data highlights."
+            ),
+            (
+                "Avoid fake exchange logos, real company logos, fabricated financial documents, celebrity executives, "
+                "and unreadable dashboard clutter. Use neutral evidence-led visuals with clean negative space."
+            ),
+        ]
+    if profile == "tech_review":
+        return [
+            (
+                "Tech review visuals: show product category, test setup, user context, comparison surface, device detail, "
+                "interface category, durability, battery, camera, performance, or repair evidence in a realistic setting."
+            ),
+            (
+                "Do not include readable specs, callout labels, UI panels, product scores, logos, or review verdict text in generated media; "
+                "Remotion renders those overlays."
+            ),
+            (
+                "Avoid fake brand claims, proprietary UI, fabricated logos, and advertising-style glamour unless approved media supplies the exact asset."
+            ),
+        ]
+    if profile == "education":
+        return [
+            (
+                "Education visuals: create clear explainer media with real-world objects, diagrams as physical props, maps, models, "
+                "workspaces, labs, classrooms, documents, or process evidence."
+            ),
+            (
+                "Avoid childish clipart, cartoon classroom graphics, dense infographic walls, and readable baked-in labels; "
+                "leave clean space for Remotion to add the single headline, support line, and highlight."
+            ),
+        ]
+    if profile == "sports":
+        return [
+            (
+                "Sports visuals: use generic sports action, training, field/court details, crowd atmosphere, equipment, tactical boards, "
+                "or momentum cues without identifiable players, team logos, league marks, or broadcast trademarks."
+            ),
+            (
+                "Do not bake score bugs, team names, jersey branding, headlines, lower-thirds, or stat labels into generated images; "
+                "Remotion handles all screen text."
+            ),
+        ]
     if content_mode == "news":
         return [
             "News visuals: never publish a discovered URL directly or imply a generated visual is real footage.",
@@ -159,3 +211,33 @@ def _profile_visual_rules(
         ),
         "Avoid news-broadcast shorthand unless the story itself requires it.",
     ]
+
+
+def _presentation_profile(*, content_mode: str | None, format_profile: str | None) -> str:
+    for value in (format_profile, content_mode):
+        if not value:
+            continue
+        normalized = value.strip().lower().replace("-", "_")
+        aliases = {
+            "reported_update": "news",
+            "news_report": "news",
+            "market_explainer": "finance",
+            "macro": "finance",
+            "macroeconomic": "finance",
+            "microeconomic": "finance",
+            "economics": "finance",
+            "business": "finance",
+            "markets": "finance",
+            "tech": "tech_review",
+            "technology": "tech_review",
+            "product_review": "tech_review",
+            "review": "tech_review",
+            "explainer": "education",
+            "educational": "education",
+            "sports_report": "sports",
+            "sport": "sports",
+        }
+        candidate = aliases.get(normalized, normalized)
+        if candidate in {"news", "documentary", "storytelling", "finance", "tech_review", "education", "sports"}:
+            return candidate
+    return "documentary"

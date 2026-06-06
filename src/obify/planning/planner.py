@@ -181,6 +181,7 @@ def _scene_plan(scene, defaults: dict[str, Any]) -> ScenePlan:
         sfx=sfx,
         sfx_start_clip_id=sfx_start_clip_id,
         sfx_end_clip_id=sfx_end_clip_id,
+        metadata=scene.metadata,
     )
 
 

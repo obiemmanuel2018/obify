@@ -377,7 +377,6 @@ def test_production_report_writes_consolidated_json(tmp_path: Path):
 def test_news_publishability_blocks_missing_evidence_artifacts(tmp_path: Path):
     video = _write_ready_production_video(tmp_path)
     _write_news_script_frontmatter(video)
-    _write_news_presentation_plan(video)
 
     report = inspect_publishability(video)
 
@@ -387,10 +386,9 @@ def test_news_publishability_blocks_missing_evidence_artifacts(tmp_path: Path):
     assert "media_rights" in checks
 
 
-def test_news_publishability_passes_with_verification_media_and_source_overlay(tmp_path: Path):
+def test_news_publishability_passes_with_verification_and_media_rights(tmp_path: Path):
     video = _write_ready_production_video(tmp_path)
     _write_news_script_frontmatter(video)
-    _write_news_presentation_plan(video)
     (video / "cache" / "editorial").mkdir(parents=True)
     (video / "cache" / "editorial" / "verification.json").write_text(
         json.dumps(
@@ -434,7 +432,6 @@ def test_publishability_fixture_matrix_reaches_each_content_profile(tmp_path: Pa
         video = _write_ready_production_video(tmp_path / mode)
         if mode == "news":
             _write_news_script_frontmatter(video)
-            _write_news_presentation_plan(video)
             _write_news_evidence_artifacts(video)
         elif mode != "documentary":
             _write_profile_script_frontmatter(video, content_mode=mode)
@@ -572,30 +569,6 @@ def _write_ready_production_video(tmp_path: Path, *, timing_source: str = "measu
         ),
         encoding="utf-8",
     )
-    (video / "cache" / "presentation").mkdir(parents=True)
-    (video / "cache" / "presentation" / "plan.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "template_family": "documentary",
-                "style_pack": "classic_documentary",
-                "seed": "video",
-                "scenes": [
-                    {
-                        "scene_id": "scene-01",
-                        "pattern": "full_frame_visual",
-                        "variant": "default",
-                    }
-                ],
-                "metadata": {},
-            }
-        ),
-        encoding="utf-8",
-    )
-    (video / "cache" / "presentation" / "qa.json").write_text(
-        json.dumps({"ok": True, "summary": "OK: presentation plan is ready"}),
-        encoding="utf-8",
-    )
     (video / "cache" / "timeline").mkdir(parents=True)
     (video / "cache" / "timeline" / "timeline.json").write_text(
         json.dumps({"title": "Ops Video", "slug": "video", "duration_sec": 1.0}),
@@ -660,39 +633,6 @@ def _write_news_evidence_artifacts(video: Path) -> None:
                 "production_assets": [],
                 "warnings": [],
                 "errors": [],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-
-def _write_news_presentation_plan(video: Path) -> None:
-    (video / "cache" / "presentation").mkdir(parents=True, exist_ok=True)
-    (video / "cache" / "presentation" / "plan.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "template_family": "news",
-                "style_pack": "news_brief",
-                "seed": "video",
-                "scenes": [
-                    {
-                        "scene_id": "scene-01",
-                        "pattern": "headline_card",
-                        "variant": "default",
-                    }
-                ],
-                "events": [
-                    {
-                        "id": "source-1",
-                        "scene_id": "scene-01",
-                        "component": "source_lower_third",
-                        "from_frame": 0,
-                        "duration_in_frames": 90,
-                        "props": {"source": "Central Bank report"},
-                    }
-                ],
-                "metadata": {},
             }
         ),
         encoding="utf-8",

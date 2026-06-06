@@ -42,8 +42,6 @@ obify-mcp = "obify.mcp.server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"obify.presentation.catalogs" = ["*.yaml"]
-"obify.presentation.profile_catalogs" = ["*.yaml"]
 "obify.renderers.remotion" = ["*.json"]
 
 [tool.pytest.ini_options]

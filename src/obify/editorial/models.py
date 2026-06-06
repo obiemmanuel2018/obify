@@ -11,7 +11,6 @@ class ContentProfile:
     research_policy: str
     editorial_contract: str
     verification_policy: str
-    presentation_catalog: str
     media_policy: str
     audio_policy: str
     character_policy: str

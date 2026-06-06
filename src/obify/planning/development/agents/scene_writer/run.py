@@ -23,6 +23,21 @@ SPEC = RoleSpec(
         "Every narrated scene needs duration_target estimated from voiceover runtime; include word_count_target when "
         "useful and keep timing near 2.2-2.6 spoken words per second. Scene fields must be self-contained; if a motif "
         "recurs, restate the exact image, sound, or feeling. "
+        "Write each scene title as a renderer-ready on-screen headline: 3-8 words, specific to the scene's central idea, "
+        "plain title case or sentence case, and strong enough to sit alone in a lower-third. Do not use generic labels or "
+        "prefixes such as News Brief, The Headline, Visual Montage, Scene 01, Opening, Update, Verified Update, Latest, "
+        "Source, Fact Check, Chapter, or Act unless that exact word is the actual subject. Do not use colons as a label "
+        "pattern; prefer titles like 'Control Follows the Company' or 'The Buyer Test Expands'. "
+        "Assume the renderer will show only one main headline, one short supporting line, and at most one brief highlight; "
+        "do not write scene titles that depend on extra labels, multiple stacked callouts, footnotes, or source boxes. "
+        "Keep the title compatible with a visual-first screen where the generated image or motion remains the main surface. "
+        "Choose presentation_profile per scene when the episode benefits from a specialized renderer: news for general "
+        "reported updates, finance for markets, macroeconomics, business numbers, rates, inflation, earnings, and policy "
+        "economics, tech_review for product or technology analysis, education for explainers and teaching segments, sports "
+        "for sports analysis, documentary for evidence-led long-form, and storytelling for narrative/emotional sequences. "
+        "If the whole episode is one profile, repeat that profile on every scene instead of mixing casually. "
+        "Optionally provide supporting_line and one highlight only when they add new screen value; keep supporting_line under "
+        "8 words and highlight under 14 words. Do not repeat the title in either field. "
         "The first scene must be a concise cold hook that catches attention before any channel branding. "
         "When channel opening config enables channel_announcement, write data.channel_announcement.voiceover as "
         "one natural sentence that mentions the channel name and frames the episode subject; do not include that "
@@ -38,7 +53,11 @@ SPEC = RoleSpec(
         "scenes": [
             {
                 "id": "string",
-                "title": "string",
+                "title": "string; renderer-ready headline, 3-8 words, one idea only, no generic prefixes or labels",
+                "presentation_profile": "news|documentary|storytelling|finance|tech_review|education|sports",
+                "supporting_line": "optional string under 8 words; not a repeat of title",
+                "highlight": "optional string under 14 words; one useful number, fact, phrase, location, or quote fragment",
+                "highlight_kind": "optional callout|quote|number|location|fact",
                 "duration_target": "required estimated runtime string for this scene, such as '35s' or '1:10'",
                 "characters": ["string"],
                 "source_beat_id": "string or null",

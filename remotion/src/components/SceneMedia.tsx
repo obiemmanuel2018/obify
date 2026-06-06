@@ -321,7 +321,7 @@ const GradeOverlays = ({
         <AbsoluteFill
           style={{
             background: `radial-gradient(circle at 50% 46%, transparent 48%, rgba(0,0,0,${
-              vignette === "strong" ? 0.52 : 0.28
+              vignette === "strong" ? 0.14 : 0.08
             }) 100%)`,
           }}
         />

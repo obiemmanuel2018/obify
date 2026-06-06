@@ -100,7 +100,6 @@ def inspect_publishability(video_dir: Path) -> PublishabilityReport:
     render_summary = _check_render_provenance(video_dir, issues)
     qa_report = _check_quality_report(video_dir, render_summary, issues)
     _check_generation_outputs(video_dir, issues)
-    _check_presentation_profile(video_dir, content_mode, issues)
     _check_timeline_alignment(video_dir, render_summary, issues)
 
     if content_mode == "news":
@@ -145,7 +144,6 @@ def _artifact_paths(video_dir: Path) -> dict[str, Any]:
         "script_path": "script.md",
         "plan_path": "cache/planning/plan.json",
         "manifest_path": "manifest.yaml",
-        "presentation_plan_path": "cache/presentation/plan.json",
         "timeline_path": "cache/timeline/timeline.json",
         "render_summary_path": "cache/render/summary.json",
         "qa_report_path": "cache/qa/report.json",
@@ -161,7 +159,6 @@ def _check_required_artifacts(video_dir: Path, issues: list[PublishabilityIssue]
         "script": "script.md",
         "plan": "cache/planning/plan.json",
         "manifest": "manifest.yaml",
-        "presentation_plan": "cache/presentation/plan.json",
         "timeline": "cache/timeline/timeline.json",
         "render_provenance": "cache/render/summary.json",
         "technical_qa": "cache/qa/report.json",
@@ -170,7 +167,6 @@ def _check_required_artifacts(video_dir: Path, issues: list[PublishabilityIssue]
         "script": f"obify create video <channel> {video_dir.name}",
         "plan": f"obify plan {video_dir}",
         "manifest": f"obify manifest compile {video_dir} --force",
-        "presentation_plan": f"obify presentation compile {video_dir}",
         "timeline": f"obify timeline compile {video_dir}",
         "render_provenance": f"obify build {video_dir}",
         "technical_qa": f"obify qa {video_dir}",
@@ -270,26 +266,6 @@ def _check_generation_outputs(video_dir: Path, issues: list[PublishabilityIssue]
         )
 
 
-def _check_presentation_profile(
-    video_dir: Path,
-    content_mode: str,
-    issues: list[PublishabilityIssue],
-) -> None:
-    plan = _load_json(video_dir / "cache" / "presentation" / "plan.json")
-    if plan is None:
-        return
-    family = _text(plan.get("template_family"))
-    expected = "news" if content_mode == "news" else "documentary"
-    if family and family != expected:
-        _issue(
-            issues,
-            "error",
-            "presentation_profile",
-            f"presentation template_family {family!r} does not match {content_mode!r}",
-            next_command=f"obify presentation compile {video_dir}",
-        )
-
-
 def _check_timeline_alignment(
     video_dir: Path,
     render_summary: dict[str, Any] | None,
@@ -385,7 +361,6 @@ def _check_news_publishability(
             )
 
     _check_news_visual_labels(video_dir, issues)
-    _check_news_source_overlays(video_dir, issues)
 
 
 def _check_news_visual_labels(
@@ -418,24 +393,6 @@ def _check_news_visual_labels(
         )
 
 
-def _check_news_source_overlays(
-    video_dir: Path,
-    issues: list[PublishabilityIssue],
-) -> None:
-    plan = _load_json(video_dir / "cache" / "presentation" / "plan.json")
-    if plan is None:
-        return
-    events = [item for item in plan.get("events") or [] if isinstance(item, dict)]
-    if not any(item.get("component") == "source_lower_third" for item in events):
-        _issue(
-            issues,
-            "error",
-            "source_overlays",
-            "news presentation requires at least one source_lower_third event",
-            next_command=f"obify presentation compile {video_dir}",
-        )
-
-
 def _check_narrative_publishability(
     video_dir: Path,
     issues: list[PublishabilityIssue],
@@ -449,16 +406,6 @@ def _check_narrative_publishability(
             "development QA has unresolved errors",
             next_command=f"obify develop {video_dir / 'script.md'}",
         )
-    presentation_qa = _load_json(video_dir / "cache" / "presentation" / "qa.json")
-    if presentation_qa is not None and not bool(presentation_qa.get("ok")):
-        _issue(
-            issues,
-            "error",
-            "presentation_qa",
-            presentation_qa.get("summary") or "presentation QA did not pass",
-            next_command=f"obify presentation compile {video_dir}",
-        )
-
 
 def _script_frontmatter(path: Path) -> dict[str, Any]:
     if not path.exists():

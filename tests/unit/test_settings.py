@@ -15,7 +15,6 @@ from obify.core.settings import (
     FFmpegSettings,
     GenerationRetrySettings,
     PlanningSettings,
-    PresentationPlanningSettings,
     ResearchSettings,
     RemotionSettings,
     RendererSettings,
@@ -24,7 +23,6 @@ from obify.core.settings import (
     default_settings_path,
     load_settings,
 )
-from obify.presentation.grammar import ChannelPresentationGrammar
 
 
 def test_missing_file_returns_defaults(tmp_path: Path):
@@ -434,61 +432,6 @@ def test_openai_planning_settings_parsed(tmp_path: Path):
     assert s.planning.model == "openai:gpt-5.5"
     assert s.planning.model_for_stage("producer") == "gpt-5.5"
     assert s.planning.api_key_env == "OPENAI_API_KEY"
-
-
-def test_planning_presentation_settings_parsed(tmp_path: Path):
-    p = tmp_path / "settings.yaml"
-    p.write_text(
-        "planning:\n"
-        "  presentation:\n"
-        "    template_family: news\n",
-        encoding="utf-8",
-    )
-
-    s = load_settings(p)
-
-    assert s.planning.presentation == PresentationPlanningSettings(
-        template_family="news",
-        style_pack="news_editorial",
-    )
-
-
-def test_planning_presentation_grammar_settings_parsed(tmp_path: Path):
-    p = tmp_path / "settings.yaml"
-    p.write_text(
-        "planning:\n"
-        "  presentation:\n"
-        "    template_family: news\n"
-        "    style_pack: news_editorial\n"
-        "    format_profile: reported_update\n"
-        "    density: low_to_medium\n"
-        "    max_active_overlays: 1\n"
-        "    source_policy: compact\n"
-        "    chart_policy: prefer_renderer_charts\n"
-        "    motion_style: restrained\n"
-        "    darkness_limit: medium\n"
-        "    avoid:\n"
-        "      - theatrical_red_boxes\n"
-        "      - paragraph_overlays\n",
-        encoding="utf-8",
-    )
-
-    s = load_settings(p)
-
-    assert s.planning.presentation == PresentationPlanningSettings(
-        template_family="news",
-        style_pack="news_editorial",
-        grammar=ChannelPresentationGrammar(
-            format_profile="reported_update",
-            density="low_to_medium",
-            max_active_overlays=1,
-            source_policy="compact",
-            chart_policy="prefer_renderer_charts",
-            motion_style="restrained",
-            darkness_limit="medium",
-            avoid=("theatrical_red_boxes", "paragraph_overlays"),
-        ),
-    )
 
 
 def test_planning_development_media_limits_parsed(tmp_path: Path):

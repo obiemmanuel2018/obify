@@ -40,15 +40,6 @@ from obify.services.generation import (
 )
 from obify.services.manifests import ManifestCompileResult, compile_manifest
 from obify.services.planning import PlanBuildResult, build_plan
-from obify.services.presentation import (
-    PresentationPreparationResult,
-    PresentationPreviewResult,
-    inspect_presentation_status,
-    prepare_presentation,
-    presentation_history_path,
-    render_presentation_preview,
-    review_presentation,
-)
 from obify.services.projects import (
     ProjectResolutionError,
     resolve_plan_path,
@@ -79,8 +70,6 @@ from obify.services.scripts import (
 __all__ = [
     "ManifestCompileResult",
     "PlanBuildResult",
-    "PresentationPreparationResult",
-    "PresentationPreviewResult",
     "ProjectResolutionError",
     "ProductionStatusResult",
     "QualityCheckResult",
@@ -118,13 +107,10 @@ __all__ = [
     "inspect_final_production_status",
     "inspect_generation_readiness",
     "inspect_render_readiness",
-    "inspect_presentation_status",
     "list_character_references",
     "list_channels",
     "list_episodes",
     "plan_generation_assets",
-    "prepare_presentation",
-    "presentation_history_path",
     "sync_characters",
     "rename_channel",
     "rename_episode",
@@ -132,8 +118,6 @@ __all__ = [
     "resolve_story_path",
     "resolve_video_path",
     "render_readiness_summary",
-    "render_presentation_preview",
-    "review_presentation",
     "run_quality_check",
     "update_channel_metadata",
     "update_episode_metadata",

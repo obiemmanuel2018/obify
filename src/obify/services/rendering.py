@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Literal
 
 from obify.core.render_readiness import (
-    RenderReadinessIssue,
     RenderReadinessReport,
     check_render_readiness,
 )
@@ -38,19 +37,7 @@ def inspect_render_readiness(
 ) -> RenderReadinessResult:
     video_dir = _resolve_render_project(project, settings=settings)
     report = check_render_readiness(video_dir, settings=settings)
-    renderer_name = renderer
-    if renderer_name == "hybrid":
-        from obify.presentation.review import inspect_presentation_review
-
-        presentation = inspect_presentation_review(video_dir)
-        if not presentation.ready:
-            report.issues.append(
-                RenderReadinessIssue(
-                    "error",
-                    "hybrid renderer requires prepared presentation: "
-                    + "; ".join(presentation.issues),
-                )
-            )
+    del renderer
     return RenderReadinessResult(video_dir=video_dir, report=report)
 
 
@@ -129,19 +116,6 @@ def _select_renderer(name: str, *, settings: Settings):
                 ffmpeg_exe=settings.ffmpeg.exe,
                 temp_dir=settings.ffmpeg.temp_dir,
             ),
-            refresh_contract=lambda video_dir: _refresh_hybrid_presentation_contract(
-                video_dir,
-                settings=settings,
-            ),
+            refresh_contract=None,
         )
     raise ValueError(f"unknown renderer: {name!r}")
-
-
-def _refresh_hybrid_presentation_contract(video_dir: Path, *, settings: Settings) -> None:
-    from obify.services.presentation import refresh_presentation_contract
-
-    try:
-        refresh_presentation_contract(video_dir, settings=settings)
-    except ValueError as exc:
-        if "only available for profiles with an operating contract" not in str(exc):
-            raise

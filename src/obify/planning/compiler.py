@@ -241,6 +241,12 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
     data: dict[str, Any] = {
         "id": scene.id,
     }
+    presentation = _scene_presentation(scene)
+    if presentation:
+        data["presentation"] = presentation
+    title_card = _scene_title_card(scene.title)
+    if title_card:
+        data["title_card"] = title_card
     if duration_sec is not None:
         data["duration_sec"] = duration_sec
     if scene.voiceover:
@@ -303,6 +309,74 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
             data["transition_in"] = scene.transition_in
         return data
     raise ManifestCompileError(f"scene {scene.id!r} needs a visual or motion asset")
+
+
+def _scene_presentation(scene) -> dict[str, Any] | None:
+    metadata = scene.metadata if isinstance(getattr(scene, "metadata", None), dict) else {}
+    raw = metadata.get("presentation")
+    values = raw if isinstance(raw, dict) else metadata
+    result = _drop_none(
+        {
+            "profile": _optional_string(values.get("profile") or values.get("presentation_profile")),
+            "headline": _optional_string(values.get("headline") or values.get("presentation_headline")),
+            "supporting_line": _optional_string(
+                values.get("supporting_line") or values.get("presentation_supporting_line")
+            ),
+            "highlight": _optional_string(values.get("highlight") or values.get("presentation_highlight")),
+            "highlight_kind": _optional_string(values.get("highlight_kind")),
+            "highlight_anchor": _optional_string(values.get("highlight_anchor")),
+        }
+    )
+    return result or None
+
+
+def _scene_title_card(value: str | None) -> str | None:
+    if not value:
+        return None
+    title = _strip_presentation_prefix(" ".join(value.split()))
+    if not title:
+        return None
+    lowered = title.lower()
+    if re.fullmatch(r"scene\s+\d+", lowered):
+        return None
+    return title[:92].rstrip()
+
+
+def _strip_presentation_prefix(value: str) -> str:
+    title = value.strip(" ,:;-")
+    for _ in range(2):
+        lowered = title.lower()
+        replaced = False
+        for prefix in (
+            "news brief",
+            "the headline",
+            "headline",
+            "visual montage",
+            "fact check",
+            "latest",
+            "source",
+            "verified update",
+            "update",
+            "chapter",
+            "act",
+        ):
+            if lowered == prefix:
+                return ""
+            if lowered.startswith(prefix + ":"):
+                title = title[len(prefix) + 1 :].strip(" ,:;-")
+                replaced = True
+                break
+            if lowered.startswith(prefix + " - "):
+                title = title[len(prefix) + 3 :].strip(" ,:;-")
+                replaced = True
+                break
+        if not replaced:
+            break
+    return title
+
+
+def _optional_string(value: Any) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 def _music_manifest(

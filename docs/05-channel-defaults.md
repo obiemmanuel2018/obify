@@ -34,16 +34,6 @@ brand:
 content:
   mode: documentary
   default_format: long_form_narrative
-presentation:
-  template_family: documentary
-  style_pack: documentary_editorial
-  format_profile: long_form_narrative
-  density: medium
-  max_active_overlays: 1
-  source_policy: compact
-  chart_policy: prefer_renderer_charts
-  motion_style: restrained
-  darkness_limit: medium
 opening:
   channel_announcement:
     enabled: true
@@ -105,8 +95,8 @@ Episode `story.md` frontmatter can override these with `content_mode` and
 `brand`
 
 The channel identity passed into Remotion renders. Obify starts with the
-selected presentation `style_pack`, then applies `brand.colors` and
-`brand.fonts` from `channel.yaml` or an episode override.
+base renderer style, then applies `brand.colors` and `brand.fonts` from
+`channel.yaml` or an episode override.
 
 Supported color keys:
 
@@ -159,34 +149,6 @@ brand:
     display: "Newsreader, Georgia, serif"
     body: "Inter, Arial, sans-serif"
     mono: "IBM Plex Mono, Consolas, monospace"
-```
-
-`presentation`
-
-The channel's visual grammar. `template_family` and `style_pack` select the
-registered Remotion visual family and identity. `format_profile`, `density`,
-`max_active_overlays`, `source_policy`, `chart_policy`, `motion_style`, and
-`darkness_limit` describe how busy, source-heavy, chart-heavy, animated, and
-dark the channel is allowed to be. `avoid` lists channel-specific presentation
-anti-patterns such as `paragraph_overlays` or `theatrical_red_boxes`.
-
-For a calm financial-news channel:
-
-```yaml
-presentation:
-  template_family: news
-  style_pack: news_editorial
-  format_profile: reported_update
-  density: low_to_medium
-  max_active_overlays: 1
-  source_policy: compact
-  chart_policy: prefer_renderer_charts
-  motion_style: restrained
-  darkness_limit: medium
-  avoid:
-    - theatrical_red_boxes
-    - giant_overlapping_cards
-    - paragraph_overlays
 ```
 
 `resolution`
@@ -303,8 +265,7 @@ a safe manifest-relative path.
 ## Generated Command File
 
 `obify create channel` also writes `command.md` into the channel folder. Keep
-the production steps ordered so presentation preparation runs after asset
-generation:
+the production steps ordered so media generation runs before the build:
 
 ```text
 obify generate readiness episode-01
@@ -313,11 +274,11 @@ obify generate voiceover episode-01
 obify generate sfx episode-01
 obify generate music episode-01
 obify generate motion episode-01
-obify presentation prepare episode-01
+obify build episode-01 --force
 ```
 
-This ensures the presentation review is built against the generated source
-assets instead of planning against missing media.
+This ensures the final render uses the generated source assets instead of
+rendering against missing media.
 
 ## Episode Manifests Can Override Defaults
 

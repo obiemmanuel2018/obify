@@ -720,7 +720,6 @@ def cache_cmd() -> None:
 @click.option("--editorial", "areas", flag_value="editorial", multiple=True, help="Clean cache/editorial.")
 @click.option("--media", "areas", flag_value="media", multiple=True, help="Clean cache/media.")
 @click.option("--planning", "areas", flag_value="planning", multiple=True, help="Clean cache/planning.")
-@click.option("--presentation", "areas", flag_value="presentation", multiple=True, help="Clean cache/presentation.")
 @click.option("--generation", "areas", flag_value="generation", multiple=True, help="Clean cache/generation.")
 @click.option("--research", "areas", flag_value="research", multiple=True, help="Clean cache/research.")
 @click.option("--render", "areas", flag_value="render", multiple=True, help="Clean cache/render.")

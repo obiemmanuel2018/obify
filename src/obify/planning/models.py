@@ -113,6 +113,7 @@ class ScenePlan:
     sfx: PlannedAsset | None = None
     sfx_start_clip_id: str | None = None
     sfx_end_clip_id: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,7 @@ def _scene_from_dict(data: Any) -> ScenePlan:
         sfx=_optional_asset_from_dict(data.get("sfx"), "sfx"),
         sfx_start_clip_id=_optional_str(data.get("sfx_start_clip_id")),
         sfx_end_clip_id=_optional_str(data.get("sfx_end_clip_id")),
+        metadata=_mapping(data.get("metadata")),
     )
 
 

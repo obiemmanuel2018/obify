@@ -166,27 +166,6 @@ def _default_stage_payload(stage):
                 ]
             },
         },
-        "presentation_director": {
-            "stage": "presentation_director",
-            "summary": "Presentation treatment assigned.",
-            "data": {
-                "version": 1,
-                "treatment": {
-                    "template_family": "documentary",
-                    "style_pack": "documentary_editorial",
-                    "mood": "restrained editorial",
-                    "visual_rhythm": "measured build",
-                },
-                "scenes": [
-                    {
-                        "scene_id": "scene-01",
-                        "pattern": "full_frame_visual",
-                        "intensity": "medium",
-                        "purpose": "Use an immersive visual bed for the locked scene.",
-                    }
-                ],
-            },
-        },
         "visual_director": {
             "stage": "visual_director",
             "summary": "One visual assigned.",
@@ -927,7 +906,7 @@ The lamp was lit at the door. A tired courier stopped beside it.
     assert document.title == "Chain CLI Story"
     assert document.frontmatter["development_method"] == "role_agent_pipeline"
     assert document.frontmatter["generated_by"] == "anthropic:claude-sonnet-4-6"
-    assert (tmp_path / "cache" / "development" / "07-script-assembly.json").exists()
+    assert (tmp_path / "cache" / "development" / "06-script-assembly.json").exists()
     assert provider.inputs
 
 
@@ -1129,10 +1108,9 @@ The lamp was lit at the door. A tired courier stopped beside it.
         "01-producer.json",
         "02-story-editor.json",
         "03-scene-writer.json",
-        "04-presentation-director.json",
-        "05-visual-director.json",
-        "06-sound-music-designer.json",
-        "07-script-assembly.json",
+        "04-visual-director.json",
+        "05-sound-music-designer.json",
+        "06-script-assembly.json",
     ]
 
     assert developed.frontmatter["development_method"] == "role_agent_pipeline"
@@ -1154,7 +1132,6 @@ def test_development_chain_has_real_prompt_for_every_stage(tmp_path: Path):
         "producer",
         "story_editor",
         "scene_writer",
-        "presentation_director",
         "visual_director",
         "sound_music_designer",
     }
@@ -1199,7 +1176,7 @@ def test_editorial_agent_inputs_do_not_include_media_limits(tmp_path: Path):
     request = parse_story_file(story)
     context = DevelopmentChainContext(request=request)
 
-    for stage in ("producer", "story_editor", "scene_writer", "presentation_director"):
+    for stage in ("producer", "story_editor", "scene_writer"):
         agent_input = build_stage_agent_input(stage, context=context, settings=PlanningSettings())
         payload = json.loads(agent_input["input"])
 

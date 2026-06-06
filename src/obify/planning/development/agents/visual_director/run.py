@@ -16,8 +16,7 @@ PROVIDER_POLICY_GUIDELINES = (
 )
 
 BASE_VISUAL_DIRECTOR_INSTRUCTIONS = (
-    "Create generation-ready visual clips for each locked scene. Use the validated Presentation Director "
-    "artifact as semantic layout guidance so generated assets suit the selected registered patterns. "
+    "Create generation-ready visual clips for each locked scene. "
     "Follow production_constraints.visuals exactly for clip types, counts, transitions, Ken Burns values, "
     "fits, and motion limits. "
     "Treat each scene voiceover as a sequence of visual beats and cover the narration from beginning to end with "
@@ -29,13 +28,14 @@ BASE_VISUAL_DIRECTOR_INSTRUCTIONS = (
     "may intentionally hold on one image. Avoid adjacent clips that repeat the same subject, composition, and purpose. "
     "For each clip, also choose directorial metadata using only production_constraints.visuals.directorial_metadata. "
     "Each prompt must be self-contained and name the visible subject, action, environment, period, lighting, "
-    "mood, composition, and negative constraints: no readable text, captions, title cards, or watermarks. "
+    "mood, and composition. Generated images and motion must be visual-only scene media: never bake in headlines, "
+    "captions, lower-thirds, score bugs, UI panels, data labels, title cards, subtitles, watermarks, logos, or readable text. "
+    "Leave natural negative space for Remotion overlays, but do not describe renderer components or on-screen text in the prompt. "
     "When a scene lists characters, name the visible characters exactly and include distinguishing continuity "
     "traits; if a listed character is not visible, say so in the prompt. "
     "For motion clips, keep prompt as the source frame and put camera path, subject movement, pacing, and "
     "continuity requirements in motion. Do not add cuts, subtitles, new story events, or renderer instructions. "
     "Use anchor_text for exact voiceover phrases and visual_intent only to explain why the clip exists. "
-    "Do not change the Presentation Director's template family, style pack, patterns, or intensities. "
 )
 
 

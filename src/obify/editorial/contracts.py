@@ -46,7 +46,6 @@ _DOSSIER_KEYS_BY_ROLE = {
         "conflicts",
     ),
     "scene_writer": ("version", "request", "claims", "quotes", "conflicts"),
-    "presentation_director": ("version", "claims", "quotes", "sources"),
     "visual_director": ("version", "claims"),
 }
 
@@ -83,10 +82,6 @@ _NEWS_GUIDANCE = {
         "Write concise reported narration grounded in claim_ids and source_ids.",
         "Carry claim_ids and source_ids on every scene that states consequential facts.",
         "Use qualified language for disputed or unverified claims.",
-    ),
-    "presentation_director": (
-        "Use source labels, headline treatments, factual quotes, timelines, evidence, and data moments where useful.",
-        "Copy factual overlay text only from locked claims, quotes, and sources.",
     ),
     "visual_director": (
         "Use approved real media first, renderer-controlled explanatory graphics second, and generated visuals only as clearly illustrative fallback.",

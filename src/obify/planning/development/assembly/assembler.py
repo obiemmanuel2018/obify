@@ -148,7 +148,7 @@ def _developed_scene(
     clips = _visual_clips(visual, content_mode=content_mode)
     return DevelopedScene(
         id=scene_id,
-        title=_string(row.get("title")) or f"Scene {index:02d}",
+        title=_scene_title(row.get("title"), index),
         voiceover=_clean(row.get("voiceover")),
         voiceover_direction=_clean(row.get("voiceover_direction")),
         visual=None if clips else _scene_visual_fallback(visual, row),
@@ -167,17 +167,75 @@ def _developed_scene(
     )
 
 
+def _scene_title(value: Any, index: int) -> str:
+    title = _clean(value)
+    if not title:
+        return f"Scene {index:02d}"
+    title = _strip_presentation_prefix(title)
+    if not title:
+        return f"Scene {index:02d}"
+    return title[:92].rstrip(" ,:;-")
+
+
+def _strip_presentation_prefix(value: str) -> str:
+    title = " ".join(value.split()).strip(" ,:;-")
+    for _ in range(2):
+        lowered = title.lower()
+        replaced = False
+        for prefix in (
+            "news brief",
+            "the headline",
+            "headline",
+            "visual montage",
+            "fact check",
+            "latest",
+            "source",
+            "verified update",
+            "update",
+            "chapter",
+            "act",
+        ):
+            if lowered == prefix:
+                return ""
+            if lowered.startswith(prefix + ":"):
+                title = title[len(prefix) + 1 :].strip(" ,:;-")
+                replaced = True
+                break
+            if lowered.startswith(prefix + " - "):
+                title = title[len(prefix) + 3 :].strip(" ,:;-")
+                replaced = True
+                break
+        if not replaced:
+            break
+    return title
+
+
 def _scene_metadata(row: dict[str, Any]) -> dict[str, Any]:
     metadata: dict[str, Any] = {}
     for key in ("source_beat_id", "source_anchor"):
         value = _clean(row.get(key))
         if value:
             metadata[key] = value
+    presentation = _presentation_metadata(row)
+    if presentation:
+        metadata["presentation"] = presentation
     for key in ("claim_ids", "source_ids", "quote_ids"):
         values = _string_list(row.get(key))
         if values:
             metadata[key] = values
     return metadata
+
+
+def _presentation_metadata(row: dict[str, Any]) -> dict[str, Any]:
+    values = {
+        "profile": _clean(row.get("presentation_profile") or row.get("profile")),
+        "headline": _clean(row.get("presentation_headline") or row.get("headline")),
+        "supporting_line": _clean(row.get("supporting_line") or row.get("presentation_supporting_line")),
+        "highlight": _clean(row.get("highlight") or row.get("presentation_highlight")),
+        "highlight_kind": _clean(row.get("highlight_kind")),
+        "highlight_anchor": _clean(row.get("highlight_anchor")),
+    }
+    return {key: value for key, value in values.items() if value}
 
 
 def _visual_clips(visual: dict[str, Any], *, content_mode: str | None = None) -> tuple[VisualClip, ...]:

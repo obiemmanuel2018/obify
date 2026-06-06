@@ -241,7 +241,6 @@ def script_develop_cmd(
             "producer",
             "story_editor",
             "scene_writer",
-            "presentation_director",
             "visual_director",
             "sound_music_designer",
         ]
@@ -300,9 +299,8 @@ def script_develop_stage_cmd(
         "producer": "01-producer.json",
         "story_editor": "02-story-editor.json",
         "scene_writer": "03-scene-writer.json",
-        "presentation_director": "04-presentation-director.json",
-        "visual_director": "05-visual-director.json",
-        "sound_music_designer": "06-sound-music-designer.json",
+        "visual_director": "04-visual-director.json",
+        "sound_music_designer": "05-sound-music-designer.json",
     }[stage]
     click.secho(f"wrote: {artifact_path}", fg="green")
     click.echo(f"summary: {artifact.summary}")

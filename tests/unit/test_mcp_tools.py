@@ -304,10 +304,7 @@ def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
         "mode": "news",
         "default_format": "reported_update",
     }
-    assert channel_config["presentation"] == {
-        "template_family": "news",
-        "style_pack": "news_editorial",
-    }
+    assert "presentation" not in channel_config
     story_template = (
         content_root / "channels" / "news-desk" / "inputs" / "references" / "story-template.md"
     )
@@ -322,10 +319,8 @@ def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
     )
     assert "obify research readiness" in command_text
     assert "obify research run episode-01" in command_text
-    assert "obify presentation prepare episode-01" in command_text
-    assert "obify presentation status episode-01" not in command_text
-    assert "obify presentation preview episode-01 --frame 90" not in command_text
-    assert "obify presentation review episode-01" not in command_text
+    assert "obify presentation" not in command_text
+    assert "obify build episode-01 --force" in command_text
     assert "obify generate all episode-01" not in command_text
     generation_commands = [
         "obify generate stills episode-01",
@@ -338,7 +333,7 @@ def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
     assert [command_text.index(command) for command in generation_commands] == sorted(
         command_text.index(command) for command in generation_commands
     )
-    assert command_text.index("obify presentation prepare episode-01") > command_text.index(
+    assert command_text.index("obify build episode-01 --force") > command_text.index(
         "obify generate motion episode-01"
     )
 
@@ -610,64 +605,3 @@ def test_mcp_render_tools_check_readiness_and_build_with_fake_renderer(
     assert report["ok"], report
     assert (video / "cache" / "production" / "report.json").exists()
 
-
-def test_mcp_presentation_tools_prepare_preview_and_status(
-    tmp_path: Path,
-    monkeypatch,
-):
-    video = tmp_path / "video"
-    _write_project(video)
-    (video / "assets" / "stills").mkdir(parents=True, exist_ok=True)
-    (video / "assets" / "stills" / "img.png").write_bytes(b"image")
-    (video / "manifest.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "version": 1,
-                "title": "Renderable",
-                "slug": "renderable",
-                "output": {
-                    "resolution": "1920x1080",
-                    "framerate": 30,
-                    "format": "mp4",
-                    "codec": "h264",
-                },
-                "scenes": [
-                    {
-                        "id": "scene-01",
-                        "duration_sec": 2,
-                        "visual": {"type": "still", "path": "assets/stills/img.png"},
-                    }
-                ],
-            },
-            sort_keys=False,
-        ),
-        encoding="utf-8",
-    )
-
-    def fake_still(self, props_path, output_path, *, public_dir, frame):
-        del self, props_path, public_dir, frame
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_bytes(b"preview")
-        return output_path
-
-    monkeypatch.setattr(
-        "obify.services.presentation.RemotionRenderer.render_preview_still",
-        fake_still,
-    )
-
-    prepared = tools.prepare_project_presentation(str(video))
-    assert prepared["ok"], prepared
-    assert prepared["qa"]["ok"] is True
-    assert (video / "cache" / "presentation" / "review.html").exists()
-
-    preview = tools.preview_project_presentation(str(video), frame=3)
-    assert preview["ok"], preview
-    assert Path(preview["preview_path"]).exists()
-
-    status = tools.presentation_status(str(video))
-    assert status["ok"], status
-    assert status["ready"] is True
-
-    ready = tools.render_readiness(str(video), renderer="hybrid")
-    assert ready["ok"], ready
-    assert ready["ready"] is True

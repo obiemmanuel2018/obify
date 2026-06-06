@@ -13,12 +13,10 @@ def test_stage_dag_marks_downstream_plan_artifacts_stale_when_script_changes(tmp
     _write(video / "script.md", "# Script\n")
     _write(video / "cache" / "planning" / "plan.json", "{}")
     _write(video / "manifest.yaml", "version: 1\n")
-    _write(video / "cache" / "presentation" / "plan.json", "{}")
     _write(video / "cache" / "timeline" / "timeline.json", "{}")
     _write(video / "cache" / "render" / "summary.json", "{}")
     _touch(video / "cache" / "planning" / "plan.json", 10)
     _touch(video / "manifest.yaml", 20)
-    _touch(video / "cache" / "presentation" / "plan.json", 30)
     _touch(video / "cache" / "timeline" / "timeline.json", 40)
     _touch(video / "cache" / "render" / "summary.json", 50)
     _touch(video / "script.md", 100)
@@ -29,7 +27,6 @@ def test_stage_dag_marks_downstream_plan_artifacts_stale_when_script_changes(tmp
     assert by_id["research.raw"].stale is False
     assert by_id["plan.json"].stale is True
     assert by_id["manifest.yaml"].stale is True
-    assert by_id["presentation.plan"].stale is True
     assert by_id["timeline.json"].stale is True
     assert by_id["render"].stale is True
     assert by_id["plan.json"].stale_dependencies == ("script.md",)
@@ -70,9 +67,8 @@ def test_stage_dag_renderer_change_does_not_invalidate_research_or_script(tmp_pa
     _write(video / "cache" / "development" / "02-story-editor.json", "{}")
     _write(video / "cache" / "development" / "03-scene-writer.json", "{}")
     _write(video / "cache" / "editorial" / "verification.json", "{}")
-    _write(video / "cache" / "development" / "04-presentation-director.json", "{}")
-    _write(video / "cache" / "development" / "05-visual-director.json", "{}")
-    _write(video / "cache" / "development" / "06-sound-music-designer.json", "{}")
+    _write(video / "cache" / "development" / "04-visual-director.json", "{}")
+    _write(video / "cache" / "development" / "05-sound-music-designer.json", "{}")
     _write(video / "cache" / "render" / "summary.json", '{"renderer": "new"}')
     _touch(video / "story.md", 1)
     _touch(video / "cache" / "research" / "raw.json", 2)
@@ -81,9 +77,8 @@ def test_stage_dag_renderer_change_does_not_invalidate_research_or_script(tmp_pa
     _touch(video / "cache" / "development" / "02-story-editor.json", 5)
     _touch(video / "cache" / "development" / "03-scene-writer.json", 6)
     _touch(video / "cache" / "editorial" / "verification.json", 7)
-    _touch(video / "cache" / "development" / "04-presentation-director.json", 8)
-    _touch(video / "cache" / "development" / "05-visual-director.json", 9)
-    _touch(video / "cache" / "development" / "06-sound-music-designer.json", 9)
+    _touch(video / "cache" / "development" / "04-visual-director.json", 8)
+    _touch(video / "cache" / "development" / "05-sound-music-designer.json", 9)
     _touch(video / "script.md", 10)
     _touch(video / "cache" / "render" / "summary.json", 100)
 

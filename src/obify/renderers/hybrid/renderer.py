@@ -5,7 +5,6 @@ from typing import Callable
 
 from obify.renderers.base import RenderRequest
 from obify.renderers.ffmpeg.renderer import FFmpegRenderer
-from obify.presentation.review import assert_presentation_prepared
 from obify.renderers.remotion.exporter import export_remotion_props, remotion_public_dir
 from obify.renderers.remotion.renderer import RemotionRenderer
 
@@ -35,7 +34,6 @@ class HybridRenderer:
         progress_cb: ProgressCallback | None = None,
     ) -> Path:
         video_dir = request.video_dir or request.output_path.parent.parent
-        assert_presentation_prepared(video_dir)
         if self.refresh_contract is not None:
             self.refresh_contract(video_dir)
         cache_dir = video_dir / "cache" / "render" / "remotion"

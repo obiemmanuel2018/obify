@@ -16,7 +16,6 @@ from obify.core.project import (
 )
 from obify.core.settings import Settings
 from obify.editorial.profiles import (
-    default_presentation_for_content_mode,
     default_profile_registry,
 )
 
@@ -175,7 +174,6 @@ def create_channel(
                 "mode": content_mode,
                 "default_format": format_profile,
             },
-            "presentation": default_presentation_for_content_mode(content_mode),
             "opening": {
                 "channel_announcement": {
                     "enabled": False,
@@ -530,13 +528,7 @@ def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str) -
             "",
             "Generates stills, voiceover, sound effects, music, and motion in order.",
             "",
-            f"## {next_step + 5}. Prepare the Presentation",
-            "",
-            f"```powershell\nobify presentation prepare {episode_slug}\n```",
-            "",
-            "Builds the presentation plan, QA report, variation report, and review HTML after generated assets are available.",
-            "",
-            f"## {next_step + 6}. Build the Video",
+            f"## {next_step + 5}. Build the Video",
             "",
             f"```powershell\nobify build {episode_slug} --force\n```",
             "",

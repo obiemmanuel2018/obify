@@ -15,7 +15,7 @@ content request
   -> production plan
   -> manifest.yaml
   -> asset generation
-  -> presentation plan
+  -> Remotion presentation contract
   -> edit timeline
   -> render
   -> QA
@@ -130,10 +130,10 @@ dossier data is filtered by role:
 - Producer receives evidence, freshness, conflicts, and open questions.
 - Story Editor receives evidence needed to build the editorial map.
 - Scene Writer receives claims, quotes, and conflicts for grounded narration.
-- Presentation Director receives factual claims, quotes, and sources for
-  overlays.
 - Visual Director receives claims and media candidates.
 - Sound & Music Designer receives only the audio policy.
+- The Remotion exporter receives the assembled scene list plus manifest context
+  and produces a compact presentation contract.
 
 News scenes preserve `claim_ids` and `source_ids` in `scene_provenance` inside
 the rendered script frontmatter. This creates the durable input for the
@@ -142,7 +142,7 @@ editorial verification gate.
 ## Editorial Verification
 
 The deterministic editorial verification gate runs after Scene Writer and
-before Presentation Director. Its report is persisted at:
+before visual/audio generation. Its report is persisted at:
 
 ```text
 cache/editorial/verification.json
@@ -161,6 +161,28 @@ For news profiles, the gate blocks downstream planning when:
 
 For documentary, storytelling, and fictional profiles, the gate records a
 non-strict report and preserves current production behavior.
+
+## Remotion Presentation Contract
+
+Remotion does not receive a free-form overlay plan. Obify exports one compact
+presentation contract per render:
+
+```text
+profile
+visual
+headline
+optional supporting line
+optional single highlight
+brand fonts and colors
+timing and motion mood
+safe area
+```
+
+This keeps the screen visual-first. Remotion chooses the profile treatment
+(`news`, `documentary`, `storytelling`, and future profiles) while Obify decides
+what the scene is about. The contract strips old labels such as `News Brief`,
+`Verified Update`, `Source`, and `Fact Check`, limits screen copy, and prevents
+duplicate support/highlight text from stacking on top of the headline.
 
 ## Cache Migration Policy
 

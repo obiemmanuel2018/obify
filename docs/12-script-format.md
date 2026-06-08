@@ -31,9 +31,8 @@ title: Shiphrah and Puah
 Voiceover:
 The king thought fear would be enough.
 
-Voiceover Direction:
-tone: serious, intimate
-pause after: The king thought fear would be enough. 0.8s
+Voiceover TTS:
+[serious] The king thought fear would be enough. [short pause]
 
 Visual:
 A dark royal court, torchlight, tense atmosphere.
@@ -56,7 +55,10 @@ or:
 Inside a scene, Obify recognizes these labels:
 
 - `Voiceover:` required narration text for the scene.
-- `Voiceover Direction:` optional provider-neutral delivery direction.
+- `Voiceover TTS:` optional provider-ready performance text for voiceover
+  generation. Keep the same words and meaning as `Voiceover:`.
+- `Voiceover Direction:` deprecated legacy delivery notes. Obify may preserve
+  the field when reading older scripts, but generation no longer compiles it.
 - `Visual:` still image direction.
 - `Motion:` still-to-motion or clip direction.
 - `Visual Clips:` optional multi-clip visual plan; clips can be `still`,
@@ -69,22 +71,25 @@ Inside a scene, Obify recognizes these labels:
 You can also write `duration: 25s` as a standalone scene metadata line before
 the labeled blocks.
 
-Keep delivery cues out of `Voiceover:`. Use `Voiceover Direction:` instead:
+Keep provider tags out of `Voiceover:`. Use `Voiceover TTS:` for the performed
+voice prompt:
 
 ```md
 Voiceover:
 She stood at the gate. Then she waited.
 
-Voiceover Direction:
-tone: serious, intimate
-pause after: She stood at the gate. 0.8s
-emphasize: waited
+Voiceover TTS:
+[quiet] She stood at the gate. [short pause] Then she waited.
 ```
 
-Obify keeps this provider-neutral in the script and plan. During voiceover
-generation it compiles the direction for the selected provider/model. For
-example, an ElevenLabs v3-style model can receive bracket tags such as
-`[serious]` and `[pause]`; older models fall back to safer plain-text pacing.
+Obify keeps `Voiceover:` as the canonical text for review, subtitles, alignment,
+and visual anchors. During generation, `Voiceover TTS:` is sent to the voice
+provider when it passes validation. If it is missing or invalid, Obify falls
+back to clean `Voiceover:` text.
+
+`Voiceover TTS:` may use sparse vocal tags such as `[serious]`, `[quiet]`,
+`[whisper]`, `[short pause]`, or `[long pause]`. Do not use visual, action,
+music, or sound-effect tags such as `[standing]`, `[music]`, or `[gunshot]`.
 
 ## Validation
 

@@ -13,7 +13,10 @@ from obify.cli.research_commands import _research_settings_for_story
 from obify.core.settings import ResearchSettings, Settings
 from obify.cli.script_commands import _ScriptDevelopmentLoader
 from obify.core.transcription import Word
-from obify.generation.timing import VoiceoverAlignmentEntry, write_voiceover_alignment_cache
+from obify.generation.timing import (
+    VoiceoverAlignmentEntry,
+    write_voiceover_alignment_cache,
+)
 from obify.renderers.base import FakeRenderer
 
 
@@ -23,16 +26,28 @@ def _make_video(base: Path, slug: str = "v") -> Path:
     (d / "assets" / "stills").mkdir(parents=True)
     (d / "assets" / "voiceover" / "vo.mp3").write_bytes(b"x")
     (d / "assets" / "stills" / "img.png").write_bytes(b"x")
-    (d / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": slug, "slug": slug,
-        "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
-        "scenes": [
-            {"id": "s1",
-             "voiceover": "assets/voiceover/vo.mp3",
-             "visual": {"type": "still", "path": "assets/stills/img.png"}},
-        ],
-    }))
+    (d / "manifest.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "title": slug,
+                "slug": slug,
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
+                },
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": "assets/voiceover/vo.mp3",
+                        "visual": {"type": "still", "path": "assets/stills/img.png"},
+                    },
+                ],
+            }
+        )
+    )
     return d
 
 
@@ -46,52 +61,59 @@ def _make_unapproved_generation_video(base: Path, slug: str = "v") -> Path:
         "assets/sfx",
     ):
         (d / subdir).mkdir(parents=True)
-    (d / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": slug,
-        "slug": slug,
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "scenes": [
+    (d / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "voiceover": {
-                    "type": "generated",
-                    "output": "assets/voiceover/s1.mp3",
-                    "generation": {"provider": "fake", "text": "Hello."},
+                "version": 1,
+                "title": slug,
+                "slug": slug,
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-                "still": {
-                    "type": "generated",
-                    "output": "assets/stills/s1.png",
-                    "generation": {"provider": "fake", "prompt": "Product"},
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/s1.mp3",
+                            "generation": {"provider": "fake", "text": "Hello."},
+                        },
+                        "still": {
+                            "type": "generated",
+                            "output": "assets/stills/s1.png",
+                            "generation": {"provider": "fake", "prompt": "Product"},
+                        },
+                        "visual": {
+                            "type": "generated_motion",
+                            "source": "assets/stills/s1.png",
+                            "output": "assets/motion/s1.mp4",
+                            "generation": {
+                                "provider": "fake",
+                                "preset": "slow_product_push",
+                            },
+                        },
+                    },
+                ],
+                "audio": {
+                    "music": [
+                        {
+                            "path": "assets/music/s1.mp3",
+                            "generation": {"provider": "fake", "prompt": "Ambient bed"},
+                        }
+                    ],
+                    "sound_effects": [
+                        {
+                            "path": "assets/sfx/s1.mp3",
+                            "generation": {"provider": "fake", "prompt": "Impact"},
+                        }
+                    ],
                 },
-                "visual": {
-                    "type": "generated_motion",
-                    "source": "assets/stills/s1.png",
-                    "output": "assets/motion/s1.mp4",
-                    "generation": {"provider": "fake", "preset": "slow_product_push"},
-                },
-            },
-        ],
-        "audio": {
-            "music": [
-                {
-                    "path": "assets/music/s1.mp3",
-                    "generation": {"provider": "fake", "prompt": "Ambient bed"},
-                }
-            ],
-            "sound_effects": [
-                {
-                    "path": "assets/sfx/s1.mp3",
-                    "generation": {"provider": "fake", "prompt": "Impact"},
-                }
-            ],
-        },
-    }))
+            }
+        )
+    )
     return d
 
 
@@ -146,7 +168,9 @@ def test_validate_command_reports_strict_anchor_timing(tmp_path: Path, monkeypat
             )
         ],
     )
-    monkeypatch.setattr("obify.core.anchor_validation.probe_duration_sec", lambda path: 5.0)
+    monkeypatch.setattr(
+        "obify.core.anchor_validation.probe_duration_sec", lambda path: 5.0
+    )
     monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda path: 5.0)
 
     runner = CliRunner()
@@ -158,7 +182,9 @@ def test_validate_command_reports_strict_anchor_timing(tmp_path: Path, monkeypat
     assert "s1_clip_02: start=2.00s, duration=3.00s" in result.output
 
 
-def test_validate_command_fails_when_anchor_would_fall_back(tmp_path: Path, monkeypatch):
+def test_validate_command_fails_when_anchor_would_fall_back(
+    tmp_path: Path, monkeypatch
+):
     v = _make_video(tmp_path)
     manifest = yaml.safe_load((v / "manifest.yaml").read_text(encoding="utf-8"))
     manifest["scenes"][0].pop("visual")
@@ -194,7 +220,9 @@ def test_validate_command_fails_when_anchor_would_fall_back(tmp_path: Path, monk
             )
         ],
     )
-    monkeypatch.setattr("obify.core.anchor_validation.probe_duration_sec", lambda path: 5.0)
+    monkeypatch.setattr(
+        "obify.core.anchor_validation.probe_duration_sec", lambda path: 5.0
+    )
 
     runner = CliRunner()
     result = runner.invoke(cli, ["validate", str(v)])
@@ -230,14 +258,18 @@ def test_research_readiness_command_reports_manual_ready(tmp_path: Path):
     settings = tmp_path / "settings.yaml"
     settings.write_text("research:\n  provider: manual\n", encoding="utf-8")
 
-    result = CliRunner().invoke(cli, ["--settings", str(settings), "research", "readiness"])
+    result = CliRunner().invoke(
+        cli, ["--settings", str(settings), "research", "readiness"]
+    )
 
     assert result.exit_code == 0, result.output
     assert "Research readiness: ready" in result.output
     assert "provider: manual" in result.output
 
 
-def test_research_readiness_command_reports_gpt_researcher_blocked(tmp_path: Path, monkeypatch):
+def test_research_readiness_command_reports_gpt_researcher_blocked(
+    tmp_path: Path, monkeypatch
+):
     import importlib.metadata
 
     def missing_package(name):
@@ -250,7 +282,9 @@ def test_research_readiness_command_reports_gpt_researcher_blocked(tmp_path: Pat
     settings = tmp_path / "settings.yaml"
     settings.write_text("research:\n  provider: gpt_researcher\n", encoding="utf-8")
 
-    result = CliRunner().invoke(cli, ["--settings", str(settings), "research", "readiness"])
+    result = CliRunner().invoke(
+        cli, ["--settings", str(settings), "research", "readiness"]
+    )
 
     assert result.exit_code == 1
     assert "Research readiness: blocked" in result.output
@@ -259,7 +293,9 @@ def test_research_readiness_command_reports_gpt_researcher_blocked(tmp_path: Pat
     assert "TAVILY_API_KEY is required" in result.output
 
 
-def test_research_run_stamps_cutoff_for_news_channel_default(tmp_path: Path, monkeypatch):
+def test_research_run_stamps_cutoff_for_news_channel_default(
+    tmp_path: Path, monkeypatch
+):
     content = tmp_path / "content"
     channel = content / "channels" / "news-desk"
     video = channel / "videos" / "episode-01"
@@ -271,7 +307,9 @@ def test_research_run_stamps_cutoff_for_news_channel_default(tmp_path: Path, mon
         "  default_format: reported_update\n",
         encoding="utf-8",
     )
-    (video / "story.md").write_text("# Story\n\nA developing headline.", encoding="utf-8")
+    (video / "story.md").write_text(
+        "# Story\n\nA developing headline.", encoding="utf-8"
+    )
     settings = tmp_path / "settings.yaml"
     settings.write_text(
         f"content_root: {content.as_posix()}\n"
@@ -289,9 +327,15 @@ def test_research_run_stamps_cutoff_for_news_channel_default(tmp_path: Path, mon
             captured["request"] = request
             return SimpleNamespace(sources=(), claims=(), media_candidates=())
 
-    monkeypatch.setattr("obify.cli.research_commands._research_readiness", lambda settings: ())
-    monkeypatch.setattr("obify.cli.research_commands.GPTResearcherProvider", lambda settings: object())
-    monkeypatch.setattr("obify.cli.research_commands.ResearchService", FakeResearchService)
+    monkeypatch.setattr(
+        "obify.cli.research_commands._research_readiness", lambda settings: ()
+    )
+    monkeypatch.setattr(
+        "obify.cli.research_commands.GPTResearcherProvider", lambda settings: object()
+    )
+    monkeypatch.setattr(
+        "obify.cli.research_commands.ResearchService", FakeResearchService
+    )
 
     result = CliRunner().invoke(
         cli,
@@ -379,23 +423,38 @@ def test_discover_topics_writes_ranked_shortlist(tmp_path: Path, monkeypatch):
                 sources=(),
             )
 
-    monkeypatch.setattr("obify.cli.discover_commands._topic_discovery_readiness", lambda settings: ())
+    monkeypatch.setattr(
+        "obify.cli.discover_commands._topic_discovery_readiness", lambda settings: ()
+    )
+
     def fake_tavily_provider(settings, **kwargs):
         del settings
         progress = kwargs.get("progress_callback")
         if progress:
             progress("planning", {"query_count": 2, "max_topics": 2})
-            progress("search_start", {"index": 1, "total": 2, "query": "rare earths latest news"})
+            progress(
+                "search_start",
+                {"index": 1, "total": 2, "query": "rare earths latest news"},
+            )
             progress(
                 "search_done",
-                {"index": 1, "total": 2, "query": "rare earths latest news", "result_count": 4},
+                {
+                    "index": 1,
+                    "total": 2,
+                    "query": "rare earths latest news",
+                    "result_count": 4,
+                },
             )
             progress("ranking", {"response_count": 2})
             progress("complete", {"topic_count": 2, "candidate_count": 8})
         return object()
 
-    monkeypatch.setattr("obify.cli.discover_commands.TavilyTopicDiscoveryProvider", fake_tavily_provider)
-    monkeypatch.setattr("obify.cli.discover_commands.ResearchService", FakeResearchService)
+    monkeypatch.setattr(
+        "obify.cli.discover_commands.TavilyTopicDiscoveryProvider", fake_tavily_provider
+    )
+    monkeypatch.setattr(
+        "obify.cli.discover_commands.ResearchService", FakeResearchService
+    )
 
     result = CliRunner().invoke(
         cli,
@@ -412,8 +471,12 @@ def test_discover_topics_writes_ranked_shortlist(tmp_path: Path, monkeypatch):
         ],
     )
 
-    topics_text = (video / "cache" / "research" / "topics.md").read_text(encoding="utf-8")
-    topics_json = json.loads((video / "cache" / "research" / "topics.json").read_text(encoding="utf-8"))
+    topics_text = (video / "cache" / "research" / "topics.md").read_text(
+        encoding="utf-8"
+    )
+    topics_json = json.loads(
+        (video / "cache" / "research" / "topics.json").read_text(encoding="utf-8")
+    )
     assert result.exit_code == 0, result.output
     assert "Topic discovery complete" in result.output
     assert "provider: tavily" in result.output
@@ -481,9 +544,15 @@ def test_discover_topics_uses_research_discovery_config(tmp_path: Path, monkeypa
         captured["settings"] = research_settings
         return object()
 
-    monkeypatch.setattr("obify.cli.discover_commands._topic_discovery_readiness", lambda settings: ())
-    monkeypatch.setattr("obify.cli.discover_commands.TavilyTopicDiscoveryProvider", fake_provider)
-    monkeypatch.setattr("obify.cli.discover_commands.ResearchService", FakeResearchService)
+    monkeypatch.setattr(
+        "obify.cli.discover_commands._topic_discovery_readiness", lambda settings: ()
+    )
+    monkeypatch.setattr(
+        "obify.cli.discover_commands.TavilyTopicDiscoveryProvider", fake_provider
+    )
+    monkeypatch.setattr(
+        "obify.cli.discover_commands.ResearchService", FakeResearchService
+    )
 
     result = CliRunner().invoke(
         cli,
@@ -541,19 +610,33 @@ def test_discover_topics_extracts_topics_from_wrapped_gpt_researcher_report(
                 sources=(),
             )
 
-    monkeypatch.setattr("obify.cli.discover_commands._topic_discovery_readiness", lambda settings: ())
+    monkeypatch.setattr(
+        "obify.cli.discover_commands._topic_discovery_readiness", lambda settings: ()
+    )
     monkeypatch.setattr(
         "obify.cli.discover_commands.TavilyTopicDiscoveryProvider",
         lambda settings, **kwargs: object(),
     )
-    monkeypatch.setattr("obify.cli.discover_commands.ResearchService", FakeResearchService)
+    monkeypatch.setattr(
+        "obify.cli.discover_commands.ResearchService", FakeResearchService
+    )
 
     result = CliRunner().invoke(
         cli,
-        ["--settings", str(settings), "discover", "topics", "episode-01", "--limit", "3"],
+        [
+            "--settings",
+            str(settings),
+            "discover",
+            "topics",
+            "episode-01",
+            "--limit",
+            "3",
+        ],
     )
 
-    topics_json = json.loads((video / "cache" / "research" / "topics.json").read_text(encoding="utf-8"))
+    topics_json = json.loads(
+        (video / "cache" / "research" / "topics.json").read_text(encoding="utf-8")
+    )
     assert result.exit_code == 0, result.output
     assert "topics: 3" in result.output
     assert [topic["title"] for topic in topics_json] == [
@@ -575,8 +658,16 @@ def test_discover_select_writes_selected_topic_to_story(tmp_path: Path):
     (cache / "topics.json").write_text(
         json.dumps(
             [
-                {"index": 1, "title": "Tariff uncertainty returns", "body": "Importers face risk."},
-                {"index": 2, "title": "Rare earth controls tighten", "body": "Supply chains feel pressure."},
+                {
+                    "index": 1,
+                    "title": "Tariff uncertainty returns",
+                    "body": "Importers face risk.",
+                },
+                {
+                    "index": 2,
+                    "title": "Rare earth controls tighten",
+                    "body": "Supply chains feel pressure.",
+                },
             ],
             indent=2,
         )
@@ -588,7 +679,15 @@ def test_discover_select_writes_selected_topic_to_story(tmp_path: Path):
 
     result = CliRunner().invoke(
         cli,
-        ["--settings", str(settings), "discover", "select", "episode-01", "--topic", "2"],
+        [
+            "--settings",
+            str(settings),
+            "discover",
+            "select",
+            "episode-01",
+            "--topic",
+            "2",
+        ],
     )
 
     story_text = (video / "story.md").read_text(encoding="utf-8")
@@ -641,20 +740,37 @@ def test_discover_select_writes_clean_structured_topic_seed(tmp_path: Path):
 
     result = CliRunner().invoke(
         cli,
-        ["--settings", str(settings), "discover", "select", "episode-01", "--topic", "5"],
+        [
+            "--settings",
+            str(settings),
+            "discover",
+            "select",
+            "episode-01",
+            "--topic",
+            "5",
+        ],
     )
 
     story_text = (video / "story.md").read_text(encoding="utf-8")
     research_text = (video / "research.md").read_text(encoding="utf-8")
     assert result.exit_code == 0, result.output
-    assert "## Selected Topic 5: List of nations hit by new U.S. tariffs—what it means - Newsweek" not in story_text
-    assert "## Selected Topic 5: List of nations hit by new U.S. tariffs—what it means - Newsweek" in research_text
+    assert (
+        "## Selected Topic 5: List of nations hit by new U.S. tariffs—what it means - Newsweek"
+        not in story_text
+    )
+    assert (
+        "## Selected Topic 5: List of nations hit by new U.S. tariffs—what it means - Newsweek"
+        in research_text
+    )
     assert f"tariffs{mojibake_dash}what" not in research_text
     assert "### Freshness" in research_text
     assert "Thu, 04 Jun 2026 11:55:00 GMT" in research_text
     assert "### Evidence Seed" in research_text
     assert "### Source URLs" in research_text
-    assert "https://www.newsweek.com/full-list-countries-hit-new-us-tariffs-money-12030908" in research_text
+    assert (
+        "https://www.newsweek.com/full-list-countries-hit-new-us-tariffs-money-12030908"
+        in research_text
+    )
     assert "NewsPoliticsTechFact" not in research_text
     assert "navigation navigation navigation" not in research_text
 
@@ -665,9 +781,7 @@ def test_research_settings_for_story_uses_channel_time_window(tmp_path: Path):
     video = channel / "videos" / "episode-01"
     video.mkdir(parents=True)
     (channel / "channel.yaml").write_text(
-        "name: News Desk\n"
-        "research:\n"
-        "  time_window: weekly\n",
+        "name: News Desk\n" "research:\n" "  time_window: weekly\n",
         encoding="utf-8",
     )
     story = video / "story.md"
@@ -706,11 +820,18 @@ def test_research_settings_for_story_uses_channel_depth_overrides(tmp_path: Path
     base = Settings(research=ResearchSettings(depth="standard"))
 
     assert _research_settings_for_story(base, story).depth == "quick"
-    assert _research_settings_for_story(base, story, stage="discovery").depth == "standard"
-    assert _research_settings_for_story(base, story, stage="selected_topic").depth == "deep"
+    assert (
+        _research_settings_for_story(base, story, stage="discovery").depth == "standard"
+    )
+    assert (
+        _research_settings_for_story(base, story, stage="selected_topic").depth
+        == "deep"
+    )
 
 
-def test_research_run_passes_selected_topic_urls_to_provider(tmp_path: Path, monkeypatch):
+def test_research_run_passes_selected_topic_urls_to_provider(
+    tmp_path: Path, monkeypatch
+):
     content = tmp_path / "content"
     channel = content / "channels" / "news-desk"
     video = channel / "videos" / "episode-01"
@@ -744,9 +865,15 @@ def test_research_run_passes_selected_topic_urls_to_provider(tmp_path: Path, mon
                 media_candidates=(),
             )
 
-    monkeypatch.setattr("obify.cli.research_commands._research_readiness", lambda settings: ())
-    monkeypatch.setattr("obify.cli.research_commands.GPTResearcherProvider", lambda settings: object())
-    monkeypatch.setattr("obify.cli.research_commands.ResearchService", FakeResearchService)
+    monkeypatch.setattr(
+        "obify.cli.research_commands._research_readiness", lambda settings: ()
+    )
+    monkeypatch.setattr(
+        "obify.cli.research_commands.GPTResearcherProvider", lambda settings: object()
+    )
+    monkeypatch.setattr(
+        "obify.cli.research_commands.ResearchService", FakeResearchService
+    )
 
     result = CliRunner().invoke(
         cli,
@@ -762,15 +889,15 @@ def test_research_run_passes_selected_topic_urls_to_provider(tmp_path: Path, mon
     ]
 
 
-def test_research_settings_for_story_rejects_invalid_channel_time_window(tmp_path: Path):
+def test_research_settings_for_story_rejects_invalid_channel_time_window(
+    tmp_path: Path,
+):
     content = tmp_path / "content"
     channel = content / "channels" / "news-desk"
     video = channel / "videos" / "episode-01"
     video.mkdir(parents=True)
     (channel / "channel.yaml").write_text(
-        "name: News Desk\n"
-        "research:\n"
-        "  time_window: rolling_week\n",
+        "name: News Desk\n" "research:\n" "  time_window: rolling_week\n",
         encoding="utf-8",
     )
     story = video / "story.md"
@@ -785,38 +912,46 @@ def test_generate_plan_command_prints_generated_assets(tmp_path: Path):
     (v / "assets" / "stills").mkdir(parents=True)
     (v / "assets" / "motion").mkdir(parents=True)
     (v / "assets" / "voiceover").mkdir(parents=True)
-    (v / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": "v",
-        "slug": "v",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "generation": {
-            "defaults": {
-                "motion": {"provider": "fal", "model": "wan-2.7-i2v", "duration": 5},
-            },
-        },
-        "scenes": [
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "voiceover": {
-                    "type": "generated",
-                    "output": "assets/voiceover/s1.mp3",
-                    "generation": {"provider": "fake", "text": "Hello."},
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-                "visual": {
-                    "type": "generated_motion",
-                    "source": "assets/stills/img.png",
-                    "output": "assets/motion/s1.mp4",
-                    "generation": {"prompt": "slow push-in"},
+                "generation": {
+                    "defaults": {
+                        "motion": {
+                            "provider": "fal",
+                            "model": "wan-2.7-i2v",
+                            "duration": 5,
+                        },
+                    },
                 },
-            },
-        ],
-    }))
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/s1.mp3",
+                            "generation": {"provider": "fake", "text": "Hello."},
+                        },
+                        "visual": {
+                            "type": "generated_motion",
+                            "source": "assets/stills/img.png",
+                            "output": "assets/motion/s1.mp4",
+                            "generation": {"prompt": "slow push-in"},
+                        },
+                    },
+                ],
+            }
+        )
+    )
 
     runner = CliRunner()
     result = runner.invoke(cli, ["generate", "plan", str(v)])
@@ -830,43 +965,54 @@ def test_generate_plan_command_prints_generated_assets(tmp_path: Path):
 
 
 def test_generate_cost_command_reports_measured_voiceover_timing(tmp_path: Path):
-    from obify.generation.timing import VoiceoverTimingEntry, write_voiceover_timing_cache
+    from obify.generation.timing import (
+        VoiceoverTimingEntry,
+        write_voiceover_timing_cache,
+    )
 
     v = tmp_path / "v"
     (v / "assets" / "stills").mkdir(parents=True)
     (v / "assets" / "motion").mkdir(parents=True)
     (v / "assets" / "voiceover").mkdir(parents=True)
     (v / "assets" / "voiceover" / "s1.mp3").write_bytes(b"voice")
-    (v / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": "v",
-        "slug": "v",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "scenes": [
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "voiceover": {
-                    "type": "generated",
-                    "output": "assets/voiceover/s1.mp3",
-                    "generation": {"provider": "fake", "text": "Hello."},
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-                "visual": {
-                    "type": "generated_motion",
-                    "source": "assets/stills/img.png",
-                    "output": "assets/motion/s1.mp4",
-                    "generation": {"provider": "fal", "model": "wan-2.7-i2v"},
-                },
-            },
-        ],
-    }))
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/s1.mp3",
+                            "generation": {"provider": "fake", "text": "Hello."},
+                        },
+                        "visual": {
+                            "type": "generated_motion",
+                            "source": "assets/stills/img.png",
+                            "output": "assets/motion/s1.mp4",
+                            "generation": {"provider": "fal", "model": "wan-2.7-i2v"},
+                        },
+                    },
+                ],
+            }
+        )
+    )
     write_voiceover_timing_cache(
         v,
-        [VoiceoverTimingEntry(scene_id="s1", voiceover="assets/voiceover/s1.mp3", duration_sec=10.2)],
+        [
+            VoiceoverTimingEntry(
+                scene_id="s1", voiceover="assets/voiceover/s1.mp3", duration_sec=10.2
+            )
+        ],
     )
 
     runner = CliRunner()
@@ -906,7 +1052,9 @@ Ancient courtyard.
     assert "blocked" in status.output
     assert "characters generate" in status.output
 
-    generated = runner.invoke(cli, ["characters", "generate", str(v), "--provider", "fake"])
+    generated = runner.invoke(
+        cli, ["characters", "generate", str(v), "--provider", "fake"]
+    )
     assert generated.exit_code == 0, generated.output
     approved = v / "assets" / "references" / "characters" / "shiphrah" / "approved.png"
     assert approved.exists()
@@ -921,33 +1069,37 @@ def test_generate_all_dry_run_prints_jobs_without_cache(tmp_path: Path):
     (v / "assets" / "stills").mkdir(parents=True)
     (v / "assets" / "motion").mkdir(parents=True)
     (v / "assets" / "voiceover").mkdir(parents=True)
-    (v / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": "v",
-        "slug": "v",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "scenes": [
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "voiceover": {
-                    "type": "generated",
-                    "output": "assets/voiceover/s1.mp3",
-                    "generation": {"provider": "fake", "text": "Hello."},
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-                "visual": {
-                    "type": "generated_motion",
-                    "source": "assets/stills/img.png",
-                    "output": "assets/motion/s1.mp4",
-                    "generation": {"provider": "fal", "model": "wan-2.7-i2v"},
-                },
-            },
-        ],
-    }))
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/s1.mp3",
+                            "generation": {"provider": "fake", "text": "Hello."},
+                        },
+                        "visual": {
+                            "type": "generated_motion",
+                            "source": "assets/stills/img.png",
+                            "output": "assets/motion/s1.mp4",
+                            "generation": {"provider": "fal", "model": "wan-2.7-i2v"},
+                        },
+                    },
+                ],
+            }
+        )
+    )
 
     runner = CliRunner()
     result = runner.invoke(cli, ["generate", "all", str(v), "--dry-run"])
@@ -961,38 +1113,45 @@ def test_generate_all_dry_run_prints_jobs_without_cache(tmp_path: Path):
 def test_generate_readiness_command_reports_ready_with_fake_provider(tmp_path: Path):
     v = tmp_path / "v"
     v.mkdir()
-    (v / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": "v",
-        "slug": "v",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "scenes": [
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "voiceover": {
-                    "type": "generated",
-                    "output": "assets/voiceover/s1.mp3",
-                    "generation": {"provider": "fake", "text": "Hello."},
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-                "still": {
-                    "type": "generated",
-                    "output": "assets/stills/s1.png",
-                    "generation": {"provider": "fake", "prompt": "Premium sneaker"},
-                },
-                "visual": {
-                    "type": "generated_motion",
-                    "source": "assets/stills/s1.png",
-                    "output": "assets/motion/s1.mp4",
-                    "generation": {"provider": "fake", "prompt": "slow push"},
-                },
-            },
-        ],
-    }))
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/s1.mp3",
+                            "generation": {"provider": "fake", "text": "Hello."},
+                        },
+                        "still": {
+                            "type": "generated",
+                            "output": "assets/stills/s1.png",
+                            "generation": {
+                                "provider": "fake",
+                                "prompt": "Premium sneaker",
+                            },
+                        },
+                        "visual": {
+                            "type": "generated_motion",
+                            "source": "assets/stills/s1.png",
+                            "output": "assets/motion/s1.mp4",
+                            "generation": {"provider": "fake", "prompt": "slow push"},
+                        },
+                    },
+                ],
+            }
+        )
+    )
 
     runner = CliRunner()
     result = runner.invoke(cli, ["generate", "readiness", str(v), "--provider", "fake"])
@@ -1009,33 +1168,37 @@ def test_generate_all_with_fake_provider_writes_output(tmp_path: Path):
     (v / "assets" / "motion").mkdir(parents=True)
     (v / "assets" / "voiceover").mkdir(parents=True)
     (v / "assets" / "stills" / "img.png").write_bytes(b"source")
-    (v / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": "v",
-        "slug": "v",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "scenes": [
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "voiceover": {
-                    "type": "generated",
-                    "output": "assets/voiceover/s1.mp3",
-                    "generation": {"provider": "fake", "text": "Hello."},
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-                "visual": {
-                    "type": "generated_motion",
-                    "source": "assets/stills/img.png",
-                    "output": "assets/motion/s1.mp4",
-                    "generation": {"provider": "fal", "model": "wan-2.7-i2v"},
-                },
-            },
-        ],
-    }))
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/s1.mp3",
+                            "generation": {"provider": "fake", "text": "Hello."},
+                        },
+                        "visual": {
+                            "type": "generated_motion",
+                            "source": "assets/stills/img.png",
+                            "output": "assets/motion/s1.mp4",
+                            "generation": {"provider": "fal", "model": "wan-2.7-i2v"},
+                        },
+                    },
+                ],
+            }
+        )
+    )
 
     runner = CliRunner()
     result = runner.invoke(
@@ -1048,7 +1211,9 @@ def test_generate_all_with_fake_provider_writes_output(tmp_path: Path):
     assert (v / "assets" / "motion" / "s1.mp4").exists()
 
 
-def test_generate_all_scene_only_writes_selected_assets_and_scoped_summary(tmp_path: Path):
+def test_generate_all_scene_only_writes_selected_assets_and_scoped_summary(
+    tmp_path: Path,
+):
     v = tmp_path / "v"
     v.mkdir()
     scenes = []
@@ -1060,12 +1225,18 @@ def test_generate_all_scene_only_writes_selected_assets_and_scoped_summary(tmp_p
                 "voiceover": {
                     "type": "generated",
                     "output": f"assets/voiceover/{scene_id}.mp3",
-                    "generation": {"provider": "fake", "text": f"Voiceover for {scene_id}."},
+                    "generation": {
+                        "provider": "fake",
+                        "text": f"Voiceover for {scene_id}.",
+                    },
                 },
                 "visual": {
                     "type": "generated_still",
                     "output": f"assets/stills/{scene_id}.png",
-                    "generation": {"provider": "fake", "prompt": f"Still for {scene_id}."},
+                    "generation": {
+                        "provider": "fake",
+                        "prompt": f"Still for {scene_id}.",
+                    },
                 },
             }
         )
@@ -1107,7 +1278,9 @@ def test_generate_all_scene_only_writes_selected_assets_and_scoped_summary(tmp_p
     assert (v / "assets" / "stills" / "scene_01.png").exists()
     assert not (v / "assets" / "voiceover" / "scene_02.mp3").exists()
     assert not (v / "assets" / "stills" / "scene_02.png").exists()
-    assert (v / "cache" / "generation" / "scenes" / "scene_01" / "summary.json").exists()
+    assert (
+        v / "cache" / "generation" / "scenes" / "scene_01" / "summary.json"
+    ).exists()
     assert not (v / "cache" / "generation" / "summary.json").exists()
 
 
@@ -1121,45 +1294,49 @@ def test_generate_all_uses_configured_provider_routing_without_override(
     (v / "assets" / "stills").mkdir(parents=True)
     (v / "assets" / "motion").mkdir(parents=True)
     (v / "assets" / "voiceover").mkdir(parents=True)
-    (v / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": "v",
-        "slug": "v",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "generation": {
-            "defaults": {
-                "voiceover": {"provider": "fake"},
-                "stills": {"provider": "fake"},
-                "motion": {"provider": "fake"},
-            },
-        },
-        "scenes": [
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "voiceover": {
-                    "type": "generated",
-                    "output": "assets/voiceover/s1.mp3",
-                    "generation": {"text": "Hello."},
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-                "still": {
-                    "type": "generated",
-                    "output": "assets/stills/s1.png",
-                    "generation": {"prompt": "Premium sneaker"},
+                "generation": {
+                    "defaults": {
+                        "voiceover": {"provider": "fake"},
+                        "stills": {"provider": "fake"},
+                        "motion": {"provider": "fake"},
+                    },
                 },
-                "visual": {
-                    "type": "generated_motion",
-                    "source": "assets/stills/s1.png",
-                    "output": "assets/motion/s1.mp4",
-                    "generation": {"preset": "slow_product_push"},
-                },
-            },
-        ],
-    }))
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/s1.mp3",
+                            "generation": {"text": "Hello."},
+                        },
+                        "still": {
+                            "type": "generated",
+                            "output": "assets/stills/s1.png",
+                            "generation": {"prompt": "Premium sneaker"},
+                        },
+                        "visual": {
+                            "type": "generated_motion",
+                            "source": "assets/stills/s1.png",
+                            "output": "assets/motion/s1.mp4",
+                            "generation": {"preset": "slow_product_push"},
+                        },
+                    },
+                ],
+            }
+        )
+    )
     monkeypatch.setattr(
         "obify.cli.generation_commands._generation_provider_registry",
         lambda settings, provider_override=None: fake_provider_registry(),
@@ -1193,7 +1370,9 @@ def test_individual_generation_commands_block_unapproved_manifests_by_default(
 ):
     v = _make_unapproved_generation_video(tmp_path)
     runner = CliRunner()
-    result = runner.invoke(cli, ["generate", asset_command, str(v), "--provider", "fake"])
+    result = runner.invoke(
+        cli, ["generate", asset_command, str(v), "--provider", "fake"]
+    )
 
     assert result.exit_code == 1, result.output
     assert "manifest is not ready for generation" in result.output
@@ -1204,33 +1383,44 @@ def test_individual_generation_commands_block_unapproved_manifests_by_default(
 def test_generate_voiceover_with_fake_provider_writes_output(tmp_path: Path):
     v = tmp_path / "v"
     (v / "assets" / "voiceover").mkdir(parents=True)
-    (v / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": "v",
-        "slug": "v",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "scenes": [
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "voiceover": {
-                    "type": "generated",
-                    "output": "assets/voiceover/s1.mp3",
-                    "generation": {"provider": "fake", "text": "Hello."},
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-                "visual": {"type": "still", "path": "assets/stills/img.png"},
-            },
-        ],
-    }))
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/s1.mp3",
+                            "generation": {"provider": "fake", "text": "Hello."},
+                        },
+                        "visual": {"type": "still", "path": "assets/stills/img.png"},
+                    },
+                ],
+            }
+        )
+    )
 
     runner = CliRunner()
     result = runner.invoke(
         cli,
-        ["generate", "voiceover", str(v), "--provider", "fake", "--allow-unapproved-plan"],
+        [
+            "generate",
+            "voiceover",
+            str(v),
+            "--provider",
+            "fake",
+            "--allow-unapproved-plan",
+        ],
     )
 
     assert result.exit_code == 0, result.output
@@ -1242,29 +1432,36 @@ def test_generate_voiceover_with_fake_provider_writes_output(tmp_path: Path):
 def test_generate_stills_with_fake_provider_writes_output(tmp_path: Path):
     v = tmp_path / "v"
     (v / "assets" / "stills").mkdir(parents=True)
-    (v / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": "v",
-        "slug": "v",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "scenes": [
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "still": {
-                    "type": "generated",
-                    "output": "assets/stills/s1.png",
-                    "generation": {"provider": "fake", "prompt": "Premium sneaker"},
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-                "voiceover": "assets/voiceover/vo.mp3",
-                "visual": {"type": "still", "path": "assets/stills/s1.png"},
-            },
-        ],
-    }))
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "still": {
+                            "type": "generated",
+                            "output": "assets/stills/s1.png",
+                            "generation": {
+                                "provider": "fake",
+                                "prompt": "Premium sneaker",
+                            },
+                        },
+                        "voiceover": "assets/voiceover/vo.mp3",
+                        "visual": {"type": "still", "path": "assets/stills/s1.png"},
+                    },
+                ],
+            }
+        )
+    )
 
     runner = CliRunner()
     result = runner.invoke(
@@ -1283,11 +1480,13 @@ def test_generate_stills_with_fake_provider_writes_output(tmp_path: Path):
 def test_script_development_loader_prints_agent_progress(capsys):
     with _ScriptDevelopmentLoader("anthropic") as loader:
         loader.update({"event": "content_block_start", "block_type": "thinking"})
-        loader.update({
-            "event": "content_block_start",
-            "block_type": "tool_use",
-            "tool": "Read",
-        })
+        loader.update(
+            {
+                "event": "content_block_start",
+                "block_type": "tool_use",
+                "tool": "Read",
+            }
+        )
         loader.update({"event": "structured_output"})
 
     output = capsys.readouterr().out
@@ -1301,14 +1500,18 @@ def test_script_development_loader_prints_agent_progress(capsys):
 def test_script_development_loader_prints_role_agent_context(capsys):
     with _ScriptDevelopmentLoader("openai", "gpt-5.5") as loader:
         loader.update({"event": "development_role_start", "stage": "story_editor"})
-        loader.update({
-            "event": "stage_start",
-            "provider": "openai",
-            "model": "gpt-5.5",
-            "stage": "story_editor",
-        })
+        loader.update(
+            {
+                "event": "stage_start",
+                "provider": "openai",
+                "model": "gpt-5.5",
+                "stage": "story_editor",
+            }
+        )
         loader.update({"event": "content_block_start", "block_type": "thinking"})
-        loader.update({"event": "stage_result", "provider": "openai", "stage": "story_editor"})
+        loader.update(
+            {"event": "stage_result", "provider": "openai", "stage": "story_editor"}
+        )
         loader.update({"event": "development_role_complete", "stage": "story_editor"})
 
     output = capsys.readouterr().out
@@ -1323,13 +1526,18 @@ def test_script_development_loader_prints_role_agent_context(capsys):
 def test_generation_stage_formats_provider_context():
     from obify.cli.script_commands import _generation_stage_from_event
 
-    assert _generation_stage_from_event({
-        "event": "provider_upload",
-        "provider": "fal",
-        "asset_type": "still",
-        "scene_id": "scene-01",
-        "stage": "uploading character references",
-    }) == "scene-01 / still / fal: uploading character references"
+    assert (
+        _generation_stage_from_event(
+            {
+                "event": "provider_upload",
+                "provider": "fal",
+                "asset_type": "still",
+                "scene_id": "scene-01",
+                "stage": "uploading character references",
+            }
+        )
+        == "scene-01 / still / fal: uploading character references"
+    )
 
 
 def test_generate_motion_with_fake_provider_writes_output(tmp_path: Path):
@@ -1341,29 +1549,36 @@ def test_generate_motion_with_fake_provider_writes_output(tmp_path: Path):
         b'obify fake generation\n{"asset_type": "voiceover", "prompt": "A calm voiceover."}'
     )
     (v / "assets" / "stills" / "img.png").write_bytes(b"source")
-    (v / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": "v",
-        "slug": "v",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "scenes": [
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "voiceover": "assets/voiceover/vo.mp3",
-                "visual": {
-                    "type": "generated_motion",
-                    "source": "assets/stills/img.png",
-                    "output": "assets/motion/s1.mp4",
-                    "generation": {"provider": "fake", "preset": "slow_product_push"},
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-            },
-        ],
-    }))
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": "assets/voiceover/vo.mp3",
+                        "visual": {
+                            "type": "generated_motion",
+                            "source": "assets/stills/img.png",
+                            "output": "assets/motion/s1.mp4",
+                            "generation": {
+                                "provider": "fake",
+                                "preset": "slow_product_push",
+                            },
+                        },
+                    },
+                ],
+            }
+        )
+    )
 
     runner = CliRunner()
     result = runner.invoke(
@@ -1384,35 +1599,39 @@ def test_generate_music_with_fake_provider_writes_output(tmp_path: Path):
     (v / "assets" / "voiceover" / "vo.mp3").write_bytes(
         b'obify fake generation\n{"asset_type": "voiceover", "prompt": "A calm voiceover."}'
     )
-    (v / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": "v",
-        "slug": "v",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "scenes": [
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "voiceover": "assets/voiceover/vo.mp3",
-                "visual": {"type": "still", "path": "assets/stills/img.png"},
-            },
-        ],
-        "audio": {
-            "music": [
-                {
-                    "path": "assets/music/main.mp3",
-                    "generation": {
-                        "provider": "fake",
-                        "prompt": "cinematic bed",
-                    },
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-            ],
-        },
-    }))
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": "assets/voiceover/vo.mp3",
+                        "visual": {"type": "still", "path": "assets/stills/img.png"},
+                    },
+                ],
+                "audio": {
+                    "music": [
+                        {
+                            "path": "assets/music/main.mp3",
+                            "generation": {
+                                "provider": "fake",
+                                "prompt": "cinematic bed",
+                            },
+                        },
+                    ],
+                },
+            }
+        )
+    )
 
     runner = CliRunner()
     result = runner.invoke(
@@ -1433,36 +1652,40 @@ def test_generate_sfx_with_fake_provider_writes_output(tmp_path: Path):
     (v / "assets" / "voiceover" / "vo.mp3").write_bytes(
         b'obify fake generation\n{"asset_type": "voiceover", "prompt": "A calm voiceover."}'
     )
-    (v / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": "v",
-        "slug": "v",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "scenes": [
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "voiceover": "assets/voiceover/vo.mp3",
-                "visual": {"type": "still", "path": "assets/stills/img.png"},
-            },
-        ],
-        "audio": {
-            "sound_effects": [
-                {
-                    "path": "assets/sfx/impact.mp3",
-                    "duration_sec": 2,
-                    "generation": {
-                        "provider": "fake",
-                        "prompt": "cinematic impact",
-                    },
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-            ],
-        },
-    }))
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": "assets/voiceover/vo.mp3",
+                        "visual": {"type": "still", "path": "assets/stills/img.png"},
+                    },
+                ],
+                "audio": {
+                    "sound_effects": [
+                        {
+                            "path": "assets/sfx/impact.mp3",
+                            "duration_sec": 2,
+                            "generation": {
+                                "provider": "fake",
+                                "prompt": "cinematic impact",
+                            },
+                        },
+                    ],
+                },
+            }
+        )
+    )
 
     runner = CliRunner()
     result = runner.invoke(
@@ -1481,44 +1704,60 @@ def test_generate_all_max_cost_blocks_generation(tmp_path: Path):
     (v / "assets" / "stills").mkdir(parents=True)
     (v / "assets" / "motion").mkdir(parents=True)
     (v / "assets" / "voiceover").mkdir(parents=True)
-    (v / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": "v",
-        "slug": "v",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "scenes": [
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "voiceover": {
-                    "type": "generated",
-                    "output": "assets/voiceover/s1.mp3",
-                    "generation": {"provider": "fake", "text": "Hello."},
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-                "still": {
-                    "type": "generated",
-                    "output": "assets/stills/s1.png",
-                    "generation": {"provider": "fake", "prompt": "Premium sneaker"},
-                },
-                "visual": {
-                    "type": "generated_motion",
-                    "source": "assets/stills/s1.png",
-                    "output": "assets/motion/s1.mp4",
-                    "generation": {"provider": "fake", "preset": "slow_product_push"},
-                },
-            },
-        ],
-    }))
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/s1.mp3",
+                            "generation": {"provider": "fake", "text": "Hello."},
+                        },
+                        "still": {
+                            "type": "generated",
+                            "output": "assets/stills/s1.png",
+                            "generation": {
+                                "provider": "fake",
+                                "prompt": "Premium sneaker",
+                            },
+                        },
+                        "visual": {
+                            "type": "generated_motion",
+                            "source": "assets/stills/s1.png",
+                            "output": "assets/motion/s1.mp4",
+                            "generation": {
+                                "provider": "fake",
+                                "preset": "slow_product_push",
+                            },
+                        },
+                    },
+                ],
+            }
+        )
+    )
 
     runner = CliRunner()
     result = runner.invoke(
         cli,
         [
-            "generate", "all", str(v), "--provider", "fake", "--max-cost", "0.01",
+            "generate",
+            "all",
+            str(v),
+            "--provider",
+            "fake",
+            "--max-cost",
+            "0.01",
             "--allow-unapproved-plan",
         ],
     )
@@ -1534,43 +1773,56 @@ def test_batch_generate_with_fake_provider_writes_outputs(tmp_path: Path):
     (video / "assets" / "voiceover").mkdir(parents=True)
     (video / "assets" / "stills").mkdir(parents=True)
     (video / "assets" / "motion").mkdir(parents=True)
-    (video / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": "v1",
-        "slug": "v1",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "scenes": [
+    (video / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "voiceover": {
-                    "type": "generated",
-                    "output": "assets/voiceover/s1.mp3",
-                    "generation": {"provider": "fake", "text": "Hello."},
+                "version": 1,
+                "title": "v1",
+                "slug": "v1",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-                "still": {
-                    "type": "generated",
-                    "output": "assets/stills/s1.png",
-                    "generation": {"provider": "fake", "prompt": "Product"},
-                },
-                "visual": {
-                    "type": "generated_motion",
-                    "source": "assets/stills/s1.png",
-                    "output": "assets/motion/s1.mp4",
-                    "generation": {"provider": "fake", "preset": "slow_product_push"},
-                },
-            },
-        ],
-    }))
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/s1.mp3",
+                            "generation": {"provider": "fake", "text": "Hello."},
+                        },
+                        "still": {
+                            "type": "generated",
+                            "output": "assets/stills/s1.png",
+                            "generation": {"provider": "fake", "prompt": "Product"},
+                        },
+                        "visual": {
+                            "type": "generated_motion",
+                            "source": "assets/stills/s1.png",
+                            "output": "assets/motion/s1.mp4",
+                            "generation": {
+                                "provider": "fake",
+                                "preset": "slow_product_push",
+                            },
+                        },
+                    },
+                ],
+            }
+        )
+    )
 
     runner = CliRunner()
     result = runner.invoke(
         cli,
-        ["batch-generate", str(channel), "--provider", "fake", "--allow-unapproved-plan"],
+        [
+            "batch-generate",
+            str(channel),
+            "--provider",
+            "fake",
+            "--allow-unapproved-plan",
+        ],
     )
 
     assert result.exit_code == 0, result.output
@@ -1635,7 +1887,9 @@ def test_timeline_qa_command_writes_report(tmp_path: Path, stub_duration):
     assert "# Timeline QA: v" in qa_md.read_text(encoding="utf-8")
 
 
-def test_timeline_qa_command_fails_for_empty_timeline_source(tmp_path: Path, stub_duration):
+def test_timeline_qa_command_fails_for_empty_timeline_source(
+    tmp_path: Path, stub_duration
+):
     v = _make_video(tmp_path)
     (v / "assets" / "stills" / "img.png").write_bytes(b"")
     runner = CliRunner()
@@ -1644,7 +1898,9 @@ def test_timeline_qa_command_fails_for_empty_timeline_source(tmp_path: Path, stu
 
     assert result.exit_code == 1
     assert "source file is empty" in result.output
-    data = json.loads((v / "cache" / "timeline" / "qa.json").read_text(encoding="utf-8"))
+    data = json.loads(
+        (v / "cache" / "timeline" / "qa.json").read_text(encoding="utf-8")
+    )
     assert data["ok"] is False
 
 
@@ -1654,7 +1910,9 @@ def test_build_scene_command_renders_single_production_scene(
 ):
     v = _make_video(tmp_path)
     runner = CliRunner()
-    result = runner.invoke(cli, ["build", str(v), "--scene", "s1", "--renderer", "fake"])
+    result = runner.invoke(
+        cli, ["build", str(v), "--scene", "s1", "--renderer", "fake"]
+    )
 
     assert result.exit_code == 0, result.output
     output = v / "cache" / "build" / "scenes" / "s1.mp4"
@@ -1674,7 +1932,9 @@ def test_preview_scene_command_is_removed(tmp_path: Path):
     assert "No such command 'scene'" in result.output
 
 
-def test_build_scene_does_not_require_unrelated_scene_assets(tmp_path: Path, stub_duration):
+def test_build_scene_does_not_require_unrelated_scene_assets(
+    tmp_path: Path, stub_duration
+):
     v = tmp_path / "v"
     (v / "assets" / "voiceover").mkdir(parents=True)
     (v / "assets" / "stills").mkdir(parents=True)
@@ -1697,7 +1957,10 @@ def test_build_scene_does_not_require_unrelated_scene_assets(tmp_path: Path, stu
                         "id": "s1",
                         "duration_sec": 3,
                         "voiceover": "assets/voiceover/missing.mp3",
-                        "visual": {"type": "still", "path": "assets/stills/missing.png"},
+                        "visual": {
+                            "type": "still",
+                            "path": "assets/stills/missing.png",
+                        },
                     },
                     {
                         "id": "s2",
@@ -1720,7 +1983,9 @@ def test_build_scene_does_not_require_unrelated_scene_assets(tmp_path: Path, stu
     )
     runner = CliRunner()
 
-    result = runner.invoke(cli, ["build", str(v), "--scene", "s2", "--renderer", "fake"])
+    result = runner.invoke(
+        cli, ["build", str(v), "--scene", "s2", "--renderer", "fake"]
+    )
 
     assert result.exit_code == 0, result.output
     assert (v / "cache" / "build" / "scenes" / "s2.mp4").exists()
@@ -1781,7 +2046,10 @@ def test_build_allows_manifest_with_current_plan(tmp_path: Path, stub_duration):
     )
     runner = CliRunner()
     assert runner.invoke(cli, ["plan", str(video)]).exit_code == 0
-    assert runner.invoke(cli, ["manifest", "compile", str(video), "--force"]).exit_code == 0
+    assert (
+        runner.invoke(cli, ["manifest", "compile", str(video), "--force"]).exit_code
+        == 0
+    )
     (video / "assets" / "voiceover").mkdir(parents=True, exist_ok=True)
     (video / "assets" / "stills").mkdir(parents=True, exist_ok=True)
     (video / "assets" / "sfx").mkdir(parents=True, exist_ok=True)
@@ -1860,10 +2128,13 @@ def test_qa_blocks_stale_render_summary(tmp_path: Path, stub_duration, monkeypat
 
     v = _make_video(tmp_path)
     runner = CliRunner()
-    assert runner.invoke(
-        cli,
-        ["build", str(v), "--renderer", "fake"],
-    ).exit_code == 0
+    assert (
+        runner.invoke(
+            cli,
+            ["build", str(v), "--renderer", "fake"],
+        ).exit_code
+        == 0
+    )
     data = yaml.safe_load((v / "manifest.yaml").read_text(encoding="utf-8"))
     data["title"] = "Changed"
     (v / "manifest.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
@@ -1978,7 +2249,9 @@ def test_list_shows_status(tmp_path: Path, stub_duration):
 
 
 def test_doctor_reports_ffprobe(monkeypatch):
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/ffprobe" if name == "ffprobe" else None)
+    monkeypatch.setattr(
+        "shutil.which", lambda name: "/usr/bin/ffprobe" if name == "ffprobe" else None
+    )
     runner = CliRunner()
     result = runner.invoke(cli, ["doctor"])
     assert "ffprobe" in result.output.lower()
@@ -2015,7 +2288,8 @@ def test_doctor_checks_ffmpeg_on_path():
     runner = CliRunner()
     with patch("obify.cli.render_commands.shutil.which") as which:
         which.side_effect = lambda name: {
-            "ffprobe": "/usr/bin/ffprobe", "ffmpeg": None,
+            "ffprobe": "/usr/bin/ffprobe",
+            "ffmpeg": None,
         }.get(name)
         result = runner.invoke(cli, ["doctor"])
     assert result.exit_code == 1
@@ -2046,7 +2320,9 @@ def test_ffmpeg_exe_from_settings_passed_to_renderer(tmp_path: Path, stub_durati
     assert sel.call_args.kwargs.get("ffmpeg_exe") == "C:/custom/ffmpeg.exe"
 
 
-def test_ffmpeg_temp_dir_from_settings_passed_to_renderer(tmp_path: Path, stub_duration):
+def test_ffmpeg_temp_dir_from_settings_passed_to_renderer(
+    tmp_path: Path, stub_duration
+):
     render_tmp = tmp_path / "render-tmp"
     s = tmp_path / "obify.yaml"
     s.write_text(f"ffmpeg:\n  temp_dir: {render_tmp.as_posix()}\n", encoding="utf-8")
@@ -2114,7 +2390,9 @@ def test_content_root_resolves_video_by_bare_name(tmp_path: Path):
 
     runner = CliRunner()
     with patch("obify.core.assembler.probe_duration_sec", return_value=2.0):
-        result = runner.invoke(cli, ["--settings", str(s), "validate", "2026-05-08-test"])
+        result = runner.invoke(
+            cli, ["--settings", str(s), "validate", "2026-05-08-test"]
+        )
     assert result.exit_code == 0, result.output
 
 
@@ -2158,7 +2436,9 @@ def test_resolve_channel_path_finds_channel_under_content_root(tmp_path: Path):
     content = tmp_path / "content"
     channel_dir = content / "channels" / "horror"
     channel_dir.mkdir(parents=True)
-    (channel_dir / "videos").mkdir()  # empty videos dir is fine; batch handles "no videos found"
+    (
+        channel_dir / "videos"
+    ).mkdir()  # empty videos dir is fine; batch handles "no videos found"
 
     s = tmp_path / "obify.yaml"
     s.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
@@ -2166,7 +2446,10 @@ def test_resolve_channel_path_finds_channel_under_content_root(tmp_path: Path):
     runner = CliRunner()
     result = runner.invoke(cli, ["--settings", str(s), "batch", "horror"])
     assert result.exit_code == 0  # "no videos found" is a clean exit
-    assert "no videos found" in result.output.lower() or "0 rendered" in result.output.lower()
+    assert (
+        "no videos found" in result.output.lower()
+        or "0 rendered" in result.output.lower()
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2241,6 +2524,7 @@ def test_transcribe_command_runs_on_voiceover_files(tmp_path):
 
     # Mock transcribe_audio to return a fake Transcription
     from obify.core.transcription import Transcription, Word
+
     fake = Transcription(words=[Word(start=0.0, end=0.5, text="hi")])
     with patch("obify.core.transcription.transcribe", return_value=fake) as mock_t:
         runner = CliRunner()
@@ -2278,7 +2562,9 @@ def test_init_creates_workspace_skeleton(tmp_path: Path):
     assert (workspace / "obify.settings.yaml").exists()
     assert (workspace / ".env").exists()
     assert (workspace / "content" / "channels").is_dir()
-    data = yaml.safe_load((workspace / "obify.settings.yaml").read_text(encoding="utf-8"))
+    data = yaml.safe_load(
+        (workspace / "obify.settings.yaml").read_text(encoding="utf-8")
+    )
     assert data["content_root"] == "./content"
     assert data["renderer"]["default"] == "hybrid"
     env = (workspace / ".env").read_text(encoding="utf-8")
@@ -2290,13 +2576,17 @@ def test_init_creates_workspace_skeleton(tmp_path: Path):
 def test_init_does_not_overwrite_settings(tmp_path: Path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    (workspace / "obify.settings.yaml").write_text("content_root: old\n", encoding="utf-8")
+    (workspace / "obify.settings.yaml").write_text(
+        "content_root: old\n", encoding="utf-8"
+    )
     runner = CliRunner()
     result = runner.invoke(cli, ["init", str(workspace)])
 
     assert result.exit_code != 0
     assert "already exists" in result.output.lower()
-    assert (workspace / "obify.settings.yaml").read_text(encoding="utf-8") == "content_root: old\n"
+    assert (workspace / "obify.settings.yaml").read_text(
+        encoding="utf-8"
+    ) == "content_root: old\n"
 
 
 def test_init_config_creates_user_settings_and_env_template(tmp_path: Path):
@@ -2352,10 +2642,14 @@ def test_create_channel_uses_content_root(tmp_path: Path):
     result = runner.invoke(
         cli,
         [
-            "--settings", str(s),
-            "create", "channel",
-            "--name", "The Footnoted",
-            "--ken-burns-quality", "premium",
+            "--settings",
+            str(s),
+            "create",
+            "channel",
+            "--name",
+            "The Footnoted",
+            "--ken-burns-quality",
+            "premium",
         ],
     )
 
@@ -2367,6 +2661,7 @@ def test_create_channel_uses_content_root(tmp_path: Path):
     assert (channel / "assets" / "brand").is_dir()
     assert (channel / "assets" / "stills").is_dir()
     assert (channel / "assets" / "motion").is_dir()
+    assert (channel / "assets" / "video").is_dir()
     assert (channel / "assets" / "music").is_dir()
     assert (channel / "assets" / "sfx").is_dir()
     assert (channel / "videos").is_dir()
@@ -2397,7 +2692,9 @@ def test_create_channel_uses_content_root(tmp_path: Path):
     }
     assert data["publishing"]["youtube"]["thumbnail"]["default_count"] == 1
     assert "cinematic" in data["publishing"]["youtube"]["thumbnail"]["default_brief"]
-    assert data["publishing"]["youtube"]["thumbnail"]["public_figures"]["enabled"] is True
+    assert (
+        data["publishing"]["youtube"]["thumbnail"]["public_figures"]["enabled"] is True
+    )
     assert (
         data["publishing"]["youtube"]["thumbnail"]["public_figures"][
             "require_episode_relevance"
@@ -2487,11 +2784,17 @@ def test_create_channel_accepts_content_defaults(tmp_path: Path):
     result = runner.invoke(
         cli,
         [
-            "--settings", str(s),
-            "create", "channel", "news-desk",
-            "--name", "News Desk",
-            "--content-mode", "news",
-            "--format-profile", "reported_update",
+            "--settings",
+            str(s),
+            "create",
+            "channel",
+            "news-desk",
+            "--name",
+            "News Desk",
+            "--content-mode",
+            "news",
+            "--format-profile",
+            "reported_update",
         ],
     )
 
@@ -2509,7 +2812,9 @@ def test_create_channel_accepts_content_defaults(tmp_path: Path):
     assert data["research"]["selected_topic"]["depth"] == "deep"
     assert data["presentation"]["profile"] == "news"
     assert data["publishing"]["youtube"]["thumbnail"]["default_count"] == 1
-    assert data["publishing"]["youtube"]["thumbnail"]["public_figures"]["enabled"] is True
+    assert (
+        data["publishing"]["youtube"]["thumbnail"]["public_figures"]["enabled"] is True
+    )
     command_text = (channel / "command.md").read_text(encoding="utf-8")
     assert "next commands:" not in result.output
     assert "research run stamps reporting_cutoff into story.md" not in result.output
@@ -2562,6 +2867,54 @@ def test_create_channel_accepts_content_defaults(tmp_path: Path):
     )
 
 
+def test_create_channel_uses_storytelling_defaults(tmp_path: Path):
+    content = tmp_path / "content"
+    s = tmp_path / "obify.settings.yaml"
+    s.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--settings",
+            str(s),
+            "create",
+            "channel",
+            "the-footnoted",
+            "--name",
+            "The Footnoted",
+            "--content-mode",
+            "storytelling",
+            "--format-profile",
+            "long_form_narrative",
+        ],
+    )
+
+    channel = content / "channels" / "the-footnoted"
+    assert result.exit_code == 0, result.output
+    data = yaml.safe_load((channel / "channel.yaml").read_text(encoding="utf-8"))
+    assert data["content"] == {
+        "mode": "storytelling",
+        "default_format": "long_form_narrative",
+    }
+    assert data["presentation"]["profile"] == "storytelling"
+    assert data["channel"]["mode"] == "source_led"
+    selection_rules = data["research"]["discovery"]["selection_rules"]
+    assert "narrative clarity" in selection_rules
+    assert "freshness" not in selection_rules
+    assert data["research"]["discovery"]["coverage_lanes"] == [
+        "supplied stories, source passages, transcripts, or documents",
+    ]
+    thumbnail = data["publishing"]["youtube"]["thumbnail"]
+    assert "story-led" in thumbnail["default_brief"]
+    assert "news-broadcast" in thumbnail["default_brief"]
+    assert thumbnail["public_figures"]["enabled"] is False
+    assert "Do not use public figures by default" in thumbnail["public_figures"]["policy"]
+    assert "source characters" in thumbnail["public_figures"]["policy"]
+    command_text = (channel / "command.md").read_text(encoding="utf-8")
+    assert "obify discover topics episode-01" not in command_text
+    assert "obify script develop episode-01" in command_text
+
+
 def test_publish_plan_writes_youtube_package(tmp_path: Path):
     video = tmp_path / "episode-01"
     video.mkdir()
@@ -2598,7 +2951,9 @@ class _FakePublisherProvider:
         brief = metadata.get("publish_brief") or ""
         settings = metadata.get("publishing_settings") or {}
         public_figures = metadata.get("public_figures") or {}
-        chapters = metadata.get("chapter_candidates") or [{"time": "0:00", "title": "Opening"}]
+        chapters = metadata.get("chapter_candidates") or [
+            {"time": "0:00", "title": "Opening"}
+        ]
         sources = metadata.get("source_candidates") or []
         return {
             "structured_response": {
@@ -2606,7 +2961,11 @@ class _FakePublisherProvider:
                 "summary": "Prepared YouTube package.",
                 "data": {
                     "selected_title": title,
-                    "title_options": [title, f"Why {title} Matters", f"{title} Explained"],
+                    "title_options": [
+                        title,
+                        f"Why {title} Matters",
+                        f"{title} Explained",
+                    ],
                     "description": f"{title}\n\nChapters:\n0:00 Opening",
                     "thumbnail": {
                         "concept": "Cinematic episode tension.",
@@ -2626,7 +2985,10 @@ class _FakePublisherProvider:
                     "sources": sources,
                     "pinned_comment": "What stood out to you?",
                     "seo_notes": ["Clear title and honest thumbnail."],
-                    "upload_checklist": ["Watch the MP4.", "Check thumbnail readability."],
+                    "upload_checklist": [
+                        "Watch the MP4.",
+                        "Check thumbnail readability.",
+                    ],
                 },
             }
         }
@@ -2650,7 +3012,9 @@ def test_publish_plan_uses_channel_thumbnail_defaults(tmp_path: Path):
         "        policy: Use presidents only when the episode is directly about them.\n",
         encoding="utf-8",
     )
-    (video / "story.md").write_text("---\ntitle: Trade War\n---\n\nStory.", encoding="utf-8")
+    (video / "story.md").write_text(
+        "---\ntitle: Trade War\n---\n\nStory.", encoding="utf-8"
+    )
 
     with patch(
         "obify.planning.development.providers.factory.build_story_development_provider",
@@ -2659,7 +3023,9 @@ def test_publish_plan_uses_channel_thumbnail_defaults(tmp_path: Path):
         result = CliRunner().invoke(cli, ["publish", "plan", str(video)])
 
     assert result.exit_code == 0, result.output
-    package = json.loads((video / "publish" / "youtube-package.json").read_text(encoding="utf-8"))
+    package = json.loads(
+        (video / "publish" / "youtube-package.json").read_text(encoding="utf-8")
+    )
     assert package["thumbnail"]["brief"] == (
         "cinematic geopolitical cover with public figures only if central"
     )
@@ -2681,7 +3047,9 @@ def test_publish_plan_cli_brief_overrides_channel_default(tmp_path: Path):
         "      default_brief: channel default brief\n",
         encoding="utf-8",
     )
-    (video / "story.md").write_text("---\ntitle: Trade War\n---\n\nStory.", encoding="utf-8")
+    (video / "story.md").write_text(
+        "---\ntitle: Trade War\n---\n\nStory.", encoding="utf-8"
+    )
 
     with patch(
         "obify.planning.development.providers.factory.build_story_development_provider",
@@ -2699,7 +3067,9 @@ def test_publish_plan_cli_brief_overrides_channel_default(tmp_path: Path):
         )
 
     assert result.exit_code == 0, result.output
-    package = json.loads((video / "publish" / "youtube-package.json").read_text(encoding="utf-8"))
+    package = json.loads(
+        (video / "publish" / "youtube-package.json").read_text(encoding="utf-8")
+    )
     assert package["thumbnail"]["brief"] == "Focus on betrayal and make it cinematic"
     assert "channel default brief" not in package["thumbnail"]["prompt"]
 
@@ -2707,7 +3077,9 @@ def test_publish_plan_cli_brief_overrides_channel_default(tmp_path: Path):
 def test_publish_thumbnail_defaults_to_one_image_with_fake_provider(tmp_path: Path):
     video = tmp_path / "episode-01"
     video.mkdir()
-    (video / "story.md").write_text("---\ntitle: Episode One\n---\n\nStory.", encoding="utf-8")
+    (video / "story.md").write_text(
+        "---\ntitle: Episode One\n---\n\nStory.", encoding="utf-8"
+    )
 
     with patch(
         "obify.planning.development.providers.factory.build_story_development_provider",
@@ -2716,17 +3088,25 @@ def test_publish_thumbnail_defaults_to_one_image_with_fake_provider(tmp_path: Pa
         planned = CliRunner().invoke(cli, ["publish", "plan", str(video)])
     assert planned.exit_code == 0, planned.output
 
-    result = CliRunner().invoke(cli, ["publish", "thumbnail", str(video), "--provider", "fake"])
+    result = CliRunner().invoke(
+        cli, ["publish", "thumbnail", str(video), "--provider", "fake"]
+    )
 
     assert result.exit_code == 0, result.output
     assert "Thumbnail jobs complete: 1" in result.output
     assert (video / "assets" / "thumbnails" / "thumbnail-01.png").exists()
     assert not (video / "assets" / "thumbnails" / "thumbnail-02.png").exists()
-    package = json.loads((video / "publish" / "youtube-package.json").read_text(encoding="utf-8"))
-    assert package["thumbnail"]["generated_paths"] == ["assets/thumbnails/thumbnail-01.png"]
+    package = json.loads(
+        (video / "publish" / "youtube-package.json").read_text(encoding="utf-8")
+    )
+    assert package["thumbnail"]["generated_paths"] == [
+        "assets/thumbnails/thumbnail-01.png"
+    ]
 
 
-def test_publish_thumbnail_uses_channel_default_count_when_count_is_omitted(tmp_path: Path):
+def test_publish_thumbnail_uses_channel_default_count_when_count_is_omitted(
+    tmp_path: Path,
+):
     content = tmp_path / "content"
     channel = content / "channels" / "ledger"
     video = channel / "videos" / "episode-01"
@@ -2739,7 +3119,9 @@ def test_publish_thumbnail_uses_channel_default_count_when_count_is_omitted(tmp_
         "      default_count: 2\n",
         encoding="utf-8",
     )
-    (video / "story.md").write_text("---\ntitle: Episode One\n---\n\nStory.", encoding="utf-8")
+    (video / "story.md").write_text(
+        "---\ntitle: Episode One\n---\n\nStory.", encoding="utf-8"
+    )
 
     with patch(
         "obify.planning.development.providers.factory.build_story_development_provider",
@@ -2748,7 +3130,9 @@ def test_publish_thumbnail_uses_channel_default_count_when_count_is_omitted(tmp_
         planned = CliRunner().invoke(cli, ["publish", "plan", str(video)])
     assert planned.exit_code == 0, planned.output
 
-    result = CliRunner().invoke(cli, ["publish", "thumbnail", str(video), "--provider", "fake"])
+    result = CliRunner().invoke(
+        cli, ["publish", "thumbnail", str(video), "--provider", "fake"]
+    )
 
     assert result.exit_code == 0, result.output
     assert "Thumbnail jobs complete: 2" in result.output
@@ -2756,10 +3140,14 @@ def test_publish_thumbnail_uses_channel_default_count_when_count_is_omitted(tmp_
     assert (video / "assets" / "thumbnails" / "thumbnail-02.png").exists()
 
 
-def test_publish_thumbnail_count_generates_multiple_images_with_fake_provider(tmp_path: Path):
+def test_publish_thumbnail_count_generates_multiple_images_with_fake_provider(
+    tmp_path: Path,
+):
     video = tmp_path / "episode-01"
     video.mkdir()
-    (video / "story.md").write_text("---\ntitle: Episode One\n---\n\nStory.", encoding="utf-8")
+    (video / "story.md").write_text(
+        "---\ntitle: Episode One\n---\n\nStory.", encoding="utf-8"
+    )
 
     with patch(
         "obify.planning.development.providers.factory.build_story_development_provider",
@@ -2783,7 +3171,9 @@ def test_publish_thumbnail_count_generates_multiple_images_with_fake_provider(tm
 def test_publish_review_and_package_write_upload_files(tmp_path: Path):
     video = tmp_path / "episode-01"
     video.mkdir()
-    (video / "story.md").write_text("---\ntitle: Episode One\n---\n\nStory.", encoding="utf-8")
+    (video / "story.md").write_text(
+        "---\ntitle: Episode One\n---\n\nStory.", encoding="utf-8"
+    )
 
     with patch(
         "obify.planning.development.providers.factory.build_story_development_provider",
@@ -2813,9 +3203,14 @@ def test_create_video_creates_expected_episode_skeleton(tmp_path: Path):
     result = runner.invoke(
         cli,
         [
-            "--settings", str(s),
-            "create", "video", "the-footnoted", "episode-03-hidden-footnote",
-            "--title", "The Hidden Footnote",
+            "--settings",
+            str(s),
+            "create",
+            "video",
+            "the-footnoted",
+            "episode-03-hidden-footnote",
+            "--title",
+            "The Hidden Footnote",
         ],
     )
 
@@ -2825,6 +3220,7 @@ def test_create_video_creates_expected_episode_skeleton(tmp_path: Path):
         "assets/voiceover",
         "assets/stills",
         "assets/motion",
+        "assets/video",
         "assets/music",
         "assets/sfx",
         "assets/captions",
@@ -2848,9 +3244,15 @@ def test_create_video_creates_expected_episode_skeleton(tmp_path: Path):
     assert (video / "research.md").exists()
     assert (video / "production.md").exists()
     assert (video / "source-material.md").exists()
-    assert "Short name: episode seed" in (video / "story.md").read_text(encoding="utf-8")
-    assert "Short name: research assignment" in (video / "research.md").read_text(encoding="utf-8")
-    assert "Short name: how to make it" in (video / "production.md").read_text(encoding="utf-8")
+    assert "Short name: episode seed" in (video / "story.md").read_text(
+        encoding="utf-8"
+    )
+    assert "Short name: research assignment" in (video / "research.md").read_text(
+        encoding="utf-8"
+    )
+    assert "Short name: how to make it" in (video / "production.md").read_text(
+        encoding="utf-8"
+    )
     assert "Short name: supplied raw material" in (
         video / "source-material.md"
     ).read_text(encoding="utf-8")
@@ -2867,9 +3269,13 @@ def test_create_video_derives_episode_slug_from_title(tmp_path: Path):
     result = CliRunner().invoke(
         cli,
         [
-            "--settings", str(s),
-            "create", "video", "the-footnoted",
-            "--title", "Episode 01",
+            "--settings",
+            str(s),
+            "create",
+            "video",
+            "the-footnoted",
+            "--title",
+            "Episode 01",
         ],
     )
 
@@ -2897,9 +3303,13 @@ def test_create_video_ignores_legacy_channel_story_template(tmp_path: Path):
     result = CliRunner().invoke(
         cli,
         [
-            "--settings", str(s),
-            "create", "video", "the-friday-ledger",
-            "--title", "Episode 01",
+            "--settings",
+            str(s),
+            "create",
+            "video",
+            "the-friday-ledger",
+            "--title",
+            "Episode 01",
         ],
     )
 
@@ -2926,9 +3336,13 @@ def test_create_video_rejects_missing_channel(tmp_path: Path):
     result = runner.invoke(
         cli,
         [
-            "--settings", str(s),
-            "create", "video", "missing",
-            "--title", "Episode 01",
+            "--settings",
+            str(s),
+            "create",
+            "video",
+            "missing",
+            "--title",
+            "Episode 01",
         ],
     )
 
@@ -2952,9 +3366,14 @@ def test_script_validate_succeeds_for_created_video(tmp_path: Path):
     create_result = runner.invoke(
         cli,
         [
-            "--settings", str(s),
-            "create", "video", "the-footnoted", "episode-03-hidden-footnote",
-            "--title", "The Hidden Footnote",
+            "--settings",
+            str(s),
+            "create",
+            "video",
+            "the-footnoted",
+            "episode-03-hidden-footnote",
+            "--title",
+            "The Hidden Footnote",
         ],
     )
     assert create_result.exit_code == 0, create_result.output
@@ -2995,9 +3414,14 @@ def test_plan_command_writes_planning_cache(tmp_path: Path):
     create_result = runner.invoke(
         cli,
         [
-            "--settings", str(s),
-            "create", "video", "the-footnoted", "episode-03-hidden-footnote",
-            "--title", "The Hidden Footnote",
+            "--settings",
+            str(s),
+            "create",
+            "video",
+            "the-footnoted",
+            "episode-03-hidden-footnote",
+            "--title",
+            "The Hidden Footnote",
         ],
     )
     assert create_result.exit_code == 0, create_result.output
@@ -3109,7 +3533,9 @@ def test_plan_readiness_command_does_not_require_llm_settings(tmp_path: Path):
     )
 
     runner = CliRunner()
-    result = runner.invoke(cli, ["--settings", str(settings), "plan", "readiness", str(video)])
+    result = runner.invoke(
+        cli, ["--settings", str(settings), "plan", "readiness", str(video)]
+    )
 
     assert result.exit_code == 0, result.output
     assert "Planning readiness: video" in result.output
@@ -3129,9 +3555,14 @@ def test_manifest_compile_command_writes_manifest_from_plan(tmp_path: Path):
     create_result = runner.invoke(
         cli,
         [
-            "--settings", str(s),
-            "create", "video", "the-footnoted", "episode-03-hidden-footnote",
-            "--title", "The Hidden Footnote",
+            "--settings",
+            str(s),
+            "create",
+            "video",
+            "the-footnoted",
+            "episode-03-hidden-footnote",
+            "--title",
+            "The Hidden Footnote",
         ],
     )
     assert create_result.exit_code == 0, create_result.output
@@ -3144,8 +3575,11 @@ def test_manifest_compile_command_writes_manifest_from_plan(tmp_path: Path):
     result = runner.invoke(
         cli,
         [
-            "--settings", str(s),
-            "manifest", "compile", "episode-03-hidden-footnote",
+            "--settings",
+            str(s),
+            "manifest",
+            "compile",
+            "episode-03-hidden-footnote",
             "--force",
         ],
     )
@@ -3207,7 +3641,10 @@ def test_plan_status_reports_manifest_ready_after_compile(tmp_path: Path):
     )
     runner = CliRunner()
     assert runner.invoke(cli, ["plan", str(video)]).exit_code == 0
-    assert runner.invoke(cli, ["manifest", "compile", str(video), "--force"]).exit_code == 0
+    assert (
+        runner.invoke(cli, ["manifest", "compile", str(video), "--force"]).exit_code
+        == 0
+    )
 
     result = runner.invoke(cli, ["plan", "status", str(video)])
 
@@ -3220,28 +3657,32 @@ def test_plan_status_reports_manifest_ready_after_compile(tmp_path: Path):
 def test_generate_all_blocks_manifest_without_plan_provenance(tmp_path: Path):
     v = tmp_path / "v"
     (v / "assets" / "voiceover").mkdir(parents=True)
-    (v / "manifest.yaml").write_text(yaml.safe_dump({
-        "version": 1,
-        "title": "v",
-        "slug": "v",
-        "output": {
-            "resolution": "1920x1080",
-            "framerate": 30,
-            "format": "mp4",
-            "codec": "h264",
-        },
-        "scenes": [
+    (v / "manifest.yaml").write_text(
+        yaml.safe_dump(
             {
-                "id": "s1",
-                "voiceover": {
-                    "type": "generated",
-                    "output": "assets/voiceover/s1.mp3",
-                    "generation": {"provider": "fake", "text": "Hello."},
+                "version": 1,
+                "title": "v",
+                "slug": "v",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
                 },
-                "visual": {"type": "still", "path": "assets/stills/img.png"},
-            },
-        ],
-    }))
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "voiceover": {
+                            "type": "generated",
+                            "output": "assets/voiceover/s1.mp3",
+                            "generation": {"provider": "fake", "text": "Hello."},
+                        },
+                        "visual": {"type": "still", "path": "assets/stills/img.png"},
+                    },
+                ],
+            }
+        )
+    )
 
     runner = CliRunner()
     result = runner.invoke(cli, ["generate", "all", str(v), "--provider", "fake"])

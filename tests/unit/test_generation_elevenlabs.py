@@ -135,13 +135,13 @@ def test_elevenlabs_provider_sends_voiceover_context(monkeypatch, tmp_path: Path
 
     assert captured["calls"][0]["payload"] == {
         "text": "Middle.",
-        "model_id": "eleven_multilingual_v2",
+        "model_id": "eleven_v3",
         "previous_text": "Before.",
         "next_text": "After.",
     }
 
 
-@pytest.mark.parametrize("model_id", ["eleven_v3", "eleven_text_to_sound_v2"])
+@pytest.mark.parametrize("model_id", ["eleven_text_to_sound_v2", "eleven_text_to_sound_v2"])
 def test_elevenlabs_provider_omits_voiceover_context_for_unsupported_models(
     monkeypatch,
     tmp_path: Path,

@@ -125,6 +125,7 @@ Automation/
           brand/
           stills/
           motion/
+          video/
           music/
           sfx/
         videos/
@@ -137,6 +138,7 @@ Automation/
               voiceover/
               stills/
               motion/
+              video/
               music/
               sfx/
               captions/
@@ -156,7 +158,7 @@ The simple rule:
 - `content/` is your media and episodes.
 - `obify.settings.yaml` tells obify where the content lives.
 - `channel.yaml` stores shared channel defaults.
-- Channel-level `assets/` stores reusable brand, still, motion, and music files.
+- Channel-level `assets/` stores reusable brand, still, motion, video, and music files.
 - Each episode starts with `story.md`, `research.md`, `production.md`, and
   `source-material.md`; `script.md` is added by script development or written
   manually, then compiles to `manifest.yaml`.

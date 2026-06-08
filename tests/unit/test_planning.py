@@ -21,7 +21,7 @@ def _write_project(video: Path) -> None:
                         "defaults": {
                             "voiceover": {
                                 "provider": "elevenlabs",
-                                "model": "eleven_multilingual_v2",
+                                "model": "eleven_v3",
                             },
                             "stills": {"provider": "fal", "model": "openai/gpt-image-2"},
                             "motion": {
@@ -99,7 +99,7 @@ def test_build_production_plan_from_script_and_project_config(tmp_path: Path):
     assert scene.voiceover.output == "assets/voiceover/scene_01.mp3"
     assert "tone: serious" in scene.voiceover.voiceover_direction
     assert scene.voiceover.provider == "elevenlabs"
-    assert scene.voiceover.model == "eleven_multilingual_v2"
+    assert scene.voiceover.model == "eleven_v3"
     assert scene.still.output == "assets/stills/scene_01.png"
     assert scene.still.provider == "fal"
     assert scene.motion.output == "assets/motion/scene_01.mp4"

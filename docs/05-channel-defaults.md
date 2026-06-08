@@ -121,7 +121,8 @@ defaults:
         resolution: 720p
       voiceover:
         provider: elevenlabs
-        model: eleven_multilingual_v2
+        model: eleven_v3
+        voice: your_eleven_labs_voice_id
       music:
         provider: elevenlabs_music
         model: music_v1

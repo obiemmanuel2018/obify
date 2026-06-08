@@ -290,6 +290,7 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
             "generation": _generation_spec(
                 scene.voiceover,
                 text=scene.voiceover.text,
+                tts_text=scene.voiceover.tts_text,
                 voiceover_direction=scene.voiceover.voiceover_direction,
             ),
         }
@@ -733,6 +734,7 @@ def _generation_spec(
     *,
     prompt: str | None = None,
     text: str | None = None,
+    tts_text: str | None = None,
     voiceover_direction: str | None = None,
     duration_sec: float | None = None,
 ) -> dict[str, Any]:
@@ -741,6 +743,7 @@ def _generation_spec(
         "model": asset.model,
         "prompt": prompt,
         "text": text,
+        "tts_text": tts_text,
         "voiceover_direction": voiceover_direction,
         "duration_sec": duration_sec,
     })

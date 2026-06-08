@@ -111,6 +111,7 @@ def _scene_plan(scene, defaults: dict[str, Any]) -> ScenePlan:
             kind="voiceover",
             output=f"assets/voiceover/{scene_id}.mp3",
             text=scene.voiceover,
+            tts_text=scene.voiceover_tts,
             voiceover_direction=scene.voiceover_direction,
             provider=_default_provider(defaults, "voiceover"),
             model=_default_model(defaults, "voiceover"),

@@ -103,7 +103,7 @@ generation:
   providers:
     elevenlabs:
       api_key_env: ELEVENLABS_API_KEY
-      model_id: eleven_multilingual_v2
+      model_id: eleven_v3
     elevenlabs_music:
       api_key_env: ELEVENLABS_API_KEY
       model_id: music_v1

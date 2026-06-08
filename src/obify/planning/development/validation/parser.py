@@ -84,6 +84,7 @@ def developed_script_from_json(
                 title=string(item.get("title")) or f"Scene {index:02d}",
                 voiceover=string(item.get("voiceover")),
                 audio_intent=string(item.get("audio_intent")),
+                voiceover_tts=string(item.get("voiceover_tts")) or string(item.get("tts_text")),
                 voiceover_direction=string(item.get("voiceover_direction")),
                 estimated_voiceover_duration=string(item.get("estimated_voiceover_duration")),
                 voice_profile=string(item.get("voice_profile")),

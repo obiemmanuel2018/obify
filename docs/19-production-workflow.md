@@ -90,9 +90,8 @@ shiphrah, puah
 Voiceover:
 The king thought fear would be enough.
 
-Voiceover Direction:
-tone: serious, intimate
-pause after: The king thought fear would be enough. 0.8s
+Voiceover TTS:
+[serious] The king thought fear would be enough. [short pause]
 
 Visual:
 A dark royal court, torchlight, tense atmosphere.
@@ -108,9 +107,9 @@ Distant footsteps in a stone hallway.
 ```
 
 Use an explicit `Characters:` block when a scene needs recurring character
-references for still generation. Use `Voiceover Direction:` for delivery
-intent such as tone, emphasis, and pauses instead of putting bracket tags inside
-the narration text.
+references for still generation. Keep `Voiceover:` clean for captions,
+alignment, and review; use `Voiceover TTS:` for sparse provider-ready delivery
+tags, pauses, and emphasis.
 
 ## 3. Plan
 

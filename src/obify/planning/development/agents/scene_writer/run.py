@@ -23,6 +23,13 @@ SPEC = RoleSpec(
         "Every narrated scene needs duration_target estimated from voiceover runtime; include word_count_target when "
         "useful and keep timing near 2.2-2.6 spoken words per second. Scene fields must be self-contained; if a motif "
         "recurs, restate the exact image, sound, or feeling. "
+        "For each narrated scene, write voiceover as clean canonical narration with no provider tags, and write "
+        "voiceover_tts as ElevenLabs v3-ready narration. voiceover_tts must preserve the same facts, words, and meaning "
+        "as voiceover, but may add sparse vocal tags in square brackets, ellipses, punctuation, line breaks, and "
+        "capitalization for performance. Use only auditory or vocal tags such as [thoughtful], [serious], [quiet], "
+        "[whisper], [excited], [curious], [sighs], [exhales], [short pause], or [long pause]. Do not use visual, action, "
+        "music, or sound-effect tags such as [standing], [grinning], [music], [gunshot], or [applause]. For news and "
+        "explainer narration, keep tags restrained and clarity-first. "
         "Write each scene title as a renderer-ready on-screen headline: 3-8 words, specific to the scene's central idea, "
         "plain title case or sentence case, and strong enough to sit alone in a lower-third. Do not use generic labels or "
         "prefixes such as News Brief, The Headline, Visual Montage, Scene 01, Opening, Update, Verified Update, Latest, "
@@ -68,7 +75,7 @@ SPEC = RoleSpec(
                 "story_beat": "string; for news, this is the reporting beat or editorial turn, not a fictional story event",
                 "purpose": "string",
                 "voiceover": "string or null",
-                "voiceover_direction": "string or null",
+                "voiceover_tts": "ElevenLabs v3-ready narration preserving voiceover meaning, or null when no voiceover",
                 "word_count_target": "integer or null",
                 "production_priority": {
                     "motion": "integer 0-10; scene-level value for motion budget survival",

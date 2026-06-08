@@ -77,6 +77,7 @@ class DevelopedSceneOutput(BaseModel):
     characters: list[str] = Field(default_factory=list)
     voiceover: str | None = None
     audio_intent: str | None = None
+    voiceover_tts: str | None = None
     voiceover_direction: str | None = None
     estimated_voiceover_duration: str | None = None
     voice_profile: str | None = None
@@ -190,6 +191,7 @@ def developed_script_from_output(
             title=scene.title,
             voiceover=scene.voiceover,
             audio_intent=scene.audio_intent,
+            voiceover_tts=scene.voiceover_tts,
             voiceover_direction=scene.voiceover_direction,
             estimated_voiceover_duration=scene.estimated_voiceover_duration,
             voice_profile=scene.voice_profile,

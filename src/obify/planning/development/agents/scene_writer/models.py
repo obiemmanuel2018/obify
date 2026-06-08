@@ -10,8 +10,9 @@ class WrittenScene:
     duration_target: str | None
     characters: tuple[str, ...]
     voiceover: str | None
-    voiceover_direction: str | None
     story_beat: str
+    voiceover_tts: str | None = None
+    voiceover_direction: str | None = None
     purpose: str | None = None
     source_beat_id: str | None = None
     source_anchor: str | None = None

@@ -21,7 +21,7 @@ from obify.core.characters import character_lock_context, load_character_registr
 from obify.generation.models import AssetType, GenerationJob, GenerationPlan, JobStatus
 from obify.generation.motion_intent import depthflow_motion_intent
 from obify.generation.timing import load_voiceover_timing_cache
-from obify.voiceover.direction import compile_voiceover
+from obify.generation.voiceover_tts_validation import validate_voiceover_tts_text
 
 TIMING_SOURCE_HINT = "hint"
 TIMING_SOURCE_MEASURED_VOICEOVER = "measured_voiceover"
@@ -282,18 +282,25 @@ def _voiceover_job(
     output = _resolve(video_dir, spec.output)
     provider = spec.generation.provider or defaults.provider
     model = spec.generation.model or defaults.model
-    compiled = compile_voiceover(
-        spec.generation.text or "",
-        spec.generation.voiceover_direction,
-        provider=provider,
-        model=model,
-    )
     params = _params(spec.generation, defaults)
     params.update(continuity_context or {})
-    if spec.generation.voiceover_direction:
+    prompt = spec.generation.text or ""
+    prompt_mode = "clean_text"
+    if spec.generation.tts_text:
+        validation = validate_voiceover_tts_text(
+            voiceover=spec.generation.text,
+            tts_text=spec.generation.tts_text,
+        )
+        if validation.ok:
+            prompt = spec.generation.tts_text
+            prompt_mode = "tts_text"
+        else:
+            params["voiceover_tts_rejected"] = validation.reason or "invalid voiceover_tts"
+    if spec.generation.text:
         params["voiceover_text"] = spec.generation.text
-        params["voiceover_direction"] = spec.generation.voiceover_direction
-        params["voiceover_direction_mode"] = compiled.mode
+    if spec.generation.tts_text:
+        params["voiceover_tts"] = spec.generation.tts_text
+    params["voiceover_prompt_mode"] = prompt_mode
     return GenerationJob(
         scene_id=scene_id,
         asset_type=AssetType.VOICEOVER,
@@ -301,7 +308,7 @@ def _voiceover_job(
         provider=provider,
         model=model,
         preset=spec.generation.preset or defaults.preset,
-        prompt=compiled.text,
+        prompt=prompt,
         status=_status(output, include_existing),
         reason=_reason(output, include_existing),
         params=params,

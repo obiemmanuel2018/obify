@@ -126,6 +126,7 @@ class DevelopedScene:
     visual_fit: str | None = None
     transition_in: str | None = None
     audio_intent: str | None = None
+    voiceover_tts: str | None = None
     voiceover_direction: str | None = None
     estimated_voiceover_duration: str | None = None
     voice_profile: str | None = None

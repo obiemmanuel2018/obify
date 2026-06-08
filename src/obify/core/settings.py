@@ -30,7 +30,7 @@ class ElevenLabsProviderSettings:
     api_key_env: str = "ELEVENLABS_API_KEY"
     base_url: str = "https://api.elevenlabs.io"
     voice_id: str = "JBFqnCBsd6RMkjVDRZzb"
-    model_id: str = "eleven_multilingual_v2"
+    model_id: str = "eleven_v3"
 
 
 @dataclass(frozen=True)
@@ -1200,7 +1200,7 @@ def _elevenlabs_provider_settings(value) -> ElevenLabsProviderSettings:
         ),
         model_id=_non_empty_string(
             value.get("model_id"),
-            default="eleven_multilingual_v2",
+            default="eleven_v3",
             label="generation.providers.elevenlabs.model_id",
         ),
     )

@@ -20,7 +20,7 @@ from obify.generation.providers.base import ProgressCallback, ProviderResult, em
 ELEVENLABS_SFX_MAX_TEXT_CHARS = 450
 ELEVENLABS_TTS_CONTEXT_UNSUPPORTED_MODELS = {
     "eleven_text_to_sound_v2",
-    "eleven_v3",
+    "eleven_text_to_sound_v2",
 }
 
 

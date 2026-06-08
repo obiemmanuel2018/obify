@@ -151,6 +151,7 @@ def _developed_scene(
         id=scene_id,
         title=_scene_title(row.get("title"), index),
         voiceover=_clean(row.get("voiceover")),
+        voiceover_tts=_clean(row.get("voiceover_tts")) or _clean(row.get("tts_text")),
         voiceover_direction=_clean(row.get("voiceover_direction")),
         visual=None if clips else _scene_visual_fallback(visual, row),
         visual_clips=clips,

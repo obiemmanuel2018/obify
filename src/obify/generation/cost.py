@@ -23,7 +23,7 @@ FALLBACK_UNIT_COST_USD = {
 }
 
 ELEVENLABS_CREDITS_PER_CHARACTER = {
-    "eleven_multilingual_v2": 1.0,
+    "eleven_v3": 1.0,
     "eleven_turbo_v2_5": 0.5,
     "eleven_flash_v2_5": 0.5,
 }
@@ -172,7 +172,7 @@ def _fal_motion_cost(job: GenerationJob, *, timing_source: str | None) -> CostLi
 
 def _elevenlabs_voiceover_cost(job: GenerationJob) -> CostLine:
     text = job.prompt or ""
-    model = job.model or "eleven_multilingual_v2"
+    model = job.model or "eleven_v3"
     credits_per_character = ELEVENLABS_CREDITS_PER_CHARACTER.get(model, 1.0)
     credits = max(1.0, len(text) * credits_per_character)
     return CostLine(

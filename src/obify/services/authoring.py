@@ -93,13 +93,17 @@ def slugify(value: str) -> str:
 
 
 def title_from_slug(slug: str) -> str:
-    return " ".join(part.capitalize() for part in slug.replace("_", "-").split("-") if part)
+    return " ".join(
+        part.capitalize() for part in slug.replace("_", "-").split("-") if part
+    )
 
 
 def ensure_slug(value: str, *, label: str) -> str:
     slug = slugify(value)
     if slug != value:
-        raise AuthoringError(f"{label} must be lowercase hyphen-case; suggested slug: {slug}")
+        raise AuthoringError(
+            f"{label} must be lowercase hyphen-case; suggested slug: {slug}"
+        )
     return slug
 
 
@@ -118,12 +122,18 @@ def list_channels(settings: Settings) -> list[ChannelSummary]:
     for channel_dir in sorted(path for path in channels_dir.iterdir() if path.is_dir()):
         config = _read_yaml_mapping(channel_dir / "channel.yaml")
         videos_dir = channel_dir / "videos"
-        video_count = len([p for p in videos_dir.iterdir() if p.is_dir()]) if videos_dir.exists() else 0
+        video_count = (
+            len([p for p in videos_dir.iterdir() if p.is_dir()])
+            if videos_dir.exists()
+            else 0
+        )
         channels.append(
             ChannelSummary(
                 slug=channel_dir.name,
                 path=channel_dir,
-                name=config.get("name") if isinstance(config.get("name"), str) else None,
+                name=config.get("name")
+                if isinstance(config.get("name"), str)
+                else None,
                 video_count=video_count,
             )
         )
@@ -167,10 +177,14 @@ def create_channel(
     channel_config_path = channel_dir / "channel.yaml"
     command_guide_path = channel_dir / "command.md"
     channel_name = name or title_from_slug(channel_slug)
-    channel_mode = channel_mode or ("discovery_led" if content_mode == "news" else "source_led")
+    channel_mode = channel_mode or (
+        "discovery_led" if content_mode == "news" else "source_led"
+    )
     if channel_mode not in {"discovery_led", "source_led"}:
         raise AuthoringError("channel_mode must be discovery_led or source_led")
     presentation_profile = _default_presentation_profile(content_mode, format_profile)
+    research_defaults = _default_research_defaults(content_mode)
+    publishing_defaults = _default_youtube_publishing_defaults(content_mode)
     _write_yaml_new(
         channel_config_path,
         {
@@ -185,38 +199,7 @@ def create_channel(
                 "mode": content_mode,
                 "default_format": format_profile,
             },
-            "research": {
-                "discovery": {
-                    "depth": "standard",
-                    "max_topics": 5,
-                    "cadence": "weekly",
-                    "selection_rules": [
-                        "freshness",
-                        "source strength",
-                        "audience relevance",
-                        "consequence",
-                        "visual potential",
-                        "unresolved tension",
-                    ],
-                    "coverage_lanes": [
-                        "Add the recurring topic lanes Obify should scan for this channel.",
-                    ],
-                },
-                "selected_topic": {
-                    "depth": "deep",
-                },
-                "source_priorities": [
-                    "primary sources",
-                    "official documents",
-                    "reputable reporting",
-                    "expert context with clear attribution",
-                ],
-                "avoid_sources": [
-                    "unsourced social posts",
-                    "rumor accounts",
-                    "anonymous screenshots",
-                ],
-            },
+            "research": research_defaults,
             "presentation": {
                 "profile": presentation_profile,
                 "visual_style": "realistic, evidence-led, visual-first",
@@ -227,29 +210,7 @@ def create_channel(
                     "dark overlays hiding visuals",
                 ],
             },
-            "publishing": {
-                "youtube": {
-                    "thumbnail": {
-                        "default_brief": (
-                            "cinematic, evidence-led, high-contrast documentary thumbnail"
-                        ),
-                        "default_count": 1,
-                        "public_figures": {
-                            "enabled": True,
-                            "require_episode_relevance": True,
-                            "policy": (
-                                "Use public figures only when they are central to the episode. "
-                                "Avoid fake events, fake documents, implied endorsements, or "
-                                "misleading evidence."
-                            ),
-                        },
-                    },
-                    "description": {
-                        "include_sources": True,
-                        "max_sources": 5,
-                    },
-                },
-            },
+            "publishing": {"youtube": publishing_defaults},
             "opening": {
                 "channel_announcement": {
                     "enabled": False,
@@ -312,7 +273,8 @@ def create_channel(
                         },
                         "voiceover": {
                             "provider": "elevenlabs",
-                            "model": "eleven_multilingual_v2",
+                            "model": "eleven_v3",
+                            "voice": "your_eleven_labs_voice_id",
                         },
                         "music": {
                             "provider": "elevenlabs_music",
@@ -361,6 +323,155 @@ def _default_presentation_profile(content_mode: str, format_profile: str) -> str
     return "news"
 
 
+def _default_research_defaults(content_mode: str) -> dict[str, Any]:
+    if content_mode == "news":
+        selection_rules = [
+            "freshness",
+            "source strength",
+            "audience relevance",
+            "consequence",
+            "visual potential",
+            "unresolved tension",
+        ]
+        coverage_lanes = [
+            "Add the recurring topic lanes Obify should scan for this channel."
+        ]
+        source_priorities = [
+            "primary sources",
+            "official documents",
+            "reputable reporting",
+            "expert context with clear attribution",
+        ]
+        avoid_sources = [
+            "unsourced social posts",
+            "rumor accounts",
+            "anonymous screenshots",
+        ]
+    elif content_mode == "storytelling":
+        selection_rules = [
+            "source strength",
+            "narrative clarity",
+            "emotional resonance",
+            "visual potential",
+            "audience relevance",
+        ]
+        coverage_lanes = [
+            "supplied stories, source passages, transcripts, or documents"
+        ]
+        source_priorities = [
+            "primary source text",
+            "official or canonical references",
+            "historical or cultural context with clear attribution",
+            "trusted commentary that supports the story without overtaking it",
+        ]
+        avoid_sources = [
+            "thin summaries",
+            "uncited claims",
+            "sensational retellings",
+            "visual references that contradict the source",
+        ]
+    elif content_mode == "fictional":
+        selection_rules = [
+            "story premise strength",
+            "character potential",
+            "emotional arc",
+            "visual potential",
+            "audience relevance",
+        ]
+        coverage_lanes = ["supplied premises, characters, worlds, or episode arcs"]
+        source_priorities = [
+            "approved story bible",
+            "character notes",
+            "worldbuilding references",
+            "visual references supplied by the creator",
+        ]
+        avoid_sources = [
+            "unapproved franchise material",
+            "conflicting character references",
+            "generic plot summaries",
+        ]
+    else:
+        selection_rules = [
+            "source strength",
+            "audience relevance",
+            "visual potential",
+            "clarity",
+        ]
+        coverage_lanes = ["supplied source material"]
+        source_priorities = [
+            "primary sources",
+            "official documents",
+            "reputable reporting",
+            "expert context with clear attribution",
+        ]
+        avoid_sources = ["unsourced social posts", "rumor accounts"]
+    return {
+        "discovery": {
+            "depth": "standard",
+            "max_topics": 5,
+            "cadence": "weekly",
+            "selection_rules": selection_rules,
+            "coverage_lanes": coverage_lanes,
+        },
+        "selected_topic": {
+            "depth": "deep",
+        },
+        "source_priorities": source_priorities,
+        "avoid_sources": avoid_sources,
+    }
+
+
+def _default_youtube_publishing_defaults(content_mode: str) -> dict[str, Any]:
+    if content_mode == "news":
+        thumbnail_brief = "urgent, evidence-led, high-contrast news thumbnail"
+        public_figures_enabled = True
+        public_figure_policy = (
+            "Use public figures only when they are central to the verified story. "
+            "Avoid fake events, fake documents, implied endorsements, or unsupported "
+            "claims."
+        )
+    elif content_mode == "storytelling":
+        thumbnail_brief = "cinematic, story-led, emotionally clear thumbnail without news-broadcast styling"
+        public_figures_enabled = False
+        public_figure_policy = (
+            "Do not use public figures by default for storytelling thumbnails. "
+            "Use source characters, places, symbolic moments, or approved references "
+            "instead; only an episode override should allow a real public figure."
+        )
+    elif content_mode == "fictional":
+        thumbnail_brief = (
+            "cinematic character-led thumbnail focused on mood, conflict, and setting"
+        )
+        public_figures_enabled = False
+        public_figure_policy = (
+            "Do not use real public figures for fictional thumbnails unless the "
+            "episode explicitly requires and approves it. Prefer original characters, "
+            "world details, and story conflict."
+        )
+    else:
+        thumbnail_brief = "cinematic, evidence-led, high-contrast documentary thumbnail"
+        public_figures_enabled = True
+        public_figure_policy = (
+            "Use public figures only when they are central to the episode. Avoid "
+            "fake events, fake documents, implied endorsements, or misleading evidence."
+        )
+    return {
+        "thumbnail": {
+            "default_brief": thumbnail_brief,
+            "default_count": 1,
+            "public_figures": {
+                "enabled": public_figures_enabled,
+                "require_episode_relevance": True,
+                "policy": public_figure_policy,
+             },
+        },
+        "description": {
+            "include_sources": True,
+            "max_sources": 5,
+        },
+    }
+
+
 def rename_channel(
     channel: str | Path,
     new_slug: str,
@@ -387,7 +498,12 @@ def rename_channel(
         data = _read_yaml_mapping(config_path)
         data["name"] = new_name
         _write_yaml_replace(config_path, data)
-    return RenameResult(old_path=old_dir, new_path=new_dir, config_path=config_path, warnings=tuple(warnings))
+    return RenameResult(
+        old_path=old_dir,
+        new_path=new_dir,
+        config_path=config_path,
+        warnings=tuple(warnings),
+    )
 
 
 def update_channel_metadata(
@@ -405,7 +521,9 @@ def update_channel_metadata(
     data = _read_yaml_mapping(config_path)
     data["name"] = name
     _write_yaml_replace(config_path, data)
-    return MetadataUpdateResult(path=channel_dir, config_path=config_path, updated={"name": name})
+    return MetadataUpdateResult(
+        path=channel_dir, config_path=config_path, updated={"name": name}
+    )
 
 
 def list_episodes(channel: str | Path, settings: Settings) -> list[EpisodeSummary]:
@@ -420,7 +538,9 @@ def list_episodes(channel: str | Path, settings: Settings) -> list[EpisodeSummar
             EpisodeSummary(
                 slug=video_dir.name,
                 path=video_dir,
-                title=config.get("title") if isinstance(config.get("title"), str) else None,
+                title=config.get("title")
+                if isinstance(config.get("title"), str)
+                else None,
                 story_exists=(video_dir / "story.md").exists(),
                 script_exists=(video_dir / "script.md").exists(),
                 manifest_exists=(video_dir / "manifest.yaml").exists(),
@@ -441,7 +561,11 @@ def create_episode(
     if not channel_dir.exists():
         raise FileNotFoundError(f"channel not found: {channel_dir}")
 
-    resolved_slug = ensure_slug(episode_slug, label="episode slug") if episode_slug else slugify(title)
+    resolved_slug = (
+        ensure_slug(episode_slug, label="episode slug")
+        if episode_slug
+        else slugify(title)
+    )
     video_dir = channel_dir / "videos" / resolved_slug
     if video_dir.exists():
         raise FileExistsError(f"episode already exists: {video_dir}")
@@ -498,7 +622,12 @@ def rename_episode(
     if new_title is not None:
         data["title"] = new_title
     _write_yaml_replace(config_path, data)
-    return RenameResult(old_path=old_dir, new_path=new_dir, config_path=config_path, warnings=tuple(warnings))
+    return RenameResult(
+        old_path=old_dir,
+        new_path=new_dir,
+        config_path=config_path,
+        warnings=tuple(warnings),
+    )
 
 
 def update_episode_metadata(
@@ -518,7 +647,9 @@ def update_episode_metadata(
     data = _read_yaml_mapping(config_path)
     data["title"] = title
     _write_yaml_replace(config_path, data)
-    return MetadataUpdateResult(path=video_dir, config_path=config_path, updated={"title": title})
+    return MetadataUpdateResult(
+        path=video_dir, config_path=config_path, updated={"title": title}
+    )
 
 
 def write_story(
@@ -536,9 +667,13 @@ def write_story(
     story_path = video_dir / "story.md"
     existed = story_path.exists()
     if existed and not force:
-        raise FileExistsError(f"story already exists: {story_path}; pass force=True to replace it")
+        raise FileExistsError(
+            f"story already exists: {story_path}; pass force=True to replace it"
+        )
     story_path.write_text(content, encoding="utf-8")
-    return StoryWriteResult(video_dir=video_dir, story_path=story_path, wrote=True, existed=existed)
+    return StoryWriteResult(
+        video_dir=video_dir, story_path=story_path, wrote=True, existed=existed
+    )
 
 
 def _read_yaml_mapping(path: Path) -> dict[str, Any]:
@@ -588,7 +723,9 @@ def _story_from_channel_defaults(channel_dir: Path, title: str) -> str:
     )
 
 
-def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str, channel_mode: str) -> str:
+def _channel_command_guide(
+    channel_slug: str, *, name: str, content_mode: str, channel_mode: str
+) -> str:
     episode_slug = "episode-01"
     lines = [
         f"# {name} Commands",
@@ -597,7 +734,7 @@ def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str, c
         "",
         "## 1. Create Episode",
         "",
-        f"```powershell\nobify create video {channel_slug} --title \"Episode 01\"\n```",
+        f'```powershell\nobify create video {channel_slug} --title "Episode 01"\n```',
         "",
         "## 2. Prepare Story",
         "",
@@ -615,7 +752,7 @@ def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str, c
                 "",
                 "Optional: narrow the scan inside the channel beat.",
                 "",
-                "```powershell\nobify discover topics episode-01 --query \"...\" --limit 5\n```",
+                '```powershell\nobify discover topics episode-01 --query "..." --limit 5\n```',
                 "",
                 "Review `cache/research/topics.md`, then select one topic.",
                 "",
@@ -692,7 +829,7 @@ def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str, c
             f"```powershell\nobify publish plan {episode_slug}\n```",
             "",
             "This runs the Publisher agent to create title options, description, tags, chapters, a pinned comment, "
-            "source links when available, and the thumbnail prompt. Add `--brief \"...\"` "
+            'source links when available, and the thumbnail prompt. Add `--brief "..."` '
             "when you want a specific thumbnail or packaging angle. Channel defaults live in "
             "`channel.yaml` under `publishing.youtube`.",
             "",

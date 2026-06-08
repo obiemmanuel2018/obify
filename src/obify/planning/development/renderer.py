@@ -66,6 +66,10 @@ def render_developed_script(script: DevelopedScript) -> str:
         if scene.voiceover:
             lines.append("Voiceover:")
             lines.append(scene.voiceover.strip())
+        if scene.voiceover and scene.voiceover_tts:
+            lines.append("")
+            lines.append("Voiceover TTS:")
+            lines.append(scene.voiceover_tts.strip())
         if scene.voiceover and scene.voiceover_direction:
             lines.append("")
             lines.append("Voiceover Direction:")

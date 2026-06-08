@@ -376,9 +376,11 @@ obify script validate episode-folder-name
 Checks `script.md` before planning. It validates frontmatter, scene headings,
 required `Voiceover:` blocks, and reports missing visual direction as warnings.
 Recurring scene characters can be declared with a `Characters:` block and are
-carried into the production plan. Optional `Voiceover Direction:` blocks are
-also carried forward and compiled into provider-safe voiceover text during
-generation.
+carried into the production plan. Optional `Voiceover TTS:` blocks are carried
+forward as provider-ready voice prompts when they preserve the clean
+`Voiceover:` text and avoid non-vocal tags. Deprecated `Voiceover Direction:`
+blocks may still be parsed from older scripts, but generation no longer compiles
+them.
 
 ## Script Develop
 
@@ -878,7 +880,7 @@ generation:
       api_key_env: ELEVENLABS_API_KEY
       base_url: https://api.elevenlabs.io
       voice_id: JBFqnCBsd6RMkjVDRZzb
-      model_id: eleven_multilingual_v2
+      model_id: eleven_v3
     elevenlabs_music:
       api_key_env: ELEVENLABS_API_KEY
       base_url: https://api.elevenlabs.io

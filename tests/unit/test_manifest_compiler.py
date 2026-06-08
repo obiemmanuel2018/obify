@@ -40,7 +40,7 @@ def _write_project(video: Path, *, content_mode: str = "documentary") -> None:
                         "defaults": {
                             "voiceover": {
                                 "provider": "elevenlabs",
-                                "model": "eleven_multilingual_v2",
+                                "model": "eleven_v3",
                             },
                             "stills": {"provider": "fal", "model": "openai/gpt-image-2"},
                             "motion": {
@@ -87,6 +87,9 @@ characters: shiphrah, puah
 
 Voiceover:
 The king thought fear would be enough.
+
+Voiceover TTS:
+[serious] The king thought fear would be enough. [short pause]
 
 Voiceover Direction:
 tone: serious, intimate
@@ -208,6 +211,7 @@ def test_manifest_dict_from_plan_compiles_generated_assets(tmp_path: Path):
     assert scene["characters"] == ["shiphrah", "puah"]
     assert scene["voiceover"]["type"] == "generated"
     assert scene["voiceover"]["generation"]["provider"] == "elevenlabs"
+    assert scene["voiceover"]["generation"]["tts_text"] == "[serious] The king thought fear would be enough. [short pause]"
     assert "tone: serious" in scene["voiceover"]["generation"]["voiceover_direction"]
     assert scene["still"]["generation"]["provider"] == "fal"
     assert scene["still"]["characters"] == ["shiphrah", "puah"]

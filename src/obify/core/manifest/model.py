@@ -87,6 +87,7 @@ class GenerationSpec(_Strict):
     size: str | None = None
     voice: str | None = None
     text: str | None = None
+    tts_text: str | None = None
     voiceover_direction: str | None = None
     seed: int | None = None
 
@@ -101,6 +102,7 @@ class GenerationSpec(_Strict):
         "size",
         "voice",
         "text",
+        "tts_text",
         "voiceover_direction",
     )
     @classmethod

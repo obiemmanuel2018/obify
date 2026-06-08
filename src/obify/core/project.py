@@ -19,6 +19,7 @@ CHANNEL_ASSET_SUBDIRS = (
     "assets/references/characters",
     "assets/stills",
     "assets/motion",
+    "assets/video",
     "assets/music",
     "assets/sfx",
 )
@@ -32,6 +33,7 @@ VIDEO_ASSET_SUBDIRS = (
     "assets/voiceover",
     "assets/stills",
     "assets/motion",
+    "assets/video",
     "assets/music",
     "assets/sfx",
     "assets/captions",

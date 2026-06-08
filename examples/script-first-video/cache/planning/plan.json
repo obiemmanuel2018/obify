@@ -20,7 +20,7 @@
       "defaults": {
         "voiceover": {
           "provider": "elevenlabs",
-          "model": "eleven_multilingual_v2"
+          "model": "eleven_v3"
         },
         "stills": {
           "provider": "fal",
@@ -51,7 +51,7 @@
         "output": "assets/voiceover/scene_01.mp3",
         "text": "Obify starts with a simple script and turns each scene into a production plan.",
         "provider": "elevenlabs",
-        "model": "eleven_multilingual_v2"
+        "model": "eleven_v3"
       },
       "visual_clips": [],
       "characters": [],
@@ -88,6 +88,9 @@
         "duration": "5s",
         "provider": "elevenlabs_sfx",
         "model": "eleven_text_to_sound_v2"
+      },
+      "metadata": {
+        "duration": "5s"
       }
     }
   ],
@@ -118,6 +121,7 @@
   "metadata": {
     "planner": "obify script planner",
     "planner_mode": "script",
+    "content_mode": "documentary",
     "scene_count": 1,
     "music_arc_count": 0,
     "sfx_cue_count": 0,

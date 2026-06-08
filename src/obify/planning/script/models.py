@@ -79,6 +79,7 @@ class ScriptScene:
     title: str
     heading: str
     voiceover: str | None = None
+    voiceover_tts: str | None = None
     voiceover_direction: str | None = None
     visual: str | None = None
     visual_clips: tuple[ScriptVisualClip, ...] = ()

@@ -572,6 +572,27 @@ def test_planning_development_visual_strategy_accepts_yaml_off(tmp_path: Path):
     assert s.planning.development.budgets.motion_scenes.count == 0
 
 
+def test_planning_development_audio_strategy_zero_and_null_semantics(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  development:\n"
+        "    audio_strategy:\n"
+        "      music:\n"
+        "        target_tracks: 0\n"
+        "      sfx:\n"
+        "        target_cues:\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.planning.development.audio_strategy.music.target_tracks == 0
+    assert s.planning.development.audio_strategy.sfx.target_cues is None
+    assert s.planning.development.budgets.music_tracks.count == 0
+    assert s.planning.development.budgets.sfx_cues.count == -1
+
+
 def test_planning_development_overrides_merge_with_global_defaults():
     base = PlanningSettings(
         development=DevelopmentSettings(

@@ -15,6 +15,11 @@ def constraints(settings: PlanningSettings) -> dict[str, Any]:
             "sfx": {
                 "target_cues": audio_strategy.sfx.target_cues,
             },
+            "budget_semantics": {
+                "null": "uncapped; use only when the episode truly benefits from more cues",
+                "0": "disabled; produce no cues of that type",
+                "positive_integer": "hard maximum count; choose the strongest cues only",
+            },
         },
         "audio": {
             "cue_layers": {

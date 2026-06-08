@@ -1437,6 +1437,11 @@ def test_sound_music_designer_agent_input_includes_ambience_contract(tmp_path: P
     assert "media_limits" not in payload["production_constraints"]
     assert "selection" not in payload["production_constraints"]["audio_strategy"]["music"]
     assert "selection" not in payload["production_constraints"]["audio_strategy"]["sfx"]
+    assert payload["production_constraints"]["audio_strategy"]["budget_semantics"] == {
+        "null": "uncapped; use only when the episode truly benefits from more cues",
+        "0": "disabled; produce no cues of that type",
+        "positive_integer": "hard maximum count; choose the strongest cues only",
+    }
     assert audio_constraints["cue_layers"]["ambience"].startswith("Continuous")
     assert audio_constraints["cue_layers"]["sfx"].startswith("Discrete")
     assert "ambience" in audio_constraints["supported_mix_roles"]

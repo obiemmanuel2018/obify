@@ -246,8 +246,23 @@ not set it.
 `development.audio_strategy`
 
 Controls the channel's music-bed and SFX cue targets during script development.
-Like visual strategy, it is a quality/cost target, not a strict creative quota.
-Global settings remain the fallback.
+These are maximum budgets for generated script cues: a positive number means
+produce at most that many, `0` means produce none of that cue type, and `null`
+means uncapped. The agent should still use judgment under the cap, so
+`target_tracks: 2` does not force two tracks when one is enough. Global settings
+remain the fallback.
+
+```yaml
+development:
+  audio_strategy:
+    music:
+      target_tracks: 0   # no generated music arcs
+    sfx:
+      target_cues: null  # uncapped SFX cues, still subject to agent judgment
+```
+
+`audio_strategy` currently caps `music_arcs` and `sfx_cues`. Ambience cues are
+not capped by this setting.
 
 `brand`
 

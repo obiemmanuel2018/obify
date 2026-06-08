@@ -195,6 +195,20 @@ def create_channel(
                 "audience": "Describe the viewers this channel serves.",
                 "episode_goal": "Describe what each episode should help viewers understand or feel.",
             },
+            "brand": {
+                "colors": {
+                    "primary": "#b4493d",
+                    "secondary": "#d8a94a",
+                    "tertiary": "#536c7a",
+                    "background": "#f4efe7",
+                    "foreground": "#17191c",
+                },
+                "fonts": {
+                    "display": "Georgia",
+                    "body": "Inter",
+                    "mono": "IBM Plex Mono",
+                },
+            },
             "content": {
                 "mode": content_mode,
                 "default_format": format_profile,
@@ -262,13 +276,11 @@ def create_channel(
                         },
                         "motion": {
                             "provider": "depthflow",
-                            "model": "cinematic-parallax",
-                            "duration": 5,
+                            "model": "cinematic-parallax"
                         },
                         "video": {
                             "provider": "fal",
                             "model": "bytedance/seedance-2.0/text-to-video",
-                            "duration": 8,
                             "resolution": "720p",
                         },
                         "voiceover": {

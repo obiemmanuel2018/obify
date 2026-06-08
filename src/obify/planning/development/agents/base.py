@@ -355,6 +355,9 @@ def _story_context(role: str, context: DevelopmentChainContext) -> dict[str, Any
         "constraints": list(context.request.constraints),
         "sections": sectioned,
     }
+    production_notes = getattr(context.request, "production_notes", None)
+    if isinstance(production_notes, str) and production_notes.strip():
+        story["production_notes"] = production_notes.strip()
     if role in _SOURCE_TEXT_ROLES:
         story["frontmatter"] = context.request.frontmatter
         story["body"] = sectioned.get("body") or context.request.body
@@ -371,6 +374,9 @@ def _content_context(role: str, context: DevelopmentChainContext) -> dict[str, A
     }
     if role in _SOURCE_TEXT_ROLES:
         content["source_material"] = context.request.source_material
+        research_brief = getattr(context.request, "research_brief", None)
+        if isinstance(research_brief, str) and research_brief.strip():
+            content["research_brief"] = research_brief.strip()
     return _without_empty(content)
 
 

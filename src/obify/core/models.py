@@ -88,7 +88,13 @@ class MotionVisual:
     fit: MotionFit = "loop"
 
 
-Visual = StillVisual | MotionVisual
+@dataclass(frozen=True)
+class VideoVisual:
+    path: Path
+    fit: MotionFit = "trim"
+
+
+Visual = StillVisual | MotionVisual | VideoVisual
 
 
 @dataclass(frozen=True)

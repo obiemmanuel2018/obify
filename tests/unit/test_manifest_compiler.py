@@ -47,6 +47,11 @@ def _write_project(video: Path, *, content_mode: str = "documentary") -> None:
                                 "provider": "fal",
                                 "model": "fal-ai/kling-video/v2.1/master/image-to-video",
                             },
+                            "video": {
+                                "provider": "fal",
+                                "model": "bytedance/seedance-2.0/text-to-video",
+                                "resolution": "720p",
+                            },
                             "music": {"provider": "elevenlabs_music", "model": "music_v1"},
                             "sfx": {
                                 "provider": "elevenlabs_sfx",
@@ -208,7 +213,7 @@ def test_manifest_dict_from_plan_compiles_generated_assets(tmp_path: Path):
     assert scene["still"]["characters"] == ["shiphrah", "puah"]
     assert scene["visual"]["type"] == "generated_motion"
     assert scene["visual"]["generation"]["model"] == "fal-ai/kling-video/v2.1/master/image-to-video"
-    assert scene["visual"]["duration_sec"] == 25
+    assert scene["visual"]["duration"] == 25
     assert data["audio"]["music"][0]["generation"]["provider"] == "elevenlabs_music"
     assert data["audio"]["music"][0]["start_scene_id"] == "scene_01"
     assert "end_scene_id" not in data["audio"]["music"][0]
@@ -805,3 +810,75 @@ Visual Clips:
     assert clip["generation"]["prompt"] == "Slow push toward the opening window light."
     assert clip["source_generation"]["prompt"] == "Sunlit room seen from the doorway, cinematic still source."
     assert clip["anchor"] == "The light opened"
+
+
+def test_manifest_dict_from_plan_supports_source_video_visual_clip(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """## Scene 01: Interview
+duration: 5s
+
+Voiceover:
+The witness described the room.
+
+Visual Clips:
+  - type: video
+    prompt: Interview footage of the witness.
+    source_path: assets/video/interview.mp4
+    fit: trim
+    duration: 5s
+""",
+        encoding="utf-8",
+    )
+    plan = build_production_plan(video, planner="deterministic")
+
+    data = manifest_dict_from_plan(plan)
+
+    clip = data["scenes"][0]["visuals"][0]
+    assert clip["type"] == "video"
+    assert clip["path"] == "assets/video/interview.mp4"
+    assert clip["fit"] == "trim"
+    assert clip["duration"] == 5
+    assert "generation" not in clip
+
+
+def test_manifest_dict_from_plan_supports_generated_video_visual_clip(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """## Scene 01: Market
+duration: 5s
+
+Voiceover:
+The market opened before dawn.
+
+Visual Clips:
+  - type: video
+    prompt: Cinematic dawn market street.
+    motion: Slow handheld movement through the street.
+    fit: trim
+    duration: 5s
+""",
+        encoding="utf-8",
+    )
+    plan = build_production_plan(video, planner="deterministic")
+
+    data = manifest_dict_from_plan(plan)
+
+    clip = data["scenes"][0]["visuals"][0]
+    assert clip["type"] == "generated_video"
+    assert clip["source"] == "assets/stills/scene_01_clip_01.png"
+    assert clip["output"] == "assets/video/scene_01_clip_01.mp4"
+    assert clip["fit"] == "trim"
+    assert clip["duration"] == 5
+    assert clip["generation"]["provider"] == "fal"
+    assert clip["generation"]["model"] == "bytedance/seedance-2.0/text-to-video"
+    assert clip["generation"]["prompt"] == "Slow handheld movement through the street."
+    assert clip["source_generation"]["prompt"] == "Cinematic dawn market street."
+    assert clip["characters"] == []
+    assert data["generation"]["defaults"]["video"] == {
+        "provider": "fal",
+        "model": "bytedance/seedance-2.0/text-to-video",
+        "resolution": "720p",
+    }

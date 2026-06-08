@@ -6,6 +6,7 @@ from obify.core.models import (
     OutputSettings,
     StillVisual,
     MotionVisual,
+    VideoVisual,
     VisualClip,
     Scene,
     AudioSettings,
@@ -25,6 +26,10 @@ def _still(path="/abs/img.png", ken_burns=None):
 
 def _motion(path="/abs/clip.mp4", fit="loop"):
     return MotionVisual(path=Path(path), fit=fit)
+
+
+def _video(path="/abs/video.mp4", fit="trim"):
+    return VideoVisual(path=Path(path), fit=fit)
 
 
 def _scene(id="s1", start_sec=0.0, duration_sec=3.0, visuals=None, transition_in=None):
@@ -83,11 +88,13 @@ class TestScene:
         clips = [
             VisualClip(visual=_still("/abs/a.png"), duration_sec=1.5),
             VisualClip(visual=_motion("/abs/b.mp4"), duration_sec=None),
+            VisualClip(visual=_video("/abs/c.mp4"), duration_sec=1.0),
         ]
         scene = _scene(visuals=clips)
-        assert len(scene.visuals) == 2
+        assert len(scene.visuals) == 3
         assert scene.visuals[0].duration_sec == 1.5
         assert scene.visuals[1].duration_sec is None
+        assert isinstance(scene.visuals[2].visual, VideoVisual)
 
     def test_transition_in_stored(self):
         scene = _scene(transition_in="fade")

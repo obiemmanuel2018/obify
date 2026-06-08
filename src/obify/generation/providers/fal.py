@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 
 from obify.core.settings import FalProviderSettings
 from obify.generation.errors import NonRetryableProviderError, RetryableProviderError
-from obify.generation.models import GenerationJob
+from obify.generation.models import AssetType, GenerationJob
 from obify.generation.providers.base import ProgressCallback, ProviderResult, emit_progress
 
 
@@ -130,6 +130,9 @@ class FalImageProvider:
         *,
         progress_callback: ProgressCallback | None = None,
     ) -> ProviderResult:
+        if job.asset_type == AssetType.VIDEO and job.source_path is None:
+            return self._generate_text_video(job, progress_callback=progress_callback)
+
         api_key = os.environ.get(self.settings.api_key_env)
         if not api_key:
             raise NonRetryableProviderError(
@@ -138,17 +141,18 @@ class FalImageProvider:
         if not job.prompt or not job.prompt.strip():
             raise NonRetryableProviderError(f"motion job {job.scene_id!r} requires prompt")
         if job.source_path is None:
-            raise NonRetryableProviderError(f"motion job {job.scene_id!r} requires source image")
+            raise NonRetryableProviderError(f"{job.asset_type.value} job {job.scene_id!r} requires source image")
         if not job.source_path.exists():
-            raise NonRetryableProviderError(f"motion source image missing: {job.source_path}")
+            raise NonRetryableProviderError(f"{job.asset_type.value} source image missing: {job.source_path}")
 
+        asset_label = "video" if job.asset_type == AssetType.VIDEO else "motion"
         model_id = str(job.model or self.settings.motion_model)
         fal_client = _fal_client(api_key)
         _emit_provider_progress(
             progress_callback,
             job,
             event="provider_started",
-            stage="initializing motion request",
+            stage=f"initializing {asset_label} request",
             model_id=model_id,
         )
         try:
@@ -163,7 +167,7 @@ class FalImageProvider:
                 progress_callback,
                 job,
                 event="provider_request",
-                stage="submitting motion generation",
+                stage=f"submitting {asset_label} generation",
                 model_id=model_id,
             )
             result = _subscribe_with_progress(
@@ -179,7 +183,7 @@ class FalImageProvider:
                 progress_callback=progress_callback,
             )
         except Exception as exc:
-            raise RetryableProviderError(f"fal motion generation failed: {exc}") from exc
+            raise RetryableProviderError(f"fal {asset_label} generation failed: {exc}") from exc
 
         video_url = _video_url(result)
         video_bytes = self._download_file(
@@ -197,7 +201,7 @@ class FalImageProvider:
             progress_callback,
             job,
             event="provider_completed",
-            stage="motion saved",
+            stage=f"{asset_label} saved",
             model_id=model_id,
         )
         return ProviderResult(
@@ -207,6 +211,80 @@ class FalImageProvider:
                 "model_id": model_id,
                 "image_url": image_url,
                 "video_url": video_url,
+                "generation_mode": "image_to_video",
+            },
+        )
+
+    def _generate_text_video(
+        self,
+        job: GenerationJob,
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> ProviderResult:
+        api_key = os.environ.get(self.settings.api_key_env)
+        if not api_key:
+            raise NonRetryableProviderError(
+                f"missing API key env var {self.settings.api_key_env}"
+            )
+        if not job.prompt or not job.prompt.strip():
+            raise NonRetryableProviderError(f"video job {job.scene_id!r} requires prompt")
+
+        model_id = str(job.model or self.settings.video_model)
+        fal_client = _fal_client(api_key)
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            event="provider_started",
+            stage="initializing video request",
+            model_id=model_id,
+        )
+        try:
+            _emit_provider_progress(
+                progress_callback,
+                job,
+                event="provider_request",
+                stage="submitting video generation",
+                model_id=model_id,
+            )
+            result = _subscribe_with_progress(
+                fal_client,
+                model_id,
+                arguments=_text_video_arguments(
+                    job,
+                    default_aspect_ratio=self.settings.motion_aspect_ratio,
+                ),
+                job=job,
+                progress_callback=progress_callback,
+            )
+        except Exception as exc:
+            raise RetryableProviderError(f"fal video generation failed: {exc}") from exc
+
+        video_url = _video_url(result)
+        video_bytes = self._download_file(
+            job,
+            video_url,
+            accept="video/*",
+            progress_callback=progress_callback,
+        )
+        if not video_bytes:
+            raise RetryableProviderError("fal returned an empty video")
+
+        job.output_path.parent.mkdir(parents=True, exist_ok=True)
+        job.output_path.write_bytes(video_bytes)
+        _emit_provider_progress(
+            progress_callback,
+            job,
+            event="provider_completed",
+            stage="video saved",
+            model_id=model_id,
+        )
+        return ProviderResult(
+            output_path=str(job.output_path),
+            provider_job_id=_request_id(result),
+            metadata={
+                "model_id": model_id,
+                "video_url": video_url,
+                "generation_mode": "text_to_video",
             },
         )
 
@@ -462,6 +540,28 @@ def _image_arguments(
     return arguments
 
 
+def _text_video_arguments(
+    job: GenerationJob,
+    *,
+    default_aspect_ratio: str,
+) -> dict[str, Any]:
+    arguments: dict[str, Any] = {
+        "prompt": job.prompt.strip() if job.prompt else "",
+        "aspect_ratio": job.params.get("aspect_ratio") or default_aspect_ratio,
+    }
+    duration = job.params.get("duration_sec")
+    if duration is not None:
+        arguments["duration"] = _duration_seconds(duration)
+    resolution = job.params.get("resolution") or job.params.get("size")
+    if resolution:
+        arguments["resolution"] = resolution
+    if job.params.get("negative_prompt"):
+        arguments["negative_prompt"] = job.params["negative_prompt"]
+    if job.params.get("seed") is not None:
+        arguments["seed"] = job.params["seed"]
+    return arguments
+
+
 def _reference_guided_prompt(prompt: str, job: GenerationJob) -> str:
     instruction = (
         "Use the provided reference image(s) as the character identity source. "
@@ -617,6 +717,10 @@ def _motion_arguments(
 def _kling_duration(value: object) -> str:
     duration = float(value)
     return "5" if duration <= 7.5 else "10"
+
+
+def _duration_seconds(value: object) -> int:
+    return max(1, int(round(float(value))))
 
 
 def _first_image_url(result: Any) -> str:

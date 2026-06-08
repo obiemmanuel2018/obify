@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from obify.core.manifest import GeneratedVoiceoverSpec, load_manifest
-from obify.core.models import MotionVisual, SceneList, StillVisual
+from obify.core.models import MotionVisual, SceneList, StillVisual, VideoVisual
 from obify.core.project import load_project_config
 from obify.renderers.remotion.contract import build_presentation_contract
 
@@ -458,6 +458,8 @@ def _scene_assets(scene, *, public_dir: Path, fps: int) -> list[dict[str, Any]]:
             kind = "still"
         elif isinstance(visual, MotionVisual):
             kind = "motion"
+        elif isinstance(visual, VideoVisual):
+            kind = "video"
         else:
             raise RemotionExportError(f"unsupported scene visual: {visual!r}")
         assets.append(

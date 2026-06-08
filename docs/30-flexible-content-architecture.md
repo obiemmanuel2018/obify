@@ -88,14 +88,20 @@ format_profile: explainer
 character_policy: presenter_only
 ```
 
-New episodes start with a compact `story.md`: frontmatter, `Story Details`,
-and `Existing Research`. Use `Story Details` for the episode idea, selected
-angle, or supplied source material. Use `Existing Research` for links, notes,
-documents, claims, or excerpts the user already has.
+New episodes start with a compact file contract:
+
+- `story.md`: frontmatter and the clean episode seed.
+- `research.md`: research assignment, selected topic, source URLs, uncertainty,
+  and verification tasks.
+- `production.md`: tone, pacing, visual, narration, sound, presentation, and
+  avoidance notes for development agents.
+- `source-material.md`: raw supplied links, excerpts, transcripts, documents,
+  claims, notes, or approved references.
 
 Discovery-led channels add `Discovery Result` when you run
-`obify discover select`. Older section-rich `story.md` files continue to work;
-research and development still fall back to compatible body parsing.
+`obify discover select`; that selection is written to `research.md`. Older
+section-rich `story.md` files continue to work; research and development still
+fall back to compatible body parsing.
 
 ## Character Policy
 

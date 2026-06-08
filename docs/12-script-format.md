@@ -59,6 +59,8 @@ Inside a scene, Obify recognizes these labels:
 - `Voiceover Direction:` optional provider-neutral delivery direction.
 - `Visual:` still image direction.
 - `Motion:` still-to-motion or clip direction.
+- `Visual Clips:` optional multi-clip visual plan; clips can be `still`,
+  `motion`, or `video`.
 - `Music:` music bed direction.
 - `SFX:` sound effect direction.
 - `Duration:` optional duration hint, such as `25s` or `1m30s`.
@@ -101,3 +103,25 @@ Validation checks that:
 - Scenes without `Visual:` or `Motion:` are reported as warnings.
 
 Warnings do not block planning. Errors must be fixed before planning.
+
+## Video Clips
+
+For `Visual Clips`, `prompt` describes the shot/keyframe and `motion` describes
+camera movement, subject action, timing, and environmental motion. Obify uses
+that split internally to generate a strong keyframe before animating generated
+video clips.
+
+```yaml
+Visual Clips:
+  - type: video
+    prompt: >
+      Documentary b-roll, 16:9. Ancient silver coins scattered across a rough
+      wooden table, candlelight flickering across the metal, shallow depth of
+      field, realistic texture.
+    motion: >
+      Locked macro shot. A hand enters frame, gathers the coins into a cloth
+      pouch, candle flickers in the blurred background, end as the pouch leaves
+      frame.
+    anchor: "thirty pieces of silver"
+    fit: trim
+```

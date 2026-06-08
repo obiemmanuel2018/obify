@@ -1188,6 +1188,93 @@ def generate_motion_cmd(
         raise SystemExit(1)
 
 
+@generate_cmd.command(name="video")
+@click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="Preview video generation jobs without writing cache metadata.",
+)
+@click.option("--force", is_flag=True, help="Regenerate even if video outputs exist.")
+@click.option(
+    "--provider",
+    "provider_override",
+    type=_GEN_PROVIDER_CHOICE,
+    default=None,
+    help="Execute video generation with a provider override.",
+)
+@click.option("--retry-attempts", type=int, default=None, help="Override provider retry attempts.")
+@click.option("--retry-delay", type=float, default=None, help="Override initial retry delay in seconds.")
+@click.option("--retry-backoff", type=float, default=None, help="Override retry backoff factor.")
+@click.option(
+    "--allow-unapproved-plan",
+    is_flag=True,
+    help="Run video generation even when manifest.yaml lacks current approved-plan provenance.",
+)
+@click.pass_context
+def generate_video_cmd(
+    ctx: click.Context,
+    video_path: Path,
+    dry_run: bool,
+    force: bool,
+    provider_override: str | None,
+    retry_attempts: int | None,
+    retry_delay: float | None,
+    retry_backoff: float | None,
+    allow_unapproved_plan: bool,
+) -> None:
+    """Generate declared video assets."""
+    from obify.generation.video import build_video
+
+    settings: Settings = ctx.obj["settings"]
+    video_path = _resolve_video_path(video_path, settings)
+    if not (video_path / "manifest.yaml").exists():
+        click.secho(f"error: no manifest.yaml at {video_path / 'manifest.yaml'}", fg="red")
+        raise SystemExit(2)
+
+    try:
+        _require_current_plan_for_generation(
+            video_path,
+            allow_unapproved_plan=allow_unapproved_plan,
+            dry_run=dry_run,
+        )
+        _validate_retry_options(retry_attempts, retry_delay, retry_backoff)
+        providers = _generation_provider_registry(settings, provider_override=provider_override)
+        retry_policy = _generation_retry_policy(
+            settings,
+            max_attempts=retry_attempts,
+            initial_delay_sec=retry_delay,
+            backoff_factor=retry_backoff,
+        )
+        with _GenerationLoader("generating video") as loader:
+            result = build_video(
+                video_path,
+                force=force,
+                dry_run=dry_run,
+                providers=providers,
+                provider_override=provider_override,
+                retry_policy=retry_policy,
+                progress_callback=loader.update,
+            )
+    except Exception as exc:
+        click.secho(f"video generation error: {exc}", fg="red")
+        raise SystemExit(1)
+
+    label = "Video generation dry run" if dry_run else "Video generation"
+    click.secho(f"{label}: {video_path.name}", fg="cyan")
+    if not result.run.results:
+        click.echo("No generated video declared.")
+        return
+    for item in result.run.results:
+        rel_output = _relative_to_video(item.job.output_path, video_path)
+        click.echo(f"- {item.status.value:<9} {item.job.scene_id:<12} {rel_output}")
+        if item.error:
+            click.echo(f"  error: {item.error}")
+    if result.run.failed:
+        raise SystemExit(1)
+
+
 @generate_cmd.command(name="music")
 @click.argument("video_path", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option(

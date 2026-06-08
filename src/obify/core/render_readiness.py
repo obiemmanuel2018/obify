@@ -6,7 +6,7 @@ from pathlib import Path
 from obify.core.anchor_validation import validate_manifest_anchors
 from obify.core.assembler import assemble
 from obify.core.asset_quality import file_fingerprint, inspect_still_quality
-from obify.core.models import MotionVisual, SceneList, StillVisual
+from obify.core.models import MotionVisual, SceneList, StillVisual, VideoVisual
 from obify.core.settings import Settings
 
 
@@ -179,6 +179,8 @@ def _check_scenes(
                 )
             elif isinstance(visual, MotionVisual):
                 _check_file(visual.path, "motion visual", scene.id, issues)
+            elif isinstance(visual, VideoVisual):
+                _check_file(visual.path, "video visual", scene.id, issues)
         if scene.visuals and abs(visual_total - scene.duration_sec) > 0.1:
             _issue(
                 issues,

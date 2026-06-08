@@ -44,15 +44,25 @@ def _constraints(
     content_mode: str | None = None,
     format_profile: str | None = None,
 ) -> dict[str, Any]:
+    visual_strategy = settings.development.visual_strategy
     budgets = settings.development.budgets
     motion_budget = budgets.motion_scenes
     still_clip_budget = budgets.still_clips_per_scene
     max_motion_clips = motion_budget.count if motion_budget.mode in {"max", "exact"} else None
     max_visual_clips_per_scene = still_clip_budget.count if still_clip_budget.count >= 0 else None
+    allowed_clip_types = ["still"]
+    if visual_strategy.motion.mode != "off" and not (
+        motion_budget.mode == "max" and motion_budget.count <= 0
+    ):
+        allowed_clip_types.append("motion")
+    if visual_strategy.video.mode != "off":
+        allowed_clip_types.append("video")
     visual_rules = [
         "Use type='still' for ordinary generated images.",
-        "Use type='motion' only when media_limits.motion_scenes allows it.",
+        "Use type='motion' only for high-impact moments where movement materially improves the beat.",
+        "Use type='video' when the beat calls for source footage, b-roll, interview material, or generated text-to-video.",
         "When motion is not allowed, express camera movement through ken_burns on still clips.",
+        "Treat strategy targets as quality/cost guidance, not a reason to weaken scene coverage.",
         "Choose directorial metadata only from directorial_metadata.",
     ]
     pacing = visual_pacing_contract(content_mode=content_mode, format_profile=format_profile)
@@ -70,34 +80,44 @@ def _constraints(
             ),
             "Every clip must have an exact anchor_text phrase from the voiceover so timing can be inferred.",
             (
-                "When max_visual_clips_per_scene conflicts with pacing, keep the strongest distinct beats and avoid "
+                "When a visual cap conflicts with pacing, keep the strongest distinct beats and avoid "
                 "repeating the same subject or composition."
             ),
         ]
     )
     visual_rules.extend(_profile_visual_rules(content_mode=content_mode, format_profile=format_profile))
     if max_visual_clips_per_scene is not None:
-        visual_rules.insert(3, "Do not exceed max_visual_clips_per_scene.")
+        visual_rules.insert(
+            3,
+            "Stay near max_visual_clips_per_scene when possible, but prioritize coherent narration-led coverage.",
+        )
     return {
-        "media_limits": {
-            "motion_scenes": motion_budget.count,
-            "still_clips_per_scene": still_clip_budget.count,
+        "media_strategy": {
+            "stills": {
+                "max_per_scene": visual_strategy.stills.max_per_scene,
+            },
+            "motion": {
+                "mode": visual_strategy.motion.mode,
+                "target_per_episode": visual_strategy.motion.target_per_episode,
+            },
+            "video": {
+                "mode": visual_strategy.video.mode,
+                "target_per_episode": visual_strategy.video.target_per_episode,
+            },
         },
         "visuals": {
-            "allowed_clip_types": (
-                ["still"]
-                if motion_budget.mode == "max" and motion_budget.count <= 0
-                else ["still", "motion"]
-            ),
+            "allowed_clip_types": allowed_clip_types,
             "max_motion_clips": max_motion_clips,
             "max_visual_clips_per_scene": max_visual_clips_per_scene,
             "motion_selection_strategy": motion_budget.strategy,
+            "video_selection_strategy": "source_or_high_impact",
             "still_clip_density_strategy": still_clip_budget.strategy,
             "visual_beat_pacing": pacing,
             "supported_transitions": list(get_args(TransitionIn)),
             "supported_ken_burns": list(KEN_BURNS_VARIANTS),
             "supported_still_fits": list(get_args(StillFit)),
             "supported_motion_fits": list(get_args(MotionFit)),
+            "supported_video_fits": list(get_args(MotionFit)),
             "directorial_metadata": {
                 "shot_type": list(get_args(ShotType)),
                 "edit": {

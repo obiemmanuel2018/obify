@@ -4,7 +4,7 @@ from pathlib import Path
 from obify.core.models import (
     AmbienceSettings, AudioSettings, CameraSettings, EditSettings, GradeSettings, IntroOutro,
     MotionVisual, MusicSettings, OutputSettings, Scene, SceneList, SoundEffectSettings,
-    StillVisual, TextOverlay, VisualClip, VoiceoverCleanupSettings,
+    StillVisual, TextOverlay, VideoVisual, VisualClip, VoiceoverCleanupSettings,
 )
 from obify.renderers.ffmpeg.filtergraph import (
     build_chunked_stitch_command,
@@ -160,6 +160,15 @@ def _motion_scene(idx, duration, fit="loop"):
     )
 
 
+def _video_scene(idx, duration, fit="trim"):
+    return Scene(
+        id=f"v-{idx}", start_sec=0.0, duration_sec=duration,
+        voiceover_path=Path(f"/abs/vo-{idx}.mp3"),
+        visuals=[VisualClip(visual=VideoVisual(path=Path(f"/abs/video-{idx}.mp4"), fit=fit), duration_sec=None)],
+        transition_in=None if idx == 0 else "cut",
+    )
+
+
 def test_motion_loop_input_uses_stream_loop():
     sl = _scene_list([_motion_scene(0, 4.0, fit="loop")])
     cmd = build_command(sl, Path("/out/v.mp4"))
@@ -183,6 +192,29 @@ def test_motion_trim_input_just_uses_t():
     # No -stream_loop for trim
     assert "-stream_loop" not in cmd[: i - 1]
     assert "tpad=stop_mode=clone:stop_duration=4,trim=duration=4" in fc
+
+
+def test_video_trim_input_uses_t_and_exports_finite_source():
+    sl = _scene_list([_video_scene(0, 4.0, fit="trim")])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    i = cmd.index("/abs/video-0.mp4")
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert cmd[i - 1] == "-i"
+    assert cmd[i - 2] == "4"
+    assert cmd[i - 3] == "-t"
+    assert "-stream_loop" not in cmd[: i - 1]
+    assert "tpad=stop_mode=clone:stop_duration=4,trim=duration=4" in fc
+
+
+def test_video_loop_input_uses_stream_loop():
+    sl = _scene_list([_video_scene(0, 4.0, fit="loop")])
+    cmd = build_command(sl, Path("/out/v.mp4"))
+    i = cmd.index("/abs/video-0.mp4")
+    assert cmd[i - 1] == "-i"
+    assert cmd[i - 2] == "4"
+    assert cmd[i - 3] == "-t"
+    assert cmd[i - 4] == "-1"
+    assert cmd[i - 5] == "-stream_loop"
 
 
 def test_motion_stretch_raises():

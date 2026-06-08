@@ -26,6 +26,7 @@ class TopicDiscoveryWriteResult:
 @dataclass(frozen=True)
 class TopicSelectionResult:
     story_path: Path
+    research_path: Path
     topic: DiscoveryTopic
 
 
@@ -72,8 +73,9 @@ def select_discovery_topic(story_path: Path, topic_number: int) -> TopicSelectio
     selected = next((topic for topic in topics if topic.index == topic_number), None)
     if selected is None:
         raise IndexError(f"topic {topic_number} was not found in {topics_path}")
-    _write_story_discovery_section(story_path, render_selected_topic_markdown(selected))
-    return TopicSelectionResult(story_path=story_path, topic=selected)
+    research_path = story_path.parent / "research.md"
+    _write_markdown_section(research_path, render_selected_topic_markdown(selected))
+    return TopicSelectionResult(story_path=story_path, research_path=research_path, topic=selected)
 
 
 def extract_discovery_topics(report: str, *, max_topics: int) -> tuple[DiscoveryTopic, ...]:
@@ -120,13 +122,115 @@ def render_topic_discovery_markdown(
 
 
 def render_selected_topic_markdown(topic: DiscoveryTopic) -> str:
-    return (
-        "# Discovery Result\n\n"
-        "Use this selected topic as the episode seed. The Producer should expand it with research evidence, "
-        "preserve uncertainty, and avoid unsupported claims.\n\n"
-        f"## Selected Topic {topic.index}: {topic.title}\n\n"
-        f"{topic.body.strip()}\n"
+    fields = _topic_fields(topic.body)
+    lines = [
+        "# Discovery Result",
+        "",
+        "Use this selected topic as the episode seed. The Producer should expand it with research evidence, preserve uncertainty, and avoid unsupported claims.",
+        "",
+        f"## Selected Topic {topic.index}: {_repair_text(topic.title)}",
+        "",
+    ]
+    why = _clean_field(fields.get("why it matters"))
+    if why:
+        lines.extend(["### Why It Matters", "", why, ""])
+    if not fields:
+        notes = _clean_field(topic.body)
+        if notes and notes != topic.title:
+            lines.extend(["### Topic Notes", "", notes, ""])
+    freshness = _clean_field(fields.get("freshness"))
+    if freshness:
+        lines.extend(["### Freshness", "", freshness, ""])
+    evidence = _clean_field(fields.get("evidence"))
+    if evidence:
+        lines.extend(["### Evidence Seed", "", evidence, ""])
+    uncertainty = _clean_field(fields.get("uncertainty"))
+    if uncertainty:
+        lines.extend(["### Uncertainty", "", uncertainty, ""])
+    sources = _source_urls_from_topic(topic.body)
+    if sources:
+        lines.extend(["### Source URLs", ""])
+        lines.extend(f"- {url}" for url in sources)
+        lines.append("")
+    lines.extend(
+        [
+            "### Next Step",
+            "",
+            "Run `obify research run episode-01` to verify, expand, and normalize the evidence before script development.",
+            "",
+        ]
     )
+    return "\n".join(lines)
+
+
+def _topic_fields(body: str) -> dict[str, str]:
+    labels = (
+        "why it matters",
+        "freshness",
+        "evidence",
+        "visual potential",
+        "uncertainty",
+        "sources",
+    )
+    pattern = re.compile(
+        r"(?ims)^\s*(Why it matters|Freshness|Evidence|Visual potential|Uncertainty|Sources)\s*:\s*(.*?)(?=^\s*(?:Why it matters|Freshness|Evidence|Visual potential|Uncertainty|Sources)\s*:|\Z)"
+    )
+    fields: dict[str, str] = {}
+    for match in pattern.finditer(body):
+        key = match.group(1).strip().lower()
+        if key in labels:
+            fields[key] = match.group(2).strip()
+    return fields
+
+
+def _clean_field(value: str | None) -> str | None:
+    if not value:
+        return None
+    text = re.sub(r"(?m)^#{1,6}\s+", "", value)
+    text = re.sub(r"\s+", " ", text).strip()
+    text = _repair_text(text)
+    if not text or _looks_like_page_chrome(text):
+        return None
+    return _trim_text(text, max_chars=520)
+
+
+def _looks_like_page_chrome(text: str) -> bool:
+    compact = re.sub(r"[^A-Za-z]", "", text)
+    return (
+        "NewsPoliticsTechFactCheckSports" in compact
+        or "FacebookInstagramThreadsYouTube" in compact
+        or len(text) > 1200
+        and text.count(".") < 3
+    )
+
+
+def _trim_text(text: str, *, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    trimmed = text[:max_chars].rstrip()
+    sentence = max(trimmed.rfind("."), trimmed.rfind("?"), trimmed.rfind("!"))
+    if sentence >= 160:
+        return trimmed[: sentence + 1]
+    word = trimmed.rfind(" ")
+    return trimmed[:word].rstrip() + "..." if word > 0 else trimmed + "..."
+
+
+def _source_urls_from_topic(body: str) -> tuple[str, ...]:
+    urls: list[str] = []
+    for match in re.finditer(r"https?://[^\s<>\]\)]+", body):
+        url = match.group(0).rstrip(".,;:)]}")
+        if url:
+            urls.append(url)
+    return tuple(dict.fromkeys(urls))
+
+
+def _repair_text(value: str) -> str:
+    if not any(marker in value for marker in ("â", "Ã", "Â")):
+        return value
+    try:
+        return value.encode("latin1").decode("utf-8")
+    except UnicodeError:
+        return value
 
 
 def _topics_from_headings(text: str, *, max_topics: int) -> tuple[DiscoveryTopic, ...]:
@@ -173,8 +277,8 @@ def _topics_from_numbered_list(text: str, *, max_topics: int) -> tuple[Discovery
     return tuple(topics)
 
 
-def _write_story_discovery_section(story_path: Path, discovery_markdown: str) -> None:
-    text = story_path.read_text(encoding="utf-8")
+def _write_markdown_section(path: Path, discovery_markdown: str) -> None:
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
     section = discovery_markdown.strip()
     if re.search(r"(?m)^#\s+Discovery Result\s*$", text):
         updated = re.sub(
@@ -185,4 +289,4 @@ def _write_story_discovery_section(story_path: Path, discovery_markdown: str) ->
         )
     else:
         updated = text.rstrip() + "\n\n" + section + "\n"
-    story_path.write_text(updated, encoding="utf-8")
+    path.write_text(updated.lstrip(), encoding="utf-8")

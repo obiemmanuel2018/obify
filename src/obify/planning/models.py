@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 
-AssetKind = Literal["voiceover", "still", "motion", "music", "sfx"]
+AssetKind = Literal["voiceover", "still", "motion", "video", "music", "sfx"]
 
 
 @dataclass(frozen=True)
@@ -249,7 +249,7 @@ def _visual_clip_from_dict(data: Any) -> PlannedVisualClip:
     if not isinstance(data, dict):
         raise ValueError("each visual clip must be an object")
     clip_type = _required_str(data, "type")
-    asset_kind: AssetKind = "motion" if clip_type == "motion" else "still"
+    asset_kind: AssetKind = "motion" if clip_type == "motion" else "video" if clip_type == "video" else "still"
     asset = _asset_from_dict(data.get("asset"), asset_kind)
     source_asset = _optional_asset_from_dict(data.get("source_asset"), "still")
     return PlannedVisualClip(

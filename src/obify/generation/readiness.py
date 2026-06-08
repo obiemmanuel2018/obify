@@ -64,7 +64,7 @@ def check_generation_readiness(
     for job in plan.jobs:
         _check_job_shape(job, provider_override=provider_override, issues=issues)
         _check_output_parent(job, issues)
-        _check_motion_source(job, planned_outputs, issues)
+        _check_video_source(job, planned_outputs, issues)
         if job.status == JobStatus.PENDING:
             _check_character_lock(job, issues)
             _check_provider(
@@ -95,6 +95,7 @@ def _check_job_shape(
     if job.asset_type in {
         AssetType.STILL,
         AssetType.MOTION,
+        AssetType.VIDEO,
         AssetType.VOICEOVER,
         AssetType.MUSIC,
         AssetType.SFX,
@@ -115,20 +116,26 @@ def _check_output_parent(
         )
 
 
-def _check_motion_source(
+def _check_video_source(
     job: GenerationJob,
     planned_outputs: set[Path],
     issues: list[GenerationReadinessIssue],
 ) -> None:
-    if job.asset_type != AssetType.MOTION:
+    if job.asset_type not in {AssetType.MOTION, AssetType.VIDEO}:
         return
     if job.source_path is None:
-        _issue(issues, "error", "motion source image is required", job)
+        if job.asset_type == AssetType.MOTION:
+            _issue(issues, "error", "motion source image is required", job)
         return
     source = job.source_path.resolve()
     if source.exists() or source in planned_outputs:
         return
-    _issue(issues, "error", f"motion source image is missing: {job.source_path}", job)
+    _issue(
+        issues,
+        "error",
+        f"{job.asset_type.value} source image is missing: {job.source_path}",
+        job,
+    )
 
 
 def _check_character_lock(

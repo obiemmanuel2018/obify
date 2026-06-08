@@ -20,10 +20,15 @@ Automation/
           brand/
           stills/
           motion/
+          video/
           music/
           sfx/
         videos/
           episode-01-shiphrah-puah/
+            story.md
+            research.md
+            production.md
+            source-material.md
             script.md
             obify.yaml
             manifest.yaml
@@ -35,6 +40,7 @@ Automation/
               voiceover/
               stills/
               motion/
+              video/
               music/
               sfx/
             output/
@@ -83,6 +89,7 @@ assets/
   brand/
   stills/
   motion/
+  video/
   music/
   sfx/
 ```
@@ -93,8 +100,8 @@ Episode manifests can reference these with paths like
 should guide planning.
 
 Use `assets/brand/` for reusable brand media and templates. Timeline-ready
-images should live in `assets/stills/`; motion clips should live in
-`assets/motion/`.
+images should live in `assets/stills/`; still-to-motion outputs should live in
+`assets/motion/`; imported source footage should live in `assets/video/`.
 
 `videos/`
 
@@ -109,9 +116,25 @@ compile this into a production plan and then into `manifest.yaml`.
 `story.md`
 
 Optional rough-story input. Run `obify script develop story.md` to create or
-replace the episode `script.md` before planning. This is the story-development
-agent step in the production workflow; planning itself stays
-local and script-first.
+replace the episode `script.md` before planning. Keep this file focused on the
+clean episode seed: what the episode is about.
+
+`research.md`
+
+Research-only input. Put discovery selections, research questions, source URLs,
+uncertainty, and verification tasks here. `obify discover select` writes the
+selected topic into this file.
+
+`production.md`
+
+Development-agent direction. Put tone, pacing, visual treatment, narration,
+sound, presentation, and avoidance notes here.
+
+`source-material.md`
+
+Raw user-supplied material. Paste links, excerpts, transcripts, documents,
+claims, notes, or approved references here. Research and production agents can
+use it as supplied context.
 
 `obify.yaml`
 

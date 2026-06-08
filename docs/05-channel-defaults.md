@@ -72,6 +72,21 @@ opening:
   channel_announcement:
     enabled: true
     ident_image_path: assets/brand/intent.png
+development:
+  visual_strategy:
+    stills:
+      max_per_scene: null
+    motion:
+      mode: selective
+      target_per_episode: 4
+    video:
+      mode: selective
+      target_per_episode: 3
+  audio_strategy:
+    music:
+      target_tracks: 2
+    sfx:
+      target_cues: 6
 defaults:
   output:
     resolution: 1920x1080
@@ -96,9 +111,14 @@ defaults:
         reference_model: openai/gpt-image-2/edit
         size: landscape_16_9
       motion:
+        provider: depthflow
+        model: cinematic-parallax
+        duration: 5
+      video:
         provider: fal
-        model: fal-ai/kling-video/v2.1/master/image-to-video
-        duration_sec: 5
+        model: bytedance/seedance-2.0/text-to-video
+        duration: 8
+        resolution: 720p
       voiceover:
         provider: elevenlabs
         model: eleven_multilingual_v2
@@ -184,8 +204,7 @@ the shortlist, then select the episode topic:
 obify discover select episode-01 --topic 2
 ```
 
-Selection adds a `Discovery Result` section to `story.md` for the development
-agents.
+Selection adds a `Discovery Result` section to `research.md`.
 
 `research.selected_topic.depth` controls the follow-up `obify research run`
 pass after a discovered topic has been selected.
@@ -196,7 +215,8 @@ obify script develop episode-01
 ```
 
 If the user already knows the episode topic, skip discovery for that episode.
-Write the topic and research direction in `story.md`, then run:
+Write the episode seed in `story.md`, research direction in `research.md`, and
+supplied source material in `source-material.md`, then run:
 
 ```powershell
 obify research run episode-01
@@ -213,6 +233,20 @@ to repeat them.
 
 Defines the default Remotion profile and visual guardrails. Episode frontmatter
 or scene output can still specialize the presentation profile when needed.
+
+`development.visual_strategy`
+
+Controls the channel's script-development visual density and motion/video cost
+targets before assets are generated. Keep this in `channel.yaml` when different
+channels need different visual pacing. Global `obify.settings.yaml`
+`planning.development.visual_strategy` remains a fallback for channels that do
+not set it.
+
+`development.audio_strategy`
+
+Controls the channel's music-bed and SFX cue targets during script development.
+Like visual strategy, it is a quality/cost target, not a strict creative quota.
+Global settings remain the fallback.
 
 `brand`
 
@@ -340,19 +374,29 @@ If the voice sounds watery or metallic, reduce the strength by using
 Default providers and models for generated source assets. Episode manifests can
 still override these per job.
 
-Use `fal` for generated stills and still-to-motion clips, `elevenlabs` for
-generated voiceovers, `elevenlabs_music` for generated music, and
-`elevenlabs_sfx` for generated sound effects. The recommended default motion
-model is Kling 2.1 Master through fal.ai:
+Use `fal` for generated stills and generated video clips, `depthflow` for
+default still-to-motion/parallax clips, `elevenlabs` for generated voiceovers,
+`elevenlabs_music` for generated music, and `elevenlabs_sfx` for generated
+sound effects. The recommended default motion provider is DepthFlow:
 
 ```yaml
 generation:
   defaults:
     motion:
+      provider: depthflow
+      model: cinematic-parallax
+      duration: 5
+    video:
       provider: fal
-      model: fal-ai/kling-video/v2.1/master/image-to-video
-      duration_sec: 5
+      model: bytedance/seedance-2.0/text-to-video
+      duration: 8
+      resolution: 720p
 ```
+
+Use `generation.defaults.video` for generated video clips. Compiled
+script-generated video normally generates a keyframe first, then animates it for
+more controlled results. Imported footage declared with `source_path` does not
+use provider/model defaults.
 
 For generated stills, `model` controls normal image generation. `reference_model`
 controls the reference-capable image endpoint used when a still job includes

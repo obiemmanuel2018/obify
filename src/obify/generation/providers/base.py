@@ -97,6 +97,7 @@ class ProviderRegistry:
         providers = {
             AssetType.STILL: self._image,
             AssetType.MOTION: self._video,
+            AssetType.VIDEO: self._video,
             AssetType.VOICEOVER: self._voice,
             AssetType.MUSIC: self._music,
             AssetType.SFX: self._sfx,

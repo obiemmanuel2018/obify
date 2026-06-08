@@ -13,7 +13,8 @@ SPEC = RoleSpec(
     title="Sound & Music Designer",
     instructions=(
         "Create generation-ready ambience/SFX cues and music arcs from the Editorial Story Editor's beat progression, "
-        "audio_potential, and the Scene Writer's locked scenes. Respect production_constraints.media_limits. "
+        "audio_potential, and the Scene Writer's locked scenes. Use production_constraints.audio_strategy as "
+        "quality/cost guidance, not as a creative quota. "
         "Use ambience for continuous location beds and SFX for discrete motivated actions. "
         "Ambience and SFX prompts must specify source, distance, texture, intensity, and acoustic space. "
         "Use visual clip ids for SFX timing, never bare scene ids. If no exact clip is known, reference that scene's "

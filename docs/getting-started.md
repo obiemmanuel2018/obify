@@ -85,8 +85,10 @@ Use `--query` when you want to narrow the scan inside the channel beat:
 obify discover topics episode-01 --query "rare earth export controls" --limit 5
 ```
 
-If you already know the episode topic, skip discovery. Put the topic and
-research direction in `story.md`, then run research before script development:
+If you already know the episode topic, skip discovery. Put the episode seed in
+`story.md`, research direction in `research.md`, making notes in
+`production.md`, and raw supplied material in `source-material.md`. Then run
+research before script development:
 
 ```powershell
 obify research run episode-01
@@ -142,6 +144,9 @@ Automation/
             output/
             cache/
             story.md
+            research.md
+            production.md
+            source-material.md
             obify.yaml
 ```
 
@@ -152,8 +157,9 @@ The simple rule:
 - `obify.settings.yaml` tells obify where the content lives.
 - `channel.yaml` stores shared channel defaults.
 - Channel-level `assets/` stores reusable brand, still, motion, and music files.
-- Each episode starts with `story.md`; `script.md` is added by script
-  development or written manually, then compiles to `manifest.yaml`.
+- Each episode starts with `story.md`, `research.md`, `production.md`, and
+  `source-material.md`; `script.md` is added by script development or written
+  manually, then compiles to `manifest.yaml`.
 
 ## What To Read Later
 

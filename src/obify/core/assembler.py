@@ -7,12 +7,16 @@ from obify.core.manifest import (
     ManifestModel,
     GeneratedMotionVisualClipSpec,
     GeneratedMotionVisualSpec,
+    GeneratedVideoVisualClipSpec,
+    GeneratedVideoVisualSpec,
     GeneratedStillVisualClipSpec,
     GeneratedVoiceoverSpec,
     StillVisualSpec,
     MotionVisualSpec,
     StillVisualClipSpec,
     MotionVisualClipSpec,
+    VideoVisualSpec,
+    VideoVisualClipSpec,
     load_manifest,
 )
 from obify.core.models import (
@@ -31,6 +35,7 @@ from obify.core.models import (
     SoundEffectSettings,
     StillVisual,
     TextOverlay,
+    VideoVisual,
     Visual,
     VisualClip,
     VoiceoverCleanupSettings,
@@ -117,9 +122,15 @@ def _visual(
     if isinstance(spec, (MotionVisualSpec, MotionVisualClipSpec)):
         abs_path = _resolve_asset(spec.path, base=base, asset_root=asset_root)
         return MotionVisual(path=abs_path, fit=spec.fit)
+    if isinstance(spec, (VideoVisualSpec, VideoVisualClipSpec)):
+        abs_path = _resolve_asset(spec.path, base=base, asset_root=asset_root)
+        return VideoVisual(path=abs_path, fit=spec.fit)
     if isinstance(spec, (GeneratedMotionVisualSpec, GeneratedMotionVisualClipSpec)):
         abs_path = _resolve_asset(spec.output, base=base, asset_root=asset_root)
         return MotionVisual(path=abs_path, fit=spec.fit)
+    if isinstance(spec, (GeneratedVideoVisualSpec, GeneratedVideoVisualClipSpec)):
+        abs_path = _resolve_asset(spec.output, base=base, asset_root=asset_root)
+        return VideoVisual(path=abs_path, fit=spec.fit)
     raise TypeError(f"unknown visual spec: {spec!r}")
 
 

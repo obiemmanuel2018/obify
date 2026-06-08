@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Union
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from obify.core.models import CameraMove, KenBurns
 
@@ -53,7 +53,22 @@ class MotionVisualSpec(_Strict):
     type: Literal["motion"]
     path: str
     fit: Literal["loop", "trim", "stretch"] = "loop"
-    duration_sec: float | None = Field(default=None, gt=0)
+    duration_sec: float | None = Field(
+        default=None,
+        gt=0,
+        validation_alias=AliasChoices("duration", "duration_sec"),
+    )
+
+
+class VideoVisualSpec(_Strict):
+    type: Literal["video"]
+    path: str
+    fit: Literal["loop", "trim", "stretch"] = "trim"
+    duration_sec: float | None = Field(
+        default=None,
+        gt=0,
+        validation_alias=AliasChoices("duration", "duration_sec"),
+    )
 
 
 class GenerationSpec(_Strict):
@@ -63,7 +78,11 @@ class GenerationSpec(_Strict):
     preset: str | None = None
     prompt: str | None = None
     negative_prompt: str | None = None
-    duration_sec: float | None = Field(default=None, gt=0)
+    duration_sec: float | None = Field(
+        default=None,
+        gt=0,
+        validation_alias=AliasChoices("duration", "duration_sec"),
+    )
     resolution: str | None = None
     size: str | None = None
     voice: str | None = None
@@ -110,12 +129,34 @@ class GeneratedMotionVisualSpec(_Strict):
     source: str
     output: str
     fit: Literal["loop", "trim", "stretch"] = "loop"
-    duration_sec: float | None = Field(default=None, gt=0)
+    duration_sec: float | None = Field(
+        default=None,
+        gt=0,
+        validation_alias=AliasChoices("duration", "duration_sec"),
+    )
+    generation: GenerationSpec = Field(default_factory=GenerationSpec)
+
+
+class GeneratedVideoVisualSpec(_Strict):
+    type: Literal["generated_video"]
+    output: str
+    fit: Literal["loop", "trim", "stretch"] = "trim"
+    duration_sec: float | None = Field(
+        default=None,
+        gt=0,
+        validation_alias=AliasChoices("duration", "duration_sec"),
+    )
     generation: GenerationSpec = Field(default_factory=GenerationSpec)
 
 
 VisualSpec = Annotated[
-    Union[StillVisualSpec, MotionVisualSpec, GeneratedMotionVisualSpec],
+    Union[
+        StillVisualSpec,
+        MotionVisualSpec,
+        VideoVisualSpec,
+        GeneratedMotionVisualSpec,
+        GeneratedVideoVisualSpec,
+    ],
     Field(discriminator="type"),
 ]
 
@@ -149,7 +190,33 @@ class MotionVisualClipSpec(_Strict):
     path: str
     fit: Literal["loop", "trim", "stretch"] = "loop"
     anchor: str | None = None
-    duration_sec: float | None = Field(default=None, gt=0)
+    duration_sec: float | None = Field(
+        default=None,
+        gt=0,
+        validation_alias=AliasChoices("duration", "duration_sec"),
+    )
+    shot_type: Literal["establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"] | None = None
+    edit: EditSpec | None = None
+    camera: CameraSpec | None = None
+    grade: GradeSpec | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_removed_fields(cls, data: Any) -> Any:
+        return _reject_removed_visual_fields(data)
+
+
+class VideoVisualClipSpec(_Strict):
+    id: str | None = None
+    type: Literal["video"]
+    path: str
+    fit: Literal["loop", "trim", "stretch"] = "trim"
+    anchor: str | None = None
+    duration_sec: float | None = Field(
+        default=None,
+        gt=0,
+        validation_alias=AliasChoices("duration", "duration_sec"),
+    )
     shot_type: Literal["establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"] | None = None
     edit: EditSpec | None = None
     camera: CameraSpec | None = None
@@ -171,7 +238,37 @@ class GeneratedMotionVisualClipSpec(_Strict):
     source_generation: GenerationSpec | None = None
     characters: list[str] = Field(default_factory=list)
     anchor: str | None = None
-    duration_sec: float | None = Field(default=None, gt=0)
+    duration_sec: float | None = Field(
+        default=None,
+        gt=0,
+        validation_alias=AliasChoices("duration", "duration_sec"),
+    )
+    shot_type: Literal["establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"] | None = None
+    edit: EditSpec | None = None
+    camera: CameraSpec | None = None
+    grade: GradeSpec | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_removed_fields(cls, data: Any) -> Any:
+        return _reject_removed_visual_fields(data)
+
+
+class GeneratedVideoVisualClipSpec(_Strict):
+    id: str | None = None
+    type: Literal["generated_video"]
+    source: str | None = None
+    output: str
+    fit: Literal["loop", "trim", "stretch"] = "trim"
+    generation: GenerationSpec = Field(default_factory=GenerationSpec)
+    source_generation: GenerationSpec | None = None
+    characters: list[str] = Field(default_factory=list)
+    anchor: str | None = None
+    duration_sec: float | None = Field(
+        default=None,
+        gt=0,
+        validation_alias=AliasChoices("duration", "duration_sec"),
+    )
     shot_type: Literal["establishing", "medium", "closeup", "insert", "reaction", "detail", "final_hold"] | None = None
     edit: EditSpec | None = None
     camera: CameraSpec | None = None
@@ -205,7 +302,14 @@ class GeneratedStillVisualClipSpec(_Strict):
 
 
 VisualClipSpec = Annotated[
-    Union[StillVisualClipSpec, MotionVisualClipSpec, GeneratedMotionVisualClipSpec, GeneratedStillVisualClipSpec],
+    Union[
+        StillVisualClipSpec,
+        MotionVisualClipSpec,
+        VideoVisualClipSpec,
+        GeneratedMotionVisualClipSpec,
+        GeneratedVideoVisualClipSpec,
+        GeneratedStillVisualClipSpec,
+    ],
     Field(discriminator="type"),
 ]
 
@@ -552,7 +656,11 @@ class AssetGenerationDefaults(_Strict):
     model: str | None = None
     reference_model: str | None = None
     preset: str | None = None
-    duration_sec: float | None = Field(default=None, gt=0)
+    duration_sec: float | None = Field(
+        default=None,
+        gt=0,
+        validation_alias=AliasChoices("duration", "duration_sec"),
+    )
     resolution: str | None = None
     size: str | None = None
     voice: str | None = None
@@ -561,6 +669,7 @@ class AssetGenerationDefaults(_Strict):
 class GenerationDefaultsSpec(_Strict):
     stills: AssetGenerationDefaults = Field(default_factory=AssetGenerationDefaults)
     motion: AssetGenerationDefaults = Field(default_factory=AssetGenerationDefaults)
+    video: AssetGenerationDefaults = Field(default_factory=AssetGenerationDefaults)
     voiceover: AssetGenerationDefaults = Field(default_factory=AssetGenerationDefaults)
     music: AssetGenerationDefaults = Field(default_factory=AssetGenerationDefaults)
     sfx: AssetGenerationDefaults = Field(default_factory=AssetGenerationDefaults)

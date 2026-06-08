@@ -22,6 +22,8 @@ class ContentDevelopmentRequest:
     format_profile: str = "long_form_narrative"
     character_policy: str | None = None
     topic: str | None = None
+    research_brief: str | None = None
+    production_notes: str | None = None
     source_material: str | None = None
     reporting_cutoff: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -97,6 +99,8 @@ class VisualClip:
     edit: dict[str, Any] | None = None
     camera: dict[str, Any] | None = None
     grade: dict[str, Any] | None = None
+    priority: str | None = None
+    media_preference: str | None = None
     movement_reason: str | None = None
     notes: str | None = None
     source_path: str | None = None

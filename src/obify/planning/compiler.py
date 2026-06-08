@@ -58,6 +58,7 @@ def write_manifest_from_plan(
 def _manifest_dump_for_write(manifest: ManifestModel) -> dict[str, Any]:
     data = manifest.model_dump(mode="json", exclude_none=True)
     _strip_generated_audio_duration_fields(data)
+    _prefer_motion_video_duration_key(data)
     return data
 
 
@@ -85,6 +86,39 @@ def _strip_generated_audio_duration_fields(data: dict[str, Any]) -> None:
             generation = cue.get("generation")
             if isinstance(generation, dict):
                 generation.pop("duration_sec", None)
+
+
+def _prefer_motion_video_duration_key(data: dict[str, Any]) -> None:
+    generation = data.get("generation")
+    if isinstance(generation, dict):
+        defaults = generation.get("defaults")
+        if isinstance(defaults, dict):
+            for key in ("motion", "video"):
+                values = defaults.get(key)
+                if isinstance(values, dict) and "duration_sec" in values:
+                    values["duration"] = values.pop("duration_sec")
+
+    scenes = data.get("scenes")
+    if not isinstance(scenes, list):
+        return
+    for scene in scenes:
+        if not isinstance(scene, dict):
+            continue
+        visual = scene.get("visual")
+        if isinstance(visual, dict):
+            _prefer_visual_duration_key(visual)
+        visuals = scene.get("visuals")
+        if isinstance(visuals, list):
+            for item in visuals:
+                if isinstance(item, dict):
+                    _prefer_visual_duration_key(item)
+
+
+def _prefer_visual_duration_key(visual: dict[str, Any]) -> None:
+    if visual.get("type") not in {"motion", "video", "generated_motion", "generated_video"}:
+        return
+    if "duration_sec" in visual:
+        visual["duration"] = visual.pop("duration_sec")
 
 
 def manifest_from_plan(
@@ -287,7 +321,7 @@ def _scene_manifest(scene, duration_sec: float | None) -> dict[str, Any]:
             "type": "generated_motion",
             "source": source,
             "output": scene.motion.output,
-            "duration_sec": duration_sec,
+            "duration": duration_sec,
             "generation": _generation_spec(
                 scene.motion,
                 prompt=scene.motion.prompt,
@@ -401,6 +435,7 @@ def _music_manifest(
 
 def _visual_clip_manifest(scene, clip) -> dict[str, Any]:
     if clip.source_path:
+        duration_key = "duration" if clip.type in {"motion", "video"} else "duration_sec"
         return _drop_none(
             {
                 "id": clip.id,
@@ -409,7 +444,36 @@ def _visual_clip_manifest(scene, clip) -> dict[str, Any]:
                 "ken_burns": clip.ken_burns if clip.type == "still" else None,
                 "fit": clip.fit,
                 "anchor": clip.anchor,
-                "duration_sec": parse_duration_hint(clip.duration) if clip.duration else None,
+                duration_key: parse_duration_hint(clip.duration) if clip.duration else None,
+                "shot_type": clip.shot_type,
+                "edit": clip.edit,
+                "camera": clip.camera,
+                "grade": clip.grade,
+            }
+        )
+    if clip.type == "video":
+        return _drop_none(
+            {
+                "id": clip.id,
+                "type": "generated_video",
+                "source": clip.source_asset.output if clip.source_asset else None,
+                "output": clip.asset.output,
+                "generation": _generation_spec(
+                    clip.asset,
+                    prompt=clip.asset.prompt,
+                ),
+                "source_generation": (
+                    _generation_spec(
+                        clip.source_asset,
+                        prompt=clip.source_asset.prompt,
+                    )
+                    if clip.source_asset
+                    else None
+                ),
+                "characters": list(scene.characters) if clip.source_asset else None,
+                "fit": clip.fit,
+                "anchor": clip.anchor,
+                "duration": parse_duration_hint(clip.duration) if clip.duration else None,
                 "shot_type": clip.shot_type,
                 "edit": clip.edit,
                 "camera": clip.camera,
@@ -459,7 +523,7 @@ def _visual_clip_manifest(scene, clip) -> dict[str, Any]:
                 "fit": clip.fit,
                 "characters": list(scene.characters),
                 "anchor": clip.anchor,
-                "duration_sec": parse_duration_hint(clip.duration) if clip.duration else None,
+                "duration": parse_duration_hint(clip.duration) if clip.duration else None,
                 "shot_type": clip.shot_type,
                 "edit": clip.edit,
                 "camera": clip.camera,
@@ -850,7 +914,14 @@ def _generation_defaults(defaults: dict[str, Any]) -> dict[str, Any]:
     generation = defaults.get("generation") if isinstance(defaults, dict) else None
     if not isinstance(generation, dict):
         return {}
-    return _drop_none(generation)
+    generation = _drop_none(generation)
+    generation_defaults = generation.get("defaults")
+    if isinstance(generation_defaults, dict):
+        for key in ("motion", "video"):
+            values = generation_defaults.get(key)
+            if isinstance(values, dict) and "duration_sec" in values:
+                values["duration"] = values.pop("duration_sec")
+    return generation
 
 
 def _positive_duration(value: float, original: str) -> float:

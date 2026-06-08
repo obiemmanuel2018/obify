@@ -7,7 +7,7 @@ from pathlib import Path
 
 from obify.core.models import (
     AudioMixSettings, IntroOutro, MotionVisual, OutputSettings, Scene, SceneList, StillVisual,
-    VisualClip, VoiceoverCleanupSettings,
+    VideoVisual, VisualClip, VoiceoverCleanupSettings,
 )
 from obify.core.timeline import EditTimeline, TimelineClip, TimelineTransition
 from obify.core.timeline_compiler import (
@@ -96,7 +96,7 @@ def _video_input_args_for_clip(clip: VisualClip, *, duration: float) -> list[str
             return ["-i", visual.path.as_posix()]
         return ["-loop", "1", "-t", _fmt(duration),
                 "-i", visual.path.as_posix()]
-    if isinstance(visual, MotionVisual):
+    if isinstance(visual, (MotionVisual, VideoVisual)):
         if visual.fit == "loop":
             return ["-stream_loop", "-1", "-t", _fmt(duration),
                     "-i", visual.path.as_posix()]
@@ -105,7 +105,7 @@ def _video_input_args_for_clip(clip: VisualClip, *, duration: float) -> list[str
                     "-i", visual.path.as_posix()]
         if visual.fit == "stretch":
             raise NotImplementedError(
-                "MotionVisual fit=stretch is not supported by FFmpegRenderer."
+                f"{type(visual).__name__} fit=stretch is not supported by FFmpegRenderer."
             )
     raise NotImplementedError(f"unknown visual: {visual!r}")
 
@@ -240,7 +240,7 @@ def _per_input_video_filter_flat(
     ken_burns = _clip_ken_burns(clip, scene_idx=scene_idx, clip_idx=clip_idx)
     grade_filter = _grade_video_filter(clip.grade)
     motion_duration_filter = ""
-    if isinstance(visual, MotionVisual) and visual.fit == "trim":
+    if isinstance(visual, (MotionVisual, VideoVisual)) and visual.fit == "trim":
         # A finite motion source may be shorter than its effective crossfade
         # window. Hold its final frame so anchor-timed transitions do not drift.
         motion_duration_filter = (

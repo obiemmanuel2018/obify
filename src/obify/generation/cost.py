@@ -16,6 +16,7 @@ ELEVENLABS_SFX_COST_PER_SECOND_USD = 0.0036
 FALLBACK_UNIT_COST_USD = {
     AssetType.STILL: 0.05,
     AssetType.MOTION: 0.50,
+    AssetType.VIDEO: 0.75,
     AssetType.VOICEOVER: 0.10,
     AssetType.MUSIC: 0.25,
     AssetType.SFX: 0.05,
@@ -120,6 +121,8 @@ def estimate_job_cost(job: GenerationJob) -> CostLine:
     if provider == "fal" and job.asset_type == AssetType.STILL and _is_fal_flux_schnell(model):
         return _fal_still_cost(job)
     if provider == "fal" and job.asset_type == AssetType.MOTION and _is_fal_kling_21_master(model):
+        return _fal_motion_cost(job, timing_source=timing_source)
+    if provider == "fal" and job.asset_type == AssetType.VIDEO and _is_fal_kling_21_master(model):
         return _fal_motion_cost(job, timing_source=timing_source)
     if provider == "elevenlabs" and job.asset_type == AssetType.VOICEOVER:
         return _elevenlabs_voiceover_cost(job)
@@ -232,7 +235,7 @@ def timing_mode_from_sources(sources: tuple[str, ...] | list[str] | set[str]) ->
 
 
 def _timing_source(job: GenerationJob) -> str | None:
-    if job.asset_type not in {AssetType.MOTION, AssetType.MUSIC, AssetType.SFX}:
+    if job.asset_type not in {AssetType.MOTION, AssetType.VIDEO, AssetType.MUSIC, AssetType.SFX}:
         return None
     value = job.params.get("timing_source")
     return str(value) if value is not None else None

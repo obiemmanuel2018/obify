@@ -51,21 +51,31 @@ script parser or validation errors are sent back to the agent for repair before
 the draft is accepted. Agent input, raw attempts, and errors are stored under
 `cache/development/development.*.json`.
 
-Use script-development media limits in `obify.settings.yaml` to control paid
-generation cues before they reach the script:
+Use the script-development quality strategy in `channel.yaml` to guide visual
+pacing and paid generation cues before they reach the script:
 
 ```yaml
-planning:
-  development:
-    media_limits:
-      motion_scenes: 4
-      still_clips_per_scene: 6
-      music_tracks: 2
-      sfx_cues: 6
+development:
+  visual_strategy:
+    stills:
+      max_per_scene: null
+    motion:
+      mode: selective
+      target_per_episode: 4
+    video:
+      mode: selective
+      target_per_episode: 3
+  audio_strategy:
+    music:
+      target_tracks: 2
+    sfx:
+      target_cues: 6
 ```
 
-Each number is the maximum allowed. Use `0` to disable a cue family, or
-`null`/`-1` to allow unlimited useful cues.
+These settings are quality/cost targets, not creative quotas. Use `mode: off`
+to disable motion/video, or `mode: unlimited` when a production should not cap
+those useful cues. `obify.settings.yaml` can still provide
+`planning.development` as a global fallback.
 
 If you already have a production script, write `script.md` directly.
 

@@ -78,14 +78,20 @@ def research_run_cmd(
             reporting_cutoff=generated_cutoff,
             frontmatter={**request.frontmatter, "reporting_cutoff": generated_cutoff},
         )
-    selected_topic_query = _selected_discovery_topic_query(request.body)
-    metadata = _metadata_with_story_source_urls(request.metadata, request.body)
+    research_text = _combine_research_text(request)
+    selected_topic_query = _selected_discovery_topic_query(research_text)
+    metadata = _metadata_with_story_source_urls(request.metadata, research_text)
+    research_brief = getattr(request, "research_brief", None)
+    if isinstance(research_brief, str) and research_brief.strip():
+        metadata = {**metadata, "research_brief": research_brief.strip()}
+    if request.source_material:
+        metadata = {**metadata, "source_material": request.source_material}
     if query:
         metadata = {**metadata, "query_override": True}
     elif selected_topic_query:
         metadata = {**metadata, "discovery_stage": "selected_topic"}
     research_request = ResearchRequest(
-        query=query or selected_topic_query or request.topic or request.title or request.body[:240],
+        query=query or selected_topic_query or request.topic or request.title or research_text[:240],
         content_path=request.path,
         reporting_cutoff=request.reporting_cutoff,
         content_mode=request.content_mode,
@@ -191,11 +197,15 @@ def _research_depth_from_config(value, label: str) -> str | None:
 
 
 def _story_has_selected_discovery_topic(story: Path) -> bool:
-    try:
-        text = story.read_text(encoding="utf-8")
-    except OSError:
-        return False
+    text = "\n\n".join(_read_optional_text(path) for path in (story, story.parent / "research.md"))
     return "## Selected Topic " in text or "# Discovery Result" in text
+
+
+def _read_optional_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
 
 
 def _selected_discovery_topic_query(body: str) -> str | None:
@@ -204,6 +214,18 @@ def _selected_discovery_topic_query(body: str) -> str | None:
         return None
     title = match.group(1).strip()
     return title or None
+
+
+def _combine_research_text(request) -> str:
+    parts = []
+    research_brief = getattr(request, "research_brief", None)
+    if isinstance(research_brief, str) and research_brief.strip():
+        parts.append(research_brief.strip())
+    if request.source_material:
+        parts.append(request.source_material.strip())
+    if not parts:
+        parts.append(request.body)
+    return "\n\n".join(parts)
 
 
 def _metadata_with_story_source_urls(metadata: dict[str, Any], body: str) -> dict[str, Any]:

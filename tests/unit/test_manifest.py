@@ -69,6 +69,14 @@ scenes:
       - type: motion
         path: assets/motion/scene-02.mp4
         fit: loop
+      - type: video
+        path: assets/video/interview.mp4
+        fit: trim
+        duration: 2.5
+      - type: generated_video
+        output: assets/video/generated.mp4
+        generation:
+          prompt: cinematic market street
 
 audio:
   music:
@@ -119,6 +127,35 @@ def test_load_valid_manifest_plural_visual(tmp_path: Path):
     # Plural music list form
     assert len(m.audio.music) == 1
     assert m.audio.music[0].volume_db == -22
+    assert m.scenes[1].visuals[1].type == "video"
+    assert m.scenes[1].visuals[1].fit == "trim"
+    assert m.scenes[1].visuals[1].duration_sec == 2.5
+    assert m.scenes[1].visuals[2].type == "generated_video"
+    assert m.scenes[1].visuals[2].output == "assets/video/generated.mp4"
+
+
+def test_motion_and_video_duration_aliases_load(tmp_path: Path):
+    data = yaml.safe_load(VALID_YAML_PLURAL)
+    data["scenes"][1]["visuals"] = [
+        {"type": "motion", "path": "assets/motion/a.mp4", "duration": 3},
+        {"type": "generated_motion", "source": "assets/stills/a.png", "output": "assets/motion/b.mp4", "duration": 4},
+        {"type": "video", "path": "assets/video/a.mp4", "duration": 5},
+        {"type": "generated_video", "output": "assets/video/b.mp4", "duration": 6},
+    ]
+    data["generation"] = {
+        "defaults": {
+            "motion": {"provider": "fal", "duration": 7},
+            "video": {"provider": "fal", "duration": 8},
+        }
+    }
+    p = tmp_path / "manifest.yaml"
+    p.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    manifest = load_manifest(p)
+
+    assert [visual.duration_sec for visual in manifest.scenes[1].visuals] == [3, 4, 5, 6]
+    assert manifest.generation.defaults.motion.duration_sec == 7
+    assert manifest.generation.defaults.video.duration_sec == 8
 
 
 def test_music_start_sec_defaults_to_zero(tmp_path: Path):

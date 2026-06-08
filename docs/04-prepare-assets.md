@@ -52,7 +52,8 @@ when you must show the full image, even if bars appear.
 
 ## Motion Clips
 
-Use motion clips when you already have video material.
+Use motion clips for generated or prepared movement, usually still-to-video
+material produced by Obify or an image-to-video provider.
 
 Recommended:
 
@@ -65,6 +66,34 @@ Put clips here:
 
 ```text
 assets/motion/
+```
+
+## Video Clips
+
+Use video clips for imported source footage, b-roll, interviews, screen
+recordings, or other existing video material.
+
+Recommended:
+
+- `.mp4`, `.mov`, `.mkv`, or `.webm`
+- Same aspect ratio as the final video when possible
+- No visible editing watermarks
+- Enough duration for the planned scene
+
+Put clips here:
+
+```text
+assets/video/
+```
+
+Example manifest visual:
+
+```yaml
+visuals:
+  - type: video
+    path: assets/video/interview-clip.mp4
+    fit: trim
+    duration: 8
 ```
 
 ## Music

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import yaml
@@ -60,6 +60,7 @@ class FalProviderSettings:
     image_reference_argument: str = "image_urls"
     image_reference_mode: str = "list"
     motion_model: str = "fal-ai/kling-video/v2.1/master/image-to-video"
+    video_model: str = "bytedance/seedance-2.0/text-to-video"
     motion_aspect_ratio: str = "16:9"
     motion_cfg_scale: float = 0.5
 
@@ -196,7 +197,7 @@ class DevelopmentBudgetsSettings:
         default_factory=DevelopmentBudgetSettings
     )
     still_clips_per_scene: DevelopmentBudgetSettings = field(
-        default_factory=lambda: DevelopmentBudgetSettings(count=6, strategy="dense_anchors")
+        default_factory=lambda: DevelopmentBudgetSettings(count=-1, strategy="narration_led")
     )
     music_tracks: DevelopmentBudgetSettings = field(
         default_factory=lambda: DevelopmentBudgetSettings(count=2, strategy="reusable_beds")
@@ -207,8 +208,60 @@ class DevelopmentBudgetsSettings:
 
 
 @dataclass(frozen=True)
+class DevelopmentStillStrategySettings:
+    max_per_scene: int | None = None
+
+
+@dataclass(frozen=True)
+class DevelopmentMediaStrategySettings:
+    mode: str = "selective"
+    target_per_episode: int | None = 4
+
+
+@dataclass(frozen=True)
+class DevelopmentVisualStrategySettings:
+    stills: DevelopmentStillStrategySettings = field(
+        default_factory=DevelopmentStillStrategySettings
+    )
+    motion: DevelopmentMediaStrategySettings = field(
+        default_factory=DevelopmentMediaStrategySettings
+    )
+    video: DevelopmentMediaStrategySettings = field(
+        default_factory=lambda: DevelopmentMediaStrategySettings(
+            target_per_episode=3,
+        )
+    )
+
+
+@dataclass(frozen=True)
+class DevelopmentAudioCueStrategySettings:
+    target_cues: int | None = 6
+
+
+@dataclass(frozen=True)
+class DevelopmentMusicStrategySettings:
+    target_tracks: int | None = 2
+
+
+@dataclass(frozen=True)
+class DevelopmentAudioStrategySettings:
+    music: DevelopmentMusicStrategySettings = field(
+        default_factory=DevelopmentMusicStrategySettings
+    )
+    sfx: DevelopmentAudioCueStrategySettings = field(
+        default_factory=DevelopmentAudioCueStrategySettings
+    )
+
+
+@dataclass(frozen=True)
 class DevelopmentSettings:
     budgets: DevelopmentBudgetsSettings = field(default_factory=DevelopmentBudgetsSettings)
+    visual_strategy: DevelopmentVisualStrategySettings = field(
+        default_factory=DevelopmentVisualStrategySettings
+    )
+    audio_strategy: DevelopmentAudioStrategySettings = field(
+        default_factory=DevelopmentAudioStrategySettings
+    )
     allow_deterministic_fallback: bool = False
     models: dict[str, str] = field(default_factory=dict)
 
@@ -262,6 +315,67 @@ class Settings:
     generation: GenerationSettings = field(default_factory=GenerationSettings)
     research: ResearchSettings = field(default_factory=ResearchSettings)
     whisper_cache_dir: Path | None = None
+
+
+def planning_settings_with_development_overrides(
+    settings: PlanningSettings,
+    overrides,
+    *,
+    label: str = "development",
+) -> PlanningSettings:
+    """Return planning settings with channel/episode development overrides applied."""
+    if not overrides:
+        return settings
+    if not isinstance(overrides, dict):
+        raise SettingsError(f"{label} must be a mapping")
+    allowed = {"visual_strategy", "audio_strategy"}
+    unknown = sorted(set(overrides) - allowed)
+    if unknown:
+        raise SettingsError(
+            f"{label} contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+
+    development = settings.development
+    visual_strategy = development.visual_strategy
+    audio_strategy = development.audio_strategy
+    if "visual_strategy" in overrides:
+        visual_strategy = _development_visual_strategy_settings(
+            _deep_merge_mapping(
+                asdict(development.visual_strategy),
+                overrides.get("visual_strategy") or {},
+            )
+        )
+    if "audio_strategy" in overrides:
+        audio_strategy = _development_audio_strategy_settings(
+            _deep_merge_mapping(
+                asdict(development.audio_strategy),
+                overrides.get("audio_strategy") or {},
+            )
+        )
+    budgets = _development_budgets_from_strategies(visual_strategy, audio_strategy)
+    return replace(
+        settings,
+        development=replace(
+            development,
+            visual_strategy=visual_strategy,
+            audio_strategy=audio_strategy,
+            budgets=budgets,
+        ),
+    )
+
+
+def _deep_merge_mapping(base: dict, override: dict) -> dict:
+    if not isinstance(override, dict):
+        raise SettingsError("development override values must be mappings")
+    merged = dict(base)
+    for key, override_value in override.items():
+        base_value = merged.get(key)
+        if isinstance(base_value, dict) and isinstance(override_value, dict):
+            merged[key] = _deep_merge_mapping(base_value, override_value)
+        else:
+            merged[key] = override_value
+    return merged
 
 
 def default_settings_path() -> Path:
@@ -652,17 +766,32 @@ def _planning_settings(value) -> PlanningSettings:
 def _development_settings(value) -> DevelopmentSettings:
     if not isinstance(value, dict):
         raise SettingsError("planning.development must be a mapping")
-    allowed = {"media_limits", "allow_deterministic_fallback", "models"}
+    allowed = {
+        "visual_strategy",
+        "audio_strategy",
+        "allow_deterministic_fallback",
+        "models",
+    }
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise SettingsError(
             "planning.development contains unsupported key(s): "
             + ", ".join(unknown)
         )
+    visual_strategy = _development_visual_strategy_settings(
+        value.get("visual_strategy", {}) or {}
+    )
+    audio_strategy = _development_audio_strategy_settings(
+        value.get("audio_strategy", {}) or {}
+    )
+    budgets = _development_budgets_from_strategies(
+        visual_strategy,
+        audio_strategy,
+    )
     return DevelopmentSettings(
-        budgets=_development_media_limits_settings(
-            value.get("media_limits", {}) if "media_limits" in value else {}
-        ),
+        budgets=budgets,
+        visual_strategy=visual_strategy,
+        audio_strategy=audio_strategy,
         allow_deterministic_fallback=_bool(
             value.get("allow_deterministic_fallback"),
             default=False,
@@ -704,72 +833,184 @@ def _development_models_settings(value) -> dict[str, str]:
     }
 
 
-_MISSING = object()
-
-
-def _development_media_limits_settings(value) -> DevelopmentBudgetsSettings:
-    if value is None:
-        value = {}
+def _development_visual_strategy_settings(value) -> DevelopmentVisualStrategySettings:
     if not isinstance(value, dict):
-        raise SettingsError("planning.development.media_limits must be a mapping")
-    allowed = {"motion_scenes", "still_clips_per_scene", "music_tracks", "sfx_cues"}
+        raise SettingsError("planning.development.visual_strategy must be a mapping")
+    allowed = {"stills", "motion", "video"}
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise SettingsError(
-            "planning.development.media_limits contains unsupported key(s): "
+            "planning.development.visual_strategy contains unsupported key(s): "
             + ", ".join(unknown)
         )
-    return DevelopmentBudgetsSettings(
-        motion_scenes=_development_media_limit_setting(
-            value.get("motion_scenes", _MISSING),
-            label="planning.development.media_limits.motion_scenes",
-            default_count=4,
-            default_strategy="highest_impact",
+    return DevelopmentVisualStrategySettings(
+        stills=_development_still_strategy_settings(value.get("stills", {}) or {}),
+        motion=_development_media_strategy_settings(
+            value.get("motion", {}) or {},
+            label="planning.development.visual_strategy.motion",
+            default_target=4,
         ),
-        still_clips_per_scene=_development_media_limit_setting(
-            value.get("still_clips_per_scene", _MISSING),
-            label="planning.development.media_limits.still_clips_per_scene",
-            default_count=6,
-            default_strategy="dense_anchors",
-        ),
-        music_tracks=_development_media_limit_setting(
-            value.get("music_tracks", _MISSING),
-            label="planning.development.media_limits.music_tracks",
-            default_count=2,
-            default_strategy="reusable_beds",
-        ),
-        sfx_cues=_development_media_limit_setting(
-            value.get("sfx_cues", _MISSING),
-            label="planning.development.media_limits.sfx_cues",
-            default_count=6,
-            default_strategy="story_beats_only",
+        video=_development_media_strategy_settings(
+            value.get("video", {}) or {},
+            label="planning.development.visual_strategy.video",
+            default_target=3,
         ),
     )
 
 
-def _development_media_limit_setting(
+def _development_still_strategy_settings(value) -> DevelopmentStillStrategySettings:
+    if not isinstance(value, dict):
+        raise SettingsError("planning.development.visual_strategy.stills must be a mapping")
+    allowed = {"max_per_scene"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "planning.development.visual_strategy.stills contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    return DevelopmentStillStrategySettings(
+        max_per_scene=_strategy_count(
+            value.get("max_per_scene", _MISSING),
+            default=None,
+            label="planning.development.visual_strategy.stills.max_per_scene",
+        ),
+    )
+
+
+def _development_media_strategy_settings(
     value,
     *,
     label: str,
-    default_count: int,
-    default_strategy: str,
-) -> DevelopmentBudgetSettings:
-    if value is _MISSING:
-        count = default_count
-    elif value is None:
-        count = -1
-    else:
-        count = _int_at_least(
-            value,
-            default=default_count,
-            label=label,
-            minimum=-1,
+    default_target: int,
+) -> DevelopmentMediaStrategySettings:
+    if not isinstance(value, dict):
+        raise SettingsError(f"{label} must be a mapping")
+    allowed = {"mode", "target_per_episode"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            f"{label} contains unsupported key(s): "
+            + ", ".join(unknown)
         )
-    return DevelopmentBudgetSettings(
-        mode="max",
-        count=count,
-        strategy=default_strategy,
+    mode_value = value.get("mode")
+    if mode_value is False:
+        mode_value = "off"
+    mode = _choice(
+        mode_value,
+        default="selective",
+        label=f"{label}.mode",
+        choices={"off", "selective", "unlimited"},
     )
+    target = _strategy_count(
+        value.get("target_per_episode", _MISSING),
+        default=default_target,
+        label=f"{label}.target_per_episode",
+    )
+    if mode == "off":
+        target = 0
+    elif mode == "unlimited":
+        target = None
+    return DevelopmentMediaStrategySettings(
+        mode=mode,
+        target_per_episode=target,
+    )
+
+
+def _development_audio_strategy_settings(value) -> DevelopmentAudioStrategySettings:
+    if not isinstance(value, dict):
+        raise SettingsError("planning.development.audio_strategy must be a mapping")
+    allowed = {"music", "sfx"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "planning.development.audio_strategy contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    return DevelopmentAudioStrategySettings(
+        music=_development_music_strategy_settings(value.get("music", {}) or {}),
+        sfx=_development_sfx_strategy_settings(value.get("sfx", {}) or {}),
+    )
+
+
+def _development_music_strategy_settings(value) -> DevelopmentMusicStrategySettings:
+    if not isinstance(value, dict):
+        raise SettingsError("planning.development.audio_strategy.music must be a mapping")
+    allowed = {"target_tracks"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "planning.development.audio_strategy.music contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    return DevelopmentMusicStrategySettings(
+        target_tracks=_strategy_count(
+            value.get("target_tracks", _MISSING),
+            default=2,
+            label="planning.development.audio_strategy.music.target_tracks",
+        ),
+    )
+
+
+def _development_sfx_strategy_settings(value) -> DevelopmentAudioCueStrategySettings:
+    if not isinstance(value, dict):
+        raise SettingsError("planning.development.audio_strategy.sfx must be a mapping")
+    allowed = {"target_cues"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError(
+            "planning.development.audio_strategy.sfx contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    return DevelopmentAudioCueStrategySettings(
+        target_cues=_strategy_count(
+            value.get("target_cues", _MISSING),
+            default=6,
+            label="planning.development.audio_strategy.sfx.target_cues",
+        ),
+    )
+
+
+def _development_budgets_from_strategies(
+    visual: DevelopmentVisualStrategySettings,
+    audio: DevelopmentAudioStrategySettings,
+) -> DevelopmentBudgetsSettings:
+    return DevelopmentBudgetsSettings(
+        motion_scenes=DevelopmentBudgetSettings(
+            mode="max",
+            count=_budget_count(visual.motion.target_per_episode),
+            strategy="highest_impact",
+        ),
+        still_clips_per_scene=DevelopmentBudgetSettings(
+            mode="max",
+            count=_budget_count(visual.stills.max_per_scene),
+            strategy="narration_led",
+        ),
+        music_tracks=DevelopmentBudgetSettings(
+            mode="max",
+            count=_budget_count(audio.music.target_tracks),
+            strategy="reusable_beds",
+        ),
+        sfx_cues=DevelopmentBudgetSettings(
+            mode="max",
+            count=_budget_count(audio.sfx.target_cues),
+            strategy="story_beats_only",
+        ),
+    )
+
+
+def _strategy_count(value, *, default: int | None, label: str) -> int | None:
+    if value is _MISSING:
+        return default
+    if value is None:
+        return None
+    return _int_at_least(value, default=default, label=label, minimum=0)
+
+
+def _budget_count(value: int | None) -> int:
+    return -1 if value is None else value
+
+
+_MISSING = object()
 
 
 def _generation_settings(value) -> GenerationSettings:
@@ -1054,6 +1295,7 @@ def _fal_provider_settings(value) -> FalProviderSettings:
         "image_reference_argument",
         "image_reference_mode",
         "motion_model",
+        "video_model",
         "motion_aspect_ratio",
         "motion_cfg_scale",
     }
@@ -1095,6 +1337,11 @@ def _fal_provider_settings(value) -> FalProviderSettings:
             value.get("motion_model"),
             default="fal-ai/kling-video/v2.1/master/image-to-video",
             label="generation.providers.fal.motion_model",
+        ),
+        video_model=_non_empty_string(
+            value.get("video_model"),
+            default="bytedance/seedance-2.0/text-to-video",
+            label="generation.providers.fal.video_model",
         ),
         motion_aspect_ratio=_non_empty_string(
             value.get("motion_aspect_ratio"),

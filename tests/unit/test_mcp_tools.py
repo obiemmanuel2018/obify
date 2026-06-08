@@ -138,6 +138,12 @@ def test_mcp_authoring_tools_create_channel_episode_and_story(tmp_path: Path, mo
     channel = content_root / "channels" / "the-footnoted"
     assert (channel / "channel.yaml").exists()
     assert (channel / "command.md").exists()
+    channel_config = yaml.safe_load((channel / "channel.yaml").read_text(encoding="utf-8"))
+    assert channel_config["defaults"]["generation"]["defaults"]["motion"] == {
+        "provider": "depthflow",
+        "model": "cinematic-parallax",
+        "duration": 5,
+    }
     assert created_channel["command_guide_path"] == str(channel / "command.md")
     assert "story_template_path" not in created_channel
     assert not (channel / "inputs" / "references" / "story-template.md").exists()
@@ -355,8 +361,12 @@ def test_mcp_create_channel_accepts_content_defaults(tmp_path: Path):
     assert "title: Episode 01" in story_text
     assert "content_mode: news" in story_text
     assert "format_profile: reported_update" in story_text
-    assert "# Story Details" in story_text
-    assert "# Existing Research" in story_text
+    assert "# Episode Brief" in story_text
+    video = content_root / "channels" / "news-desk" / "videos" / "episode-01"
+    assert (video / "research.md").exists()
+    assert (video / "production.md").exists()
+    assert (video / "source-material.md").exists()
+    assert "# Research Brief" in (video / "research.md").read_text(encoding="utf-8")
     assert "Episode Assignment" not in story_text
     assert "Research Direction" not in story_text
 

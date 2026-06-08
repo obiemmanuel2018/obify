@@ -529,3 +529,75 @@ Visual Clips:
     assert clip.source_asset.output == "assets/stills/scene_01_clip_01.png"
     assert clip.asset.output == "assets/motion/scene_01_clip_01.mp4"
     assert clip.anchor == "The light opened"
+
+
+def test_build_production_plan_supports_source_video_visual_clip(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Source Video Clip Episode
+---
+
+## Scene 01: Interview
+duration: 5s
+
+Voiceover:
+The witness described the room.
+
+Visual Clips:
+  - type: video
+    prompt: Interview footage of the witness.
+    source_path: assets/video/interview.mp4
+    fit: trim
+    duration: 5s
+""",
+        encoding="utf-8",
+    )
+
+    plan = build_production_plan(video)
+
+    clip = plan.scenes[0].visual_clips[0]
+    assert clip.type == "video"
+    assert clip.source_path == "assets/video/interview.mp4"
+    assert clip.asset.kind == "video"
+    assert clip.asset.output == "assets/video/interview.mp4"
+    assert clip.source_asset is None
+
+
+def test_build_production_plan_supports_generated_video_visual_clip(tmp_path: Path):
+    video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
+    _write_project(video)
+    (video / "script.md").write_text(
+        """---
+title: Generated Video Clip Episode
+---
+
+## Scene 01: Market
+duration: 5s
+
+Voiceover:
+The market opened before dawn.
+
+Visual Clips:
+  - type: video
+    prompt: Cinematic dawn market street.
+    motion: Slow handheld movement through the street.
+    fit: trim
+    duration: 5s
+""",
+        encoding="utf-8",
+    )
+
+    plan = build_production_plan(video)
+
+    clip = plan.scenes[0].visual_clips[0]
+    assert clip.type == "video"
+    assert clip.source_path is None
+    assert clip.asset.kind == "video"
+    assert clip.asset.output == "assets/video/scene_01_clip_01.mp4"
+    assert clip.asset.source == "assets/stills/scene_01_clip_01.png"
+    assert clip.asset.prompt == "Slow handheld movement through the street."
+    assert clip.source_asset is not None
+    assert clip.source_asset.output == "assets/stills/scene_01_clip_01.png"
+    assert clip.source_asset.prompt == "Cinematic dawn market street."

@@ -114,14 +114,47 @@ def default_story_template(
         f"format_profile: {format_profile}\n"
         "---\n"
         "\n"
-        "# Story Details\n"
+        "# Episode Brief\n"
         "\n"
-        "Add the episode idea, selected angle, supplied source material, or short brief here.\n"
+        "Short name: episode seed.\n"
+        "Write the clean human brief for what this episode is about. Keep research tasks, raw links, "
+        "and production preferences in the separate files next to this one.\n"
+    )
+
+
+def default_research_template() -> str:
+    return (
+        "# Research Brief\n"
         "\n"
-        "# Existing Research\n"
+        "Short name: research assignment.\n"
+        "Write what research should find, verify, compare, or challenge. Topic discovery and "
+        "`obify discover select` write the selected topic here.\n"
         "\n"
-        "Add any research results, links, documents, claims, notes, or source excerpts you already have. "
-        "Leave this section as-is when using topic discovery and `obify research run`.\n"
+        "# Research Result\n"
+        "\n"
+        "Short name: selected topic seed.\n"
+        "This section is filled by discovery selection. After `obify research run`, the full source "
+        "of truth lives in `cache/research/dossier.json`.\n"
+    )
+
+
+def default_production_template() -> str:
+    return (
+        "# Production Notes\n"
+        "\n"
+        "Short name: how to make it.\n"
+        "Add tone, pacing, audience, narration, visual, sound, presentation, and avoidance notes for "
+        "the development agents.\n"
+    )
+
+
+def default_source_material_template() -> str:
+    return (
+        "# Source Material\n"
+        "\n"
+        "Short name: supplied raw material.\n"
+        "Paste user-provided links, excerpts, transcripts, documents, claims, notes, or approved "
+        "references here. Research and production agents can use this as supplied context.\n"
     )
 
 

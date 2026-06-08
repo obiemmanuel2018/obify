@@ -195,7 +195,7 @@ After reviewing the shortlist, select the episode topic by number:
 obify discover select episode-01 --topic 2
 ```
 
-Selection writes a `Discovery Result` section into `story.md`. Then run GPT
+Selection writes a `Discovery Result` section into `research.md`. Then run GPT
 Researcher on that selected topic before script development:
 
 ```powershell
@@ -203,8 +203,9 @@ obify research run episode-01
 obify script develop episode-01
 ```
 
-If you already know the episode topic, skip topic discovery. Put the topic,
-source material, and research direction in `story.md`, then run:
+If you already know the episode topic, skip topic discovery. Put the episode
+seed in `story.md`, research direction in `research.md`, and supplied links or
+documents in `source-material.md`, then run:
 
 ```powershell
 obify research run episode-01
@@ -222,6 +223,9 @@ Creates:
 ```text
 content/channels/the-footnoted/videos/episode-01/
   story.md
+  research.md
+  production.md
+  source-material.md
   obify.yaml
   inputs/
     references/
@@ -420,20 +424,31 @@ through the agent repair loop before Obify accepts the draft. Agent diagnostics
 are written under `cache/development/development.*.json` beside the source story
 file.
 
-Story development also respects media limits from `obify.settings.yaml`:
+Story development follows the channel quality strategy in `channel.yaml`:
 
 ```yaml
-planning:
-  development:
-    media_limits:
-      motion_scenes: 4
-      still_clips_per_scene: 6
-      music_tracks: 2
-      sfx_cues: 6
+development:
+  visual_strategy:
+    stills:
+      max_per_scene: null
+    motion:
+      mode: selective
+      target_per_episode: 4
+    video:
+      mode: selective
+      target_per_episode: 3
+  audio_strategy:
+    music:
+      target_tracks: 2
+    sfx:
+      target_cues: 6
 ```
 
-Each number is the maximum allowed. Use `0` to disable a cue family, or
-`null`/`-1` to allow unlimited useful cues.
+These are quality/cost targets, not creative quotas. Use `mode: off` to disable
+motion/video; use `mode: unlimited` or `max_per_scene: null` when useful beats
+should not be capped. `obify.settings.yaml` can still define
+`planning.development` as the global fallback for channels without their own
+strategy.
 
 ## Plan
 

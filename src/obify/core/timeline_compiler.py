@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from typing import Any
 
-from obify.core.models import MotionVisual, Scene, SceneList, StillVisual, VisualClip
+from obify.core.models import MotionVisual, Scene, SceneList, StillVisual, VideoVisual, VisualClip
 from obify.core.timeline import (
     EditTimeline,
     TimelineClip,
@@ -844,7 +844,7 @@ def _clip_with_duration(clip: VisualClip, duration_sec: float | None) -> VisualC
 
 def _visual_path(clip: VisualClip) -> Path:
     visual = clip.visual
-    if isinstance(visual, (StillVisual, MotionVisual)):
+    if isinstance(visual, (StillVisual, MotionVisual, VideoVisual)):
         return visual.path
     raise TypeError(f"unknown visual: {visual!r}")
 
@@ -860,6 +860,11 @@ def _visual_metadata(clip: VisualClip) -> dict[str, Any]:
     if isinstance(visual, MotionVisual):
         return {
             "type": "motion",
+            "fit": visual.fit,
+        }
+    if isinstance(visual, VideoVisual):
+        return {
+            "type": "video",
             "fit": visual.fit,
         }
     return {"type": type(visual).__name__}

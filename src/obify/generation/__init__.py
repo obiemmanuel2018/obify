@@ -29,6 +29,7 @@ from obify.generation.report import (
 from obify.generation.runner import RetryPolicy, run_generation_plan
 from obify.generation.music import build_music
 from obify.generation.sfx import build_sound_effects
+from obify.generation.video import build_video
 
 __all__ = [
     "AssetType",
@@ -50,6 +51,7 @@ __all__ = [
     "RetryPolicy",
     "build_music",
     "build_sound_effects",
+    "build_video",
     "check_generation_readiness",
     "estimate_plan_cost",
     "generate_channel_assets",

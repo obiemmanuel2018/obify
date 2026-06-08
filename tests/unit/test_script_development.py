@@ -956,8 +956,9 @@ The report needs a dense visual sequence.
         "planning:\n"
         "  model: anthropic:claude-sonnet-4-6\n"
         "  development:\n"
-        "    media_limits:\n"
-        "      still_clips_per_scene: -1\n",
+        "    visual_strategy:\n"
+        "      stills:\n"
+        "        max_per_scene:\n",
         encoding="utf-8",
     )
 
@@ -967,6 +968,77 @@ The report needs a dense visual sequence.
     assert result.exit_code == 0, result.output
     document = parse_script((tmp_path / "script.md").read_text(encoding="utf-8"))
     assert len(document.scenes[0].visual_clips) == 8
+
+
+def test_script_develop_command_uses_channel_development_strategy(tmp_path: Path, monkeypatch):
+    class _ChannelClipService:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def develop(self, request):
+            return DevelopedScript(
+                title=request.title or "Channel Clips",
+                scenes=(
+                    DevelopedScene(
+                        id="scene_01",
+                        title="Channel Scene",
+                        voiceover="First beat. Second beat. Third beat.",
+                        visual_clips=tuple(
+                            VisualClip(
+                                id=f"scene_01_clip_{index:02d}",
+                                type="still",
+                                prompt=f"Channel visual beat {index}.",
+                                anchor=f"beat {index}",
+                            )
+                            for index in range(1, 4)
+                        ),
+                    ),
+                ),
+            )
+
+    monkeypatch.setattr("obify.planning.development.StoryDevelopmentService", _ChannelClipService)
+    monkeypatch.setattr(
+        "obify.planning.development.providers.factory.build_story_development_provider",
+        lambda settings: object(),
+    )
+    content_root = tmp_path / "content"
+    channel = content_root / "channels" / "strategy-channel"
+    video = channel / "videos" / "episode-01"
+    video.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "name: Strategy Channel\n"
+        "development:\n"
+        "  visual_strategy:\n"
+        "    stills:\n"
+        "      max_per_scene:\n",
+        encoding="utf-8",
+    )
+    (video / "story.md").write_text(
+        """---
+title: Channel Strategy
+---
+
+The channel wants dense visual coverage.
+""",
+        encoding="utf-8",
+    )
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(
+        f"content_root: {content_root.as_posix()}\n"
+        "planning:\n"
+        "  development:\n"
+        "    visual_strategy:\n"
+        "      stills:\n"
+        "        max_per_scene: 1\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["--settings", str(settings), "script", "develop", str(video)])
+
+    assert result.exit_code == 0, result.output
+    document = parse_script((video / "script.md").read_text(encoding="utf-8"))
+    assert len(document.scenes[0].visual_clips) == 3
 
 
 def test_script_develop_command_accepts_episode_slug_from_content_root(tmp_path: Path, monkeypatch):
@@ -1130,6 +1202,7 @@ def test_development_chain_has_real_prompt_for_every_stage(tmp_path: Path):
 
     expected = {
         "producer",
+        "publisher",
         "story_editor",
         "scene_writer",
         "visual_director",
@@ -1285,12 +1358,16 @@ def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_typ
     payload = json.loads(agent_input["input"])
     visual_constraints = payload["production_constraints"]["visuals"]
 
-    assert payload["production_constraints"]["media_limits"]["motion_scenes"] == 0
-    assert payload["production_constraints"]["media_limits"]["still_clips_per_scene"] == 4
-    assert visual_constraints["allowed_clip_types"] == ["still"]
+    assert "media_limits" not in payload["production_constraints"]
+    assert payload["production_constraints"]["media_strategy"]["motion"]["mode"] == "selective"
+    assert "quality_profile" not in payload["production_constraints"]
+    assert "selection" not in payload["production_constraints"]["media_strategy"]["motion"]
+    assert "selection" not in payload["production_constraints"]["media_strategy"]["video"]
+    assert visual_constraints["allowed_clip_types"] == ["still", "video"]
     assert visual_constraints["max_motion_clips"] == 0
     assert visual_constraints["max_visual_clips_per_scene"] == 4
     assert visual_constraints["still_clip_density_strategy"] == "balanced"
+    assert visual_constraints["video_selection_strategy"] == "source_or_high_impact"
     assert visual_constraints["visual_beat_pacing"]["profile"] == "documentary"
     assert visual_constraints["visual_beat_pacing"]["max_seconds_per_beat"] == 16
     assert "slow_zoom_in" in visual_constraints["supported_ken_burns"]
@@ -1328,10 +1405,7 @@ def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_typ
         "warm",
         "cool",
     ]
-    assert (
-        "Use type='motion' only when media_limits.motion_scenes allows it."
-        in visual_constraints["rules"]
-    )
+    assert any("high-impact moments" in rule for rule in visual_constraints["rules"])
     assert visual_constraints["max_visual_clips_per_scene"] == 4
     assert visual_constraints["still_clip_density_strategy"] == "balanced"
 
@@ -1349,7 +1423,9 @@ def test_sound_music_designer_agent_input_includes_ambience_contract(tmp_path: P
     payload = json.loads(agent_input["input"])
     audio_constraints = payload["production_constraints"]["audio"]
 
-    assert set(payload["production_constraints"]["media_limits"]) == {"music_tracks", "sfx_cues"}
+    assert "media_limits" not in payload["production_constraints"]
+    assert "selection" not in payload["production_constraints"]["audio_strategy"]["music"]
+    assert "selection" not in payload["production_constraints"]["audio_strategy"]["sfx"]
     assert audio_constraints["cue_layers"]["ambience"].startswith("Continuous")
     assert audio_constraints["cue_layers"]["sfx"].startswith("Discrete")
     assert "ambience" in audio_constraints["supported_mix_roles"]
@@ -1375,12 +1451,9 @@ def test_visual_director_agent_input_allows_motion_when_budget_allows(tmp_path: 
     )
     payload = json.loads(agent_input["input"])
 
-    assert payload["production_constraints"]["visuals"]["allowed_clip_types"] == ["still", "motion"]
+    assert payload["production_constraints"]["visuals"]["allowed_clip_types"] == ["still", "motion", "video"]
     assert payload["production_constraints"]["visuals"]["max_motion_clips"] == 2
-    assert set(payload["production_constraints"]["media_limits"]) == {
-        "motion_scenes",
-        "still_clips_per_scene",
-    }
+    assert "media_limits" not in payload["production_constraints"]
 
 
 def test_visual_director_agent_input_explains_unlimited_still_density(tmp_path: Path):
@@ -2394,6 +2467,58 @@ def test_validate_developed_script_counts_motion_visual_clip_in_exact_budget():
     errors = validate_developed_script(script, settings=settings)
 
     assert "budget mismatch for motion_scenes" not in errors
+
+
+def test_validate_developed_script_requires_motion_prompt_for_generated_video_clip():
+    script = DevelopedScript(
+        title="Video Prompt",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Clip Video",
+                voiceover="The market opened.",
+                visual_clips=(
+                    VisualClip(
+                        type="video",
+                        prompt="Cinematic dawn market street.",
+                        anchor="market opened",
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    errors = validate_developed_script(script)
+
+    assert (
+        "scene-01 visual clip 1 type 'video' requires a motion prompt for generated video"
+        in errors
+    )
+
+
+def test_validate_developed_script_allows_source_video_without_motion_prompt():
+    script = DevelopedScript(
+        title="Source Video",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Interview",
+                voiceover="The witness spoke.",
+                visual_clips=(
+                    VisualClip(
+                        type="video",
+                        prompt="Interview footage.",
+                        source_path="assets/video/interview.mp4",
+                        anchor="witness spoke",
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    errors = validate_developed_script(script)
+
+    assert not [error for error in errors if "type 'video' requires a motion prompt" in error]
 
 
 def test_validate_developed_script_accepts_underscore_sfx_clip_refs():

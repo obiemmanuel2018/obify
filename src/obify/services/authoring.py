@@ -10,6 +10,9 @@ import yaml
 from obify.core.project import (
     create_channel_layout,
     create_video_layout,
+    default_production_template,
+    default_research_template,
+    default_source_material_template,
     default_story_template,
     default_video_config,
 )
@@ -253,6 +256,29 @@ def create_channel(
                     "ident_image_path": "",
                 },
             },
+            "development": {
+                "visual_strategy": {
+                    "stills": {
+                        "max_per_scene": None,
+                    },
+                    "motion": {
+                        "mode": "selective",
+                        "target_per_episode": 4,
+                    },
+                    "video": {
+                        "mode": "selective",
+                        "target_per_episode": 3,
+                    },
+                },
+                "audio_strategy": {
+                    "music": {
+                        "target_tracks": 2,
+                    },
+                    "sfx": {
+                        "target_cues": 6,
+                    },
+                },
+            },
             "defaults": {
                 "output": {
                     "resolution": "1920x1080",
@@ -265,6 +291,39 @@ def create_channel(
                     "transition_dur_sec": 0.4,
                 },
                 "audio": {"voiceover_gain_db": 0},
+                "generation": {
+                    "defaults": {
+                        "stills": {
+                            "provider": "fal",
+                            "model": "openai/gpt-image-2",
+                            "reference_model": "openai/gpt-image-2/edit",
+                            "size": "landscape_16_9",
+                        },
+                        "motion": {
+                            "provider": "depthflow",
+                            "model": "cinematic-parallax",
+                            "duration": 5,
+                        },
+                        "video": {
+                            "provider": "fal",
+                            "model": "bytedance/seedance-2.0/text-to-video",
+                            "duration": 8,
+                            "resolution": "720p",
+                        },
+                        "voiceover": {
+                            "provider": "elevenlabs",
+                            "model": "eleven_multilingual_v2",
+                        },
+                        "music": {
+                            "provider": "elevenlabs_music",
+                            "model": "music_v1",
+                        },
+                        "sfx": {
+                            "provider": "elevenlabs_sfx",
+                            "model": "eleven_text_to_sound_v2",
+                        },
+                    },
+                },
             },
         },
     )
@@ -390,11 +449,17 @@ def create_episode(
     layout = create_video_layout(video_dir)
     config_path = video_dir / "obify.yaml"
     story_path = video_dir / "story.md"
+    research_path = video_dir / "research.md"
+    production_path = video_dir / "production.md"
+    source_material_path = video_dir / "source-material.md"
     _write_yaml_new(config_path, default_video_config(title, resolved_slug))
     story_content = story
     if story_content is None:
         story_content = _story_from_channel_defaults(channel_dir, title)
     _write_text_new(story_path, story_content)
+    _write_text_new(research_path, default_research_template())
+    _write_text_new(production_path, default_production_template())
+    _write_text_new(source_material_path, default_source_material_template())
     return EpisodeCreateResult(
         video_dir=video_dir,
         story_path=story_path,
@@ -536,7 +601,9 @@ def _channel_command_guide(channel_slug: str, *, name: str, content_mode: str, c
         "",
         "## 2. Prepare Story",
         "",
-        f"Edit `content/channels/{channel_slug}/videos/{episode_slug}/story.md` if this episode needs extra direction.",
+        f"Edit `content/channels/{channel_slug}/videos/{episode_slug}/story.md` for the episode seed, "
+        "`research.md` for research direction, `production.md` for making notes, and "
+        "`source-material.md` for supplied raw material.",
         "",
     ]
     if channel_mode == "discovery_led":

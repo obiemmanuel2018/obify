@@ -6,11 +6,15 @@ from obify.core.settings import PlanningSettings
 
 
 def constraints(settings: PlanningSettings) -> dict[str, Any]:
-    budgets = settings.development.budgets
+    audio_strategy = settings.development.audio_strategy
     return {
-        "media_limits": {
-            "music_tracks": budgets.music_tracks.count,
-            "sfx_cues": budgets.sfx_cues.count,
+        "audio_strategy": {
+            "music": {
+                "target_tracks": audio_strategy.music.target_tracks,
+            },
+            "sfx": {
+                "target_cues": audio_strategy.sfx.target_cues,
+            },
         },
         "audio": {
             "cue_layers": {

@@ -21,6 +21,7 @@ from obify.generation.providers.base import ProgressCallback
 from obify.generation.runner import RetryPolicy
 from obify.generation.sfx import build_sound_effects
 from obify.generation.stills import build_stills
+from obify.generation.video import build_video
 from obify.generation.voiceover import build_voiceovers
 
 
@@ -121,6 +122,21 @@ def generate_all_assets(
         scene_ids=scene_ids,
     )
     stages.append(GenerationStageResult(name="motion", run=motion.run))
+    if motion.run.failed:
+        return _finish(video_dir, GenerationPipelineResult(stages=stages), dry_run=dry_run, run_id=run_id, scene_ids=scene_ids)
+
+    video = build_video(
+        video_dir,
+        force=force,
+        dry_run=dry_run,
+        providers=providers,
+        provider_override=provider_override,
+        retry_policy=retry_policy,
+        run_id=run_id,
+        progress_callback=progress_callback,
+        scene_ids=scene_ids,
+    )
+    stages.append(GenerationStageResult(name="video", run=video.run))
 
     return _finish(video_dir, GenerationPipelineResult(stages=stages), dry_run=dry_run, run_id=run_id, scene_ids=scene_ids)
 

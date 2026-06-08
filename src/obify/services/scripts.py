@@ -6,7 +6,11 @@ from pathlib import Path
 
 from obify.core.characters import write_developed_character_registry
 from obify.core.project import load_project_config
-from obify.core.settings import PlanningSettings, Settings
+from obify.core.settings import (
+    PlanningSettings,
+    Settings,
+    planning_settings_with_development_overrides,
+)
 from obify.editorial.profiles import default_profile_registry, resolve_character_policy
 from obify.planning.development import (
     StoryDevelopmentService,
@@ -86,10 +90,11 @@ def develop_script(
         target = story_path.parent / target
 
     request = with_channel_context(parse_story_file(story_path))
-    developed = _develop_story(request, settings.planning, mode=mode)
-    developed = normalize_developed_script_budgets(developed, settings=settings.planning)
-    developed = stamp_script_generator(developed, settings.planning)
-    development_errors = validate_developed_script(developed, settings=settings.planning)
+    planning_settings = effective_planning_settings_for_request(request, settings.planning)
+    developed = _develop_story(request, planning_settings, mode=mode)
+    developed = normalize_developed_script_budgets(developed, settings=planning_settings)
+    developed = stamp_script_generator(developed, planning_settings)
+    development_errors = validate_developed_script(developed, settings=planning_settings)
     if development_errors:
         raise ValueError("; ".join(development_errors))
 
@@ -136,6 +141,24 @@ def _story_development_service(settings: PlanningSettings):
     return StoryDevelopmentService(settings, provider=provider)
 
 
+def effective_planning_settings_for_request(
+    request,
+    settings: PlanningSettings,
+) -> PlanningSettings:
+    try:
+        project_config = load_project_config(request.path.parent)
+    except (OSError, ValueError):
+        return settings
+    development = project_config.effective_config.get("development")
+    if not isinstance(development, dict):
+        return settings
+    return planning_settings_with_development_overrides(
+        settings,
+        development,
+        label="channel development",
+    )
+
+
 def with_channel_context(request):
     try:
         project_config = load_project_config(request.path.parent)
@@ -169,6 +192,12 @@ def with_channel_context(request):
     if character_policy:
         resolve_character_policy(replace(request, content_mode=content_mode, character_policy=character_policy))
     channel_metadata = _channel_operating_metadata(project_config.effective_config)
+    research_brief = _sidecar_text(request.path.parent / "research.md")
+    production_notes = _sidecar_text(request.path.parent / "production.md")
+    source_material = _combine_text(
+        request.source_material,
+        _sidecar_text(request.path.parent / "source-material.md"),
+    )
     return replace(
         request,
         channel_name=channel_name,
@@ -177,6 +206,9 @@ def with_channel_context(request):
         format_profile=format_profile,
         character_policy=character_policy,
         metadata={**request.metadata, **channel_metadata},
+        research_brief=research_brief,
+        production_notes=production_notes,
+        source_material=source_material,
         research_dossier=_research_dossier_for_request(request),
     )
 
@@ -215,6 +247,20 @@ def _research_dossier_for_request(request):
 
 def _optional_str(value) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _sidecar_text(path: Path) -> str | None:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    stripped = text.strip()
+    return stripped or None
+
+
+def _combine_text(*values: str | None) -> str | None:
+    parts = [value.strip() for value in values if isinstance(value, str) and value.strip()]
+    return "\n\n".join(parts) if parts else None
 
 
 def _frontmatter_or_channel_content(

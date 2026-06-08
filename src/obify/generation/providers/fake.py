@@ -37,11 +37,11 @@ class FakeProvider:
         if job.source_path is not None and not job.source_path.exists():
             raise FileNotFoundError(f"motion source image not found: {job.source_path}")
         _emit_fake_progress(progress_callback, job, "provider_started", stage="writing fixture")
-        self._write(job, kind=AssetType.MOTION.value)
+        self._write(job, kind=job.asset_type.value)
         _emit_fake_progress(progress_callback, job, "provider_completed", stage="fixture written")
         return ProviderResult(
             output_path=str(job.output_path),
-            provider_job_id=f"fake-{job.scene_id}-motion",
+            provider_job_id=f"fake-{job.scene_id}-{job.asset_type.value}",
         )
 
     def generate_voiceover(

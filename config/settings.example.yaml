@@ -53,13 +53,23 @@ planning:
     #   producer: anthropic:claude-opus-4-6
     #   scene_writer: openai:gpt-5.5
     #   visual_director: anthropic:claude-haiku-4-5
-    # Media limits control generated-cost cues. Use 0 to disable a cue type;
-    # use null or -1 for unlimited.
-    media_limits:
-      motion_scenes: 4
-      still_clips_per_scene: 6
-      music_tracks: 2
-      sfx_cues: 6
+    # Optional global fallback quality defaults. Prefer setting these per
+    # channel under channel.yaml -> development so each channel can tune
+    # visual pacing, motion/video spend, music beds, and SFX density.
+    # visual_strategy:
+    #   stills:
+    #     max_per_scene: null
+    #   motion:
+    #     mode: selective              # one of: off, selective, unlimited
+    #     target_per_episode: 4
+    #   video:
+    #     mode: selective              # one of: off, selective, unlimited
+    #     target_per_episode: 3
+    # audio_strategy:
+    #   music:
+    #     target_tracks: 2
+    #   sfx:
+    #     target_cues: 6
 
 # Channel-level opening policy lives in each channel.yaml, not global settings:
 #
@@ -113,7 +123,7 @@ research:
 generation:
   # `obify generate readiness` checks these provider settings and verifies
   # required API key environment variables before paid generation calls.
-  # Generation order is: voiceover -> stills -> music -> sfx -> motion.
+  # Generation order is: voiceover -> stills -> music -> sfx -> motion -> video.
   # Each provider block below matches the built-in defaults unless you override
   # them for your environment.
   # Minimum mix levels applied during `obify manifest compile`. If the sound
@@ -163,6 +173,8 @@ generation:
       image_reference_mode: list      # one of: list, single
       # Default motion model for Obify: Kling 2.1 Master image-to-video.
       motion_model: fal-ai/kling-video/v2.1/master/image-to-video
+      # Default generated-video model: Seedance text-to-video.
+      video_model: bytedance/seedance-2.0/text-to-video
       # Quote aspect ratios in YAML so "16:9" is read as a string.
       motion_aspect_ratio: "16:9"
       motion_cfg_scale: 0.5

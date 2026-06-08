@@ -87,6 +87,8 @@ def render_developed_script(script: DevelopedScript) -> str:
                     **({"edit": clip.edit} if clip.edit else {}),
                     **({"camera": clip.camera} if clip.camera else {}),
                     **({"grade": clip.grade} if clip.grade else {}),
+                    **({"priority": clip.priority} if clip.priority else {}),
+                    **({"media_preference": clip.media_preference} if clip.media_preference else {}),
                     **({"source_path": clip.source_path} if clip.source_path else {}),
                     **({"media_candidate_id": clip.media_candidate_id} if clip.media_candidate_id else {}),
                     **({"media_source_id": clip.media_source_id} if clip.media_source_id else {}),

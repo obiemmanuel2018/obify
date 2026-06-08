@@ -6,6 +6,7 @@ from typing import Any
 
 from obify.core.manifest import (
     GeneratedMotionVisualClipSpec,
+    GeneratedVideoVisualClipSpec,
     GeneratedStillSpec,
     GeneratedStillVisualClipSpec,
     GeneratedVoiceoverSpec,
@@ -111,6 +112,30 @@ def plan_generation(
                     jobs.append(source_still_job)
                 jobs.append(
                     _motion_job(
+                        video_dir,
+                        manifest,
+                        scene.id,
+                        visual,
+                        include_existing,
+                        clip_id=visual.id or f"{scene.id}_clip_{visual_index:02d}",
+                        voiceover_durations=voiceover_durations,
+                        include_timing_hints=include_timing_hints,
+                    )
+                )
+            if isinstance(visual, GeneratedVideoVisualClipSpec):
+                source_still_job = _video_source_still_job(
+                    video_dir,
+                    manifest,
+                    scene.id,
+                    visual,
+                    include_existing,
+                    character_ids=tuple(scene.characters) + tuple(visual.characters),
+                    character_registry=character_registry,
+                )
+                if source_still_job is not None:
+                    jobs.append(source_still_job)
+                jobs.append(
+                    _video_job(
                         video_dir,
                         manifest,
                         scene.id,
@@ -328,6 +353,52 @@ def _motion_job(
     )
 
 
+def _video_job(
+    video_dir: Path,
+    manifest: ManifestModel,
+    scene_id: str,
+    spec: GeneratedVideoVisualClipSpec,
+    include_existing: bool,
+    *,
+    clip_id: str,
+    voiceover_durations: dict[str, float],
+    include_timing_hints: bool,
+) -> GenerationJob:
+    defaults = manifest.generation.defaults.video
+    motion_defaults = manifest.generation.defaults.motion
+    output = _resolve(video_dir, spec.output)
+    provider = spec.generation.provider or defaults.provider
+    model = (
+        spec.generation.model
+        or (motion_defaults.model if spec.source else None)
+        or defaults.model
+    )
+    params = _params(spec.generation, defaults)
+    duration_sec = voiceover_durations.get(scene_id)
+    if duration_sec is not None:
+        params["duration_sec"] = duration_sec
+        params["timing_source"] = TIMING_SOURCE_MEASURED_VOICEOVER
+    elif params.get("duration_sec") is not None:
+        params.pop("duration_sec", None)
+        if include_timing_hints:
+            params["timing_source"] = TIMING_SOURCE_HINT
+    params["clip_id"] = clip_id
+    params["generation_mode"] = "image_to_video" if spec.source else "text_to_video"
+    return GenerationJob(
+        scene_id=scene_id,
+        asset_type=AssetType.VIDEO,
+        output_path=output,
+        provider=provider,
+        model=model,
+        preset=spec.generation.preset or defaults.preset,
+        source_path=_resolve(video_dir, spec.source) if spec.source else None,
+        prompt=spec.generation.prompt,
+        status=_status(output, include_existing),
+        reason=_reason(output, include_existing),
+        params=params,
+    )
+
+
 def _depthflow_motion_job_from_still(
     video_dir: Path,
     manifest: ManifestModel,
@@ -409,6 +480,34 @@ def _motion_source_still_job(
             output=spec.source,
             characters=spec.characters,
             generation=generation,
+        ),
+        include_existing,
+        character_ids=character_ids,
+        character_registry=character_registry,
+    )
+
+
+def _video_source_still_job(
+    video_dir: Path,
+    manifest: ManifestModel,
+    scene_id: str,
+    spec: GeneratedVideoVisualClipSpec,
+    include_existing: bool,
+    *,
+    character_ids: tuple[str, ...] = (),
+    character_registry=None,
+) -> GenerationJob | None:
+    if not spec.source or spec.source_generation is None:
+        return None
+    return _still_job(
+        video_dir,
+        manifest,
+        scene_id,
+        GeneratedStillSpec(
+            type="generated",
+            output=spec.source,
+            characters=spec.characters,
+            generation=spec.source_generation,
         ),
         include_existing,
         character_ids=character_ids,

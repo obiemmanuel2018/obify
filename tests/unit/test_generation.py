@@ -29,6 +29,7 @@ from obify.generation.providers.base import ProviderRegistry, ProviderResult
 from obify.generation.providers import fake_provider_registry
 from obify.generation.runner import RetryPolicy, run_generation_plan
 from obify.generation.motion.builder import _resolve_motion_job_timing
+from obify.generation.video import build_video
 from obify.generation.music.builder import _resolve_music_timing
 from obify.generation.sfx.builder import (
     build_sound_effects,
@@ -66,7 +67,7 @@ def _write_generated_manifest(video_dir: Path) -> None:
                         "motion": {
                             "provider": "fal",
                             "model": "wan-2.7-i2v",
-                            "duration_sec": 5,
+                            "duration": 5,
                             "resolution": "720p",
                         },
                         "voiceover": {"provider": "elevenlabs", "voice": "warm_male"},
@@ -118,6 +119,159 @@ def test_plan_generation_detects_generated_assets(tmp_path: Path):
     assert "timing_source" not in motion.params
     assert motion.params["clip_id"] == "scene-01_clip_01"
     assert motion.params["resolution"] == "720p"
+
+
+def test_plan_generation_detects_generated_video_clip(tmp_path: Path):
+    (tmp_path / "manifest.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "title": "Generated Video",
+                "slug": "generated-video",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
+                },
+                "generation": {
+                    "defaults": {
+                        "stills": {
+                            "provider": "fal",
+                            "model": "openai/gpt-image-2",
+                        },
+                        "motion": {
+                            "provider": "fal",
+                            "model": "fal-ai/kling-video/v2.1/master/image-to-video",
+                        },
+                        "video": {
+                            "provider": "fal",
+                            "model": "bytedance/seedance-2.0/text-to-video",
+                            "duration": 8,
+                            "resolution": "720p",
+                        }
+                    }
+                },
+                "scenes": [
+                        {
+                            "id": "scene-01",
+                            "voiceover": None,
+                            "duration_sec": 8,
+                            "visuals": [
+                            {
+                                "id": "scene-01_clip_01",
+                                "type": "generated_video",
+                                "source": "assets/stills/scene-01-keyframe.png",
+                                "output": "assets/video/scene-01.mp4",
+                                "characters": ["witness"],
+                                "source_generation": {
+                                    "prompt": "Cinematic dawn market street.",
+                                },
+                                "generation": {
+                                    "prompt": "Slow handheld movement through the street.",
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    plan = plan_generation(tmp_path)
+
+    still = plan.jobs_for(AssetType.STILL)[0]
+    assert still.output_path == (tmp_path / "assets" / "stills" / "scene-01-keyframe.png").resolve()
+    assert still.prompt == "Cinematic dawn market street."
+    assert still.provider == "fal"
+    assert still.model == "openai/gpt-image-2"
+
+    video = plan.jobs_for(AssetType.VIDEO)[0]
+    assert video.asset_type == AssetType.VIDEO
+    assert video.provider == "fal"
+    assert video.model == "fal-ai/kling-video/v2.1/master/image-to-video"
+    assert video.output_path == (tmp_path / "assets" / "video" / "scene-01.mp4").resolve()
+    assert video.source_path == (tmp_path / "assets" / "stills" / "scene-01-keyframe.png").resolve()
+    assert video.prompt == "Slow handheld movement through the street."
+    assert video.params["clip_id"] == "scene-01_clip_01"
+    assert video.params["generation_mode"] == "image_to_video"
+    assert video.params["resolution"] == "720p"
+
+
+def test_build_video_includes_generated_keyframe_still_job(tmp_path: Path):
+    (tmp_path / "manifest.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "title": "Generated Video",
+                "slug": "generated-video",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
+                },
+                "generation": {
+                    "defaults": {
+                        "stills": {"provider": "fake"},
+                        "video": {"provider": "fake"},
+                    }
+                },
+                "scenes": [
+                    {
+                        "id": "scene-01",
+                        "voiceover": None,
+                        "duration_sec": 8,
+                        "visuals": [
+                            {
+                                "id": "scene-01_clip_01",
+                                "type": "generated_video",
+                                "source": "assets/stills/scene-01-keyframe.png",
+                                "output": "assets/video/scene-01.mp4",
+                                "source_generation": {
+                                    "prompt": "Cinematic dawn market street.",
+                                },
+                                "generation": {
+                                    "prompt": "Slow handheld movement through the street.",
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    result = build_video(tmp_path, dry_run=True, providers=fake_provider_registry())
+
+    assert [job.asset_type for job in result.plan.jobs] == [AssetType.STILL, AssetType.VIDEO]
+    assert result.plan.jobs[0].output_path == (
+        tmp_path / "assets" / "stills" / "scene-01-keyframe.png"
+    ).resolve()
+    assert result.plan.jobs[1].source_path == result.plan.jobs[0].output_path
+
+
+def test_estimate_plan_cost_prices_fal_keyframe_video_by_seconds():
+    job = GenerationJob(
+        scene_id="scene-01",
+        asset_type=AssetType.VIDEO,
+        output_path=Path("assets/video/scene-01.mp4"),
+        provider="fal",
+        model="fal-ai/kling-video/v2.1/master/image-to-video",
+        source_path=Path("assets/stills/scene-01.png"),
+        params={"duration_sec": 8, "generation_mode": "image_to_video"},
+    )
+
+    estimate = estimate_plan_cost(GenerationPlan(video_dir=Path("."), jobs=[job]))
+
+    line = estimate.lines[0]
+    assert line.asset_type == AssetType.VIDEO
+    assert line.unit_label == "second"
+    assert round(line.total_usd, 2) == 2.24
 
 
 def test_plan_generation_adds_depthflow_motion_intent(tmp_path: Path):
@@ -971,6 +1125,60 @@ def test_generation_readiness_allows_motion_source_planned_by_still(
     assert report.ok
     assert report.asset_counts == {"motion": 1, "still": 1, "voiceover": 1}
     assert report.status_counts == {"pending": 3}
+
+
+def test_generation_readiness_reports_missing_video_source_image(tmp_path: Path):
+    (tmp_path / "manifest.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "title": "Missing Video Source",
+                "slug": "missing-video-source",
+                "output": {
+                    "resolution": "1920x1080",
+                    "framerate": 30,
+                    "format": "mp4",
+                    "codec": "h264",
+                },
+                "generation": {
+                    "defaults": {
+                        "video": {"provider": "fake"},
+                    }
+                },
+                "scenes": [
+                    {
+                        "id": "scene-01",
+                        "visuals": [
+                            {
+                                "type": "generated_video",
+                                "source": "assets/stills/missing-keyframe.png",
+                                "output": "assets/video/scene-01.mp4",
+                                "generation": {
+                                    "prompt": "Slow handheld movement.",
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    report = check_generation_readiness(
+        tmp_path,
+        settings=Settings(),
+        providers=fake_provider_registry(),
+        provider_override="fake",
+    )
+
+    assert not report.ok
+    assert any(
+        issue.asset_type == AssetType.VIDEO
+        and "video source image is missing" in issue.message
+        for issue in report.errors
+    )
 
 
 def test_generation_readiness_allows_depthflow_motion_without_prompt(tmp_path: Path):

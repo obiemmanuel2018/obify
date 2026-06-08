@@ -566,6 +566,151 @@ def test_fal_motion_provider_uploads_source_and_writes_downloaded_video(
     assert captured["timeout"] == 120
 
 
+def test_fal_video_provider_generates_text_video(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
+    captured = {}
+
+    def fake_subscribe(model_id, arguments):
+        captured["model_id"] = model_id
+        captured["arguments"] = arguments
+        captured["fal_key"] = os.environ.get("FAL_KEY")
+        return {
+            "request_id": "req-video-123",
+            "video": {"url": "https://cdn.example.test/seedance.mp4"},
+        }
+
+    fake_module = types.SimpleNamespace(
+        subscribe=fake_subscribe,
+        upload_file=lambda path: (_ for _ in ()).throw(AssertionError("upload_file should not be called")),
+    )
+    monkeypatch.setitem(sys.modules, "fal_client", fake_module)
+
+    def fake_urlopen(request, timeout):
+        captured["download_url"] = request.full_url
+        captured["accept"] = dict(request.header_items())["Accept"]
+        captured["timeout"] = timeout
+        return _FakeResponse()
+
+    monkeypatch.setattr("obify.generation.providers.fal.urlopen", fake_urlopen)
+    provider = FalImageProvider(
+        FalProviderSettings(
+            api_key_env="OBIFY_FAL_KEY",
+            video_model="bytedance/seedance-2.0/text-to-video",
+            motion_aspect_ratio="16:9",
+        )
+    )
+    output = tmp_path / "video.mp4"
+    job = GenerationJob(
+        scene_id="s1",
+        asset_type=AssetType.VIDEO,
+        output_path=output,
+        prompt="A cinematic wide shot of a market street at dawn.",
+        params={
+            "aspect_ratio": "16:9",
+            "duration_sec": 8,
+            "resolution": "720p",
+            "negative_prompt": "distorted faces",
+            "seed": 42,
+        },
+    )
+
+    result = provider.generate_video(job)
+
+    assert output.read_bytes() == PNG_BYTES
+    assert result.provider_job_id == "req-video-123"
+    assert captured["model_id"] == "bytedance/seedance-2.0/text-to-video"
+    assert captured["arguments"] == {
+        "prompt": "A cinematic wide shot of a market street at dawn.",
+        "aspect_ratio": "16:9",
+        "duration": 8,
+        "resolution": "720p",
+        "negative_prompt": "distorted faces",
+        "seed": 42,
+    }
+    assert captured["fal_key"] == "test-key"
+    assert captured["download_url"] == "https://cdn.example.test/seedance.mp4"
+    assert captured["accept"] == "video/*"
+    assert captured["timeout"] == 120
+
+
+def test_fal_video_provider_generates_video_from_source_keyframe(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
+    captured = {}
+    source = tmp_path / "keyframe.png"
+    source.write_bytes(PNG_BYTES)
+
+    def fake_upload_file(path):
+        captured["upload_path"] = path
+        return "https://fal.storage/keyframe.png"
+
+    def fake_subscribe(model_id, arguments):
+        captured["model_id"] = model_id
+        captured["arguments"] = arguments
+        captured["fal_key"] = os.environ.get("FAL_KEY")
+        return {
+            "request_id": "req-video-i2v",
+            "video": {"url": "https://cdn.example.test/i2v.mp4"},
+        }
+
+    fake_module = types.SimpleNamespace(
+        subscribe=fake_subscribe,
+        upload_file=fake_upload_file,
+    )
+    monkeypatch.setitem(sys.modules, "fal_client", fake_module)
+
+    def fake_urlopen(request, timeout):
+        captured["download_url"] = request.full_url
+        captured["accept"] = dict(request.header_items())["Accept"]
+        captured["timeout"] = timeout
+        return _FakeResponse()
+
+    monkeypatch.setattr("obify.generation.providers.fal.urlopen", fake_urlopen)
+    provider = FalImageProvider(
+        FalProviderSettings(
+            api_key_env="OBIFY_FAL_KEY",
+            motion_model="fal-ai/kling-video/v2.1/master/image-to-video",
+            video_model="bytedance/seedance-2.0/text-to-video",
+            motion_aspect_ratio="16:9",
+            motion_cfg_scale=0.7,
+        )
+    )
+    output = tmp_path / "video.mp4"
+    job = GenerationJob(
+        scene_id="s1",
+        asset_type=AssetType.VIDEO,
+        output_path=output,
+        source_path=source,
+        prompt="Slow handheld movement through the market.",
+        params={
+            "aspect_ratio": "16:9",
+            "duration_sec": 8,
+            "negative_prompt": "distorted faces",
+            "seed": 42,
+        },
+    )
+
+    result = provider.generate_video(job)
+
+    assert output.read_bytes() == PNG_BYTES
+    assert result.provider_job_id == "req-video-i2v"
+    assert result.metadata["generation_mode"] == "image_to_video"
+    assert captured["model_id"] == "fal-ai/kling-video/v2.1/master/image-to-video"
+    assert captured["upload_path"] == source
+    assert captured["arguments"] == {
+        "prompt": "Slow handheld movement through the market.",
+        "image_url": "https://fal.storage/keyframe.png",
+        "aspect_ratio": "16:9",
+        "cfg_scale": 0.7,
+        "duration": "10",
+        "negative_prompt": "distorted faces",
+        "seed": 42,
+    }
+    assert captured["fal_key"] == "test-key"
+    assert captured["download_url"] == "https://cdn.example.test/i2v.mp4"
+    assert captured["accept"] == "video/*"
+    assert captured["timeout"] == 120
+
+
 def test_fal_image_provider_requires_api_key(monkeypatch, tmp_path: Path):
     monkeypatch.delenv("FAL_KEY", raising=False)
     provider = FalImageProvider(FalProviderSettings())

@@ -52,6 +52,8 @@ class VisualClipOutput(BaseModel):
     edit: dict[str, Any] | None = None
     camera: dict[str, Any] | None = None
     grade: dict[str, Any] | None = None
+    priority: str | None = None
+    media_preference: str | None = None
     movement_reason: str | None = None
     notes: str | None = None
     source_path: str | None = None
@@ -205,6 +207,8 @@ def developed_script_from_output(
                     edit=clip.edit,
                     camera=clip.camera,
                     grade=clip.grade,
+                    priority=clip.priority,
+                    media_preference=clip.media_preference,
                     movement_reason=clip.movement_reason,
                     notes=clip.notes,
                     source_path=clip.source_path,

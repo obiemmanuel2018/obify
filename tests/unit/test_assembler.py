@@ -3,7 +3,7 @@ import yaml
 import pytest
 
 from obify.core.assembler import assemble, AssemblerError
-from obify.core.models import StillVisual, MotionVisual, VisualClip
+from obify.core.models import StillVisual, MotionVisual, VideoVisual, VisualClip
 from obify.core.settings import Settings
 from obify.core.transcription import Word
 from obify.generation.timing import VoiceoverAlignmentEntry, write_voiceover_alignment_cache
@@ -20,11 +20,13 @@ def _make_video(tmp_path: Path) -> Path:
     (base / "assets" / "voiceover").mkdir(parents=True)
     (base / "assets" / "stills").mkdir(parents=True)
     (base / "assets" / "motion").mkdir(parents=True)
+    (base / "assets" / "video").mkdir(parents=True)
     (base / "assets" / "voiceover" / "scene-01.mp3").write_bytes(b"x")
     (base / "assets" / "voiceover" / "scene-02.mp3").write_bytes(b"x")
     (base / "assets" / "stills" / "scene-01.png").write_bytes(b"x")
     (base / "assets" / "stills" / "scene-01b.png").write_bytes(b"x")
     (base / "assets" / "motion" / "scene-02.mp4").write_bytes(b"x")
+    (base / "assets" / "video" / "scene-02b.mp4").write_bytes(b"x")
     return base
 
 
@@ -40,7 +42,10 @@ def test_assemble_computes_cumulative_start_times(tmp_path: Path, monkeypatch):
              "visual": {"type": "still", "path": "assets/stills/scene-01.png"}},
             {"id": "scene-02",
              "voiceover": "assets/voiceover/scene-02.mp3",
-             "visual": {"type": "motion", "path": "assets/motion/scene-02.mp4", "fit": "loop"}},
+             "visuals": [
+                 {"type": "motion", "path": "assets/motion/scene-02.mp4", "fit": "loop"},
+                 {"type": "video", "path": "assets/video/scene-02b.mp4", "fit": "trim", "duration_sec": 1.0},
+             ]},
         ],
     })
     durations = {
@@ -62,6 +67,8 @@ def test_assemble_computes_cumulative_start_times(tmp_path: Path, monkeypatch):
     assert sl.scenes[1].duration_sec == 4.0
     assert isinstance(sl.scenes[0].visuals[0].visual, StillVisual)
     assert isinstance(sl.scenes[1].visuals[0].visual, MotionVisual)
+    assert isinstance(sl.scenes[1].visuals[1].visual, VideoVisual)
+    assert sl.scenes[1].visuals[1].visual.path == (base / "assets" / "video" / "scene-02b.mp4").resolve()
     assert sl.scenes[0].voiceover_path.is_absolute()
 
 
@@ -103,6 +110,38 @@ def test_assemble_resolves_generated_voiceover_and_motion_outputs(tmp_path: Path
     visual = sl.scenes[0].visuals[0].visual
     assert isinstance(visual, MotionVisual)
     assert visual.path == (base / "assets" / "motion" / "scene-01.mp4").resolve()
+
+
+def test_assemble_resolves_generated_video_output(tmp_path: Path, monkeypatch):
+    base = tmp_path / "video"
+    (base / "assets" / "voiceover").mkdir(parents=True)
+    (base / "assets" / "video").mkdir(parents=True)
+    (base / "assets" / "voiceover" / "scene-01.mp3").write_bytes(b"x")
+    (base / "assets" / "video" / "scene-01.mp4").write_bytes(b"x")
+    _write_manifest(base, {
+        "version": 1,
+        "title": "Generated",
+        "slug": "generated",
+        "output": {"resolution": "1920x1080", "framerate": 30, "format": "mp4", "codec": "h264"},
+        "scenes": [
+            {
+                "id": "scene-01",
+                "voiceover": "assets/voiceover/scene-01.mp3",
+                "visual": {
+                    "type": "generated_video",
+                    "output": "assets/video/scene-01.mp4",
+                    "generation": {"prompt": "Cinematic dawn market street."},
+                },
+            },
+        ],
+    })
+    monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda p: 3.0)
+
+    sl = assemble(base / "manifest.yaml")
+
+    visual = sl.scenes[0].visuals[0].visual
+    assert isinstance(visual, VideoVisual)
+    assert visual.path == (base / "assets" / "video" / "scene-01.mp4").resolve()
 
 
 def test_assemble_prefers_depthflow_motion_for_generated_still_when_available(tmp_path: Path, monkeypatch):

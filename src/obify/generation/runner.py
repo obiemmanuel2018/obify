@@ -203,7 +203,7 @@ def _execute_provider(
     provider = providers.provider_for(job, override=provider_override)
     if job.asset_type == AssetType.STILL:
         return provider.generate_image(job, progress_callback=progress_callback)
-    if job.asset_type == AssetType.MOTION:
+    if job.asset_type in {AssetType.MOTION, AssetType.VIDEO}:
         return provider.generate_video(job, progress_callback=progress_callback)
     if job.asset_type == AssetType.VOICEOVER:
         return provider.generate_voiceover(job, progress_callback=progress_callback)

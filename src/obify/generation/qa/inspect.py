@@ -34,7 +34,7 @@ def inspect_generated_output(job: GenerationJob) -> GeneratedOutputReport:
         )
     if job.asset_type == AssetType.STILL:
         return _inspect_still(job.output_path)
-    if job.asset_type == AssetType.MOTION:
+    if job.asset_type in {AssetType.MOTION, AssetType.VIDEO}:
         return _inspect_motion(job)
     if job.asset_type == AssetType.VOICEOVER:
         return _inspect_voiceover(job.output_path)
@@ -90,8 +90,10 @@ def _image_format(header: bytes) -> str | None:
 def _inspect_motion(job: GenerationJob) -> GeneratedOutputReport:
     path = job.output_path
     if path.suffix.lower() not in VIDEO_EXTENSIONS:
-        raise GenerationOutputError(f"generated motion has unsupported extension: {path}")
+        raise GenerationOutputError(f"generated {job.asset_type.value} has unsupported extension: {path}")
     probe = _ffprobe(path)
+    if not probe.has_video:
+        raise GenerationOutputError(f"generated {job.asset_type.value} has no video stream: {path}")
     expected = job.params.get("duration_sec")
     if expected is not None and probe.duration_sec is not None:
         expected_float = float(expected)
@@ -100,7 +102,7 @@ def _inspect_motion(job: GenerationJob) -> GeneratedOutputReport:
                 f"generated motion duration {probe.duration_sec:.2f}s differs from "
                 f"expected {expected_float:.2f}s: {path}"
             )
-    return GeneratedOutputReport(path=path, asset_type=AssetType.MOTION, ok=True, detail="video ok")
+    return GeneratedOutputReport(path=path, asset_type=job.asset_type, ok=True, detail="video ok")
 
 
 def _inspect_voiceover(path: Path) -> GeneratedOutputReport:
@@ -142,19 +144,20 @@ def _inspect_sfx(path: Path) -> GeneratedOutputReport:
 @dataclass(frozen=True)
 class _ProbeReport:
     duration_sec: float | None
+    has_video: bool = False
 
 
 def _ffprobe(path: Path) -> _ProbeReport:
     ffprobe = shutil.which("ffprobe")
     if ffprobe is None:
-        return _ProbeReport(duration_sec=None)
+        return _ProbeReport(duration_sec=None, has_video=True)
     proc = subprocess.run(
         [
             ffprobe,
             "-v",
             "error",
             "-show_entries",
-            "format=duration",
+            "format=duration:stream=codec_type",
             "-of",
             "json",
             str(path),
@@ -168,6 +171,11 @@ def _ffprobe(path: Path) -> _ProbeReport:
         data = json.loads(proc.stdout or "{}")
         duration_raw = data.get("format", {}).get("duration")
         duration = float(duration_raw) if duration_raw is not None else None
+        streams = data.get("streams") or []
+        has_video = any(
+            isinstance(stream, dict) and stream.get("codec_type") == "video"
+            for stream in streams
+        )
     except (TypeError, ValueError, json.JSONDecodeError) as exc:
         raise GenerationOutputError(f"ffprobe returned invalid metadata for: {path}") from exc
-    return _ProbeReport(duration_sec=duration)
+    return _ProbeReport(duration_sec=duration, has_video=has_video)

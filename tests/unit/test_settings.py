@@ -6,9 +6,15 @@ import pytest
 from obify.core.settings import (
     AudioMixFloorSettings,
     AudioMixLoudnessFloorSettings,
+    DevelopmentAudioCueStrategySettings,
+    DevelopmentAudioStrategySettings,
     DevelopmentBudgetSettings,
     DevelopmentBudgetsSettings,
+    DevelopmentMediaStrategySettings,
+    DevelopmentMusicStrategySettings,
     DevelopmentSettings,
+    DevelopmentStillStrategySettings,
+    DevelopmentVisualStrategySettings,
     DepthFlowProviderSettings,
     ElevenLabsProviderSettings,
     FalProviderSettings,
@@ -24,6 +30,7 @@ from obify.core.settings import (
     SettingsError,
     default_settings_path,
     load_settings,
+    planning_settings_with_development_overrides,
 )
 
 
@@ -478,45 +485,169 @@ def test_openai_planning_settings_parsed(tmp_path: Path):
     assert s.planning.api_key_env == "OPENAI_API_KEY"
 
 
-def test_planning_development_media_limits_parsed(tmp_path: Path):
+def test_planning_development_quality_controls_parsed(tmp_path: Path):
     p = tmp_path / "settings.yaml"
     p.write_text(
         "planning:\n"
         "  development:\n"
-        "    media_limits:\n"
-        "      motion_scenes: 4\n"
-        "      still_clips_per_scene: 5\n"
-        "      music_tracks: 2\n"
-        "      sfx_cues: 6\n",
+        "    visual_strategy:\n"
+        "      stills:\n"
+        "        max_per_scene:\n"
+        "      motion:\n"
+        "        mode: selective\n"
+        "        target_per_episode: 4\n"
+        "      video:\n"
+        "        mode: selective\n"
+        "        target_per_episode: 3\n"
+        "    audio_strategy:\n"
+        "      music:\n"
+        "        target_tracks: 2\n"
+        "      sfx:\n"
+        "        target_cues: 6\n",
         encoding="utf-8",
     )
 
     s = load_settings(p)
 
-    assert s.planning.development == DevelopmentSettings(
-        budgets=DevelopmentBudgetsSettings(
-            motion_scenes=DevelopmentBudgetSettings(
-                mode="max",
-                count=4,
-                strategy="highest_impact",
+    assert s.planning.development.visual_strategy == DevelopmentVisualStrategySettings(
+        stills=DevelopmentStillStrategySettings(
+            max_per_scene=None,
+        ),
+        motion=DevelopmentMediaStrategySettings(
+            mode="selective",
+            target_per_episode=4,
+        ),
+        video=DevelopmentMediaStrategySettings(
+            mode="selective",
+            target_per_episode=3,
+        ),
+    )
+    assert s.planning.development.audio_strategy == DevelopmentAudioStrategySettings(
+        music=DevelopmentMusicStrategySettings(
+            target_tracks=2,
+        ),
+        sfx=DevelopmentAudioCueStrategySettings(
+            target_cues=6,
+        ),
+    )
+    assert s.planning.development.budgets == DevelopmentBudgetsSettings(
+        motion_scenes=DevelopmentBudgetSettings(
+            mode="max",
+            count=4,
+            strategy="highest_impact",
+        ),
+        still_clips_per_scene=DevelopmentBudgetSettings(
+            mode="max",
+            count=-1,
+            strategy="narration_led",
+        ),
+        music_tracks=DevelopmentBudgetSettings(
+            mode="max",
+            count=2,
+            strategy="reusable_beds",
+        ),
+        sfx_cues=DevelopmentBudgetSettings(
+            mode="max",
+            count=6,
+            strategy="story_beats_only",
+        ),
+    )
+
+
+def test_planning_development_visual_strategy_accepts_yaml_off(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  development:\n"
+        "    visual_strategy:\n"
+        "      motion:\n"
+        "        mode: off\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.planning.development.visual_strategy.motion.mode == "off"
+    assert s.planning.development.visual_strategy.motion.target_per_episode == 0
+    assert s.planning.development.budgets.motion_scenes.count == 0
+
+
+def test_planning_development_overrides_merge_with_global_defaults():
+    base = PlanningSettings(
+        development=DevelopmentSettings(
+            visual_strategy=DevelopmentVisualStrategySettings(
+                stills=DevelopmentStillStrategySettings(max_per_scene=5),
+                motion=DevelopmentMediaStrategySettings(
+                    mode="selective",
+                    target_per_episode=8,
+                ),
+                video=DevelopmentMediaStrategySettings(
+                    mode="selective",
+                    target_per_episode=2,
+                ),
             ),
-            still_clips_per_scene=DevelopmentBudgetSettings(
-                mode="max",
-                count=5,
-                strategy="dense_anchors",
-            ),
-            music_tracks=DevelopmentBudgetSettings(
-                mode="max",
-                count=2,
-                strategy="reusable_beds",
-            ),
-            sfx_cues=DevelopmentBudgetSettings(
-                mode="max",
-                count=6,
-                strategy="story_beats_only",
+            audio_strategy=DevelopmentAudioStrategySettings(
+                music=DevelopmentMusicStrategySettings(target_tracks=3),
+                sfx=DevelopmentAudioCueStrategySettings(target_cues=9),
             ),
         )
     )
+
+    updated = planning_settings_with_development_overrides(
+        base,
+        {
+            "visual_strategy": {
+                "motion": {
+                    "mode": "off",
+                },
+                "video": {
+                    "target_per_episode": 6,
+                },
+            },
+            "audio_strategy": {
+                "sfx": {
+                    "target_cues": 4,
+                },
+            },
+        },
+        label="channel development",
+    )
+
+    assert updated.development.visual_strategy.stills.max_per_scene == 5
+    assert updated.development.visual_strategy.motion.mode == "off"
+    assert updated.development.visual_strategy.motion.target_per_episode == 0
+    assert updated.development.visual_strategy.video.target_per_episode == 6
+    assert updated.development.audio_strategy.music.target_tracks == 3
+    assert updated.development.audio_strategy.sfx.target_cues == 4
+    assert updated.development.budgets.motion_scenes.count == 0
+    assert updated.development.budgets.sfx_cues.count == 4
+
+
+@pytest.mark.parametrize(
+    "yaml_body",
+    [
+        "    quality_profile: quality_first\n",
+        "    visual_strategy:\n      stills:\n        pacing: narration_led\n",
+        "    visual_strategy:\n      motion:\n        selection: highest_impact\n",
+        "    visual_strategy:\n      video:\n        selection: source_or_high_impact\n",
+        "    audio_strategy:\n      music:\n        selection: reusable_beds\n",
+        "    audio_strategy:\n      sfx:\n        selection: story_beats_only\n",
+    ],
+)
+def test_planning_development_rejects_removed_strategy_policy_keys(
+    tmp_path: Path,
+    yaml_body: str,
+):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "planning:\n"
+        "  development:\n"
+        f"{yaml_body}",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SettingsError, match="unsupported key"):
+        load_settings(p)
 
 
 def test_planning_development_models_parsed(tmp_path: Path):
@@ -613,68 +744,13 @@ def test_planning_development_rejects_removed_production_limits(tmp_path: Path):
         load_settings(p)
 
 
-def test_planning_development_media_limit_allows_unlimited_null(tmp_path: Path):
+def test_planning_development_rejects_removed_media_limits(tmp_path: Path):
     p = tmp_path / "settings.yaml"
     p.write_text(
         "planning:\n"
         "  development:\n"
         "    media_limits:\n"
-        "      motion_scenes:\n",
-        encoding="utf-8",
-    )
-
-    s = load_settings(p)
-
-    assert s.planning.development.budgets.motion_scenes == DevelopmentBudgetSettings(
-        mode="max",
-        count=-1,
-        strategy="highest_impact",
-    )
-    assert s.planning.development.budgets.motion_scenes.is_unlimited
-
-
-def test_planning_development_still_clip_media_limit_allows_unlimited_minus_one(tmp_path: Path):
-    p = tmp_path / "settings.yaml"
-    p.write_text(
-        "planning:\n"
-        "  development:\n"
-        "    media_limits:\n"
-        "      still_clips_per_scene: -1\n",
-        encoding="utf-8",
-    )
-
-    s = load_settings(p)
-
-    assert s.planning.development.budgets.still_clips_per_scene == DevelopmentBudgetSettings(
-        mode="max",
-        count=-1,
-        strategy="dense_anchors",
-    )
-    assert s.planning.development.budgets.still_clips_per_scene.is_unlimited
-
-
-def test_planning_development_media_limit_rejects_nested_mapping(tmp_path: Path):
-    p = tmp_path / "settings.yaml"
-    p.write_text(
-        "planning:\n"
-        "  development:\n"
-        "    media_limits:\n"
-        "      motion_scenes:\n"
-        "        count: -1\n",
-        encoding="utf-8",
-    )
-
-    with pytest.raises(SettingsError, match="media_limits.motion_scenes"):
-        load_settings(p)
-
-
-def test_planning_development_media_limit_rejects_unknown_key(tmp_path: Path):
-    p = tmp_path / "settings.yaml"
-    p.write_text(
-        "planning:\n"
-        "  development:\n"
-        "    media_limits:\n"
-        "      random: 1\n",
+        "      motion_scenes: 4\n",
         encoding="utf-8",
     )
 

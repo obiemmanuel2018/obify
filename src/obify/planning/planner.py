@@ -375,10 +375,10 @@ def _planned_visual_clips(scene, defaults: dict[str, Any]) -> tuple[PlannedVisua
         media_attribution = clip.media_attribution if hasattr(clip, "media_attribution") else clip.get("media_attribution")
         clip_id = clip.id if hasattr(clip, "id") else clip.get("id") or clip.get("clip_id")
         clip_id = _canonical_clip_id(clip_id) if clip_id else f"{scene_id}_clip_{index:02d}"
-        if clip_type not in {"still", "motion"}:
+        if clip_type not in {"still", "motion", "video"}:
             raise PlanningError(
                 f"scene {scene.id!r} uses unsupported visual clip type {clip_type!r}; "
-                "supported visual clip types are 'still' and 'motion'"
+                "supported visual clip types are 'still', 'motion', and 'video'"
             )
         output_stem = (
             f"assets/stills/{scene_id}.png"
@@ -404,6 +404,16 @@ def _planned_visual_clips(scene, defaults: dict[str, Any]) -> tuple[PlannedVisua
                 duration=duration,
                 provider=_default_provider(defaults, "motion"),
                 model=_default_model(defaults, "motion"),
+            )
+        if clip_type == "video":
+            source_asset = None if source_path else still_asset
+            asset = PlannedAsset(
+                kind="video",
+                output=source_path or f"assets/video/{scene_id}_clip_{index:02d}.mp4",
+                source=None if source_path else still_asset.output,
+                prompt=None if source_path else (motion_prompt or prompt),
+                provider=None if source_path else _default_provider(defaults, "video"),
+                model=None if source_path else _default_model(defaults, "video"),
             )
         planned.append(
             PlannedVisualClip(

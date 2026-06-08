@@ -24,10 +24,11 @@ from obify.generation.providers import build_provider_registry
 from obify.generation.runner import RetryPolicy as RunnerRetryPolicy
 from obify.generation.sfx import build_sound_effects
 from obify.generation.stills import build_stills
+from obify.generation.video import build_video
 from obify.generation.voiceover import build_voiceovers
 from obify.services.projects import resolve_video_path
 
-GenerationStage = Literal["all", "voiceover", "stills", "motion", "music", "sfx"]
+GenerationStage = Literal["all", "voiceover", "stills", "motion", "video", "music", "sfx"]
 
 
 @dataclass(frozen=True)
@@ -214,6 +215,8 @@ def _run_generation_stage(
         return build_stills(video_dir, **kwargs).run
     if stage == "motion":
         return build_motion(video_dir, **kwargs).run
+    if stage == "video":
+        return build_video(video_dir, **kwargs).run
     if stage == "music":
         return build_music(video_dir, **kwargs).run
     if stage == "sfx":
@@ -254,7 +257,7 @@ def _generation_retry_policy(
 
 
 def _validate_stage(stage: str) -> None:
-    if stage not in {"all", "voiceover", "stills", "motion", "music", "sfx"}:
+    if stage not in {"all", "voiceover", "stills", "motion", "video", "music", "sfx"}:
         raise ValueError(f"unsupported generation stage: {stage}")
 
 

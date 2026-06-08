@@ -149,7 +149,11 @@ def script_develop_cmd(
     from obify.planning.development.validation.validator import validate_developed_script
     from obify.planning.development.story import StoryParseError
     from obify.planning.script import parse_script, validate_script
-    from obify.services.scripts import stamp_script_generator, with_channel_context
+    from obify.services.scripts import (
+        effective_planning_settings_for_request,
+        stamp_script_generator,
+        with_channel_context,
+    )
 
     settings: Settings = ctx.obj["settings"]
     story_path = _resolve_story_path(story_path, settings)
@@ -168,24 +172,25 @@ def script_develop_cmd(
     try:
         click.echo("reading story...")
         request = with_channel_context(parse_story_file(story_path))
+        planning_settings = effective_planning_settings_for_request(request, settings.planning)
         click.echo(f"story title: {request.title or story_path.stem}")
         if mode != "intelligent":
             raise ValueError(f"unsupported script development mode: {mode}")
-        with _ScriptDevelopmentLoader(settings.planning.provider, settings.planning.model_for_stage("")) as loader:
+        with _ScriptDevelopmentLoader(planning_settings.provider, planning_settings.model_for_stage("")) as loader:
             developed = _story_development_service(
                 StoryDevelopmentService,
-                settings.planning,
-                provider=build_story_development_provider(settings.planning),
+                planning_settings,
+                provider=build_story_development_provider(planning_settings),
                 stream_callback=loader.update,
             ).develop(request)
         click.echo(
             f"agent returned: {len(developed.scenes)} scenes, "
             f"{len(developed.characters)} character designs"
         )
-        developed = normalize_developed_script_budgets(developed, settings=settings.planning)
-        developed = stamp_script_generator(developed, settings.planning)
+        developed = normalize_developed_script_budgets(developed, settings=planning_settings)
+        developed = stamp_script_generator(developed, planning_settings)
         click.echo("validating developed script schema...")
-        development_errors = validate_developed_script(developed, settings=settings.planning)
+        development_errors = validate_developed_script(developed, settings=planning_settings)
         if development_errors:
             raise ValueError("; ".join(development_errors))
         click.echo("rendering script.md...")
@@ -268,7 +273,7 @@ def script_develop_stage_cmd(
     from obify.planning.development.providers.contracts import StoryDevelopmentAgentError
     from obify.planning.development.providers.factory import build_story_development_provider
     from obify.planning.development.story import StoryParseError
-    from obify.services.scripts import with_channel_context
+    from obify.services.scripts import effective_planning_settings_for_request, with_channel_context
 
     settings: Settings = ctx.obj["settings"]
     story_path = _resolve_story_path(story_path, settings)
@@ -279,13 +284,14 @@ def script_develop_stage_cmd(
     )
     try:
         request = with_channel_context(parse_story_file(story_path))
-        with _ScriptDevelopmentLoader(settings.planning.provider_for_stage(stage), settings.planning.model_for_stage(stage)) as loader:
+        planning_settings = effective_planning_settings_for_request(request, settings.planning)
+        with _ScriptDevelopmentLoader(planning_settings.provider_for_stage(stage), planning_settings.model_for_stage(stage)) as loader:
             artifact = run_development_stage(
                 request,
                 stage,
-                settings=settings.planning,
+                settings=planning_settings,
                 stream_callback=loader.update,
-                stage_provider=build_story_development_provider(settings.planning),
+                stage_provider=build_story_development_provider(planning_settings),
                 allow_stale_prefix=allow_stale_prefix,
             )
     except StoryParseError as exc:

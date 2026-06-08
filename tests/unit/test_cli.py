@@ -307,6 +307,7 @@ def test_research_run_stamps_cutoff_for_news_channel_default(tmp_path: Path, mon
     assert captured["request"].reporting_cutoff.endswith("Z")
     assert "reporting_cutoff:" in story_text
     assert captured["request"].reporting_cutoff in story_text
+    assert "A developing headline." in story_text
 
 
 def test_discover_episode_command_is_removed(tmp_path: Path):
@@ -591,11 +592,71 @@ def test_discover_select_writes_selected_topic_to_story(tmp_path: Path):
     )
 
     story_text = (video / "story.md").read_text(encoding="utf-8")
+    research_text = (video / "research.md").read_text(encoding="utf-8")
     assert result.exit_code == 0, result.output
     assert "Topic selected" in result.output
     assert "topic: 2. Rare earth controls tighten" in result.output
-    assert "## Selected Topic 2: Rare earth controls tighten" in story_text
-    assert "Supply chains feel pressure." in story_text
+    assert "research updated:" in result.output
+    assert "## Selected Topic 2: Rare earth controls tighten" not in story_text
+    assert "## Selected Topic 2: Rare earth controls tighten" in research_text
+    assert "### Topic Notes" in research_text
+    assert "Supply chains feel pressure." in research_text
+
+
+def test_discover_select_writes_clean_structured_topic_seed(tmp_path: Path):
+    content = tmp_path / "content"
+    channel = content / "channels" / "news-desk"
+    video = channel / "videos" / "episode-01"
+    cache = video / "cache" / "research"
+    cache.mkdir(parents=True)
+    (channel / "channel.yaml").write_text("name: News Desk\n", encoding="utf-8")
+    (video / "story.md").write_text("# Episode Brief\n\nPlaceholder.", encoding="utf-8")
+    noisy_body = (
+        "Why it matters: NewsPoliticsTechFact CheckSports Global Iran WarRussia-UkraineMiddle East"
+        " FacebookInstagramThreadsYouTubeRedditTikTokTwitter/X Extra Newsletters "
+        + ("navigation " * 140)
+        + "\n\nFreshness: Thu, 04 Jun 2026 11:55:00 GMT\n\n"
+        "Evidence: Source [source_05] reports this development: https://www.newsweek.com/full-list-countries-hit-new-us-tariffs-money-12030908\n\n"
+        "Visual potential: Use source imagery or maps after editorial review.\n\n"
+        "Uncertainty: Verify details with primary or additional reporting before scripting.\n\n"
+        "Sources: [source_05] https://www.newsweek.com/full-list-countries-hit-new-us-tariffs-money-12030908"
+    )
+    mojibake_dash = "—".encode("utf-8").decode("latin1")
+    (cache / "topics.json").write_text(
+        json.dumps(
+            [
+                {
+                    "index": 5,
+                    "title": f"List of nations hit by new U.S. tariffs{mojibake_dash}what it means - Newsweek",
+                    "body": noisy_body,
+                },
+            ],
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(f"content_root: {content.as_posix()}\n", encoding="utf-8")
+
+    result = CliRunner().invoke(
+        cli,
+        ["--settings", str(settings), "discover", "select", "episode-01", "--topic", "5"],
+    )
+
+    story_text = (video / "story.md").read_text(encoding="utf-8")
+    research_text = (video / "research.md").read_text(encoding="utf-8")
+    assert result.exit_code == 0, result.output
+    assert "## Selected Topic 5: List of nations hit by new U.S. tariffs—what it means - Newsweek" not in story_text
+    assert "## Selected Topic 5: List of nations hit by new U.S. tariffs—what it means - Newsweek" in research_text
+    assert f"tariffs{mojibake_dash}what" not in research_text
+    assert "### Freshness" in research_text
+    assert "Thu, 04 Jun 2026 11:55:00 GMT" in research_text
+    assert "### Evidence Seed" in research_text
+    assert "### Source URLs" in research_text
+    assert "https://www.newsweek.com/full-list-countries-hit-new-us-tariffs-money-12030908" in research_text
+    assert "NewsPoliticsTechFact" not in research_text
+    assert "navigation navigation navigation" not in research_text
 
 
 def test_research_settings_for_story_uses_channel_time_window(tmp_path: Path):
@@ -656,11 +717,15 @@ def test_research_run_passes_selected_topic_urls_to_provider(tmp_path: Path, mon
     video.mkdir(parents=True)
     (channel / "channel.yaml").write_text("name: News Desk\n", encoding="utf-8")
     story = video / "story.md"
-    story.write_text(
-        "# Story\n\n"
+    story.write_text("# Story\n\nProducer should make this clear.", encoding="utf-8")
+    (video / "research.md").write_text(
         "# Discovery Result\n\n"
         "## Selected Topic 1: Rare earth talks\n\n"
         "Sources: https://www.reuters.com/world/china/rare-earth-talks\n",
+        encoding="utf-8",
+    )
+    (video / "source-material.md").write_text(
+        "# Source Material\n\nhttps://www.ustr.gov/official-brief\n",
         encoding="utf-8",
     )
     settings = tmp_path / "settings.yaml"
@@ -692,7 +757,8 @@ def test_research_run_passes_selected_topic_urls_to_provider(tmp_path: Path, mon
     assert captured["request"].query == "Rare earth talks"
     assert captured["request"].metadata["discovery_stage"] == "selected_topic"
     assert captured["request"].metadata["research"]["source_urls"] == [
-        "https://www.reuters.com/world/china/rare-earth-talks"
+        "https://www.reuters.com/world/china/rare-earth-talks",
+        "https://www.ustr.gov/official-brief",
     ]
 
 
@@ -731,7 +797,7 @@ def test_generate_plan_command_prints_generated_assets(tmp_path: Path):
         },
         "generation": {
             "defaults": {
-                "motion": {"provider": "fal", "model": "wan-2.7-i2v", "duration_sec": 5},
+                "motion": {"provider": "fal", "model": "wan-2.7-i2v", "duration": 5},
             },
         },
         "scenes": [
@@ -2311,6 +2377,24 @@ def test_create_channel_uses_content_root(tmp_path: Path):
         "default_format": "long_form_narrative",
     }
     assert data["defaults"]["output"]["ken_burns_quality"] == "premium"
+    generation_defaults = data["defaults"]["generation"]["defaults"]
+    assert generation_defaults["stills"] == {
+        "provider": "fal",
+        "model": "openai/gpt-image-2",
+        "reference_model": "openai/gpt-image-2/edit",
+        "size": "landscape_16_9",
+    }
+    assert generation_defaults["motion"] == {
+        "provider": "depthflow",
+        "model": "cinematic-parallax",
+        "duration": 5,
+    }
+    assert generation_defaults["video"] == {
+        "provider": "fal",
+        "model": "bytedance/seedance-2.0/text-to-video",
+        "duration": 8,
+        "resolution": "720p",
+    }
     assert data["publishing"]["youtube"]["thumbnail"]["default_count"] == 1
     assert "cinematic" in data["publishing"]["youtube"]["thumbnail"]["default_brief"]
     assert data["publishing"]["youtube"]["thumbnail"]["public_figures"]["enabled"] is True
@@ -2760,6 +2844,16 @@ def test_create_video_creates_expected_episode_skeleton(tmp_path: Path):
     video_config = yaml.safe_load((video / "obify.yaml").read_text(encoding="utf-8"))
     assert video_config["title"] == "The Hidden Footnote"
     assert video_config["slug"] == "episode-03-hidden-footnote"
+    assert (video / "story.md").exists()
+    assert (video / "research.md").exists()
+    assert (video / "production.md").exists()
+    assert (video / "source-material.md").exists()
+    assert "Short name: episode seed" in (video / "story.md").read_text(encoding="utf-8")
+    assert "Short name: research assignment" in (video / "research.md").read_text(encoding="utf-8")
+    assert "Short name: how to make it" in (video / "production.md").read_text(encoding="utf-8")
+    assert "Short name: supplied raw material" in (
+        video / "source-material.md"
+    ).read_text(encoding="utf-8")
     assert not (video / "manifest.yaml").exists()
 
 
@@ -2814,8 +2908,12 @@ def test_create_video_ignores_legacy_channel_story_template(tmp_path: Path):
     story_text = story.read_text(encoding="utf-8")
     assert story_text != template.read_text(encoding="utf-8")
     assert "title: Episode 01" in story_text
-    assert "# Story Details" in story_text
-    assert "# Existing Research" in story_text
+    assert "# Episode Brief" in story_text
+    video = channel / "videos" / "episode-01"
+    assert (video / "research.md").exists()
+    assert (video / "production.md").exists()
+    assert (video / "source-material.md").exists()
+    assert "# Research Brief" in (video / "research.md").read_text(encoding="utf-8")
     assert "Friday Ledger Story" not in story_text
 
 

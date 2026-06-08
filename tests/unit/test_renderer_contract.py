@@ -2,7 +2,7 @@ from pathlib import Path
 from obify.renderers.base import FakeRenderer, RenderRequest
 from obify.renderers.remotion.contract import build_presentation_contract
 from obify.core.models import (
-    AudioSettings, OutputSettings, Scene, SceneList, StillVisual, TextOverlay, VisualClip,
+    AudioSettings, OutputSettings, Scene, SceneList, StillVisual, TextOverlay, VideoVisual, VisualClip,
 )
 
 
@@ -151,3 +151,46 @@ def test_presentation_contract_accepts_specialized_profile_context(tmp_path: Pat
     assert scene["motion"]["mood"] == "data"
     assert scene["message"]["supporting_line"] == "Bond yields move"
     assert scene["highlight"]["kind"] == "number"
+
+
+def test_presentation_contract_exports_video_visual_kind(tmp_path: Path):
+    visual_path = tmp_path / "assets" / "video" / "clip.mp4"
+    visual_path.parent.mkdir(parents=True)
+    visual_path.write_bytes(b"x")
+    sl = SceneList(
+        title="T",
+        slug="t",
+        output=OutputSettings(width=1920, height=1080, framerate=30, codec="h264"),
+        scenes=[
+            Scene(
+                id="scene_01",
+                start_sec=0.0,
+                duration_sec=4.0,
+                voiceover_path=None,
+                visuals=[
+                    VisualClip(
+                        visual=VideoVisual(path=visual_path, fit="trim"),
+                        duration_sec=None,
+                        id="scene_01_clip_01",
+                    )
+                ],
+                transition_in=None,
+            )
+        ],
+        audio=AudioSettings(music=[], voiceover_gain_db=0.0),
+        intro=None,
+        outro=None,
+    )
+
+    contract = build_presentation_contract(
+        scene_list=sl,
+        public_dir=tmp_path,
+        fps=30,
+        fonts={"display": "Arial", "body": "Arial", "mono": "Courier New"},
+        colors={"ink": "#111", "paper": "#fff", "accent": "#c00", "signal": "#fc0", "cool": "#099"},
+    )
+
+    visual = contract["scenes"][0]["visual"]
+    assert visual["kind"] == "video"
+    assert visual["src"] == "public:assets/video/clip.mp4"
+    assert visual["fit"] == "trim"

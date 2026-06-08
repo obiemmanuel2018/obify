@@ -17,8 +17,9 @@ PROVIDER_POLICY_GUIDELINES = (
 
 BASE_VISUAL_DIRECTOR_INSTRUCTIONS = (
     "Create generation-ready visual clips for each locked scene. "
-    "Follow production_constraints.visuals exactly for clip types, counts, transitions, Ken Burns values, "
-    "fits, and motion limits. "
+    "Design the highest-quality narration-led visual beat plan first, then use production_constraints.media_strategy "
+    "to choose which beats deserve motion or video. "
+    "Follow production_constraints.visuals for allowed clip types, transitions, Ken Burns values, fits, and metadata. "
     "Use production_constraints.visuals.visual_beat_pacing as the timing contract for each profile. "
     "Start every scene with one strong hero clip, then add distinct visual beats when the narration reaches a new "
     "subject, evidence item, location, time period, process step, consequence, contrast, or reveal. "
@@ -34,9 +35,13 @@ BASE_VISUAL_DIRECTOR_INSTRUCTIONS = (
     "Leave natural negative space for Remotion overlays, but do not describe renderer components or on-screen text in the prompt. "
     "When a scene lists characters, name the visible characters exactly and include distinguishing continuity "
     "traits; if a listed character is not visible, say so in the prompt. "
-    "For motion clips, keep prompt as the source frame and put camera path, subject movement, pacing, and "
-    "continuity requirements in motion. Do not add cuts, subtitles, new story events, or renderer instructions. "
+    "For motion clips, keep prompt as the source/keyframe image and put camera path, subject movement, pacing, and "
+    "continuity requirements in motion. For video clips, keep prompt as the shot/keyframe description and put camera "
+    "movement, subject action, timing, and environmental motion in motion. Do not add cuts, subtitles, new story "
+    "events, or renderer instructions. "
     "Use anchor_text for exact voiceover phrases and visual_intent only to explain why the clip exists. "
+    "Set priority to high, medium, or low according to story value. Set media_preference to still, motion, video, "
+    "or any so later production steps can preserve quality while managing cost. "
 )
 
 
@@ -63,13 +68,15 @@ SPEC = RoleSpec(
                 "scene_id": "string",
                 "clips": [
                     {
-                        "type": "still | motion",
+                        "type": "still | motion | video",
                         "prompt": "string",
                         "motion": "string or null",
                         "anchor_text": "exact voiceover phrase where this visual beat begins, or null only when no voiceover exists",
                         "visual_intent": "short reason this clip supports this timed visual beat and differs from adjacent clips, or null",
+                        "priority": "high|medium|low",
+                        "media_preference": "still|motion|video|any",
                         "ken_burns": "one supported ken_burns value or null",
-                        "fit": "cover|contain for still clips; loop|trim|stretch for motion clips",
+                        "fit": "cover|contain for still clips; loop|trim|stretch for motion/video clips",
                         "shot_type": "one supported directorial_metadata.shot_type value or null",
                         "edit": {
                             "emphasis": "one supported directorial_metadata.edit.emphasis value",

@@ -132,7 +132,7 @@ def discover_select_cmd(ctx: click.Context, story_path: Path, topic_number: int)
         raise click.ClickException(str(exc)) from exc
     click.secho("Topic selected", fg="green")
     click.echo(f"topic: {result.topic.index}. {result.topic.title}")
-    click.echo(f"story updated: {result.story_path}")
+    click.echo(f"research updated: {result.research_path}")
 
 
 class _StoryRequestWithCutoff:

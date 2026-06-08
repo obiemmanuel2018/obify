@@ -90,7 +90,7 @@ def validate_script(
             )
         for index, clip in enumerate(scene.visual_clips, start=1):
             clip_type = clip.type.strip().lower()
-            if clip_type not in {"still", "motion"}:
+            if clip_type not in {"still", "motion", "video"}:
                 issues.append(
                     ScriptIssue(
                         "error",
@@ -114,7 +114,7 @@ def validate_script(
                         scene.line,
                     )
                 )
-            allowed_fits = _MOTION_FITS if clip_type == "motion" else _STILL_FITS
+            allowed_fits = _MOTION_FITS if clip_type in {"motion", "video"} else _STILL_FITS
             if clip.fit and clip.fit not in allowed_fits:
                 issues.append(
                     ScriptIssue(

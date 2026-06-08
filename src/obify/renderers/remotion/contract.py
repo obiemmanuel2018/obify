@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from obify.core.models import MotionVisual, Scene, SceneList, StillVisual
+from obify.core.models import MotionVisual, Scene, SceneList, StillVisual, VideoVisual
 
 
 PresentationProfile = Literal[
@@ -200,6 +200,15 @@ def _primary_visual(scene: Scene, *, public_dir: Path) -> PresentationVisual | N
     if isinstance(visual, MotionVisual):
         return PresentationVisual(
             kind="motion",
+            src=_public_asset_src(visual.path, public_dir=public_dir),
+            role=_visual_role(clip.shot_type),
+            focus=_visual_focus(clip.camera.anchor if clip.camera else None, clip.shot_type),
+            fit=visual.fit,
+            asset_id=clip.id,
+        )
+    if isinstance(visual, VideoVisual):
+        return PresentationVisual(
+            kind="video",
             src=_public_asset_src(visual.path, public_dir=public_dir),
             role=_visual_role(clip.shot_type),
             focus=_visual_focus(clip.camera.anchor if clip.camera else None, clip.shot_type),

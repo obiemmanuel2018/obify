@@ -9,6 +9,7 @@ from typing import Any
 class AssetType(str, Enum):
     STILL = "still"
     MOTION = "motion"
+    VIDEO = "video"
     VOICEOVER = "voiceover"
     MUSIC = "music"
     SFX = "sfx"

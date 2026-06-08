@@ -51,3 +51,46 @@ def test_inspect_generated_output_accepts_fake_provider_marker(tmp_path: Path):
 
     assert report.ok
     assert report.detail == "fake provider output"
+
+
+def test_inspect_generated_output_rejects_video_without_video_stream(
+    tmp_path: Path,
+    monkeypatch,
+):
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"video bytes")
+    job = GenerationJob(scene_id="s1", asset_type=AssetType.VIDEO, output_path=path)
+
+    monkeypatch.setattr("obify.generation.qa.inspect.shutil.which", lambda name: "ffprobe")
+
+    class _Proc:
+        returncode = 0
+        stdout = '{"format": {"duration": "5.0"}, "streams": [{"codec_type": "audio"}]}'
+
+    monkeypatch.setattr("obify.generation.qa.inspect.subprocess.run", lambda *args, **kwargs: _Proc())
+
+    with pytest.raises(GenerationOutputError, match="has no video stream"):
+        inspect_generated_output(job)
+
+
+def test_inspect_generated_output_accepts_video_stream(tmp_path: Path, monkeypatch):
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"video bytes")
+    job = GenerationJob(
+        scene_id="s1",
+        asset_type=AssetType.VIDEO,
+        output_path=path,
+        params={"duration_sec": 5.0},
+    )
+
+    monkeypatch.setattr("obify.generation.qa.inspect.shutil.which", lambda name: "ffprobe")
+
+    class _Proc:
+        returncode = 0
+        stdout = '{"format": {"duration": "5.1"}, "streams": [{"codec_type": "video"}]}'
+
+    monkeypatch.setattr("obify.generation.qa.inspect.subprocess.run", lambda *args, **kwargs: _Proc())
+
+    report = inspect_generated_output(job)
+
+    assert report.ok

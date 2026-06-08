@@ -779,20 +779,29 @@ def _channel_command_guide(
             ]
         )
         next_step = 5
-    elif content_mode == "news":
+    else:
+        research_intro = (
+            "Run research against the episode seed, research direction, and supplied source material before script development."
+        )
+        readiness_lines: list[str] = []
+        if content_mode == "news":
+            research_intro = "Run research before script development so reporting checks and source context are available."
+            readiness_lines = [
+                "```powershell\nobify research readiness\n```",
+                "",
+            ]
         lines.extend(
             [
                 "## 3. Run Research",
                 "",
-                "```powershell\nobify research readiness\n```",
+                research_intro,
                 "",
+                *readiness_lines,
                 f"```powershell\nobify research run {episode_slug}\n```",
                 "",
             ]
         )
         next_step = 4
-    else:
-        next_step = 3
     lines.extend(
         [
             f"## {next_step}. Develop Script",

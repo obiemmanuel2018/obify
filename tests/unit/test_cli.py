@@ -2709,7 +2709,12 @@ def test_create_channel_uses_content_root(tmp_path: Path):
     assert "commands:" in result.output
     assert "next commands:" not in result.output
     assert 'obify create video the-footnoted --title "Episode 01"' in command_text
+    assert "## 3. Run Research" in command_text
+    assert "obify research run episode-01" in command_text
     assert "obify script develop episode-01" in command_text
+    assert command_text.index("obify script develop episode-01") > command_text.index(
+        "obify research run episode-01"
+    )
     assert "obify presentation" not in command_text
     assert "obify build episode-01 --force" in command_text
     assert "obify timeline export episode-01" in command_text
@@ -2912,7 +2917,12 @@ def test_create_channel_uses_storytelling_defaults(tmp_path: Path):
     assert "source characters" in thumbnail["public_figures"]["policy"]
     command_text = (channel / "command.md").read_text(encoding="utf-8")
     assert "obify discover topics episode-01" not in command_text
+    assert "## 3. Run Research" in command_text
+    assert "obify research run episode-01" in command_text
     assert "obify script develop episode-01" in command_text
+    assert command_text.index("obify script develop episode-01") > command_text.index(
+        "obify research run episode-01"
+    )
 
 
 def test_publish_plan_writes_youtube_package(tmp_path: Path):

@@ -166,8 +166,10 @@ Individual episodes can still override the channel default in `story.md` with
 
 After creating a channel, Obify writes `command.md` next to `channel.yaml`.
 That guide lists the common commands with short explanations, including the
-individual asset generation commands. For discovery-led channels, it includes
-topic discovery and selection before script development.
+individual asset generation commands. It includes `obify research run` before
+script development for every channel because source-led documentary and
+storytelling episodes still use channel research priorities. For discovery-led
+channels, it also includes topic discovery and selection before research.
 `obify discover topics` and `obify research run` stamp `reporting_cutoff` into
 `story.md` when a news story does not already have one.
 

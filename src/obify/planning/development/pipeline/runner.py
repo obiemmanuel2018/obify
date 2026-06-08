@@ -98,6 +98,8 @@ class DevelopmentPipelineRunner:
         cache_prefix_is_valid = True
         for filename, role_name, spec, fallback in ROLE_AGENT_SPECS:
             self._emit_stage("development_role_start", filename, role_name)
+            if role_name == "visual_director":
+                context = _with_media_resolution(context)
             artifact = _read_cached_stage(cache_dir, filename, role_name) if cache_prefix_is_valid else None
             if artifact is not None:
                 self._emit_stage("development_role_cached", filename, artifact.stage)
@@ -259,6 +261,9 @@ def run_development_stage(
         if role_name == "visual_director":
             context = _with_media_resolution(context)
 
+    if stage_name == "visual_director":
+        context = _with_media_resolution(context)
+
     filename, role_name, _, fallback = target
     _emit_stage_event(stream_callback, "development_role_start", filename, role_name)
     spec = resolve_stage_prompt(role_name, selected_settings)
@@ -379,6 +384,8 @@ def _with_editorial_verification(
 def _with_media_resolution(
     context: DevelopmentChainContext,
 ) -> DevelopmentChainContext:
+    if any(artifact.stage == "media_resolution" for artifact in context.artifacts):
+        return context
     try:
         report = resolve_media(context.request)
     except MediaResolutionError as exc:

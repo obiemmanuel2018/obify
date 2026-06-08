@@ -158,6 +158,16 @@ def _agent_contract_feedback(script: DevelopedScript) -> tuple[list[str], list[s
                 recommendations.append(
                     f"{scene.id}: Move typography/scripture/title text to renderer-controlled overlays; keep still prompts visual-only."
                 )
+            selected_media = (clip.type or "").strip().lower()
+            ideal_media = (clip.ideal_media_type or "").strip().lower()
+            if ideal_media and selected_media and ideal_media != selected_media and not _non_empty_string(clip.selection_reason):
+                warnings.append(
+                    f"{scene.id} visual clip {index} downgrades ideal_media_type {ideal_media!r} "
+                    f"to type {selected_media!r} without selection_reason."
+                )
+                recommendations.append(
+                    f"{scene.id}: Explain the media downgrade or choose the ideal media type for visual clip {index}."
+                )
     return warnings, recommendations
 
 

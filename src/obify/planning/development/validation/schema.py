@@ -20,6 +20,7 @@ from obify.planning.development.models import (
 
 class ProductionPriorityOutput(BaseModel):
     motion: int = Field(default=0, ge=0, le=10)
+    video: int = Field(default=0, ge=0, le=10)
     music: int = Field(default=0, ge=0, le=10)
     sfx: int = Field(default=0, ge=0, le=10)
     reason: str | None = None
@@ -54,6 +55,10 @@ class VisualClipOutput(BaseModel):
     grade: dict[str, Any] | None = None
     priority: str | None = None
     media_preference: str | None = None
+    ideal_media_type: str | None = None
+    selection_reason: str | None = None
+    fallback_media_type: str | None = None
+    cost_priority: str | None = None
     movement_reason: str | None = None
     notes: str | None = None
     source_path: str | None = None
@@ -209,6 +214,10 @@ def developed_script_from_output(
                     grade=clip.grade,
                     priority=clip.priority,
                     media_preference=clip.media_preference,
+                    ideal_media_type=clip.ideal_media_type,
+                    selection_reason=clip.selection_reason,
+                    fallback_media_type=clip.fallback_media_type,
+                    cost_priority=clip.cost_priority,
                     movement_reason=clip.movement_reason,
                     notes=clip.notes,
                     source_path=clip.source_path,
@@ -231,6 +240,7 @@ def developed_script_from_output(
             notes=scene.notes,
             production_priority=ProductionPriority(
                 motion=scene.production_priority.motion,
+                video=scene.production_priority.video,
                 music=scene.production_priority.music,
                 sfx=scene.production_priority.sfx,
                 reason=scene.production_priority.reason,

@@ -19,6 +19,10 @@ BASE_VISUAL_DIRECTOR_INSTRUCTIONS = (
     "Create generation-ready visual clips for each locked scene. "
     "Design the highest-quality narration-led visual beat plan first, then use production_constraints.media_strategy "
     "to choose which beats deserve motion or video. "
+    "For every beat, choose the media path in this order: approved source media when available and publishable, "
+    "generated still, still-to-motion, generated video, then renderer overlay support. "
+    "Keep type as the selected/budgeted operational media type, but use ideal_media_type, fallback_media_type, "
+    "selection_reason, and cost_priority to preserve the creative decision and cost tradeoff. "
     "Follow production_constraints.visuals for allowed clip types, transitions, Ken Burns values, fits, and metadata. "
     "Use production_constraints.visuals.visual_beat_pacing as the timing contract for each profile. "
     "Start every scene with one strong hero clip, then add distinct visual beats when the narration reaches a new "
@@ -42,6 +46,7 @@ BASE_VISUAL_DIRECTOR_INSTRUCTIONS = (
     "Use anchor_text for exact voiceover phrases and visual_intent only to explain why the clip exists. "
     "Set priority to high, medium, or low according to story value. Set media_preference to still, motion, video, "
     "or any so later production steps can preserve quality while managing cost. "
+    "If ideal_media_type differs from type, explain the downgrade or fallback in selection_reason. "
 )
 
 
@@ -75,6 +80,10 @@ SPEC = RoleSpec(
                         "visual_intent": "short reason this clip supports this timed visual beat and differs from adjacent clips, or null",
                         "priority": "high|medium|low",
                         "media_preference": "still|motion|video|any",
+                        "ideal_media_type": "still|motion|video|source",
+                        "selection_reason": "short reason this selected media type is the right production choice",
+                        "fallback_media_type": "still|motion|video|source or null",
+                        "cost_priority": "high|medium|low",
                         "ken_burns": "one supported ken_burns value or null",
                         "fit": "cover|contain for still clips; loop|trim|stretch for motion/video clips",
                         "shot_type": "one supported directorial_metadata.shot_type value or null",

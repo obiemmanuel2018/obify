@@ -585,6 +585,10 @@ Visual Clips:
     motion: Slow handheld movement through the street.
     fit: trim
     duration: 5s
+    ideal_media_type: video
+    selection_reason: This beat needs real environmental movement.
+    fallback_media_type: motion
+    cost_priority: high
 """,
         encoding="utf-8",
     )
@@ -601,3 +605,7 @@ Visual Clips:
     assert clip.source_asset is not None
     assert clip.source_asset.output == "assets/stills/scene_01_clip_01.png"
     assert clip.source_asset.prompt == "Cinematic dawn market street."
+    assert clip.ideal_media_type == "video"
+    assert clip.selection_reason == "This beat needs real environmental movement."
+    assert clip.fallback_media_type == "motion"
+    assert clip.cost_priority == "high"

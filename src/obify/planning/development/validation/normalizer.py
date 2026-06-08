@@ -20,6 +20,11 @@ def normalize_developed_script_budgets(
     budgets = settings.development.budgets
     scenes = list(script.scenes)
     scenes = _prune_motion_budget(scenes, budgets.motion_scenes.mode, budgets.motion_scenes.count)
+    scenes = _prune_video_budget(
+        scenes,
+        settings.development.visual_strategy.video.mode,
+        settings.development.visual_strategy.video.target_per_episode,
+    )
     scenes = _prune_visual_clip_budget(
         scenes,
         budgets.still_clips_per_scene.mode,
@@ -114,6 +119,43 @@ def _prune_motion_budget(
     return normalized
 
 
+def _prune_video_budget(
+    scenes: list[DevelopedScene],
+    mode: str,
+    count: int | None,
+) -> list[DevelopedScene]:
+    if mode == "unlimited" or count is None:
+        return scenes
+    max_count = 0 if mode == "off" else count
+    if max_count < 0:
+        return scenes
+    candidates = _clip_type_candidates(scenes, "video")
+    if len(candidates) <= max_count:
+        return scenes
+    keep = set(
+        sorted(
+            candidates,
+            key=lambda candidate: _visual_clip_candidate_priority(scenes[candidate[0]], candidate, "video"),
+            reverse=True,
+        )[:max_count]
+    )
+    normalized: list[DevelopedScene] = []
+    for scene_index, scene in enumerate(scenes):
+        visual_clips: list[VisualClip] = []
+        changed = False
+        for clip_index, clip in enumerate(scene.visual_clips):
+            if clip.type.strip().lower() == "video" and (scene_index, clip_index) not in keep:
+                visual_clips.append(_motion_clip_as_still(clip))
+                changed = True
+            else:
+                visual_clips.append(clip)
+        if not changed:
+            normalized.append(scene)
+            continue
+        normalized.append(replace(scene, visual_clips=tuple(visual_clips)))
+    return normalized
+
+
 def _prune_visual_clip_budget(
     scenes: list[DevelopedScene],
     mode: str,
@@ -139,18 +181,30 @@ def _prune_visual_clip_budget(
 
 
 def _motion_clip_as_still(clip: VisualClip) -> VisualClip:
+    original_type = clip.type.strip().lower() or "motion"
     return replace(
         clip,
         type="still",
         motion=None,
         fit="cover",
         ken_burns=clip.ken_burns or "slow_zoom_in",
+        ideal_media_type=clip.ideal_media_type or original_type,
+        fallback_media_type=clip.fallback_media_type or "still",
+        selection_reason=clip.selection_reason or "Downgraded to still by media budget normalization.",
+        source_path=None if original_type == "video" else clip.source_path,
     )
 
 
 def _cue_priority(scene: DevelopedScene, field: str, index: int) -> tuple[int, int]:
     score = getattr(scene.production_priority, field)
     return (score, -index)
+
+
+def _clip_priority_score(clip: VisualClip) -> int:
+    priorities = {"high": 2, "medium": 1, "low": 0}
+    priority = priorities.get((clip.priority or "").strip().lower(), 1)
+    cost_priority = priorities.get((clip.cost_priority or "").strip().lower(), 1)
+    return max(priority, cost_priority)
 
 
 def _motion_candidates(
@@ -169,11 +223,38 @@ def _motion_candidates(
 def _motion_candidate_priority(
     scene: DevelopedScene,
     candidate: tuple[int, str, int | None],
-) -> tuple[int, int, int]:
+) -> tuple[int, int, int, int]:
     scene_index, candidate_kind, clip_index = candidate
     kind_rank = 1 if candidate_kind == "scene" else 0
     clip_rank = -(clip_index or 0)
-    return (scene.production_priority.motion, kind_rank, -scene_index + clip_rank)
+    clip_priority = (
+        _clip_priority_score(scene.visual_clips[clip_index])
+        if candidate_kind == "clip" and clip_index is not None
+        else 1
+    )
+    return (scene.production_priority.motion, clip_priority, kind_rank, -scene_index + clip_rank)
+
+
+def _clip_type_candidates(
+    scenes: list[DevelopedScene],
+    clip_type: str,
+) -> list[tuple[int, int]]:
+    candidates: list[tuple[int, int]] = []
+    for scene_index, scene in enumerate(scenes):
+        for clip_index, clip in enumerate(scene.visual_clips):
+            if clip.type.strip().lower() == clip_type:
+                candidates.append((scene_index, clip_index))
+    return candidates
+
+
+def _visual_clip_candidate_priority(
+    scene: DevelopedScene,
+    candidate: tuple[int, int],
+    field: str,
+) -> tuple[int, int, int]:
+    scene_index, clip_index = candidate
+    clip = scene.visual_clips[clip_index]
+    return (getattr(scene.production_priority, field), _clip_priority_score(clip), -scene_index - clip_index)
 
 
 def _has_value(value: str | None) -> bool:

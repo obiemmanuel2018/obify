@@ -38,6 +38,7 @@ StoryDevelopmentRequest = ContentDevelopmentRequest
 @dataclass(frozen=True)
 class ProductionPriority:
     motion: int = 0
+    video: int = 0
     music: int = 0
     sfx: int = 0
     reason: str | None = None
@@ -101,6 +102,10 @@ class VisualClip:
     grade: dict[str, Any] | None = None
     priority: str | None = None
     media_preference: str | None = None
+    ideal_media_type: str | None = None
+    selection_reason: str | None = None
+    fallback_media_type: str | None = None
+    cost_priority: str | None = None
     movement_reason: str | None = None
     notes: str | None = None
     source_path: str | None = None

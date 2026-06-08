@@ -70,6 +70,13 @@ SPEC = RoleSpec(
                 "voiceover": "string or null",
                 "voiceover_direction": "string or null",
                 "word_count_target": "integer or null",
+                "production_priority": {
+                    "motion": "integer 0-10; scene-level value for motion budget survival",
+                    "video": "integer 0-10; scene-level value for video budget survival",
+                    "music": "integer 0-10; scene-level value for music budget survival",
+                    "sfx": "integer 0-10; scene-level value for sfx budget survival",
+                    "reason": "short explanation of the production priority scores",
+                },
             }
         ]
     },

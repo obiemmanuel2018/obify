@@ -14,6 +14,7 @@ from obify.planning.development.models import (
     MusicArc,
     SfxCue,
     VisualClip,
+    ProductionPriority,
 )
 from obify.planning.development.pipeline.context import DevelopmentChainContext, StageResult, artifact_data
 
@@ -164,6 +165,7 @@ def _developed_scene(
         ),
         duration=_clean(row.get("duration_target")),
         metadata=_scene_metadata(row),
+        production_priority=_production_priority(row.get("production_priority")),
     )
 
 
@@ -259,6 +261,10 @@ def _visual_clips(visual: dict[str, Any], *, content_mode: str | None = None) ->
                 grade=_grade(item.get("grade")),
                 priority=_clean(item.get("priority")),
                 media_preference=_clean(item.get("media_preference")),
+                ideal_media_type=_clean(item.get("ideal_media_type")),
+                selection_reason=_clean(item.get("selection_reason")),
+                fallback_media_type=_clean(item.get("fallback_media_type")),
+                cost_priority=_clean(item.get("cost_priority")),
                 notes=_clean(item.get("visual_intent")),
                 source_path=source_path,
                 media_candidate_id=_clean(item.get("media_candidate_id")),
@@ -341,6 +347,26 @@ def _audio_mix(value: Any) -> AudioMix | None:
         fade_out_sec=max(0.0, _float(value.get("fade_out_sec")) or 0.0),
         priority=_clean(value.get("priority")) or "background",
     )
+
+
+def _production_priority(value: Any) -> ProductionPriority:
+    if not isinstance(value, dict):
+        return ProductionPriority()
+    return ProductionPriority(
+        motion=_int_between(value.get("motion"), minimum=0, maximum=10),
+        video=_int_between(value.get("video"), minimum=0, maximum=10),
+        music=_int_between(value.get("music"), minimum=0, maximum=10),
+        sfx=_int_between(value.get("sfx"), minimum=0, maximum=10),
+        reason=_clean(value.get("reason")),
+    )
+
+
+def _int_between(value: Any, *, minimum: int, maximum: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return minimum
+    return min(max(parsed, minimum), maximum)
 
 
 def _float(value: Any) -> float | None:
@@ -620,7 +646,7 @@ def _clean(value: Any) -> str | None:
 
 def _clip_type(value: str | None) -> str:
     normalized = (value or "still").strip().lower()
-    return normalized if normalized in {"still", "motion"} else "still"
+    return normalized if normalized in {"still", "motion", "video"} else "still"
 
 
 def _transition(value: str | None) -> str | None:
@@ -673,12 +699,12 @@ def _ken_burns(value: str | None) -> str | None:
 
 def _fit(value: str | None, clip_type: str) -> str | None:
     normalized = _token(value)
-    allowed = _MOTION_FITS if clip_type == "motion" else _STILL_FITS
+    allowed = _MOTION_FITS if clip_type in {"motion", "video"} else _STILL_FITS
     if normalized in allowed:
         return normalized
     if not normalized:
-        return "loop" if clip_type == "motion" else "cover"
-    if clip_type == "motion":
+        return "loop" if clip_type in {"motion", "video"} else "cover"
+    if clip_type in {"motion", "video"}:
         return "trim" if "trim" in normalized else "loop"
     return "contain" if "contain" in normalized else "cover"
 

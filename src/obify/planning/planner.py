@@ -373,6 +373,10 @@ def _planned_visual_clips(scene, defaults: dict[str, Any]) -> tuple[PlannedVisua
         media_source_id = clip.media_source_id if hasattr(clip, "media_source_id") else clip.get("media_source_id")
         media_usage = clip.media_usage if hasattr(clip, "media_usage") else clip.get("media_usage")
         media_attribution = clip.media_attribution if hasattr(clip, "media_attribution") else clip.get("media_attribution")
+        ideal_media_type = clip.ideal_media_type if hasattr(clip, "ideal_media_type") else clip.get("ideal_media_type")
+        selection_reason = clip.selection_reason if hasattr(clip, "selection_reason") else clip.get("selection_reason")
+        fallback_media_type = clip.fallback_media_type if hasattr(clip, "fallback_media_type") else clip.get("fallback_media_type")
+        cost_priority = clip.cost_priority if hasattr(clip, "cost_priority") else clip.get("cost_priority")
         clip_id = clip.id if hasattr(clip, "id") else clip.get("id") or clip.get("clip_id")
         clip_id = _canonical_clip_id(clip_id) if clip_id else f"{scene_id}_clip_{index:02d}"
         if clip_type not in {"still", "motion", "video"}:
@@ -434,6 +438,10 @@ def _planned_visual_clips(scene, defaults: dict[str, Any]) -> tuple[PlannedVisua
                 media_source_id=media_source_id,
                 media_usage=media_usage,
                 media_attribution=media_attribution,
+                ideal_media_type=ideal_media_type,
+                selection_reason=selection_reason,
+                fallback_media_type=fallback_media_type,
+                cost_priority=cost_priority,
             )
         )
     return tuple(planned)

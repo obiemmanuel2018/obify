@@ -14,6 +14,8 @@ _STILL_FITS = {"cover", "contain"}
 _MOTION_FITS = {"loop", "trim", "stretch"}
 _VISUAL_PRIORITIES = {"high", "medium", "low"}
 _MEDIA_PREFERENCES = {"still", "motion", "video", "any"}
+_MEDIA_TYPES = {"still", "motion", "video", "source"}
+_COST_PRIORITIES = {"high", "medium", "low"}
 _TRANSITIONS = {"cut", "fade", "dissolve", "wipe_left", "wipe_right", "slide_left", "slide_right"}
 _DURATION_RE = re.compile(
     r"^\s*\d+(?:\.\d+)?\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)?\s*$",
@@ -110,6 +112,7 @@ def _budget_errors(script: DevelopedScript, settings: PlanningSettings) -> list[
     sfx_count = len(script.sfx_cues) or sum(1 for scene in script.scenes if _has_value(scene.sfx))
     errors: list[str] = []
     motion_count = _motion_cue_count(script)
+    video_count = _video_cue_count(script)
     checks = (
         ("motion_scenes", budgets.motion_scenes.mode, budgets.motion_scenes.count, motion_count),
         (
@@ -134,6 +137,13 @@ def _budget_errors(script: DevelopedScript, settings: PlanningSettings) -> list[
         errors.append(
             f"budget mismatch for music_tracks: expected exactly {count}, got {music_count}"
         )
+    video_strategy = settings.development.visual_strategy.video
+    if video_strategy.mode == "off" and video_count:
+        errors.append(f"budget exceeded for video_clips: expected at most 0, got {video_count}")
+    if video_strategy.mode == "selective" and video_strategy.target_per_episode is not None:
+        count = video_strategy.target_per_episode
+        if video_count > count:
+            errors.append(f"budget exceeded for video_clips: expected at most {count}, got {video_count}")
     return errors
 
 
@@ -240,6 +250,18 @@ def _visual_clip_errors(scene, settings: PlanningSettings) -> list[str]:
             errors.append(
                 f"{scene.id} visual clip {index} has unsupported media_preference {clip.media_preference!r}"
             )
+        if _has_value(clip.ideal_media_type) and clip.ideal_media_type not in _MEDIA_TYPES:
+            errors.append(
+                f"{scene.id} visual clip {index} has unsupported ideal_media_type {clip.ideal_media_type!r}"
+            )
+        if _has_value(clip.fallback_media_type) and clip.fallback_media_type not in _MEDIA_TYPES:
+            errors.append(
+                f"{scene.id} visual clip {index} has unsupported fallback_media_type {clip.fallback_media_type!r}"
+            )
+        if _has_value(clip.cost_priority) and clip.cost_priority not in _COST_PRIORITIES:
+            errors.append(
+                f"{scene.id} visual clip {index} has unsupported cost_priority {clip.cost_priority!r}"
+            )
         if _has_value(clip.duration):
             errors.append(
                 f"{scene.id} visual clip {index} uses unsupported duration timing; use anchor"
@@ -291,3 +313,12 @@ def _motion_cue_count(script: DevelopedScript) -> int:
             if clip.type.strip().lower() == "motion"
         )
     return total
+
+
+def _video_cue_count(script: DevelopedScript) -> int:
+    return sum(
+        1
+        for scene in script.scenes
+        for clip in scene.visual_clips
+        if clip.type.strip().lower() == "video"
+    )

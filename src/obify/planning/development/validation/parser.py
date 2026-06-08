@@ -344,6 +344,10 @@ def visual_clips(value: Any) -> tuple[VisualClip, ...]:
                     grade=mapping_or_none(item.get("grade")),
                     priority=string(item.get("priority")),
                     media_preference=string(item.get("media_preference")),
+                    ideal_media_type=string(item.get("ideal_media_type")),
+                    selection_reason=string(item.get("selection_reason")),
+                    fallback_media_type=string(item.get("fallback_media_type")),
+                    cost_priority=string(item.get("cost_priority")),
                     movement_reason=string(item.get("movement_reason")),
                     notes=string(item.get("notes")),
                     source_path=string(item.get("source_path")),
@@ -366,6 +370,7 @@ def production_priority(value: Any) -> ProductionPriority:
         return ProductionPriority()
     return ProductionPriority(
         motion=int_between(value.get("motion"), minimum=0, maximum=10),
+        video=int_between(value.get("video"), minimum=0, maximum=10),
         music=int_between(value.get("music"), minimum=0, maximum=10),
         sfx=int_between(value.get("sfx"), minimum=0, maximum=10),
         reason=string(value.get("reason")),

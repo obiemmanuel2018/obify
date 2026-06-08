@@ -447,6 +447,10 @@ def _parse_visual_clips(
                     media_source_id=_optional_text(item.get("media_source_id")),
                     media_usage=_optional_text(item.get("media_usage")),
                     media_attribution=_optional_text(item.get("media_attribution")),
+                    ideal_media_type=_optional_text(item.get("ideal_media_type")),
+                    selection_reason=_optional_text(item.get("selection_reason")),
+                    fallback_media_type=_optional_text(item.get("fallback_media_type")),
+                    cost_priority=_optional_text(item.get("cost_priority")),
                 )
             )
         return tuple(clips)

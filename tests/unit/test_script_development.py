@@ -43,16 +43,26 @@ from obify.planning.development.providers.openai import (
     _openai_output_type,
 )
 from obify.planning.development.validation.normalizer import normalize_developed_script_budgets
+from obify.planning.development.validation.schema import developed_script_from_output
 from obify.planning.development.validation.validator import (
     validate_developed_script,
     validate_rendered_script,
 )
-from obify.planning.development.models import AmbienceCue, DevelopedScene, DevelopedScript, SfxCue, VisualClip
+from obify.planning.development.models import (
+    AmbienceCue,
+    DevelopedScene,
+    DevelopedScript,
+    ProductionPriority,
+    SfxCue,
+    VisualClip,
+)
 from obify.planning.script import parse_script, validate_script
 from obify.core.settings import (
     DevelopmentBudgetSettings,
     DevelopmentBudgetsSettings,
+    DevelopmentMediaStrategySettings,
     DevelopmentSettings,
+    DevelopmentVisualStrategySettings,
     PlanningSettings,
 )
 
@@ -607,6 +617,7 @@ def _valid_development_json() -> str:
       "sfx": "Soft wind and distant street tone.",
       "production_priority": {
         "motion": 7,
+        "video": 5,
         "music": 8,
         "sfx": 6,
         "reason": "Opening hook and primary character introduction."
@@ -2151,6 +2162,54 @@ Light helps people understand what they can and cannot see.
     assert (tmp_path / "cache" / "development" / "01-producer.json").exists()
 
 
+def test_visual_director_receives_approved_media_context(tmp_path: Path):
+    asset_dir = tmp_path / "assets"
+    asset_dir.mkdir()
+    (asset_dir / "market.mp4").write_bytes(b"placeholder")
+    story = tmp_path / "story.md"
+    story.write_text(
+        """---
+title: Media Context
+reporting_cutoff: "2026-06-08"
+research_dossier:
+  media_candidates:
+    - id: media-001
+      kind: video
+      url: https://example.test/market.mp4
+      source_id: source-001
+      caption: Dawn market footage.
+      rights_status: licensed
+media_approvals:
+  media-001:
+    decision: publishable
+    rights_status: licensed
+    local_path: assets/market.mp4
+    available: true
+    reviewed_by: producer
+---
+
+The market opened before dawn.
+""",
+        encoding="utf-8",
+    )
+    request = parse_story_file(story)
+    provider = _GenericStageProvider()
+
+    run_development_chain(
+        request,
+        settings=PlanningSettings(development=DevelopmentSettings(allow_deterministic_fallback=True)),
+        stage_provider=provider,
+        agentic_stages={"producer", "story_editor", "scene_writer", "visual_director", "sound_music_designer"},
+    )
+
+    visual_input = next(item for item in provider.inputs if item["stage"] == "visual_director")
+    payload = json.loads(visual_input["input"])
+
+    assert payload["media_context"]["production_assets"][0]["id"] == "media-001"
+    assert payload["media_context"]["production_assets"][0]["local_path"] == "assets/market.mp4"
+    assert payload["media_context"]["candidate_decisions"][0]["decision"] == "publishable"
+
+
 def test_development_chain_resumes_from_completed_stage_cache(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text(
@@ -2430,6 +2489,49 @@ def test_role_artifacts_do_not_block_chain_qa(tmp_path: Path):
     assert not report.warnings
 
 
+def test_chain_qa_warns_when_media_downgrade_lacks_reason(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Media Downgrade\n---\n\nA short source.", encoding="utf-8")
+    request = parse_story_file(story)
+    script = DevelopedScript(
+        title="Media Downgrade",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Market",
+                voiceover="The market opened before dawn.",
+                duration="6s",
+                visual_clips=(
+                    VisualClip(
+                        type="still",
+                        prompt="A dawn market keyframe.",
+                        anchor="market opened",
+                        ideal_media_type="video",
+                    ),
+                ),
+            ),
+        ),
+    )
+    context = DevelopmentChainContext(
+        request=request,
+        artifacts=(
+            StageResult("producer", "ok", {}),
+            StageResult("story_editor", "ok", {}),
+            StageResult("scene_writer", "ok", {}),
+            StageResult("visual_director", "ok", {}),
+            StageResult("sound_music_designer", "ok", {}),
+            StageResult("script_assembly", "ok", {}),
+        ),
+        developed_script=script,
+    )
+
+    report = run_chain_qa(context, PlanningSettings())
+
+    assert report.ok is True
+    assert any("downgrades ideal_media_type 'video' to type 'still'" in warning for warning in report.warnings)
+    assert any("Explain the media downgrade" in recommendation for recommendation in report.recommendations)
+
+
 def test_validate_developed_script_counts_motion_visual_clip_in_exact_budget():
     script = DevelopedScript(
         title="Motion Budget",
@@ -2467,6 +2569,55 @@ def test_validate_developed_script_counts_motion_visual_clip_in_exact_budget():
     errors = validate_developed_script(script, settings=settings)
 
     assert "budget mismatch for motion_scenes" not in errors
+
+
+def test_developed_script_output_schema_preserves_video_priority_and_media_decision_fields(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Schema Video\n---\n\nA short source.", encoding="utf-8")
+    request = parse_story_file(story)
+
+    script = developed_script_from_output(
+        {
+            "title": "Schema Video",
+            "scenes": [
+                {
+                    "id": "scene-01",
+                    "title": "Market",
+                    "voiceover": "The market opened before dawn.",
+                    "visual_clips": [
+                        {
+                            "type": "video",
+                            "prompt": "Market keyframe.",
+                            "motion": "Slow handheld move through the market.",
+                            "ideal_media_type": "video",
+                            "selection_reason": "The scene needs environmental motion.",
+                            "fallback_media_type": "motion",
+                            "cost_priority": "high",
+                        }
+                    ],
+                    "production_priority": {
+                        "motion": 2,
+                        "video": 8,
+                        "music": 1,
+                        "sfx": 0,
+                        "reason": "Video carries the scene.",
+                    },
+                }
+            ],
+        },
+        request=request,
+        provider="test",
+        model="unit",
+    )
+
+    scene = script.scenes[0]
+    clip = scene.visual_clips[0]
+    assert scene.production_priority.motion == 2
+    assert scene.production_priority.video == 8
+    assert clip.ideal_media_type == "video"
+    assert clip.selection_reason == "The scene needs environmental motion."
+    assert clip.fallback_media_type == "motion"
+    assert clip.cost_priority == "high"
 
 
 def test_validate_developed_script_requires_motion_prompt_for_generated_video_clip():
@@ -2519,6 +2670,147 @@ def test_validate_developed_script_allows_source_video_without_motion_prompt():
     errors = validate_developed_script(script)
 
     assert not [error for error in errors if "type 'video' requires a motion prompt" in error]
+
+
+def test_assemble_developed_script_preserves_video_visual_clip(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Video Assembly\n---\n\nA source story.", encoding="utf-8")
+    request = parse_story_file(story)
+    context = DevelopmentChainContext(request=request)
+    for stage in ("producer", "story_editor", "scene_writer", "visual_director", "sound_music_designer"):
+        payload = _default_stage_payload(stage)
+        if stage == "scene_writer":
+            payload["data"]["scenes"][0]["production_priority"] = {
+                "motion": 1,
+                "video": 9,
+                "music": 2,
+                "sfx": 3,
+                "reason": "Video carries this beat.",
+            }
+        if stage == "visual_director":
+            payload["data"]["visuals"][0]["clips"][0] = {
+                "type": "video",
+                "prompt": "A cinematic dawn market keyframe.",
+                "motion": "Slow handheld movement through the market as shutters open.",
+                "anchor_text": "The lamp was lit",
+                "visual_intent": "Use generated video for the most kinetic beat.",
+                "fit": "trim",
+                "priority": "high",
+                "ideal_media_type": "video",
+                "selection_reason": "The beat needs environmental motion and is worth generated video.",
+                "fallback_media_type": "motion",
+                "cost_priority": "high",
+            }
+        context = context.add(StageResult(payload["stage"], payload["summary"], payload["data"]))
+
+    script = assemble_developed_script(context)
+    rendered = render_developed_script(script)
+
+    clip = script.scenes[0].visual_clips[0]
+    assert clip.type == "video"
+    assert clip.fit == "trim"
+    assert clip.ideal_media_type == "video"
+    assert clip.selection_reason == "The beat needs environmental motion and is worth generated video."
+    assert clip.fallback_media_type == "motion"
+    assert clip.cost_priority == "high"
+    assert script.scenes[0].production_priority.video == 9
+    assert script.scenes[0].production_priority.motion == 1
+    assert "type: video" in rendered
+    assert "ideal_media_type: video" in rendered
+    assert "fallback_media_type: motion" in rendered
+    assert "motion: Slow handheld movement through the market as shutters open." in rendered
+
+
+def test_validate_developed_script_counts_video_visual_clip_budget():
+    script = DevelopedScript(
+        title="Video Budget",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Clip Video",
+                voiceover="The market opened.",
+                visual_clips=(
+                    VisualClip(
+                        type="video",
+                        prompt="Cinematic dawn market street.",
+                        motion="Slow handheld movement through the street.",
+                        anchor="market opened",
+                    ),
+                ),
+            ),
+        ),
+    )
+    settings = PlanningSettings(
+        development=DevelopmentSettings(
+            visual_strategy=DevelopmentVisualStrategySettings(
+                video=DevelopmentMediaStrategySettings(mode="selective", target_per_episode=0),
+            )
+        )
+    )
+
+    errors = validate_developed_script(script, settings=settings)
+
+    assert "budget exceeded for video_clips: expected at most 0, got 1" in errors
+
+
+def test_normalize_developed_script_budgets_prunes_low_priority_video_clip():
+    script = DevelopedScript(
+        title="Video Pruning",
+        scenes=(
+            DevelopedScene(
+                id="scene-01",
+                title="Low Video",
+                voiceover="The hallway stayed quiet.",
+                production_priority=ProductionPriority(video=2),
+                visual_clips=(
+                    VisualClip(
+                        type="video",
+                        prompt="Quiet hallway keyframe.",
+                        motion="Subtle drift down the hallway.",
+                        anchor="hallway stayed quiet",
+                        priority="low",
+                        fit="trim",
+                    ),
+                ),
+            ),
+            DevelopedScene(
+                id="scene-02",
+                title="High Video",
+                voiceover="The doors opened into the market.",
+                production_priority=ProductionPriority(video=9),
+                visual_clips=(
+                    VisualClip(
+                        type="video",
+                        prompt="Market doors keyframe.",
+                        motion="The camera moves through opening doors into morning market activity.",
+                        anchor="doors opened",
+                        priority="low",
+                        fit="trim",
+                    ),
+                ),
+            ),
+        ),
+    )
+    settings = PlanningSettings(
+        development=DevelopmentSettings(
+            visual_strategy=DevelopmentVisualStrategySettings(
+                video=DevelopmentMediaStrategySettings(mode="selective", target_per_episode=1),
+            )
+        )
+    )
+
+    normalized = normalize_developed_script_budgets(script, settings=settings)
+
+    assert normalized.scenes[0].visual_clips[0].type == "still"
+    assert normalized.scenes[0].visual_clips[0].motion is None
+    assert normalized.scenes[0].visual_clips[0].fit == "cover"
+    assert normalized.scenes[0].visual_clips[0].ideal_media_type == "video"
+    assert normalized.scenes[0].visual_clips[0].fallback_media_type == "still"
+    assert (
+        normalized.scenes[0].visual_clips[0].selection_reason
+        == "Downgraded to still by media budget normalization."
+    )
+    assert normalized.scenes[1].visual_clips[0].type == "video"
 
 
 def test_validate_developed_script_accepts_underscore_sfx_clip_refs():

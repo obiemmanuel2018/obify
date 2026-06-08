@@ -247,10 +247,10 @@ def create_channel(
                 },
                 "audio_strategy": {
                     "music": {
-                        "target_tracks": 2,
+                        "target_tracks": None,
                     },
                     "sfx": {
-                        "target_cues": 6,
+                        "target_cues": None,
                     },
                 },
             },

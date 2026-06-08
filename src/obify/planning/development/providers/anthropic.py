@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import importlib.metadata
 import os
-import time
 from collections import deque
 from typing import Any, Callable
 
@@ -16,7 +15,7 @@ from obify.planning.development.pipeline.artifacts import default_artifact_dir, 
 from obify.planning.development.pipeline.context import DevelopmentChainContext
 
 
-_CLAUDE_STAGE_MAX_TURNS = 4
+_CLAUDE_STAGE_MAX_TURNS = 1
 
 
 class AnthropicStoryDevelopmentProvider:
@@ -60,7 +59,6 @@ class AnthropicStoryDevelopmentProvider:
             options = _claude_agent_options(ClaudeAgentOptions, self.settings, current_input)
             structured_output: Any | None = None
             text_parts: list[str] = []
-            await _throttle_anthropic_input_tpm(current_input)
             try:
                 async for message in query(prompt=current_input["input"], options=options):
                     recent_messages.append(_message_summary(message))
@@ -262,28 +260,12 @@ def _emit_stream_event(
         pass
 
 
-_ANTHROPIC_INPUT_TPM = 30_000
-_ANTHROPIC_LAST_REQUEST_AT = 0.0
-
-
-async def _throttle_anthropic_input_tpm(agent_input: dict[str, Any]) -> None:
-    global _ANTHROPIC_LAST_REQUEST_AT
-    prompt = str(agent_input.get("input") or "") + str(agent_input.get("system") or "")
-    estimated_tokens = max(1, len(prompt) // 4)
-    required_spacing = min(65.0, (estimated_tokens / _ANTHROPIC_INPUT_TPM) * 60.0 + 2.0)
-    now = time.monotonic()
-    wait = required_spacing - (now - _ANTHROPIC_LAST_REQUEST_AT)
-    if wait > 0:
-        await asyncio.sleep(wait)
-    _ANTHROPIC_LAST_REQUEST_AT = time.monotonic()
-
-
 async def _sleep_for_rate_limit(
     provider_attempt: int,
     stream_callback: Callable[[dict[str, Any]], None] | None,
     attempt: Any,
 ) -> None:
-    wait = 65.0 * provider_attempt
+    wait = min(60.0, 10.0 * (2 ** (provider_attempt - 1)))
     _emit_stream_event(
         stream_callback,
         {

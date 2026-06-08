@@ -2063,7 +2063,7 @@ def test_anthropic_stage_provider_requests_structured_output():
 
     assert isinstance(options, Options)
     assert captured["model"] == "claude-sonnet-4-5"
-    assert captured["max_turns"] == 4
+    assert captured["max_turns"] == 1
     assert captured["max_output_tokens"] == 1600
     assert captured["output_format"]["type"] == "json_schema"
     schema = captured["output_format"]["schema"]
@@ -2198,9 +2198,10 @@ def test_openai_stage_provider_invokes_agents_sdk(monkeypatch, tmp_path: Path):
 
     class Runner:
         @staticmethod
-        def run_sync(agent, input):
+        def run_sync(agent, input, max_turns=None):
             captured["agent"] = agent
             captured["input"] = input
+            captured["max_turns"] = max_turns
             return Result()
 
     monkeypatch.setitem(sys.modules, "agents", types.SimpleNamespace(Agent=Agent, Runner=Runner))
@@ -2221,6 +2222,7 @@ def test_openai_stage_provider_invokes_agents_sdk(monkeypatch, tmp_path: Path):
     assert response["structured_response"]["summary"] == "OpenAI stage complete."
     assert captured["agent_kwargs"]["model"] == "gpt-5.5"
     assert captured["input"] == '{"stage": "producer"}'
+    assert captured["max_turns"] == 1
 
 
 def test_openai_stage_provider_retries_raw_output_after_json_parse_failure(

@@ -24,6 +24,9 @@ class OpenAIStageResponse(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
 
 
+_OPENAI_STAGE_MAX_TURNS = 1
+
+
 class OpenAIStoryDevelopmentProvider:
     """OpenAI Agents SDK adapter for Obify script development stages."""
 
@@ -268,9 +271,12 @@ def _run_openai_agent(runner_cls: Any, agent: Any, prompt: str) -> Any:
     run_sync = getattr(runner_cls, "run_sync", None)
     if callable(run_sync):
         try:
-            return run_sync(agent, input=prompt)
+            return run_sync(agent, input=prompt, max_turns=_OPENAI_STAGE_MAX_TURNS)
         except TypeError:
-            return run_sync(agent, prompt)
+            try:
+                return run_sync(agent, input=prompt)
+            except TypeError:
+                return run_sync(agent, prompt)
 
     run = getattr(runner_cls, "run", None)
     if not callable(run):
@@ -278,9 +284,12 @@ def _run_openai_agent(runner_cls: Any, agent: Any, prompt: str) -> Any:
 
     async def _run_async() -> Any:
         try:
-            return await run(agent, input=prompt)
+            return await run(agent, input=prompt, max_turns=_OPENAI_STAGE_MAX_TURNS)
         except TypeError:
-            return await run(agent, prompt)
+            try:
+                return await run(agent, input=prompt)
+            except TypeError:
+                return await run(agent, prompt)
 
     return asyncio.run(_run_async())
 

@@ -92,8 +92,6 @@ def render_developed_script(script: DevelopedScript) -> str:
                     **({"camera": clip.camera} if clip.camera else {}),
                     **({"grade": clip.grade} if clip.grade else {}),
                     **({"priority": clip.priority} if clip.priority else {}),
-                    **({"media_preference": clip.media_preference} if clip.media_preference else {}),
-                    **({"ideal_media_type": clip.ideal_media_type} if clip.ideal_media_type else {}),
                     **({"selection_reason": clip.selection_reason} if clip.selection_reason else {}),
                     **({"fallback_media_type": clip.fallback_media_type} if clip.fallback_media_type else {}),
                     **({"cost_priority": clip.cost_priority} if clip.cost_priority else {}),

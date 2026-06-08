@@ -261,8 +261,6 @@ def _visual_clips(visual: dict[str, Any], *, content_mode: str | None = None) ->
                 camera=_camera(item.get("camera")),
                 grade=_grade(item.get("grade")),
                 priority=_clean(item.get("priority")),
-                media_preference=_clean(item.get("media_preference")),
-                ideal_media_type=_clean(item.get("ideal_media_type")),
                 selection_reason=_clean(item.get("selection_reason")),
                 fallback_media_type=_clean(item.get("fallback_media_type")),
                 cost_priority=_clean(item.get("cost_priority")),
@@ -647,7 +645,7 @@ def _clean(value: Any) -> str | None:
 
 def _clip_type(value: str | None) -> str:
     normalized = (value or "still").strip().lower()
-    return normalized if normalized in {"still", "motion", "video"} else "still"
+    return normalized if normalized in {"still", "video"} else "still"
 
 
 def _transition(value: str | None) -> str | None:
@@ -700,12 +698,12 @@ def _ken_burns(value: str | None) -> str | None:
 
 def _fit(value: str | None, clip_type: str) -> str | None:
     normalized = _token(value)
-    allowed = _MOTION_FITS if clip_type in {"motion", "video"} else _STILL_FITS
+    allowed = _MOTION_FITS if clip_type == "video" else _STILL_FITS
     if normalized in allowed:
         return normalized
     if not normalized:
-        return "loop" if clip_type in {"motion", "video"} else "cover"
-    if clip_type in {"motion", "video"}:
+        return "loop" if clip_type == "video" else "cover"
+    if clip_type == "video":
         return "trim" if "trim" in normalized else "loop"
     return "contain" if "contain" in normalized else "cover"
 

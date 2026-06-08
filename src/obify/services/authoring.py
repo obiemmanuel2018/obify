@@ -236,10 +236,6 @@ def create_channel(
                     "stills": {
                         "max_per_scene": None,
                     },
-                    "motion": {
-                        "mode": "selective",
-                        "target_per_episode": 4,
-                    },
                     "video": {
                         "mode": "selective",
                         "target_per_episode": 3,
@@ -276,11 +272,13 @@ def create_channel(
                         },
                         "motion": {
                             "provider": "depthflow",
-                            "model": "cinematic-parallax"
+                            "model": "cinematic-parallax",
+                            "duration": 5,
                         },
                         "video": {
                             "provider": "fal",
                             "model": "bytedance/seedance-2.0/text-to-video",
+                            "duration": 8,
                             "resolution": "720p",
                         },
                         "voiceover": {

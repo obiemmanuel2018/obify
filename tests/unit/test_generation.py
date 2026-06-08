@@ -350,6 +350,34 @@ def test_plan_generation_adds_depthflow_motion_for_generated_still_ken_burns(tmp
     assert motion.params["motion_intent"]["direction"] == "right"
 
 
+def test_plan_generation_adds_fal_motion_for_generated_still_ken_burns(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    manifest_path = tmp_path / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    data["generation"]["defaults"]["motion"]["provider"] = "fal"
+    data["generation"]["defaults"]["motion"]["model"] = "fal-ai/kling-video/v2.1/master/image-to-video"
+    data["scenes"][0]["visual"] = {
+        "id": "scene-01-main",
+        "type": "generated_still",
+        "output": "assets/stills/scene-01-main.png",
+        "ken_burns": "pan_right_settle",
+        "generation": {"prompt": "winter coastline keyframe"},
+    }
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    plan = plan_generation(tmp_path)
+    motion = plan.jobs_for(AssetType.MOTION)[0]
+
+    assert motion.provider == "fal"
+    assert motion.model == "fal-ai/kling-video/v2.1/master/image-to-video"
+    assert motion.source_path == tmp_path / "assets" / "stills" / "scene-01-main.png"
+    assert motion.prompt == "winter coastline keyframe"
+    assert motion.params["motion_intent"]["source"] == "ken_burns"
+    assert motion.params["motion_intent"]["move"] == "pan"
+    assert motion.params["motion_intent"]["direction"] == "right"
+    assert motion.params["motion_intent"]["settle_last_sec"] == 1.0
+
+
 def test_resolve_motion_job_timing_uses_visual_clip_window():
     job = GenerationJob(
         scene_id="scene-01",

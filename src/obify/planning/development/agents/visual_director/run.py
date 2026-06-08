@@ -18,11 +18,11 @@ PROVIDER_POLICY_GUIDELINES = (
 BASE_VISUAL_DIRECTOR_INSTRUCTIONS = (
     "Create generation-ready visual clips for each locked scene. "
     "Design the highest-quality narration-led visual beat plan first, then use production_constraints.media_strategy "
-    "to choose which beats deserve motion or video. "
+    "to choose which beats deserve generated video. "
     "For every beat, choose the media path in this order: approved source media when available and publishable, "
-    "generated still, still-to-motion, generated video, then renderer overlay support. "
-    "Keep type as the selected/budgeted operational media type, but use ideal_media_type, fallback_media_type, "
-    "selection_reason, and cost_priority to preserve the creative decision and cost tradeoff. "
+    "generated still, generated video, then renderer overlay support. "
+    "Keep type as the selected/budgeted operational media type and use selection_reason, fallback_media_type, "
+    "and cost_priority only when they explain a real production tradeoff. "
     "Follow production_constraints.visuals for allowed clip types, transitions, Ken Burns values, fits, and metadata. "
     "Use production_constraints.visuals.visual_beat_pacing as the timing contract for each profile. "
     "Start every scene with one strong hero clip, then add distinct visual beats when the narration reaches a new "
@@ -34,19 +34,17 @@ BASE_VISUAL_DIRECTOR_INSTRUCTIONS = (
     "only when direct depiction is unsupported, unsafe, or visually weak. "
     "For each clip, also choose directorial metadata using only production_constraints.visuals.directorial_metadata. "
     "Each prompt must be self-contained and name the visible subject, action, environment, period, lighting, "
-    "mood, and composition. Generated images and motion must be visual-only scene media: never bake in headlines, "
+    "mood, and composition. Generated images and videos must be visual-only scene media: never bake in headlines, "
     "captions, lower-thirds, score bugs, UI panels, data labels, title cards, subtitles, watermarks, logos, or readable text. "
     "Leave natural negative space for Remotion overlays, but do not describe renderer components or on-screen text in the prompt. "
     "When a scene lists characters, name the visible characters exactly and include distinguishing continuity "
     "traits; if a listed character is not visible, say so in the prompt. "
-    "For motion clips, keep prompt as the source/keyframe image and put camera path, subject movement, pacing, and "
-    "continuity requirements in motion. For video clips, keep prompt as the shot/keyframe description and put camera "
+    "For still clips, use ken_burns and camera metadata to describe the intended still-to-motion treatment. "
+    "For video clips, keep prompt as the shot/keyframe description and put camera "
     "movement, subject action, timing, and environmental motion in motion. Do not add cuts, subtitles, new story "
     "events, or renderer instructions. "
     "Use anchor_text for exact voiceover phrases and visual_intent only to explain why the clip exists. "
-    "Set priority to high, medium, or low according to story value. Set media_preference to still, motion, video, "
-    "or any so later production steps can preserve quality while managing cost. "
-    "If ideal_media_type differs from type, explain the downgrade or fallback in selection_reason. "
+    "Set priority to high, medium, or low according to story value. "
 )
 
 
@@ -73,19 +71,17 @@ SPEC = RoleSpec(
                 "scene_id": "string",
                 "clips": [
                     {
-                        "type": "still | motion | video",
+                        "type": "still | video",
                         "prompt": "string",
                         "motion": "string or null",
                         "anchor_text": "exact voiceover phrase where this visual beat begins, or null only when no voiceover exists",
                         "visual_intent": "short reason this clip supports this timed visual beat and differs from adjacent clips, or null",
                         "priority": "high|medium|low",
-                        "media_preference": "still|motion|video|any",
-                        "ideal_media_type": "still|motion|video|source",
                         "selection_reason": "short reason this selected media type is the right production choice",
-                        "fallback_media_type": "still|motion|video|source or null",
+                        "fallback_media_type": "still|video|source or null",
                         "cost_priority": "high|medium|low",
                         "ken_burns": "one supported ken_burns value or null",
-                        "fit": "cover|contain for still clips; loop|trim|stretch for motion/video clips",
+                        "fit": "cover|contain for still clips; loop|trim|stretch for video clips",
                         "shot_type": "one supported directorial_metadata.shot_type value or null",
                         "edit": {
                             "emphasis": "one supported directorial_metadata.edit.emphasis value",

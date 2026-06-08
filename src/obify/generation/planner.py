@@ -340,11 +340,10 @@ def _motion_job(
         if include_timing_hints:
             params["timing_source"] = TIMING_SOURCE_HINT
     params["clip_id"] = clip_id
-    if provider == "depthflow":
-        params["motion_intent"] = depthflow_motion_intent(
-            camera=spec.camera,
-            preset=preset,
-        ).to_params()
+    params["motion_intent"] = depthflow_motion_intent(
+        camera=spec.camera,
+        preset=preset,
+    ).to_params()
     return GenerationJob(
         scene_id=scene_id,
         asset_type=AssetType.MOTION,
@@ -418,7 +417,7 @@ def _depthflow_motion_job_from_still(
     include_timing_hints: bool,
 ) -> GenerationJob | None:
     defaults = manifest.generation.defaults.motion
-    if defaults.provider != "depthflow":
+    if defaults.provider not in {"depthflow", "fal"}:
         return None
     if not _still_has_depthflow_motion(spec):
         return None
@@ -444,7 +443,7 @@ def _depthflow_motion_job_from_still(
         scene_id=scene_id,
         asset_type=AssetType.MOTION,
         output_path=output,
-        provider="depthflow",
+        provider=defaults.provider,
         model=defaults.model,
         preset=spec.ken_burns or defaults.preset,
         source_path=_resolve(video_dir, spec.output),

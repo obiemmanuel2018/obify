@@ -46,25 +46,17 @@ def _constraints(
 ) -> dict[str, Any]:
     visual_strategy = settings.development.visual_strategy
     budgets = settings.development.budgets
-    motion_budget = budgets.motion_scenes
     still_clip_budget = budgets.still_clips_per_scene
-    max_motion_clips = motion_budget.count if motion_budget.mode in {"max", "exact"} else None
     max_visual_clips_per_scene = still_clip_budget.count if still_clip_budget.count >= 0 else None
     allowed_clip_types = ["still"]
-    if visual_strategy.motion.mode != "off" and not (
-        motion_budget.mode == "max" and motion_budget.count <= 0
-    ):
-        allowed_clip_types.append("motion")
     if visual_strategy.video.mode != "off":
         allowed_clip_types.append("video")
     visual_rules = [
         "Use type='still' for ordinary generated images.",
-        "Use type='motion' only for high-impact moments where movement materially improves the beat.",
         "Use type='video' when the beat calls for source footage, b-roll, interview material, or generated text-to-video.",
         "Use approved source media before generated media when media_context offers a publishable candidate for the beat.",
-        "Set ideal_media_type to the best creative medium even when budget forces type to still or motion.",
-        "Set selection_reason whenever type, ideal_media_type, fallback_media_type, or cost_priority affects production.",
-        "When motion is not allowed, express camera movement through ken_burns on still clips.",
+        "Express still-to-motion intent through ken_burns and camera metadata on still clips.",
+        "Set selection_reason only when type, fallback_media_type, or cost_priority affects production.",
         "Treat strategy targets as quality/cost guidance, not a reason to weaken scene coverage.",
         "Choose directorial metadata only from directorial_metadata.",
     ]
@@ -99,10 +91,6 @@ def _constraints(
             "stills": {
                 "max_per_scene": visual_strategy.stills.max_per_scene,
             },
-            "motion": {
-                "mode": visual_strategy.motion.mode,
-                "target_per_episode": visual_strategy.motion.target_per_episode,
-            },
             "video": {
                 "mode": visual_strategy.video.mode,
                 "target_per_episode": visual_strategy.video.target_per_episode,
@@ -110,16 +98,13 @@ def _constraints(
         },
         "visuals": {
             "allowed_clip_types": allowed_clip_types,
-            "max_motion_clips": max_motion_clips,
             "max_visual_clips_per_scene": max_visual_clips_per_scene,
-            "motion_selection_strategy": motion_budget.strategy,
             "video_selection_strategy": "source_or_high_impact",
             "still_clip_density_strategy": still_clip_budget.strategy,
             "visual_beat_pacing": pacing,
             "supported_transitions": list(get_args(TransitionIn)),
             "supported_ken_burns": list(KEN_BURNS_VARIANTS),
             "supported_still_fits": list(get_args(StillFit)),
-            "supported_motion_fits": list(get_args(MotionFit)),
             "supported_video_fits": list(get_args(MotionFit)),
             "directorial_metadata": {
                 "shot_type": list(get_args(ShotType)),

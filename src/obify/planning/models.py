@@ -94,7 +94,6 @@ class PlannedVisualClip:
     media_source_id: str | None = None
     media_usage: str | None = None
     media_attribution: str | None = None
-    ideal_media_type: str | None = None
     selection_reason: str | None = None
     fallback_media_type: str | None = None
     cost_priority: str | None = None
@@ -275,7 +274,6 @@ def _visual_clip_from_dict(data: Any) -> PlannedVisualClip:
         media_source_id=_optional_str(data.get("media_source_id")),
         media_usage=_optional_str(data.get("media_usage")),
         media_attribution=_optional_str(data.get("media_attribution")),
-        ideal_media_type=_optional_str(data.get("ideal_media_type")),
         selection_reason=_optional_str(data.get("selection_reason")),
         fallback_media_type=_optional_str(data.get("fallback_media_type")),
         cost_priority=_optional_str(data.get("cost_priority")),

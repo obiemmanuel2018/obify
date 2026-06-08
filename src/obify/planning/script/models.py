@@ -67,7 +67,6 @@ class ScriptVisualClip:
     media_source_id: str | None = None
     media_usage: str | None = None
     media_attribution: str | None = None
-    ideal_media_type: str | None = None
     selection_reason: str | None = None
     fallback_media_type: str | None = None
     cost_priority: str | None = None

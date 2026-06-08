@@ -188,7 +188,6 @@ def _motion_clip_as_still(clip: VisualClip) -> VisualClip:
         motion=None,
         fit="cover",
         ken_burns=clip.ken_burns or "slow_zoom_in",
-        ideal_media_type=clip.ideal_media_type or original_type,
         fallback_media_type=clip.fallback_media_type or "still",
         selection_reason=clip.selection_reason or "Downgraded to still by media budget normalization.",
         source_path=None if original_type == "video" else clip.source_path,

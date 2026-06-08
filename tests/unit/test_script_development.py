@@ -31,6 +31,7 @@ from obify.planning.development.pipeline.context import DevelopmentChainContext
 from obify.planning.development.pipeline.context import StageResult
 from obify.planning.development.pipeline.qa import run_chain_qa
 from obify.planning.development.pipeline.runner import run_development_chain
+from obify.planning.development.pipeline.shards import run_visual_director_scene_shards
 from obify.planning.development.providers.anthropic import _claude_agent_options
 from obify.planning.development.providers.factory import (
     build_story_development_provider,
@@ -1301,6 +1302,151 @@ def test_late_role_agent_input_includes_only_direct_locked_dependencies(tmp_path
     assert payload["locked_artifacts"][0]["data"]["scenes"][0]["id"] == "scene-01"
 
 
+def test_visual_director_scene_shards_merge_provider_outputs(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Sharded Visuals\n---\n\nA source idea.", encoding="utf-8")
+    request = parse_story_file(story)
+    context = DevelopmentChainContext(
+        request=request,
+        artifacts=(
+            StageResult(
+                stage="scene_writer",
+                summary="Scenes drafted.",
+                data={
+                    "scenes": [
+                        {"id": "scene-01", "title": "One", "voiceover": "First scene."},
+                        {"id": "scene-02", "title": "Two", "voiceover": "Second scene."},
+                    ]
+                },
+            ),
+        ),
+    )
+
+    class Provider:
+        def __init__(self):
+            self.scene_ids = []
+
+        def invoke_stage(self, agent_input, context):
+            del context
+            payload = json.loads(agent_input["input"])
+            scenes = payload["locked_artifacts"][0]["data"]["scenes"]
+            scene_id = scenes[0]["id"]
+            self.scene_ids.append(scene_id)
+            return {
+                "structured_response": {
+                    "stage": "visual_director",
+                    "summary": f"Visuals for {scene_id}.",
+                    "data": {
+                        "visuals": [
+                            {
+                                "scene_id": scene_id,
+                                "clips": [
+                                    {
+                                        "type": "still",
+                                        "prompt": f"Prompt for {scene_id}.",
+                                        "anchor_text": scenes[0]["voiceover"],
+                                    }
+                                ],
+                            }
+                        ],
+                        "characters": [
+                            {
+                                "id": "shared-character",
+                                "name": "Shared Character",
+                                "description": "Shared visual reference.",
+                                "prompt": "Reference portrait.",
+                            }
+                        ],
+                    },
+                }
+            }
+
+    provider = Provider()
+
+    artifact = run_visual_director_scene_shards(
+        context=context,
+        settings=PlanningSettings(),
+        spec=STAGE_PROMPTS["visual_director"],
+        provider=provider,
+        fallback=run_visual_director,
+        cache_dir=tmp_path / "cache" / "development",
+        cache_version="test-version",
+    )
+
+    assert provider.scene_ids == ["scene-01", "scene-02"]
+    assert artifact.stage == "visual_director"
+    assert [item["scene_id"] for item in artifact.data["visuals"]] == ["scene-01", "scene-02"]
+    assert [item["id"] for item in artifact.data["characters"]] == ["shared-character"]
+    assert (
+        tmp_path / "cache" / "development" / "visual-director-scenes" / "scene-01.json"
+    ).exists()
+
+
+def test_visual_director_scene_shards_reuse_cached_scene_outputs(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Cached Shards\n---\n\nA source idea.", encoding="utf-8")
+    request = parse_story_file(story)
+    context = DevelopmentChainContext(
+        request=request,
+        artifacts=(
+            StageResult(
+                stage="scene_writer",
+                summary="Scenes drafted.",
+                data={
+                    "scenes": [
+                        {"id": "scene-01", "title": "One", "voiceover": "First scene."},
+                        {"id": "scene-02", "title": "Two", "voiceover": "Second scene."},
+                    ]
+                },
+            ),
+        ),
+    )
+    cache_dir = tmp_path / "cache" / "development"
+
+    class Provider:
+        def __init__(self):
+            self.calls = 0
+
+        def invoke_stage(self, agent_input, context):
+            del context
+            self.calls += 1
+            payload = json.loads(agent_input["input"])
+            scene_id = payload["locked_artifacts"][0]["data"]["scenes"][0]["id"]
+            return {
+                "structured_response": {
+                    "stage": "visual_director",
+                    "summary": f"Visuals for {scene_id}.",
+                    "data": {"visuals": [{"scene_id": scene_id, "clips": []}], "characters": []},
+                }
+            }
+
+    first_provider = Provider()
+    second_provider = Provider()
+
+    first = run_visual_director_scene_shards(
+        context=context,
+        settings=PlanningSettings(),
+        spec=STAGE_PROMPTS["visual_director"],
+        provider=first_provider,
+        fallback=run_visual_director,
+        cache_dir=cache_dir,
+        cache_version="test-version",
+    )
+    second = run_visual_director_scene_shards(
+        context=context,
+        settings=PlanningSettings(),
+        spec=STAGE_PROMPTS["visual_director"],
+        provider=second_provider,
+        fallback=run_visual_director,
+        cache_dir=cache_dir,
+        cache_version="test-version",
+    )
+
+    assert first_provider.calls == 2
+    assert second_provider.calls == 0
+    assert first.data["visuals"] == second.data["visuals"]
+
+
 def test_sound_designer_receives_compact_visual_context(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Compact Sound Context\n---\n\nA source idea.", encoding="utf-8")
@@ -1348,7 +1494,7 @@ def test_sound_designer_receives_compact_visual_context(tmp_path: Path):
     }
 
 
-def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_types(tmp_path: Path):
+def test_visual_director_agent_input_includes_video_strategy_and_allowed_clip_types(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Visual Budget\n---\n\nA small source idea.", encoding="utf-8")
     request = parse_story_file(story)
@@ -1370,12 +1516,11 @@ def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_typ
     visual_constraints = payload["production_constraints"]["visuals"]
 
     assert "media_limits" not in payload["production_constraints"]
-    assert payload["production_constraints"]["media_strategy"]["motion"]["mode"] == "selective"
+    assert "motion" not in payload["production_constraints"]["media_strategy"]
     assert "quality_profile" not in payload["production_constraints"]
-    assert "selection" not in payload["production_constraints"]["media_strategy"]["motion"]
     assert "selection" not in payload["production_constraints"]["media_strategy"]["video"]
     assert visual_constraints["allowed_clip_types"] == ["still", "video"]
-    assert visual_constraints["max_motion_clips"] == 0
+    assert "max_motion_clips" not in visual_constraints
     assert visual_constraints["max_visual_clips_per_scene"] == 4
     assert visual_constraints["still_clip_density_strategy"] == "balanced"
     assert visual_constraints["video_selection_strategy"] == "source_or_high_impact"
@@ -1416,7 +1561,7 @@ def test_visual_director_agent_input_includes_motion_budget_and_allowed_clip_typ
         "warm",
         "cool",
     ]
-    assert any("high-impact moments" in rule for rule in visual_constraints["rules"])
+    assert any("still-to-motion intent" in rule for rule in visual_constraints["rules"])
     assert visual_constraints["max_visual_clips_per_scene"] == 4
     assert visual_constraints["still_clip_density_strategy"] == "balanced"
 
@@ -1448,7 +1593,7 @@ def test_sound_music_designer_agent_input_includes_ambience_contract(tmp_path: P
     assert any("Ambience cues must use scene IDs" in rule for rule in audio_constraints["rules"])
 
 
-def test_visual_director_agent_input_allows_motion_when_budget_allows(tmp_path: Path):
+def test_visual_director_agent_input_ignores_motion_clip_budget(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Visual Budget\n---\n\nA small source idea.", encoding="utf-8")
     request = parse_story_file(story)
@@ -1467,8 +1612,9 @@ def test_visual_director_agent_input_allows_motion_when_budget_allows(tmp_path: 
     )
     payload = json.loads(agent_input["input"])
 
-    assert payload["production_constraints"]["visuals"]["allowed_clip_types"] == ["still", "motion", "video"]
-    assert payload["production_constraints"]["visuals"]["max_motion_clips"] == 2
+    assert payload["production_constraints"]["visuals"]["allowed_clip_types"] == ["still", "video"]
+    assert "max_motion_clips" not in payload["production_constraints"]["visuals"]
+    assert "motion" not in payload["production_constraints"]["media_strategy"]
     assert "media_limits" not in payload["production_constraints"]
 
 
@@ -1917,6 +2063,7 @@ def test_anthropic_stage_provider_requests_structured_output():
 
     assert isinstance(options, Options)
     assert captured["model"] == "claude-sonnet-4-5"
+    assert captured["max_turns"] == 4
     assert captured["max_output_tokens"] == 1600
     assert captured["output_format"]["type"] == "json_schema"
     schema = captured["output_format"]["schema"]
@@ -2494,50 +2641,7 @@ def test_role_artifacts_do_not_block_chain_qa(tmp_path: Path):
     assert not report.warnings
 
 
-def test_chain_qa_warns_when_media_downgrade_lacks_reason(tmp_path: Path):
-    story = tmp_path / "story.md"
-    story.write_text("---\ntitle: Media Downgrade\n---\n\nA short source.", encoding="utf-8")
-    request = parse_story_file(story)
-    script = DevelopedScript(
-        title="Media Downgrade",
-        scenes=(
-            DevelopedScene(
-                id="scene-01",
-                title="Market",
-                voiceover="The market opened before dawn.",
-                duration="6s",
-                visual_clips=(
-                    VisualClip(
-                        type="still",
-                        prompt="A dawn market keyframe.",
-                        anchor="market opened",
-                        ideal_media_type="video",
-                    ),
-                ),
-            ),
-        ),
-    )
-    context = DevelopmentChainContext(
-        request=request,
-        artifacts=(
-            StageResult("producer", "ok", {}),
-            StageResult("story_editor", "ok", {}),
-            StageResult("scene_writer", "ok", {}),
-            StageResult("visual_director", "ok", {}),
-            StageResult("sound_music_designer", "ok", {}),
-            StageResult("script_assembly", "ok", {}),
-        ),
-        developed_script=script,
-    )
-
-    report = run_chain_qa(context, PlanningSettings())
-
-    assert report.ok is True
-    assert any("downgrades ideal_media_type 'video' to type 'still'" in warning for warning in report.warnings)
-    assert any("Explain the media downgrade" in recommendation for recommendation in report.recommendations)
-
-
-def test_validate_developed_script_counts_motion_visual_clip_in_exact_budget():
+def test_validate_developed_script_rejects_motion_visual_clip_type():
     script = DevelopedScript(
         title="Motion Budget",
         scenes=(
@@ -2573,10 +2677,10 @@ def test_validate_developed_script_counts_motion_visual_clip_in_exact_budget():
 
     errors = validate_developed_script(script, settings=settings)
 
-    assert "budget mismatch for motion_scenes" not in errors
+    assert "scene-01 visual clip 1 has unsupported type 'motion'" in errors
 
 
-def test_developed_script_output_schema_preserves_video_priority_and_media_decision_fields(tmp_path: Path):
+def test_developed_script_output_schema_preserves_video_priority_and_remaining_media_decision_fields(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Schema Video\n---\n\nA short source.", encoding="utf-8")
     request = parse_story_file(story)
@@ -2590,15 +2694,14 @@ def test_developed_script_output_schema_preserves_video_priority_and_media_decis
                     "title": "Market",
                     "voiceover": "The market opened before dawn.",
                     "visual_clips": [
-                        {
-                            "type": "video",
-                            "prompt": "Market keyframe.",
-                            "motion": "Slow handheld move through the market.",
-                            "ideal_media_type": "video",
-                            "selection_reason": "The scene needs environmental motion.",
-                            "fallback_media_type": "motion",
-                            "cost_priority": "high",
-                        }
+                            {
+                                "type": "video",
+                                "prompt": "Market keyframe.",
+                                "motion": "Slow handheld move through the market.",
+                                "selection_reason": "The scene needs environmental motion.",
+                                "fallback_media_type": "still",
+                                "cost_priority": "high",
+                            }
                     ],
                     "production_priority": {
                         "motion": 2,
@@ -2619,9 +2722,8 @@ def test_developed_script_output_schema_preserves_video_priority_and_media_decis
     clip = scene.visual_clips[0]
     assert scene.production_priority.motion == 2
     assert scene.production_priority.video == 8
-    assert clip.ideal_media_type == "video"
     assert clip.selection_reason == "The scene needs environmental motion."
-    assert clip.fallback_media_type == "motion"
+    assert clip.fallback_media_type == "still"
     assert clip.cost_priority == "high"
 
 
@@ -2701,9 +2803,8 @@ def test_assemble_developed_script_preserves_video_visual_clip(tmp_path: Path):
                 "visual_intent": "Use generated video for the most kinetic beat.",
                 "fit": "trim",
                 "priority": "high",
-                "ideal_media_type": "video",
                 "selection_reason": "The beat needs environmental motion and is worth generated video.",
-                "fallback_media_type": "motion",
+                "fallback_media_type": "still",
                 "cost_priority": "high",
             }
         context = context.add(StageResult(payload["stage"], payload["summary"], payload["data"]))
@@ -2714,15 +2815,14 @@ def test_assemble_developed_script_preserves_video_visual_clip(tmp_path: Path):
     clip = script.scenes[0].visual_clips[0]
     assert clip.type == "video"
     assert clip.fit == "trim"
-    assert clip.ideal_media_type == "video"
     assert clip.selection_reason == "The beat needs environmental motion and is worth generated video."
-    assert clip.fallback_media_type == "motion"
+    assert clip.fallback_media_type == "still"
     assert clip.cost_priority == "high"
     assert script.scenes[0].production_priority.video == 9
     assert script.scenes[0].production_priority.motion == 1
     assert "type: video" in rendered
-    assert "ideal_media_type: video" in rendered
-    assert "fallback_media_type: motion" in rendered
+    assert "ideal_media_type" not in rendered
+    assert "fallback_media_type: still" in rendered
     assert "motion: Slow handheld movement through the market as shutters open." in rendered
 
 
@@ -2809,7 +2909,6 @@ def test_normalize_developed_script_budgets_prunes_low_priority_video_clip():
     assert normalized.scenes[0].visual_clips[0].type == "still"
     assert normalized.scenes[0].visual_clips[0].motion is None
     assert normalized.scenes[0].visual_clips[0].fit == "cover"
-    assert normalized.scenes[0].visual_clips[0].ideal_media_type == "video"
     assert normalized.scenes[0].visual_clips[0].fallback_media_type == "still"
     assert (
         normalized.scenes[0].visual_clips[0].selection_reason

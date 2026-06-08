@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 
 from obify.core.settings import FalProviderSettings
 from obify.generation.errors import NonRetryableProviderError, RetryableProviderError
+from obify.generation.motion.prompts import motion_prompt
 from obify.generation.models import AssetType, GenerationJob
 from obify.generation.providers.base import ProgressCallback, ProviderResult, emit_progress
 
@@ -138,7 +139,7 @@ class FalImageProvider:
             raise NonRetryableProviderError(
                 f"missing API key env var {self.settings.api_key_env}"
             )
-        if not job.prompt or not job.prompt.strip():
+        if not motion_prompt(job):
             raise NonRetryableProviderError(f"motion job {job.scene_id!r} requires prompt")
         if job.source_path is None:
             raise NonRetryableProviderError(f"{job.asset_type.value} job {job.scene_id!r} requires source image")
@@ -698,8 +699,9 @@ def _motion_arguments(
     default_aspect_ratio: str,
     default_cfg_scale: float,
 ) -> dict[str, Any]:
+    prompt = motion_prompt(job)
     arguments: dict[str, Any] = {
-        "prompt": job.prompt.strip() if job.prompt else "",
+        "prompt": prompt,
         "image_url": image_url,
         "aspect_ratio": job.params.get("aspect_ratio") or default_aspect_ratio,
         "cfg_scale": job.params.get("cfg_scale") or default_cfg_scale,

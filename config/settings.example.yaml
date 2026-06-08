@@ -55,13 +55,10 @@ planning:
     #   visual_director: anthropic:claude-haiku-4-5
     # Optional global fallback quality defaults. Prefer setting these per
     # channel under channel.yaml -> development so each channel can tune
-    # visual pacing, motion/video spend, music beds, and SFX density.
+    # visual pacing, generated-video spend, music beds, and SFX density.
     # visual_strategy:
     #   stills:
     #     max_per_scene: null
-    #   motion:
-    #     mode: selective              # one of: off, selective, unlimited
-    #     target_per_episode: 4
     #   video:
     #     mode: selective              # one of: off, selective, unlimited
     #     target_per_episode: 3

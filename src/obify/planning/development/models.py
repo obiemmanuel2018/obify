@@ -101,8 +101,6 @@ class VisualClip:
     camera: dict[str, Any] | None = None
     grade: dict[str, Any] | None = None
     priority: str | None = None
-    media_preference: str | None = None
-    ideal_media_type: str | None = None
     selection_reason: str | None = None
     fallback_media_type: str | None = None
     cost_priority: str | None = None

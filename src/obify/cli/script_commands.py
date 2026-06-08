@@ -382,14 +382,14 @@ class _ScriptDevelopmentLoader:
     def _stage_from_event(self, event: dict) -> str | None:
         name = event.get("event")
         if name in {"development_role_start", "development_chain_stage_start"}:
-            self._active_agent = _development_agent_label(event.get("stage"))
+            self._active_agent = _development_agent_label_from_event(event)
             return f"running {self._active_agent}"
         if name in {"development_role_complete", "development_chain_stage_complete"}:
-            agent = _development_agent_label(event.get("stage") or self._active_agent)
+            agent = _development_agent_label_from_event(event, fallback=self._active_agent)
             self._active_agent = ""
             return f"completed {agent}"
         if name in {"development_role_cached", "development_chain_stage_cached"}:
-            agent = _development_agent_label(event.get("stage"))
+            agent = _development_agent_label_from_event(event)
             self._active_agent = ""
             return f"using cached {agent}"
         if name == "stage_start":
@@ -477,6 +477,21 @@ def _development_agent_label(value) -> str:
     if base.endswith(" agent"):
         return base
     return f"{base} agent"
+
+
+def _development_agent_label_from_event(event: dict, *, fallback: str | None = None) -> str:
+    stage = event.get("stage") or fallback
+    label = _development_agent_label(stage)
+    if stage != "visual_director":
+        return label
+    scene_id = event.get("scene_id")
+    scene_index = event.get("scene_index")
+    scene_count = event.get("scene_count")
+    if isinstance(scene_index, int) and isinstance(scene_count, int) and isinstance(scene_id, str):
+        return f"visual director scene {scene_index}/{scene_count} {scene_id} agent"
+    if isinstance(scene_id, str) and scene_id.strip():
+        return f"visual director scene {scene_id.strip()} agent"
+    return label
 
 
 def _development_provider_label(event: dict, default_provider: str, default_model: str | None) -> str:

@@ -16,6 +16,9 @@ from obify.planning.development.pipeline.artifacts import default_artifact_dir, 
 from obify.planning.development.pipeline.context import DevelopmentChainContext
 
 
+_CLAUDE_STAGE_MAX_TURNS = 4
+
+
 class AnthropicStoryDevelopmentProvider:
     """Claude Agent SDK adapter for Obify script development."""
 
@@ -171,7 +174,7 @@ def _claude_agent_options(options_cls: Any, settings: PlanningSettings, agent_in
     kwargs = {
         "model": _effective_model(settings, agent_input or {}),
         "system_prompt": system if isinstance(system, str) and system.strip() else None,
-        "max_turns": 1,
+        "max_turns": _CLAUDE_STAGE_MAX_TURNS,
         "include_partial_messages": True,
         "output_format": {
             "type": "json_schema",

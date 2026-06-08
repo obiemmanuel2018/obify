@@ -566,6 +566,70 @@ def test_fal_motion_provider_uploads_source_and_writes_downloaded_video(
     assert captured["timeout"] == 120
 
 
+def test_fal_motion_provider_builds_prompt_from_motion_intent(
+    monkeypatch,
+    tmp_path: Path,
+):
+    monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
+    captured = {}
+
+    source = tmp_path / "source.png"
+    source.write_bytes(PNG_BYTES)
+
+    fake_module = types.SimpleNamespace(
+        subscribe=lambda model_id, arguments: captured.update(
+            {"model_id": model_id, "arguments": arguments}
+        )
+        or {
+            "request_id": "req-motion-intent",
+            "video": {"url": "https://cdn.example.test/video.mp4"},
+        },
+        upload_file=lambda path: "https://fal.storage/source.png",
+    )
+    monkeypatch.setitem(sys.modules, "fal_client", fake_module)
+
+    monkeypatch.setattr(
+        "obify.generation.providers.fal.urlopen",
+        lambda request, timeout: _FakeResponse(),
+    )
+    provider = FalImageProvider(
+        FalProviderSettings(
+            api_key_env="OBIFY_FAL_KEY",
+            motion_model="fal-ai/kling-video/v2.1/master/image-to-video",
+        )
+    )
+    job = GenerationJob(
+        scene_id="s1",
+        asset_type=AssetType.MOTION,
+        output_path=tmp_path / "motion.mp4",
+        source_path=source,
+        prompt="Wide winter coastline keyframe.",
+        params={
+            "duration_sec": 5,
+            "motion_intent": {
+                "source": "ken_burns",
+                "move": "pan",
+                "direction": "right",
+                "intensity": "subtle",
+                "anchor": "horizon",
+                "settle_last_sec": 1.0,
+                "zoom_scale": 1.1,
+                "parallax_strength": 0.35,
+            },
+        },
+    )
+
+    provider.generate_video(job)
+
+    prompt = captured["arguments"]["prompt"]
+    assert "Animate the provided still image" in prompt
+    assert "Source image description: Wide winter coastline keyframe." in prompt
+    assert "slow pan right" in prompt
+    assert "horizon line" in prompt
+    assert "Settle into a still final frame for the last 1 seconds." in prompt
+    assert "do not add cuts, new events, text, logos, captions, subtitles, or watermarks" in prompt
+
+
 def test_fal_video_provider_generates_text_video(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("OBIFY_FAL_KEY", "test-key")
     captured = {}

@@ -344,8 +344,6 @@ def visual_clips(value: Any) -> tuple[VisualClip, ...]:
                     camera=mapping_or_none(item.get("camera")),
                     grade=mapping_or_none(item.get("grade")),
                     priority=string(item.get("priority")),
-                    media_preference=string(item.get("media_preference")),
-                    ideal_media_type=string(item.get("ideal_media_type")),
                     selection_reason=string(item.get("selection_reason")),
                     fallback_media_type=string(item.get("fallback_media_type")),
                     cost_priority=string(item.get("cost_priority")),

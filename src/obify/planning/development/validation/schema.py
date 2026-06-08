@@ -54,8 +54,6 @@ class VisualClipOutput(BaseModel):
     camera: dict[str, Any] | None = None
     grade: dict[str, Any] | None = None
     priority: str | None = None
-    media_preference: str | None = None
-    ideal_media_type: str | None = None
     selection_reason: str | None = None
     fallback_media_type: str | None = None
     cost_priority: str | None = None
@@ -215,8 +213,6 @@ def developed_script_from_output(
                     camera=clip.camera,
                     grade=clip.grade,
                     priority=clip.priority,
-                    media_preference=clip.media_preference,
-                    ideal_media_type=clip.ideal_media_type,
                     selection_reason=clip.selection_reason,
                     fallback_media_type=clip.fallback_media_type,
                     cost_priority=clip.cost_priority,

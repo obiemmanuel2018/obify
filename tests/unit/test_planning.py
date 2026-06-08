@@ -1,12 +1,14 @@
 from pathlib import Path
 
 import json
+import pytest
 import yaml
 from obify.planning import (
     build_planning_context,
     build_production_plan,
     write_plan_json,
 )
+from obify.planning.planner import PlanningError
 
 
 def _write_project(video: Path) -> None:
@@ -496,7 +498,7 @@ Visual Clips:
     assert scene.visual_clips[1].anchor == "Then it opened"
 
 
-def test_build_production_plan_supports_motion_visual_clip(tmp_path: Path):
+def test_build_production_plan_rejects_motion_visual_clip_type(tmp_path: Path):
     video = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-01"
     _write_project(video)
     (video / "script.md").write_text(
@@ -520,15 +522,8 @@ Visual Clips:
         encoding="utf-8",
     )
 
-    plan = build_production_plan(video)
-
-    clip = plan.scenes[0].visual_clips[0]
-    assert plan.scenes[0].still is None
-    assert clip.type == "motion"
-    assert clip.source_asset is not None
-    assert clip.source_asset.output == "assets/stills/scene_01_clip_01.png"
-    assert clip.asset.output == "assets/motion/scene_01_clip_01.mp4"
-    assert clip.anchor == "The light opened"
+    with pytest.raises(PlanningError, match="unsupported visual clip type 'motion'"):
+        build_production_plan(video)
 
 
 def test_build_production_plan_supports_source_video_visual_clip(tmp_path: Path):
@@ -585,9 +580,8 @@ Visual Clips:
     motion: Slow handheld movement through the street.
     fit: trim
     duration: 5s
-    ideal_media_type: video
     selection_reason: This beat needs real environmental movement.
-    fallback_media_type: motion
+    fallback_media_type: still
     cost_priority: high
 """,
         encoding="utf-8",
@@ -605,7 +599,6 @@ Visual Clips:
     assert clip.source_asset is not None
     assert clip.source_asset.output == "assets/stills/scene_01_clip_01.png"
     assert clip.source_asset.prompt == "Cinematic dawn market street."
-    assert clip.ideal_media_type == "video"
     assert clip.selection_reason == "This beat needs real environmental movement."
-    assert clip.fallback_media_type == "motion"
+    assert clip.fallback_media_type == "still"
     assert clip.cost_priority == "high"

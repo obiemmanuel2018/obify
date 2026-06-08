@@ -31,6 +31,7 @@ from obify.planning.development.pipeline.qa import (
     qa_report_payload,
     run_chain_qa,
 )
+from obify.planning.development.pipeline.shards import run_visual_director_scene_shards
 from obify.planning.development.validation.normalizer import normalize_developed_script_budgets
 
 ROLE_AGENT_SPECS = (
@@ -106,21 +107,36 @@ class DevelopmentPipelineRunner:
             else:
                 cache_prefix_is_valid = False
                 spec = resolve_stage_prompt(role_name, self.settings)
-                artifact = run_role_agent(
-                    spec,
-                    context,
-                    self.settings,
-                    self._stage_provider if role_name in self._agentic_stages else None,
-                    fallback,
-                    stream_callback=self._stream_callback,
-                    allow_fallback=(
-                        self.settings.development.allow_deterministic_fallback
-                        or (
-                            self._stage_provider is not None
-                            and role_name not in self._agentic_stages
-                        )
-                    ),
+                provider = self._stage_provider if role_name in self._agentic_stages else None
+                allow_fallback = (
+                    self.settings.development.allow_deterministic_fallback
+                    or (
+                        self._stage_provider is not None
+                        and role_name not in self._agentic_stages
+                    )
                 )
+                if role_name == "visual_director":
+                    artifact = run_visual_director_scene_shards(
+                        context=context,
+                        settings=self.settings,
+                        spec=spec,
+                        provider=provider,
+                        fallback=fallback,
+                        cache_dir=cache_dir,
+                        cache_version=DEVELOPMENT_CACHE_VERSION,
+                        stream_callback=self._stream_callback,
+                        allow_fallback=allow_fallback,
+                    )
+                else:
+                    artifact = run_role_agent(
+                        spec,
+                        context,
+                        self.settings,
+                        provider,
+                        fallback,
+                        stream_callback=self._stream_callback,
+                        allow_fallback=allow_fallback,
+                    )
             if role_name == "visual_director":
                 _validate_visual_media_artifact(context, artifact)
             context = context.add(artifact)
@@ -267,15 +283,28 @@ def run_development_stage(
     filename, role_name, _, fallback = target
     _emit_stage_event(stream_callback, "development_role_start", filename, role_name)
     spec = resolve_stage_prompt(role_name, selected_settings)
-    artifact = run_role_agent(
-        spec,
-        context,
-        selected_settings,
-        stage_provider,
-        fallback,
-        stream_callback=stream_callback,
-        allow_fallback=selected_settings.development.allow_deterministic_fallback,
-    )
+    if role_name == "visual_director":
+        artifact = run_visual_director_scene_shards(
+            context=context,
+            settings=selected_settings,
+            spec=spec,
+            provider=stage_provider,
+            fallback=fallback,
+            cache_dir=cache_dir,
+            cache_version=DEVELOPMENT_CACHE_VERSION,
+            stream_callback=stream_callback,
+            allow_fallback=selected_settings.development.allow_deterministic_fallback,
+        )
+    else:
+        artifact = run_role_agent(
+            spec,
+            context,
+            selected_settings,
+            stage_provider,
+            fallback,
+            stream_callback=stream_callback,
+            allow_fallback=selected_settings.development.allow_deterministic_fallback,
+        )
     if role_name == "visual_director":
         _validate_visual_media_artifact(context, artifact)
     write_stage_artifact(cache_dir, filename, _public_artifact(artifact))

@@ -13,8 +13,7 @@ _AUDIO_INTENTS = {"voiceover_led", "music_only", "ambient_only", "silence", "mix
 _STILL_FITS = {"cover", "contain"}
 _MOTION_FITS = {"loop", "trim", "stretch"}
 _VISUAL_PRIORITIES = {"high", "medium", "low"}
-_MEDIA_PREFERENCES = {"still", "motion", "video", "any"}
-_MEDIA_TYPES = {"still", "motion", "video", "source"}
+_MEDIA_TYPES = {"still", "video", "source"}
 _COST_PRIORITIES = {"high", "medium", "low"}
 _TRANSITIONS = {"cut", "fade", "dissolve", "wipe_left", "wipe_right", "slide_left", "slide_right"}
 _DURATION_RE = re.compile(
@@ -230,30 +229,20 @@ def _visual_clip_errors(scene, settings: PlanningSettings) -> list[str]:
     multi_clip = len(scene.visual_clips) > 1
     for index, clip in enumerate(scene.visual_clips, start=1):
         clip_type = clip.type.strip().lower()
-        if clip_type not in {"still", "motion", "video"}:
+        if clip_type not in {"still", "video"}:
             errors.append(f"{scene.id} visual clip {index} has unsupported type {clip.type!r}")
             continue
-        if clip_type == "motion" and not (clip.motion and clip.motion.strip()):
-            errors.append(f"{scene.id} visual clip {index} type 'motion' requires a motion prompt")
         if clip_type == "video" and not clip.source_path and not (clip.motion and clip.motion.strip()):
             errors.append(
                 f"{scene.id} visual clip {index} type 'video' requires a motion prompt for generated video"
             )
         if _has_value(clip.ken_burns) and clip.ken_burns not in KEN_BURNS_VARIANTS:
             errors.append(f"{scene.id} visual clip {index} has unsupported ken_burns {clip.ken_burns!r}")
-        allowed_fits = _MOTION_FITS if clip_type in {"motion", "video"} else _STILL_FITS
+        allowed_fits = _MOTION_FITS if clip_type == "video" else _STILL_FITS
         if _has_value(clip.fit) and clip.fit not in allowed_fits:
             errors.append(f"{scene.id} visual clip {index} has unsupported fit {clip.fit!r}")
         if _has_value(clip.priority) and clip.priority not in _VISUAL_PRIORITIES:
             errors.append(f"{scene.id} visual clip {index} has unsupported priority {clip.priority!r}")
-        if _has_value(clip.media_preference) and clip.media_preference not in _MEDIA_PREFERENCES:
-            errors.append(
-                f"{scene.id} visual clip {index} has unsupported media_preference {clip.media_preference!r}"
-            )
-        if _has_value(clip.ideal_media_type) and clip.ideal_media_type not in _MEDIA_TYPES:
-            errors.append(
-                f"{scene.id} visual clip {index} has unsupported ideal_media_type {clip.ideal_media_type!r}"
-            )
         if _has_value(clip.fallback_media_type) and clip.fallback_media_type not in _MEDIA_TYPES:
             errors.append(
                 f"{scene.id} visual clip {index} has unsupported fallback_media_type {clip.fallback_media_type!r}"

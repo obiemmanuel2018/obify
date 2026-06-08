@@ -76,9 +76,6 @@ development:
   visual_strategy:
     stills:
       max_per_scene: null
-    motion:
-      mode: selective
-      target_per_episode: 4
     video:
       mode: selective
       target_per_episode: 3
@@ -237,9 +234,9 @@ or scene output can still specialize the presentation profile when needed.
 
 `development.visual_strategy`
 
-Controls the channel's script-development visual density and motion/video cost
-targets before assets are generated. Keep this in `channel.yaml` when different
-channels need different visual pacing. Global `obify.settings.yaml`
+Controls the channel's script-development visual density and generated-video
+cost targets before assets are generated. Keep this in `channel.yaml` when
+different channels need different visual pacing. Global `obify.settings.yaml`
 `planning.development.visual_strategy` remains a fallback for channels that do
 not set it.
 

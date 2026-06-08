@@ -12,7 +12,9 @@ def default_artifact_dir(story_path: Path) -> Path:
 
 def write_stage_artifact(cache_dir: Path, filename: str, payload: Any) -> None:
     cache_dir.mkdir(parents=True, exist_ok=True)
-    (cache_dir / filename).write_text(
+    target = cache_dir / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
         json.dumps(_to_jsonable(payload), indent=2, ensure_ascii=False),
         encoding="utf-8",
     )

@@ -549,6 +549,7 @@ def _text_video_arguments(
     arguments: dict[str, Any] = {
         "prompt": job.prompt.strip() if job.prompt else "",
         "aspect_ratio": job.params.get("aspect_ratio") or default_aspect_ratio,
+        "generate_audio": False,
     }
     duration = job.params.get("duration_sec")
     if duration is not None:
@@ -705,6 +706,7 @@ def _motion_arguments(
         "image_url": image_url,
         "aspect_ratio": job.params.get("aspect_ratio") or default_aspect_ratio,
         "cfg_scale": job.params.get("cfg_scale") or default_cfg_scale,
+        "generate_audio": False,
     }
     duration = job.params.get("duration_sec")
     if duration is not None:

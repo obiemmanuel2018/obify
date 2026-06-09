@@ -15,7 +15,10 @@ from obify.planning.development.pipeline.artifacts import default_artifact_dir, 
 from obify.planning.development.pipeline.context import DevelopmentChainContext
 
 
-_CLAUDE_STAGE_MAX_TURNS = 1
+_CLAUDE_STAGE_MAX_TURNS = 2
+_CLAUDE_STAGE_MAX_TURNS_BY_STAGE = {
+    "sound_music_designer": 3,
+}
 
 
 class AnthropicStoryDevelopmentProvider:
@@ -172,7 +175,7 @@ def _claude_agent_options(options_cls: Any, settings: PlanningSettings, agent_in
     kwargs = {
         "model": _effective_model(settings, agent_input or {}),
         "system_prompt": system if isinstance(system, str) and system.strip() else None,
-        "max_turns": _CLAUDE_STAGE_MAX_TURNS,
+        "max_turns": _effective_max_turns(agent_input or {}),
         "include_partial_messages": True,
         "output_format": {
             "type": "json_schema",
@@ -196,6 +199,13 @@ def _effective_max_tokens(settings: PlanningSettings, agent_input: dict[str, Any
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     return settings.max_tokens
+
+
+def _effective_max_turns(agent_input: dict[str, Any]) -> int:
+    stage = agent_input.get("stage")
+    if isinstance(stage, str):
+        return _CLAUDE_STAGE_MAX_TURNS_BY_STAGE.get(stage, _CLAUDE_STAGE_MAX_TURNS)
+    return _CLAUDE_STAGE_MAX_TURNS
 
 
 def _effective_model(settings: PlanningSettings, agent_input: dict[str, Any]) -> str:

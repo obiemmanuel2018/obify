@@ -2729,6 +2729,13 @@ def test_create_channel_uses_content_root(tmp_path: Path):
     assert "obify publish review episode-01" in command_text
     assert "obify publish package episode-01" in command_text
     assert "obify generate all episode-01" not in command_text
+    character_commands = [
+        "obify characters sync episode-01",
+        "obify characters status episode-01",
+        "obify characters generate episode-01",
+    ]
+    assert all(command in command_text for command in character_commands)
+    assert "For profiles that support recurring characters" in command_text
     generation_commands = [
         "obify generate stills episode-01",
         "obify generate voiceover episode-01",
@@ -2736,6 +2743,9 @@ def test_create_channel_uses_content_root(tmp_path: Path):
         "obify generate music episode-01",
         "obify generate motion episode-01",
     ]
+    assert command_text.index("obify characters generate episode-01") < command_text.index(
+        "obify generate stills episode-01"
+    )
     assert all(command in command_text for command in generation_commands)
     assert [command_text.index(command) for command in generation_commands] == sorted(
         command_text.index(command) for command in generation_commands
@@ -2922,6 +2932,11 @@ def test_create_channel_uses_storytelling_defaults(tmp_path: Path):
     assert "obify script develop episode-01" in command_text
     assert command_text.index("obify script develop episode-01") > command_text.index(
         "obify research run episode-01"
+    )
+    assert "obify characters sync episode-01" in command_text
+    assert "obify characters generate episode-01" in command_text
+    assert command_text.index("obify characters generate episode-01") < command_text.index(
+        "obify generate stills episode-01"
     )
 
 
@@ -3176,6 +3191,70 @@ def test_publish_thumbnail_count_generates_multiple_images_with_fake_provider(
     assert (video / "assets" / "thumbnails" / "thumbnail-01.png").exists()
     assert (video / "assets" / "thumbnails" / "thumbnail-02.png").exists()
     assert (video / "assets" / "thumbnails" / "thumbnail-03.png").exists()
+
+
+def test_publish_thumbnail_sends_named_character_references_to_provider(tmp_path: Path):
+    video = tmp_path / "episode-01"
+    video.mkdir()
+    reference = video / "assets" / "references" / "characters" / "peggy-smith" / "approved.png"
+    reference.parent.mkdir(parents=True)
+    reference.write_bytes(b"reference")
+    registry = video / "inputs" / "references" / "characters.yaml"
+    registry.parent.mkdir(parents=True)
+    registry.write_text(
+        "version: 1\n"
+        "characters:\n"
+        "- id: peggy-smith\n"
+        "  name: Peggy Smith\n"
+        "  prompt: Elderly blind Scottish woman.\n"
+        "  reference_images:\n"
+        "  - assets/references/characters/peggy-smith/approved.png\n"
+        "  lock_strength: high\n"
+        "  approved: true\n",
+        encoding="utf-8",
+    )
+    (video / "publish").mkdir()
+    (video / "publish" / "youtube-package.json").write_text(
+        json.dumps(
+            {
+                "platform": "youtube",
+                "episode_slug": "episode-01",
+                "channel": "Test",
+                "publishing_settings": {"thumbnail": {"default_count": 1}},
+                "selected_title": "Peggy Smith prayed in secret",
+                "title_options": ["Peggy Smith prayed in secret"],
+                "description": "Description",
+                "thumbnail": {
+                    "concept": "Peggy Smith in a cottage.",
+                    "brief": "Use the named character.",
+                    "prompt": "Peggy Smith sits beside an oil lamp.",
+                    "negative_prompt": "bad",
+                    "text_overlay": "",
+                    "composition_notes": "Readable.",
+                    "public_figures": {},
+                },
+                "tags": ["story"],
+                "hashtags": ["#Story"],
+                "chapters": [],
+                "sources": [],
+                "pinned_comment": "Comment",
+                "seo_notes": [],
+                "upload_checklist": ["Check thumbnail."],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        cli, ["publish", "thumbnail", str(video), "--provider", "fake", "--force"]
+    )
+
+    assert result.exit_code == 0, result.output
+    payload = (video / "assets" / "thumbnails" / "thumbnail-01.png").read_bytes()
+    data = json.loads(payload.split(b"\n", 1)[1].decode("utf-8"))
+    assert data["params"]["characters"] == ["peggy-smith"]
+    assert data["params"]["character_references_approved"] is True
+    assert data["params"]["character_reference_images"] == [reference.as_posix()]
 
 
 def test_publish_review_and_package_write_upload_files(tmp_path: Path):

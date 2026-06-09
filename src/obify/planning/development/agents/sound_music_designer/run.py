@@ -18,6 +18,9 @@ SPEC = RoleSpec(
         "integer means produce at most that many. "
         "Use ambience for continuous location beds and SFX for discrete motivated actions. "
         "Ambience and SFX prompts must specify source, distance, texture, intensity, and acoustic space. "
+        "Use canonical scene ids and visual clip ids exactly as supplied by the locked Scene Writer and Visual Director. "
+        "Canonical scene ids must look like scene_01, scene_02, scene_03; canonical clip ids must look like "
+        "scene_01_clip_01, scene_01_clip_02. Do not use beat ids, titles, scene-b1, B1, or bare numbers. "
         "Use visual clip ids for SFX timing, never bare scene ids. If no exact clip is known, reference that scene's "
         "first clip, such as scene_01_clip_01. "
         "Music should be restrained under narration with a clear emotional role, instrumentation, tempo/pace, "
@@ -31,8 +34,8 @@ SPEC = RoleSpec(
         "ambience": [
             {
                 "id": "string",
-                "start_scene_id": "scene id such as scene_01",
-                "end_scene_id": "scene id or null",
+                "start_scene_id": "canonical scene id such as scene_01",
+                "end_scene_id": "canonical scene id or null",
                 "starts_before_scene_sec": "number >= 0",
                 "ends_after_scene_sec": "number >= 0",
                 "prompt": "string",
@@ -50,8 +53,8 @@ SPEC = RoleSpec(
         "sfx": [
             {
                 "id": "string",
-                "start_clip_id": "visual clip id such as scene_01_clip_01, not a bare scene id",
-                "end_clip_id": "visual clip id such as scene_01_clip_01, or null",
+                "start_clip_id": "canonical visual clip id such as scene_01_clip_01, not a bare scene id",
+                "end_clip_id": "canonical visual clip id such as scene_01_clip_01, or null",
                 "prompt": "string",
                 "anchor": "string or null",
                 "mix": {
@@ -68,8 +71,8 @@ SPEC = RoleSpec(
         "music_arcs": [
             {
                 "id": "string",
-                "start_scene_id": "string",
-                "end_scene_id": "string",
+                "start_scene_id": "canonical scene id such as scene_01",
+                "end_scene_id": "canonical scene id such as scene_02",
                 "prompt": "string",
                 "purpose": "string or null",
                 "duck_under_voiceover": "boolean",

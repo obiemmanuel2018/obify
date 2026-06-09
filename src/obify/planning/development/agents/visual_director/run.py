@@ -44,6 +44,9 @@ BASE_VISUAL_DIRECTOR_INSTRUCTIONS = (
     "movement, subject action, timing, and environmental motion in motion. Do not add cuts, subtitles, new story "
     "events, or renderer instructions. "
     "Use anchor_text for exact voiceover phrases and visual_intent only to explain why the clip exists. "
+    "Use scene ids exactly as supplied by the locked Scene Writer. Canonical scene ids must look like "
+    "scene_01, scene_02, scene_03; do not invent beat-derived ids such as scene-b1 or B1. "
+    "When emitting clip ids, use the canonical scene id plus _clip_ and a two-digit index, such as scene_01_clip_01. "
     "Set priority to high, medium, or low according to story value. "
 )
 
@@ -68,9 +71,11 @@ SPEC = RoleSpec(
     expected_data={
         "visuals": [
             {
-                "scene_id": "string",
+                "scene_id": "canonical scene id from the locked Scene Writer, such as scene_01",
                 "clips": [
                     {
+                        "id": "optional canonical clip id such as scene_01_clip_01",
+                        "clip_id": "optional canonical clip id such as scene_01_clip_01",
                         "type": "still | video",
                         "prompt": "string",
                         "motion": "string or null",

@@ -24,7 +24,7 @@ class OpenAIStageResponse(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
 
 
-_OPENAI_STAGE_MAX_TURNS = 1
+_OPENAI_STAGE_MAX_TURNS = 2
 
 
 class OpenAIStoryDevelopmentProvider:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any
 
 from obify.core.models import KEN_BURNS_VARIANTS
@@ -79,6 +80,9 @@ def assemble_developed_script(context: DevelopmentChainContext) -> DevelopedScri
         _ambience_cue(index, item)
         for index, item in enumerate(ambience_items, start=1)
     )
+    music_arcs = _repair_music_arc_scene_refs(music_arcs, scenes)
+    sfx_cues = _repair_sfx_cue_clip_refs(sfx_cues, scenes)
+    ambience_cues = _repair_ambience_scene_refs(ambience_cues, scenes)
     frontmatter = {
         "title": title,
         "source": request.path.name,
@@ -326,6 +330,98 @@ def _ambience_cue(index: int, item: dict[str, Any]) -> AmbienceCue:
         starts_before_scene_sec=max(0.0, _float(item.get("starts_before_scene_sec")) or 0.0),
         ends_after_scene_sec=max(0.0, _float(item.get("ends_after_scene_sec")) or 0.0),
         mix=_audio_mix(item.get("mix")),
+    )
+
+
+def _repair_music_arc_scene_refs(
+    arcs: tuple[MusicArc, ...],
+    scenes: tuple[DevelopedScene, ...],
+) -> tuple[MusicArc, ...]:
+    aliases = _scene_ref_aliases(scenes)
+    return tuple(
+        replace(
+            arc,
+            start_scene_id=aliases.get(arc.start_scene_id, arc.start_scene_id),
+            end_scene_id=aliases.get(arc.end_scene_id, arc.end_scene_id),
+        )
+        for arc in arcs
+    )
+
+
+def _repair_ambience_scene_refs(
+    cues: tuple[AmbienceCue, ...],
+    scenes: tuple[DevelopedScene, ...],
+) -> tuple[AmbienceCue, ...]:
+    aliases = _scene_ref_aliases(scenes)
+    return tuple(
+        replace(
+            cue,
+            start_scene_id=aliases.get(cue.start_scene_id, cue.start_scene_id),
+            end_scene_id=(
+                aliases.get(cue.end_scene_id, cue.end_scene_id)
+                if cue.end_scene_id is not None
+                else None
+            ),
+        )
+        for cue in cues
+    )
+
+
+def _repair_sfx_cue_clip_refs(
+    cues: tuple[SfxCue, ...],
+    scenes: tuple[DevelopedScene, ...],
+) -> tuple[SfxCue, ...]:
+    aliases = _clip_ref_aliases(scenes)
+    return tuple(
+        replace(
+            cue,
+            start_clip_id=aliases.get(cue.start_clip_id, cue.start_clip_id),
+            end_clip_id=(
+                aliases.get(cue.end_clip_id, cue.end_clip_id)
+                if cue.end_clip_id is not None
+                else None
+            ),
+        )
+        for cue in cues
+    )
+
+
+def _scene_ref_aliases(scenes: tuple[DevelopedScene, ...]) -> dict[str, str]:
+    aliases: dict[str, str] = {}
+    for index, scene in enumerate(scenes, start=1):
+        for alias in _numeric_scene_aliases(index):
+            aliases[alias] = scene.id
+    return aliases
+
+
+def _clip_ref_aliases(scenes: tuple[DevelopedScene, ...]) -> dict[str, str]:
+    aliases: dict[str, str] = {}
+    for scene_index, scene in enumerate(scenes, start=1):
+        clip_count = max(1, len(scene.visual_clips))
+        for clip_index in range(1, clip_count + 1):
+            actual = _actual_clip_id(scene, clip_index)
+            for scene_alias in _numeric_scene_aliases(scene_index):
+                aliases[f"{scene_alias}_clip_{clip_index:02d}"] = actual
+                aliases[f"{scene_alias}_clip_{clip_index}"] = actual
+                aliases[f"{scene_alias}-clip-{clip_index:02d}"] = actual
+                aliases[f"{scene_alias}-clip-{clip_index}"] = actual
+    return aliases
+
+
+def _actual_clip_id(scene: DevelopedScene, clip_index: int) -> str:
+    if scene.visual_clips and clip_index <= len(scene.visual_clips):
+        clip = scene.visual_clips[clip_index - 1]
+        if clip.id:
+            return clip.id
+    return f"{scene.id}_clip_{clip_index:02d}"
+
+
+def _numeric_scene_aliases(index: int) -> tuple[str, ...]:
+    return (
+        f"scene_{index:02d}",
+        f"scene_{index}",
+        f"scene-{index:02d}",
+        f"scene-{index}",
     )
 
 
@@ -597,6 +693,9 @@ def _scene_id_from_clip_id(clip_id: str) -> str:
 
 
 def _canonical_scene_ref(scene_id: str) -> str:
+    beat_match = re.fullmatch(r"scene[-_]?b(\d+)", scene_id.strip(), re.IGNORECASE)
+    if beat_match:
+        return f"scene_{int(beat_match.group(1)):02d}"
     match = re.fullmatch(r"(?:scene[-_]?)?s?(\d+)", scene_id.strip(), re.IGNORECASE)
     if match:
         return f"scene_{int(match.group(1)):02d}"
@@ -616,6 +715,9 @@ def _canonical_clip_id(clip_id: str) -> str:
 
 
 def _script_scene_ref(scene_id: str) -> str:
+    beat_match = re.fullmatch(r"scene[-_]?b(\d+)", scene_id.strip(), re.IGNORECASE)
+    if beat_match:
+        return f"scene_{int(beat_match.group(1)):02d}"
     match = re.fullmatch(r"(?:scene[-_]?)?s?(\d+)", scene_id.strip(), re.IGNORECASE)
     if match:
         return f"scene_{int(match.group(1)):02d}"

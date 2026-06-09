@@ -556,6 +556,7 @@ def test_fal_motion_provider_uploads_source_and_writes_downloaded_video(
         "image_url": "https://fal.storage/source.png",
         "aspect_ratio": "16:9",
         "cfg_scale": 0.5,
+        "generate_audio": False,
         "duration": "5",
         "negative_prompt": "warped product",
         "seed": 99,
@@ -686,6 +687,7 @@ def test_fal_video_provider_generates_text_video(monkeypatch, tmp_path: Path):
     assert captured["arguments"] == {
         "prompt": "A cinematic wide shot of a market street at dawn.",
         "aspect_ratio": "16:9",
+        "generate_audio": False,
         "duration": 8,
         "resolution": "720p",
         "negative_prompt": "distorted faces",
@@ -765,6 +767,7 @@ def test_fal_video_provider_generates_video_from_source_keyframe(monkeypatch, tm
         "image_url": "https://fal.storage/keyframe.png",
         "aspect_ratio": "16:9",
         "cfg_scale": 0.7,
+        "generate_audio": False,
         "duration": "10",
         "negative_prompt": "distorted faces",
         "seed": 42,

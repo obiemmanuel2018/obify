@@ -5,6 +5,7 @@ from pathlib import Path
 import click
 
 from obify.cli.root import _resolve_video_path, cli
+from obify.cli.script_commands import _GenerationLoader
 from obify.core.settings import Settings
 from obify.generation.runner import RetryPolicy
 from obify.publishing import (
@@ -37,13 +38,15 @@ def publish_plan_cmd(
     try:
         from obify.planning.development.providers.factory import build_story_development_provider
 
-        result = plan_publish_package(
-            video_path,
-            settings=settings,
-            provider=build_story_development_provider(settings.planning),
-            brief=brief,
-            force=force,
-        )
+        with _GenerationLoader("planning publish package") as loader:
+            result = plan_publish_package(
+                video_path,
+                settings=settings,
+                provider=build_story_development_provider(settings.planning),
+                brief=brief,
+                force=force,
+                stream_callback=loader.update,
+            )
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
     click.secho("Publish plan ready", fg="green")
@@ -87,15 +90,18 @@ def publish_thumbnail_cmd(
     video_path = _resolve_video_path(video_path, settings)
     retry_policy = RetryPolicy(max_attempts=retry_attempts) if retry_attempts is not None else None
     try:
-        result = generate_publish_thumbnails(
-            video_path,
-            settings=settings,
-            count=count,
-            provider=provider.lower(),
-            force=force,
-            dry_run=dry_run,
-            retry_policy=retry_policy,
-        )
+        label = "planning publish thumbnails" if dry_run else "generating publish thumbnails"
+        with _GenerationLoader(label) as loader:
+            result = generate_publish_thumbnails(
+                video_path,
+                settings=settings,
+                count=count,
+                provider=provider.lower(),
+                force=force,
+                dry_run=dry_run,
+                retry_policy=retry_policy,
+                progress_callback=loader.update,
+            )
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
     click.secho(
@@ -179,21 +185,26 @@ def publish_all_cmd(
     try:
         from obify.planning.development.providers.factory import build_story_development_provider
 
-        plan_result = plan_publish_package(
-            video_path,
-            settings=settings,
-            provider=build_story_development_provider(settings.planning),
-            brief=brief,
-            force=force,
-        )
-        thumbnail_result = generate_publish_thumbnails(
-            video_path,
-            settings=settings,
-            count=count,
-            provider=provider.lower(),
-            force=force,
-            dry_run=dry_run,
-        )
+        with _GenerationLoader("planning publish package") as loader:
+            plan_result = plan_publish_package(
+                video_path,
+                settings=settings,
+                provider=build_story_development_provider(settings.planning),
+                brief=brief,
+                force=force,
+                stream_callback=loader.update,
+            )
+        label = "planning publish thumbnails" if dry_run else "generating publish thumbnails"
+        with _GenerationLoader(label) as loader:
+            thumbnail_result = generate_publish_thumbnails(
+                video_path,
+                settings=settings,
+                count=count,
+                provider=provider.lower(),
+                force=force,
+                dry_run=dry_run,
+                progress_callback=loader.update,
+            )
         review_result = review_publish_package(video_path, force=force)
         package_result = package_publish_assets(video_path, force=True if force else False)
     except Exception as exc:

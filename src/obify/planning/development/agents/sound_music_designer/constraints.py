@@ -38,6 +38,8 @@ def constraints(settings: PlanningSettings) -> dict[str, Any]:
                 "hit",
             ],
             "rules": [
+                "Use only canonical ids already present in locked artifacts: scene_01 style scene ids and scene_01_clip_01 style clip ids.",
+                "Do not use beat ids, scene-b1 ids, titles, or bare scene numbers in any reference field.",
                 "Put continuous room tone, wind, crowd beds, night tone, water beds, or location texture in ambience.",
                 "Put one-shot actions, handling, impacts, doors, footsteps, or object sounds in sfx.",
                 "Ambience cues must use scene IDs through start_scene_id/end_scene_id, not clip ids.",

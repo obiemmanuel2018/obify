@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 
+from obify.core.characters import character_lock_context, load_character_registry
 from obify.core.settings import Settings
 from obify.generation.models import AssetType, GenerationJob, GenerationPlan, JobStatus
 from obify.generation.providers import build_provider_registry
@@ -39,6 +41,7 @@ def generate_publish_thumbnails(
     prompt = str(package.get("thumbnail", {}).get("prompt") or "").strip()
     if not prompt:
         raise ValueError("publish package is missing thumbnail.prompt")
+    character_params = _thumbnail_character_params(video_dir, package)
 
     thumbnails_dir = video_dir / "assets" / "thumbnails"
     thumbnails_dir.mkdir(parents=True, exist_ok=True)
@@ -62,6 +65,7 @@ def generate_publish_thumbnails(
                     "aspect_ratio": "16:9",
                     "recommended_size": "1280x720",
                     "package_path": str(plan_result.package_json_path),
+                    **character_params,
                 },
             )
         )
@@ -98,3 +102,43 @@ def generate_publish_thumbnails(
         output_paths=output_paths,
         run=run,
     )
+
+
+def _thumbnail_character_params(video_dir: Path, package: dict) -> dict:
+    registry = load_character_registry(video_dir)
+    if not registry.characters:
+        return {}
+    thumbnail = package.get("thumbnail") if isinstance(package.get("thumbnail"), dict) else {}
+    haystack = " ".join(
+        str(value)
+        for value in (
+            package.get("selected_title"),
+            thumbnail.get("concept"),
+            thumbnail.get("brief"),
+            thumbnail.get("prompt"),
+            thumbnail.get("text_overlay"),
+            thumbnail.get("composition_notes"),
+        )
+        if value
+    )
+    matched: list[str] = []
+    for character in registry.characters:
+        names = [character.id.replace("-", " ")]
+        if character.name:
+            names.append(character.name)
+        if any(_contains_character_name(haystack, name) for name in names):
+            matched.append(character.id)
+    if not matched:
+        return {}
+    lock = character_lock_context(video_dir, tuple(matched), registry=registry)
+    if not lock.approved or not lock.reference_images:
+        return {}
+    return lock.to_params()
+
+
+def _contains_character_name(text: str, name: str) -> bool:
+    needle = " ".join(name.lower().replace("-", " ").split())
+    if not needle:
+        return False
+    haystack = " ".join(text.lower().replace("-", " ").split())
+    return re.search(rf"(?<!\w){re.escape(needle)}(?!\w)", haystack) is not None

@@ -1231,6 +1231,45 @@ def test_development_chain_has_real_prompt_for_every_stage(tmp_path: Path):
     assert "Return only valid JSON" in agent_input["input"]
 
 
+def test_publisher_constraints_are_profile_aware(tmp_path: Path):
+    cases = [
+        ("documentary", "market_explainer", "finance", "number/data shock"),
+        ("news", "reported_update", "news", "source/evidence artifact"),
+        ("documentary", "long_form_narrative", "storytelling", "human emotion"),
+        ("documentary", "tech_review", "tech_review", "product/object reveal"),
+        ("documentary", "educational_explainer", "education", "clear misconception visual"),
+    ]
+    for content_mode, format_profile, profile, hook in cases:
+        story = tmp_path / f"{profile}.md"
+        story.write_text(
+                (
+                    "---\n"
+                    f"title: {profile}\n"
+                    f"content_mode: {content_mode}\n"
+                    f"format_profile: {format_profile}\n"
+                    "reporting_cutoff: '2026-01-01'\n"
+                    "---\n\n"
+                    "A small source idea."
+                ),
+            encoding="utf-8",
+        )
+        request = parse_story_file(story)
+
+        agent_input = build_stage_agent_input(
+            "publisher",
+            context=DevelopmentChainContext(request=request),
+            settings=PlanningSettings(),
+        )
+        payload = json.loads(agent_input["input"])
+        thumbnail = payload["production_constraints"]["publisher"]["thumbnail_strategy"]
+
+        assert thumbnail["profile"] == profile
+        assert hook in thumbnail["primary_hook_types"]
+        assert "empty landscape" in " ".join(thumbnail["reject_if"])
+        assert "the curiosity gap" in thumbnail["must_state_in_thumbnail_concept"]
+        assert "Follow production_constraints.publisher" in agent_input["system"]
+
+
 def test_role_agent_input_keeps_runtime_settings_out_of_prompt(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Budgeted Prompt\n---\n\nA small source idea.", encoding="utf-8")
@@ -1325,11 +1364,19 @@ def test_visual_director_scene_shards_merge_provider_outputs(tmp_path: Path):
     class Provider:
         def __init__(self):
             self.scene_ids = []
+            self.locked_character_ids = []
 
         def invoke_stage(self, agent_input, context):
             del context
             payload = json.loads(agent_input["input"])
-            scenes = payload["locked_artifacts"][0]["data"]["scenes"]
+            locked_data = payload["locked_artifacts"][0]["data"]
+            scenes = locked_data["scenes"]
+            self.locked_character_ids.append(
+                [
+                    character["id"]
+                    for character in locked_data.get("scene_scope", {}).get("locked_characters", [])
+                ]
+            )
             scene_id = scenes[0]["id"]
             self.scene_ids.append(scene_id)
             return {
@@ -1374,6 +1421,7 @@ def test_visual_director_scene_shards_merge_provider_outputs(tmp_path: Path):
     )
 
     assert provider.scene_ids == ["scene-01", "scene-02"]
+    assert provider.locked_character_ids == [[], ["shared-character"]]
     assert artifact.stage == "visual_director"
     assert [item["scene_id"] for item in artifact.data["visuals"]] == ["scene-01", "scene-02"]
     assert [item["id"] for item in artifact.data["characters"]] == ["shared-character"]
@@ -2063,12 +2111,21 @@ def test_anthropic_stage_provider_requests_structured_output():
 
     assert isinstance(options, Options)
     assert captured["model"] == "claude-sonnet-4-5"
-    assert captured["max_turns"] == 1
+    assert captured["max_turns"] == 2
     assert captured["max_output_tokens"] == 1600
     assert captured["output_format"]["type"] == "json_schema"
     schema = captured["output_format"]["schema"]
     assert schema["properties"]["stage"]["const"] == "producer"
     assert schema["required"] == ["stage", "summary", "data"]
+
+    captured.clear()
+    _claude_agent_options(
+        Options,
+        PlanningSettings(model="anthropic:claude-haiku-4-5"),
+        {"stage": "sound_music_designer", "system": "System prompt."},
+    )
+
+    assert captured["max_turns"] == 3
 
 
 def test_openai_stage_provider_builds_structured_agent():
@@ -2515,6 +2572,102 @@ def test_role_agent_assembly_normalizes_visual_vocabulary_and_missing_characters
     rendered = render_developed_script(developed)
     document = parse_script(rendered, path=tmp_path / "script.md")
     assert not [issue for issue in validate_script(document) if issue.level == "error"]
+
+
+def test_assemble_developed_script_repairs_numeric_audio_refs_for_story_scene_ids(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Audio Refs\n---\n\nA short source.", encoding="utf-8")
+    request = parse_story_file(story)
+    context = DevelopmentChainContext(
+        request=request,
+        artifacts=(
+            StageResult(
+                stage="scene_writer",
+                summary="Scenes drafted.",
+                data={
+                    "scenes": [
+                        {"id": "scene-b1", "title": "One", "voiceover": "First."},
+                        {"id": "scene-b2", "title": "Two", "voiceover": "Second."},
+                    ]
+                },
+            ),
+            StageResult(
+                stage="visual_director",
+                summary="Visuals drafted.",
+                data={
+                    "visuals": [
+                        {
+                            "scene_id": "scene-b1",
+                            "clips": [
+                                {
+                                    "type": "still",
+                                    "prompt": "First visual.",
+                                    "anchor_text": "First.",
+                                }
+                            ],
+                        },
+                        {
+                            "scene_id": "scene-b2",
+                            "clips": [
+                                {
+                                    "type": "still",
+                                    "prompt": "Second visual one.",
+                                    "anchor_text": "Second.",
+                                },
+                                {
+                                    "type": "still",
+                                    "prompt": "Second visual two.",
+                                    "anchor_text": "Second.",
+                                },
+                            ],
+                        },
+                    ],
+                    "characters": [],
+                },
+            ),
+            StageResult(
+                stage="sound_music_designer",
+                summary="Audio drafted.",
+                data={
+                    "music_arcs": [
+                        {
+                            "id": "music_01",
+                            "start_scene_id": "scene_01",
+                            "end_scene_id": "scene_02",
+                            "prompt": "Quiet bed.",
+                        }
+                    ],
+                    "ambience": [
+                        {
+                            "id": "amb_01",
+                            "start_scene_id": "scene_01",
+                            "end_scene_id": "scene_02",
+                            "prompt": "Room tone.",
+                        }
+                    ],
+                    "sfx": [
+                        {
+                            "id": "sfx_01",
+                            "start_clip_id": "scene_02_clip_02",
+                            "end_clip_id": "scene_02_clip_02",
+                            "prompt": "Soft step.",
+                        }
+                    ],
+                },
+            ),
+        ),
+    )
+
+    script = assemble_developed_script(context)
+
+    assert [scene.id for scene in script.scenes] == ["scene_01", "scene_02"]
+    assert script.music_arcs[0].start_scene_id == "scene_01"
+    assert script.music_arcs[0].end_scene_id == "scene_02"
+    assert script.ambience_cues[0].start_scene_id == "scene_01"
+    assert script.ambience_cues[0].end_scene_id == "scene_02"
+    assert script.sfx_cues[0].start_clip_id == "scene_02_clip_02"
+    assert script.sfx_cues[0].end_clip_id == "scene_02_clip_02"
+    assert validate_developed_script(script) == []
 
 
 def test_role_agent_assembly_matches_visual_timing_by_anchor(tmp_path: Path):

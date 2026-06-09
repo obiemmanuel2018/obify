@@ -44,7 +44,14 @@ def run_visual_director_scene_shards(
     scene_summaries: list[str] = []
     for index, scene in enumerate(scenes, start=1):
         scene_id = _scene_id(scene, index)
-        scoped_context = _visual_scene_context(context, scene, scene_id, index, len(scenes))
+        scoped_context = _visual_scene_context(
+            context,
+            scene,
+            scene_id,
+            index,
+            len(scenes),
+            locked_characters=list(characters_by_id.values()),
+        )
         fingerprint = _scene_shard_fingerprint(spec, scoped_context, settings, provider=provider)
         cached = _read_visual_scene_shard(
             cache_dir,
@@ -136,19 +143,30 @@ def _visual_scene_context(
     scene_id: str,
     scene_index: int,
     scene_count: int,
+    *,
+    locked_characters: list[dict[str, Any]] | None = None,
 ) -> DevelopmentChainContext:
+    locked_characters = locked_characters or []
     scoped_artifacts: list[StageResult] = []
     for artifact in context.artifacts:
         if artifact.stage == "scene_writer":
+            scene_scope: dict[str, Any] = {
+                "scene_id": scene_id,
+                "scene_index": scene_index,
+                "scene_count": scene_count,
+                "rule": "Return visuals and character references only for this one scene.",
+            }
+            if locked_characters:
+                scene_scope["locked_characters"] = locked_characters
+                scene_scope["character_rule"] = (
+                    "Reuse these character ids and continuity traits when they appear in this scene. "
+                    "Return only new character definitions, or a same-id character only when the locked "
+                    "definition is materially incomplete or incorrect."
+                )
             data = {
                 **artifact.data,
                 "scenes": [scene],
-                "scene_scope": {
-                    "scene_id": scene_id,
-                    "scene_index": scene_index,
-                    "scene_count": scene_count,
-                    "rule": "Return visuals and character references only for this one scene.",
-                },
+                "scene_scope": scene_scope,
             }
             scoped_artifacts.append(
                 StageResult(

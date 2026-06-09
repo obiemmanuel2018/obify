@@ -13,6 +13,8 @@ SPEC = RoleSpec(
         "Turn the Editorial Story Editor's locked beats into production scenes. Use narrative_beats, "
         "scene_writing_guidance, source_anchor, story_contract, and truth_review as the source of truth; preserve "
         "beat ids through source_beat_id. "
+        "Use canonical scene ids only: scene_01, scene_02, scene_03, and so on in narration order. "
+        "Do not use beat-derived ids such as scene-b1, B1, scene_b1, or prose scene names. "
         "Write spoken narration, not article prose: clear rhythm, natural breath points, one dramatic job per scene, "
         "and one listener-facing turn. Do not add dialogue, named characters, dates, locations, events, miracles, "
         "causal claims, or moral conclusions unless locked by the editorial map. "
@@ -59,7 +61,7 @@ SPEC = RoleSpec(
         },
         "scenes": [
             {
-                "id": "string",
+                "id": "canonical scene id such as scene_01, scene_02, scene_03",
                 "title": "string; renderer-ready headline, 3-8 words, one idea only, no generic prefixes or labels",
                 "presentation_profile": "news|documentary|storytelling|finance|tech_review|education|sports",
                 "supporting_line": "optional string under 8 words; not a repeat of title",

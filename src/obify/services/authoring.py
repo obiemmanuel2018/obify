@@ -468,7 +468,7 @@ def _default_youtube_publishing_defaults(content_mode: str) -> dict[str, Any]:
     return {
         "thumbnail": {
             "default_brief": thumbnail_brief,
-            "default_count": 1,
+            "default_count": 2,
             "public_figures": {
                 "enabled": public_figures_enabled,
                 "require_episode_relevance": True,
@@ -818,7 +818,23 @@ def _channel_command_guide(
             "",
             f"```powershell\nobify generate readiness {episode_slug}\n```",
             "",
-            f"## {next_step + 4}. Generate Assets",
+            f"## {next_step + 4}. Generate Character References",
+            "",
+            "For profiles that support recurring characters, sync and generate approved character references before "
+            "still or video generation. If the episode declares no characters, these commands will report that and "
+            "you can continue.",
+            "",
+            "\n".join(
+                [
+                    "```powershell",
+                    f"obify characters sync {episode_slug}",
+                    f"obify characters status {episode_slug}",
+                    f"obify characters generate {episode_slug}",
+                    "```",
+                ]
+            ),
+            "",
+            f"## {next_step + 5}. Generate Assets",
             "",
             "\n".join(
                 [
@@ -828,22 +844,23 @@ def _channel_command_guide(
                     f"obify generate sfx {episode_slug}",
                     f"obify generate music {episode_slug}",
                     f"obify generate motion {episode_slug}",
+                    f"obify generate video {episode_slug}",
                     "```",
                 ]
             ),
             "",
-            f"## {next_step + 5}. Build Video",
+            f"## {next_step + 6}. Build Video",
             "",
             f"```powershell\nobify build {episode_slug} --force\n```",
             "",
-            f"## {next_step + 6}. Export Timeline For Chapters",
+            f"## {next_step + 7}. Export Timeline For Chapters",
             "",
             f"```powershell\nobify timeline export {episode_slug}\n```",
             "",
             "This writes `cache/timeline/timeline.json` and `cache/timeline/timeline.md`. "
             "The publish package uses these scene start times for accurate YouTube chapters.",
             "",
-            f"## {next_step + 7}. Prepare YouTube Package",
+            f"## {next_step + 8}. Prepare YouTube Package",
             "",
             f"```powershell\nobify publish plan {episode_slug}\n```",
             "",
@@ -852,14 +869,14 @@ def _channel_command_guide(
             "when you want a specific thumbnail or packaging angle. Channel defaults live in "
             "`channel.yaml` under `publishing.youtube`.",
             "",
-            f"## {next_step + 8}. Generate Thumbnail",
+            f"## {next_step + 9}. Generate Thumbnail",
             "",
             f"```powershell\nobify publish thumbnail {episode_slug}\n```",
             "",
             "By default this generates one thumbnail image. Use `--count 3` or another "
             "number when you want multiple options.",
             "",
-            f"## {next_step + 9}. Review And Finalize Upload Package",
+            f"## {next_step + 10}. Review And Finalize Upload Package",
             "",
             "\n".join(
                 [

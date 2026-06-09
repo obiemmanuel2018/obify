@@ -12,6 +12,7 @@ from obify.cli import publish_commands as _publish_commands  # noqa: F401
 from obify.cli import research_commands as _research_commands  # noqa: F401
 from obify.cli import render_commands as _render_commands  # noqa: F401
 from obify.cli import script_commands as _script_commands  # noqa: F401
+from obify.cli import shorts_commands as _shorts_commands  # noqa: F401
 from obify.cli import stages_commands as _stages_commands  # noqa: F401
 from obify.cli import timeline_commands as _timeline_commands  # noqa: F401
 

@@ -9,6 +9,7 @@ from obify.planning.development.agents.base import (
 from obify.planning.development.agents.producer.run import SPEC as PRODUCER_SPEC
 from obify.planning.development.agents.publisher.run import SPEC as PUBLISHER_SPEC
 from obify.planning.development.agents.scene_writer.run import SPEC as SCENE_WRITER_SPEC
+from obify.planning.development.agents.shorts_editor.run import SPEC as SHORTS_EDITOR_SPEC
 from obify.planning.development.agents.sound_music_designer.run import SPEC as SOUND_MUSIC_DESIGNER_SPEC
 from obify.planning.development.agents.story_editor.run import SPEC as STORY_EDITOR_SPEC
 from obify.planning.development.agents.visual_director.run import SPEC as VISUAL_DIRECTOR_SPEC
@@ -22,6 +23,7 @@ STAGE_PROMPTS = {
         SCENE_WRITER_SPEC,
         VISUAL_DIRECTOR_SPEC,
         SOUND_MUSIC_DESIGNER_SPEC,
+        SHORTS_EDITOR_SPEC,
     )
 }
 
@@ -52,6 +54,7 @@ __all__ = [
     "RoleAgentError",
     "RoleAgentProvider",
     "RoleSpec",
+    "SHORTS_EDITOR_SPEC",
     "STAGE_PROMPTS",
     "StageAgentProvider",
     "build_role_agent_input",

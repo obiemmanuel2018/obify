@@ -52,8 +52,9 @@ SPEC = RoleSpec(
         "one natural sentence that mentions the channel name and frames the episode subject; do not include that "
         "announcement as a numbered scene. "
         "For reported content, write news narration rather than character drama; copy supporting claim_ids, source_ids, and quote_ids from locked editorial beats onto each scene "
-        "that states consequential facts; do not invent identifiers. Follow editorial_policy.character_policy: when it is "
-        "disabled, every scene must return characters=[]."
+        "that states consequential facts; do not invent identifiers. If a scene uses quotation marks in voiceover, it must include valid quote_ids copied from the locked beat or research dossier. "
+        "When no valid quote_ids are available, paraphrase quoted phrases and remove quotation marks, including branded terms, slogans, and executive wording. "
+        "Follow editorial_policy.character_policy: when it is disabled, every scene must return characters=[]."
     ),
     expected_data={
         "channel_announcement": {

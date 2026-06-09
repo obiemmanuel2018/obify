@@ -37,6 +37,7 @@ This documentation is organized for two audiences:
 24. [MCP client setup](25-mcp-client-setup.md)
 25. [Configuration setup](26-configuration-setup.md)
 26. [Flexible content architecture](30-flexible-content-architecture.md)
+27. [YouTube Shorts](31-shorts.md)
 
 ## The Big Picture
 
@@ -47,6 +48,7 @@ Script
   -> generated voiceover, images, clips, music, and sound effects
   -> obify render
   -> finished MP4
+  -> optional Shorts derivatives
   -> YouTube upload
 ```
 
@@ -71,8 +73,9 @@ final MP4 render.
 12. Run `obify qa`.
 13. Run `obify production status`.
 14. Run `obify production report`.
-15. Watch the MP4 from start to finish.
-16. Fix issues, then render again.
+15. Optionally run `obify shorts create` to make vertical derivatives.
+16. Watch the MP4 from start to finish.
+17. Fix issues, then render again.
 
 For a small end-to-end provider check, run `obify smoke run` first, then
 `obify smoke run --live --force --max-cost 2` when you are ready to spend on a

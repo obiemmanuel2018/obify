@@ -237,7 +237,7 @@ def create_channel(
                         "max_per_scene": None,
                     },
                     "video": {
-                        "mode": "selective",
+                        "mode": "off",
                         "target_per_episode": 3,
                     },
                 },
@@ -883,6 +883,28 @@ def _channel_command_guide(
                     "```powershell",
                     f"obify publish review {episode_slug}",
                     f"obify publish package {episode_slug}",
+                    "```",
+                ]
+            ),
+            "",
+            f"## {next_step + 11}. Create YouTube Shorts",
+            "",
+            "After the full episode is rendered, create vertical Shorts derivatives from the "
+            "same manifest and generated assets.",
+            "",
+            f"```powershell\nobify shorts create {episode_slug} --strategy ai --count 3 --max-duration 58 --force\n```",
+            "",
+            "For review control, run the Shorts workflow one stage at a time. "
+            "Use `--strategy deterministic` when you want a cheap local shortlist only.",
+            "",
+            "\n".join(
+                [
+                    "```powershell",
+                    f"obify shorts plan {episode_slug} --strategy ai --count 5 --max-duration 58 --force",
+                    f"obify shorts compile {episode_slug} --selected short-01 --force",
+                    f"obify shorts build {episode_slug} --selected short-01 --force",
+                    f"obify shorts qa {episode_slug} --selected short-01",
+                    f"obify shorts package {episode_slug} --selected short-01 --force",
                     "```",
                 ]
             ),

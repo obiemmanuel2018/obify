@@ -41,6 +41,11 @@ from obify.services import (
     validate_project_script,
     write_story as write_story_service,
     write_final_production_report,
+    build_project_shorts,
+    compile_project_shorts,
+    package_project_shorts,
+    plan_project_shorts,
+    qa_project_shorts,
 )
 
 
@@ -969,6 +974,171 @@ def build_video(
             outcome=job.outcome.value,
             output_path=job.output_path,
             error=job.error,
+        )
+    except Exception as exc:
+        return error(exc)
+
+
+def plan_shorts(
+    project: str,
+    *,
+    count: int = 3,
+    max_duration_sec: float = 58.0,
+    strategy: str = "deterministic",
+    force: bool = False,
+    settings_path: str | None = None,
+    content_root: str | None = None,
+) -> dict[str, Any]:
+    """Plan YouTube Shorts candidates from an existing Obify episode manifest.
+
+    Use strategy='deterministic' for cheap local scoring, or strategy='ai' to
+    run a provider-backed editorial ranking and hook/title pass.
+    """
+    try:
+        if strategy not in {"deterministic", "ai"}:
+            raise ValueError("strategy must be deterministic or ai")
+        settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
+        result = plan_project_shorts(
+            Path(project),
+            settings=settings,
+            count=count,
+            max_duration_sec=max_duration_sec,
+            strategy=strategy,  # type: ignore[arg-type]
+            force=force,
+        )
+        return ok(
+            video_dir=result.plan.video_dir,
+            json_path=result.json_path,
+            markdown_path=result.markdown_path,
+            candidates=[candidate.to_dict() for candidate in result.plan.candidates],
+        )
+    except Exception as exc:
+        return error(exc)
+
+
+def compile_shorts(
+    project: str,
+    *,
+    selected: list[str] | None = None,
+    force: bool = False,
+    settings_path: str | None = None,
+    content_root: str | None = None,
+) -> dict[str, Any]:
+    """Create vertical renderable manifests for selected Shorts candidates."""
+    try:
+        settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
+        video_dir = resolve_video_path(Path(project), settings)
+        result = compile_project_shorts(
+            video_dir,
+            settings=settings,
+            selected=selected,
+            force=force,
+        )
+        return ok(
+            video_dir=result.video_dir,
+            outputs=[
+                {
+                    "short_id": item.candidate.id,
+                    "short_dir": item.short_dir,
+                    "manifest_path": item.manifest_path,
+                    "copied_asset_count": len(item.copied_assets),
+                }
+                for item in result.outputs
+            ],
+        )
+    except Exception as exc:
+        return error(exc)
+
+
+def build_shorts(
+    project: str,
+    *,
+    selected: list[str] | None = None,
+    renderer: str | None = None,
+    force: bool = False,
+    settings_path: str | None = None,
+    content_root: str | None = None,
+) -> dict[str, Any]:
+    """Render compiled Shorts using the normal Obify renderer pipeline."""
+    try:
+        settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
+        result = build_project_shorts(
+            Path(project),
+            settings=settings,
+            selected=selected,
+            renderer=renderer,  # type: ignore[arg-type]
+            force=force,
+        )
+        return ok(
+            video_dir=result.video_dir,
+            results=[
+                {
+                    "short_dir": job.video_dir,
+                    "outcome": job.outcome.value,
+                    "output_path": job.output_path,
+                    "error": job.error,
+                }
+                for job in result.results
+            ],
+        )
+    except Exception as exc:
+        return error(exc)
+
+
+def qa_shorts(
+    project: str,
+    *,
+    selected: list[str] | None = None,
+    settings_path: str | None = None,
+    content_root: str | None = None,
+) -> dict[str, Any]:
+    """Run Shorts-specific QA checks after rendering compiled Shorts."""
+    try:
+        settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
+        result = qa_project_shorts(
+            Path(project),
+            settings=settings,
+            selected=selected,
+        )
+        return ok(
+            video_dir=result.video_dir,
+            ready=result.ok,
+            report_path=result.report_path,
+            errors=result.errors,
+            issues=result.issues,
+        )
+    except Exception as exc:
+        return error(exc)
+
+
+def package_shorts(
+    project: str,
+    *,
+    selected: list[str] | None = None,
+    force: bool = False,
+    settings_path: str | None = None,
+    content_root: str | None = None,
+) -> dict[str, Any]:
+    """Write YouTube Shorts title, description, hashtags, and upload checklist files."""
+    try:
+        settings = load_tool_settings(settings_path=settings_path, content_root=content_root)
+        video_dir = resolve_video_path(Path(project), settings)
+        result = package_project_shorts(
+            video_dir,
+            settings=settings,
+            selected=selected,
+            force=force,
+        )
+        return ok(
+            video_dir=result.video_dir,
+            packages=[
+                {
+                    "short_id": package.short_id,
+                    "package_json_path": package.package_json_path,
+                    "package_markdown_path": package.package_markdown_path,
+                }
+                for package in result.packages
+            ],
         )
     except Exception as exc:
         return error(exc)

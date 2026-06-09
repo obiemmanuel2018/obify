@@ -1111,4 +1111,25 @@ obify build episode-01-shiphrah-puah --force
 obify qa episode-01-shiphrah-puah
 obify production status episode-01-shiphrah-puah
 obify production report episode-01-shiphrah-puah
+obify shorts create episode-01-shiphrah-puah --strategy ai --count 3 --max-duration 58 --force
 ```
+
+## YouTube Shorts
+
+Create Shorts from an existing episode manifest:
+
+```powershell
+obify shorts create episode-folder-name --strategy ai --count 3 --max-duration 58 --force
+```
+
+Run individual stages when you want review control:
+
+```powershell
+obify shorts plan episode-folder-name --strategy ai --count 5 --max-duration 58 --force
+obify shorts compile episode-folder-name --selected short-01 --force
+obify shorts build episode-folder-name --selected short-01 --force
+obify shorts qa episode-folder-name --selected short-01
+obify shorts package episode-folder-name --selected short-01 --force
+```
+
+See `docs/31-shorts.md` for the full layout and QA rules.

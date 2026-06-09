@@ -27,6 +27,7 @@ TavilySearchClient = Callable[[dict[str, Any], str], dict[str, Any]]
 TavilyProgressCallback = Callable[[str, dict[str, Any]], None]
 
 _TAVILY_SEARCH_URL = "https://api.tavily.com/search"
+_TAVILY_MAX_QUERY_LENGTH = 400
 _DEFAULT_MAX_RESULTS_PER_QUERY = 8
 _DEFAULT_MAX_SEARCH_QUERIES = 3
 
@@ -140,9 +141,29 @@ def _search_queries(request: ResearchRequest, *, max_queries: int) -> list[str]:
     lanes = _metadata_string_list(request.metadata.get("discovery"), "coverage_lanes")
     if not lanes:
         lanes = _metadata_string_list(request.metadata.get("channel"), "beat")
-    queries = [f"{base} latest news"]
-    queries.extend(f"{base} {lane} latest development" for lane in lanes)
+    queries = [_fit_tavily_query(base, "latest news")]
+    queries.extend(_fit_tavily_query(base, "latest development", lane=lane) for lane in lanes)
     return _dedupe_text(queries)[:max_queries]
+
+
+def _fit_tavily_query(base: str, suffix: str, *, lane: str | None = None) -> str:
+    parts = [base.strip()]
+    if lane and lane.strip():
+        parts.append(lane.strip())
+    parts.append(suffix)
+    query = " ".join(part for part in parts if part)
+    if len(query) <= _TAVILY_MAX_QUERY_LENGTH:
+        return query
+
+    reserved_parts = [suffix]
+    if lane and lane.strip():
+        reserved_parts.insert(0, lane.strip())
+    reserved = " ".join(reserved_parts)
+    separator = " " if reserved else ""
+    available = _TAVILY_MAX_QUERY_LENGTH - len(reserved) - len(separator)
+    if available <= 0:
+        return reserved[:_TAVILY_MAX_QUERY_LENGTH].strip()
+    return f"{base.strip()[:available].rstrip()}{separator}{reserved}".strip()
 
 
 def _search_payload(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, replace
 from typing import Any
 
@@ -307,6 +308,8 @@ def run_development_stage(
         )
     if role_name == "visual_director":
         _validate_visual_media_artifact(context, artifact)
+    if role_name == "scene_writer":
+        artifact = _repair_scene_writer_unbacked_quote_marks(context.request, artifact)
     write_stage_artifact(cache_dir, filename, _public_artifact(artifact))
     if role_name == "scene_writer":
         _with_editorial_verification(context.add(artifact))
@@ -407,6 +410,47 @@ def _with_editorial_verification(
             ),
             data=report.to_dict(),
         )
+    )
+
+
+_QUOTE_MARK_RE = re.compile(r"[\"“”‘’â€œâ€â€˜â€™]")
+
+
+def _repair_scene_writer_unbacked_quote_marks(
+    request: StoryDevelopmentRequest,
+    artifact: StageResult,
+) -> StageResult:
+    dossier = request.research_dossier
+    quotes = dossier.get("quotes") if isinstance(dossier, dict) else None
+    if quotes:
+        return artifact
+    scenes = artifact.data.get("scenes")
+    if not isinstance(scenes, list):
+        return artifact
+
+    repaired_scenes: list[object] = []
+    changed = False
+    for scene in scenes:
+        if not isinstance(scene, dict):
+            repaired_scenes.append(scene)
+            continue
+        if scene.get("quote_ids"):
+            repaired_scenes.append(scene)
+            continue
+        repaired_scene = dict(scene)
+        for key in ("voiceover", "voiceover_tts"):
+            value = repaired_scene.get(key)
+            if isinstance(value, str) and _QUOTE_MARK_RE.search(value):
+                repaired_scene[key] = _QUOTE_MARK_RE.sub("", value)
+                changed = True
+        repaired_scenes.append(repaired_scene)
+
+    if not changed:
+        return artifact
+    return StageResult(
+        stage=artifact.stage,
+        summary=f"{artifact.summary} Repaired unbacked quote marks in narration.",
+        data={**artifact.data, "scenes": repaired_scenes},
     )
 
 

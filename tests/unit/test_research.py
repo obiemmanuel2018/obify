@@ -591,6 +591,60 @@ def test_tavily_topic_discovery_caps_lane_queries_by_default(tmp_path: Path, mon
     assert len(captured_payloads) == 3
 
 
+def test_tavily_topic_discovery_limits_query_length(tmp_path: Path, monkeypatch):
+    captured_payloads = []
+
+    def fake_search(payload, api_key):
+        del api_key
+        captured_payloads.append(payload)
+        return {
+            "results": [
+                {
+                    "title": f"Result {len(captured_payloads)}",
+                    "url": f"https://www.reuters.com/world/result-{len(captured_payloads)}",
+                    "content": "Current update.",
+                    "score": 0.5,
+                }
+            ]
+        }
+
+    monkeypatch.setenv("TAVILY_API_KEY", "tavily-key")
+    request = ResearchRequest(
+        query="Episode 01",
+        content_path=tmp_path / "story.md",
+        metadata={
+            "discovery_stage": "topics",
+            "channel": {
+                "mode": "discovery_led",
+                "beat": (
+                    "Fast, source-backed explainers on the news where AI, big tech, money, "
+                    "markets, crypto, regulation, jobs, and global power collide. Prioritize "
+                    "stories with clear consequences for ordinary people, founders, creators, "
+                    "workers, investors, and African/global-south audiences watching the future "
+                    "arrive in real time."
+                ),
+            },
+            "discovery": {
+                "coverage_lanes": [
+                    "AI product launches, model releases, pricing changes, and platform shifts",
+                    "visual potential for charts, timelines, maps, product screenshots, or comparisons",
+                ]
+            },
+        },
+    )
+    provider = TavilyTopicDiscoveryProvider(
+        ResearchSettings(),
+        search_client=fake_search,
+    )
+
+    asyncio.run(provider.research(request))
+
+    assert captured_payloads
+    assert all(len(payload["query"]) <= 400 for payload in captured_payloads)
+    assert captured_payloads[0]["query"].endswith("latest news")
+    assert captured_payloads[1]["query"].endswith("latest development")
+
+
 def test_gpt_researcher_resolves_calendar_time_windows(tmp_path: Path):
     request = ResearchRequest(
         query="Calendar windows",

@@ -30,7 +30,10 @@ from obify.planning.development.pipeline.artifacts import read_stage_artifact
 from obify.planning.development.pipeline.context import DevelopmentChainContext
 from obify.planning.development.pipeline.context import StageResult
 from obify.planning.development.pipeline.qa import run_chain_qa
-from obify.planning.development.pipeline.runner import run_development_chain
+from obify.planning.development.pipeline.runner import (
+    _repair_scene_writer_unbacked_quote_marks,
+    run_development_chain,
+)
 from obify.planning.development.pipeline.shards import run_visual_director_scene_shards
 from obify.planning.development.providers.anthropic import _claude_agent_options
 from obify.planning.development.providers.factory import (
@@ -55,6 +58,7 @@ from obify.planning.development.models import (
     DevelopedScript,
     ProductionPriority,
     SfxCue,
+    StoryDevelopmentRequest,
     VisualClip,
 )
 from obify.planning.script import parse_script, validate_script
@@ -2371,6 +2375,48 @@ Light helps people understand what they can and cannot see.
     assert developed.development_brief["producer"]["source_type"] == "story"
     assert developed.frontmatter["development_method"] == "role_agent_pipeline"
     assert (tmp_path / "cache" / "development" / "01-producer.json").exists()
+
+
+def test_scene_writer_quote_mark_repair_when_dossier_has_no_quotes(tmp_path: Path):
+    request = StoryDevelopmentRequest(
+        path=tmp_path / "story.md",
+        frontmatter={},
+        title="GitLab AI Restructure",
+        body="",
+        content_mode="news",
+        format_profile="reported_update",
+        reporting_cutoff="2026-06-09T07:26:03Z",
+        research_dossier={
+            "sources": [{"id": "source_01", "url": "https://example.test", "title": "Report"}],
+            "claims": [{"id": "claim_01", "source_ids": ["source_01"], "status": "supported"}],
+            "quotes": [],
+        },
+    )
+    artifact = StageResult(
+        "scene_writer",
+        "ok",
+        {
+            "scenes": [
+                {
+                    "id": "scene_01",
+                    "voiceover": 'GitLab describes this as an "agentic era" pivot.',
+                    "voiceover_tts": "GitLab describes this as an “agentic era” pivot.",
+                    "claim_ids": ["claim_01"],
+                    "source_ids": ["source_01"],
+                    "quote_ids": [],
+                }
+            ]
+        },
+    )
+
+    repaired = _repair_scene_writer_unbacked_quote_marks(request, artifact)
+    scene = repaired.data["scenes"][0]
+
+    assert scene["voiceover"] == "GitLab describes this as an agentic era pivot."
+    assert scene["voiceover_tts"] == "GitLab describes this as an agentic era pivot."
+    assert scene["claim_ids"] == ["claim_01"]
+    assert scene["source_ids"] == ["source_01"]
+    assert "Repaired unbacked quote marks" in repaired.summary
 
 
 def test_visual_director_receives_approved_media_context(tmp_path: Path):

@@ -66,6 +66,15 @@ from obify.services.scripts import (
     develop_script,
     validate_project_script,
 )
+from obify.shorts.service import (
+    ShortsBuildResult,
+    ShortsCreateResult,
+    build_project_shorts,
+    compile_project_shorts,
+    package_project_shorts,
+    plan_project_shorts,
+    qa_project_shorts,
+)
 
 __all__ = [
     "ManifestCompileResult",
@@ -88,13 +97,17 @@ __all__ = [
     "RenderReadinessResult",
     "ScriptDevelopmentResult",
     "ScriptValidationResult",
+    "ShortsBuildResult",
+    "ShortsCreateResult",
     "StoryWriteResult",
     "VideoBuildResult",
     "approve_character_reference",
     "build_plan",
+    "build_project_shorts",
     "build_video",
     "character_registry_path",
     "compile_manifest",
+    "compile_project_shorts",
     "create_channel",
     "create_episode",
     "develop_script",
@@ -111,6 +124,9 @@ __all__ = [
     "list_channels",
     "list_episodes",
     "plan_generation_assets",
+    "package_project_shorts",
+    "plan_project_shorts",
+    "qa_project_shorts",
     "sync_characters",
     "rename_channel",
     "rename_episode",

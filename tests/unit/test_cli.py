@@ -2724,6 +2724,13 @@ def test_create_channel_uses_content_root(tmp_path: Path):
     assert '--brief "..."' in command_text
     assert "source links when available" in command_text
     assert "`channel.yaml` under `publishing.youtube`" in command_text
+    assert "Create YouTube Shorts" in command_text
+    assert "obify shorts create episode-01 --strategy ai --count 3 --max-duration 58 --force" in command_text
+    assert "obify shorts plan episode-01 --strategy ai --count 5 --max-duration 58 --force" in command_text
+    assert "obify shorts compile episode-01 --selected short-01 --force" in command_text
+    assert "obify shorts build episode-01 --selected short-01 --force" in command_text
+    assert "obify shorts qa episode-01 --selected short-01" in command_text
+    assert "obify shorts package episode-01 --selected short-01 --force" in command_text
     assert "obify publish thumbnail episode-01" in command_text
     assert "By default this generates one thumbnail image" in command_text
     assert "obify publish review episode-01" in command_text
@@ -2851,6 +2858,7 @@ def test_create_channel_accepts_content_defaults(tmp_path: Path):
     assert "obify timeline export episode-01" in command_text
     assert "cache/timeline/timeline.json" in command_text
     assert "accurate YouTube chapters" in command_text
+    assert "obify shorts create episode-01 --strategy ai --count 3 --max-duration 58 --force" in command_text
     assert "obify publish plan episode-01" in command_text
     assert '--brief "..."' in command_text
     assert "source links when available" in command_text

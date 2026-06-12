@@ -15,12 +15,13 @@ from obify.renderers.ffmpeg.filtergraph import (
     build_chunked_stitch_command,
     build_command,
     build_scene_video_command,
-    build_visual_master_finalize_command,
     should_render_chunked,
 )
 
 
 ProgressCallback = Callable[[float], None]
+HARDWARE_H264_ENCODERS = ("h264_nvenc", "h264_qsv", "h264_amf")
+_ENCODER_CACHE: dict[str, str] = {}
 
 
 class FFmpegRenderer:
@@ -35,13 +36,25 @@ class FFmpegRenderer:
         request: RenderRequest,
         *,
         progress_cb: ProgressCallback | None = None,
+        intermediate: bool = False,
     ) -> Path:
         request.output_path.parent.mkdir(parents=True, exist_ok=True)
         if should_render_chunked(request.scene_list):
-            return self._render_chunked(request, progress_cb=progress_cb)
+            return self._render_chunked(
+                request,
+                progress_cb=progress_cb,
+                intermediate=intermediate,
+            )
 
         timeline = timeline_from_scene_list(request.scene_list)
-        cmd = build_command(request.scene_list, request.output_path, timeline=timeline)
+        h264_encoder = _preferred_h264_encoder(self.ffmpeg_exe)
+        cmd = build_command(
+            request.scene_list,
+            request.output_path,
+            timeline=timeline,
+            h264_encoder=h264_encoder,
+            intermediate=intermediate,
+        )
         if self.ffmpeg_exe:
             cmd[0] = self.ffmpeg_exe
 
@@ -53,35 +66,30 @@ class FFmpegRenderer:
                 progress_cb=progress_cb,
             )
         except RuntimeError as exc:
+            if h264_encoder != "libx264" and _looks_like_hardware_encoder_error(str(exc)):
+                request.output_path.unlink(missing_ok=True)
+                cpu_cmd = build_command(
+                    request.scene_list,
+                    request.output_path,
+                    timeline=timeline,
+                    h264_encoder="libx264",
+                    intermediate=intermediate,
+                )
+                if self.ffmpeg_exe:
+                    cpu_cmd[0] = self.ffmpeg_exe
+                return self._render_command(
+                    cpu_cmd,
+                    request.output_path,
+                    total_duration_sec=request.scene_list.total_duration_sec,
+                    progress_cb=progress_cb,
+                )
             if not _looks_like_ffmpeg_memory_error(str(exc)):
                 raise
-            return self._render_chunked(request, progress_cb=progress_cb)
-
-    def finalize_visual_master(
-        self,
-        request: RenderRequest,
-        visual_master_path: Path,
-        *,
-        progress_cb: ProgressCallback | None = None,
-    ) -> Path:
-        """Finalize Remotion picture with the established FFmpeg audio path."""
-
-        request.output_path.parent.mkdir(parents=True, exist_ok=True)
-        timeline = timeline_from_scene_list(request.scene_list)
-        cmd = build_visual_master_finalize_command(
-            request.scene_list,
-            visual_master_path,
-            request.output_path,
-            timeline=timeline,
-        )
-        if self.ffmpeg_exe:
-            cmd[0] = self.ffmpeg_exe
-        return self._render_command(
-            cmd,
-            request.output_path,
-            total_duration_sec=request.scene_list.total_duration_sec,
-            progress_cb=progress_cb,
-        )
+            return self._render_chunked(
+                request,
+                progress_cb=progress_cb,
+                intermediate=intermediate,
+            )
 
     def _render_command(
         self,
@@ -127,6 +135,7 @@ class FFmpegRenderer:
         request: RenderRequest,
         *,
         progress_cb: ProgressCallback | None,
+        intermediate: bool = False,
     ) -> Path:
         timeline = timeline_from_scene_list(request.scene_list)
         all_scenes = _all_scenes(request.scene_list)
@@ -193,6 +202,8 @@ class FFmpegRenderer:
                 chunk_paths,
                 request.output_path,
                 timeline=timeline,
+                h264_encoder=_preferred_h264_encoder(self.ffmpeg_exe),
+                intermediate=intermediate,
             )
             if self.ffmpeg_exe:
                 final_cmd[0] = self.ffmpeg_exe
@@ -202,14 +213,39 @@ class FFmpegRenderer:
                 ))
                 if progress_cb is not None else None
             )
-            return self._render_command(
-                final_cmd,
-                request.output_path,
-                total_duration_sec=request.scene_list.total_duration_sec,
-                progress_cb=final_cb,
-                preservation_dir=preservation_dir,
-                preservation_label=f"{final_stem}.stitch",
-            )
+            try:
+                return self._render_command(
+                    final_cmd,
+                    request.output_path,
+                    total_duration_sec=request.scene_list.total_duration_sec,
+                    progress_cb=final_cb,
+                    preservation_dir=preservation_dir,
+                    preservation_label=f"{final_stem}.stitch",
+                )
+            except RuntimeError as exc:
+                if "-c:v" not in final_cmd or final_cmd[final_cmd.index("-c:v") + 1] == "libx264":
+                    raise
+                if not _looks_like_hardware_encoder_error(str(exc)):
+                    raise
+                request.output_path.unlink(missing_ok=True)
+                cpu_final_cmd = build_chunked_stitch_command(
+                    request.scene_list,
+                    chunk_paths,
+                    request.output_path,
+                    timeline=timeline,
+                    h264_encoder="libx264",
+                    intermediate=intermediate,
+                )
+                if self.ffmpeg_exe:
+                    cpu_final_cmd[0] = self.ffmpeg_exe
+                return self._render_command(
+                    cpu_final_cmd,
+                    request.output_path,
+                    total_duration_sec=request.scene_list.total_duration_sec,
+                    progress_cb=final_cb,
+                    preservation_dir=preservation_dir,
+                    preservation_label=f"{final_stem}.stitch.cpu_retry",
+                )
 
     def _render_buffered(self, cmd: list[str], output_path: Path) -> Path:
         """Original codepath: subprocess.run, capture all output, return on exit."""
@@ -305,6 +341,58 @@ def _looks_like_ffmpeg_memory_error(message: str) -> bool:
         or "not enough memory" in lowered
         or "error while opening encoder" in lowered
     )
+
+
+def _looks_like_hardware_encoder_error(message: str) -> bool:
+    lowered = message.lower()
+    return (
+        "nvenc" in lowered
+        or "qsv" in lowered
+        or "amf" in lowered
+        or "hardware" in lowered
+        or "no capable devices found" in lowered
+        or "cannot load" in lowered
+        or "device creation failed" in lowered
+        or "error initializing output stream" in lowered
+        or "error while opening encoder" in lowered
+    )
+
+
+def _preferred_h264_encoder(ffmpeg_exe: str | None = None) -> str:
+    exe = ffmpeg_exe or "ffmpeg"
+    if exe in _ENCODER_CACHE:
+        return _ENCODER_CACHE[exe]
+    for encoder in HARDWARE_H264_ENCODERS:
+        if _encoder_smoke_test(exe, encoder):
+            _ENCODER_CACHE[exe] = encoder
+            return encoder
+    _ENCODER_CACHE[exe] = "libx264"
+    return "libx264"
+
+
+def _encoder_smoke_test(ffmpeg_exe: str, encoder: str) -> bool:
+    cmd = [
+        ffmpeg_exe,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=64x64:r=1:d=0.1",
+        "-frames:v",
+        "1",
+        "-c:v",
+        encoder,
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
 
 
 def _externalize_filter_complex(

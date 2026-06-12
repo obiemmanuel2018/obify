@@ -41,9 +41,6 @@ obify-mcp = "obify.mcp.server:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
-[tool.setuptools.package-data]
-"obify.renderers.remotion" = ["*.json"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [

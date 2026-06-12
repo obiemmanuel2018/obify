@@ -548,6 +548,8 @@ def test_mcp_render_tools_check_readiness_and_build_with_fake_renderer(
     from obify.core.quality import QualityCheck, QualityReport
 
     monkeypatch.setattr("obify.core.assembler.probe_duration_sec", lambda path: 2.0)
+    settings_path = tmp_path / "settings.yaml"
+    settings_path.write_text("", encoding="utf-8")
     video = tmp_path / "video"
     _write_project(video)
     (video / "assets" / "voiceover").mkdir(parents=True, exist_ok=True)
@@ -579,13 +581,13 @@ def test_mcp_render_tools_check_readiness_and_build_with_fake_renderer(
         encoding="utf-8",
     )
 
-    readiness = tools.render_readiness(str(video))
+    readiness = tools.render_readiness(str(video), settings_path=str(settings_path))
     assert readiness["ok"], readiness
     assert readiness["ready"] is True
     assert readiness["scene_count"] == 1
     assert readiness["duration_sec"] == 2.0
 
-    blocked = tools.build_video(str(video), renderer="fake")
+    blocked = tools.build_video(str(video), renderer="fake", settings_path=str(settings_path))
     assert not blocked["ok"]
     assert "manifest is not ready" in blocked["error"]["message"]
 
@@ -593,6 +595,7 @@ def test_mcp_render_tools_check_readiness_and_build_with_fake_renderer(
         str(video),
         renderer="fake",
         allow_unapproved_plan=True,
+        settings_path=str(settings_path),
     )
     assert built["ok"], built
     assert built["outcome"] == "rendered"
@@ -609,13 +612,13 @@ def test_mcp_render_tools_check_readiness_and_build_with_fake_renderer(
 
     monkeypatch.setattr("obify.core.quality.inspect_output", fake_inspect_output)
 
-    qa = tools.quality_check(str(video))
+    qa = tools.quality_check(str(video), settings_path=str(settings_path))
     assert qa["ok"], qa
     assert qa["report"]["ok"] is True
     assert qa["report"]["production"]["rendered_output_path"] == "output/renderable.mp4"
     assert (video / "cache" / "qa" / "report.json").exists()
 
-    status = tools.production_status(str(video))
+    status = tools.production_status(str(video), settings_path=str(settings_path))
     assert status["ok"], status
     assert status["status"]["ok"] is False
     assert any(check["name"] == "qa" and check["ok"] for check in status["status"]["checks"])

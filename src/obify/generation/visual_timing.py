@@ -3,7 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from obify.core.manifest import load_manifest
-from obify.core.sentence_timing import infer_visual_durations_from_anchors
+from obify.core.sentence_timing import (
+    infer_visual_durations,
+    infer_visual_durations_from_anchors,
+)
 from obify.core.transcription import transcribe
 from obify.generation.timing import (
     _voiceover_path,
@@ -88,9 +91,7 @@ def visual_clip_durations(
         scene_duration,
     )
     if durations is None:
-        raise ValueError(
-            f"scene {scene.id!r}: {purpose} clip timing requires valid visual anchors"
-        )
+        return infer_visual_durations(len(raw_clips), transcription, scene_duration)
     return durations
 
 

@@ -136,7 +136,7 @@ _GEN_PROVIDER_CHOICE = click.Choice(
     ["fake", "elevenlabs", "elevenlabs_music", "elevenlabs_sfx", "fal", "depthflow"],
     case_sensitive=False,
 )
-_RENDERER_CHOICE = click.Choice(["fake", "ffmpeg", "hybrid"], case_sensitive=False)
+_RENDERER_CHOICE = click.Choice(["fake", "ffmpeg"], case_sensitive=False)
 
 
 def _generation_provider_registry(
@@ -876,13 +876,6 @@ def smoke_run_cmd(
             "ffmpeg_exe": settings.ffmpeg.exe,
             "ffmpeg_temp_dir": settings.ffmpeg.temp_dir,
         }
-        if renderer_name.lower() == "hybrid":
-            renderer_kwargs.update(
-                remotion_workspace=settings.remotion.workspace,
-                remotion_composition=settings.remotion.composition,
-                remotion_concurrency=settings.remotion.concurrency,
-                remotion_timeout_ms=settings.remotion.timeout_ms,
-            )
         selected_renderer = _select_renderer(renderer_name, **renderer_kwargs)
         result = run_videos(
             [video_path],
@@ -1517,29 +1510,12 @@ def _select_renderer(
     *,
     ffmpeg_exe: str | None = None,
     ffmpeg_temp_dir: Path | None = None,
-    remotion_workspace: Path = Path("remotion"),
-    remotion_composition: str = "Episode",
-    remotion_concurrency: int = 1,
-    remotion_timeout_ms: int | None = None,
 ):
     if name == "fake":
         return FakeRenderer()
     if name == "ffmpeg":
         from obify.renderers.ffmpeg.renderer import FFmpegRenderer
         return FFmpegRenderer(ffmpeg_exe=ffmpeg_exe, temp_dir=ffmpeg_temp_dir)
-    if name == "hybrid":
-        from obify.renderers.ffmpeg.renderer import FFmpegRenderer
-        from obify.renderers.hybrid.renderer import HybridRenderer
-        from obify.renderers.remotion.renderer import RemotionRenderer
-        return HybridRenderer(
-            remotion=RemotionRenderer(
-                workspace=remotion_workspace,
-                composition=remotion_composition,
-                concurrency=remotion_concurrency,
-                timeout_ms=remotion_timeout_ms,
-            ),
-            ffmpeg=FFmpegRenderer(ffmpeg_exe=ffmpeg_exe, temp_dir=ffmpeg_temp_dir),
-        )
     raise click.UsageError(f"unknown renderer: {name!r}")
 
 

@@ -62,7 +62,7 @@ Do not put raw API keys in `settings.yaml`, MCP tool arguments, or chat.
 ```yaml
 content_root: C:/Users/YourName/obify/content
 renderer:
-  default: hybrid
+  default: ffmpeg
 planning:
   model: anthropic:sonnet
 generation:

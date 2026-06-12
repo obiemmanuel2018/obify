@@ -15,7 +15,6 @@ content request
   -> production plan
   -> manifest.yaml
   -> asset generation
-  -> Remotion presentation contract
   -> edit timeline
   -> render
   -> QA
@@ -181,8 +180,8 @@ dossier data is filtered by role:
 - Scene Writer receives claims, quotes, and conflicts for grounded narration.
 - Visual Director receives claims and media candidates.
 - Sound & Music Designer receives only the audio policy.
-- The Remotion exporter receives the assembled scene list plus manifest context
-  and produces a compact presentation contract.
+- The renderer receives the assembled scene list plus manifest context and
+  applies media timing, audio, transitions, and supported overlays.
 
 News scenes preserve `claim_ids` and `source_ids` in `scene_provenance` inside
 the rendered script frontmatter. This creates the durable input for the
@@ -211,10 +210,10 @@ For news profiles, the gate blocks downstream planning when:
 For documentary, storytelling, and fictional profiles, the gate records a
 non-strict report and preserves current production behavior.
 
-## Remotion Presentation Contract
+## Renderer Presentation Hints
 
-Remotion does not receive a free-form overlay plan. Obify exports one compact
-presentation contract per render:
+Obify does not emit a free-form overlay plan. Scene planning keeps presentation
+hints compact:
 
 ```text
 profile
@@ -227,7 +226,7 @@ timing and motion mood
 safe area
 ```
 
-Specialized formats resolve to presentation profiles without new renderer
+Specialized formats resolve to presentation profiles without extra renderer
 instructions in the agent prompt:
 
 - general reported updates -> `news`
@@ -238,16 +237,16 @@ instructions in the agent prompt:
 - evidence-led long form -> `documentary`
 - narrative/emotional sequences -> `storytelling`
 
-The first visual clip for each scene is the hero media Remotion presents. Extra
-visual clips should be rare and story-driven. Generated media stays visual-only:
+The first visual clip for each scene is the hero media the renderer presents.
+Extra visual clips should be rare and story-driven. Generated media stays visual-only:
 no baked-in headlines, lower-thirds, captions, chart labels, source boxes,
 screenshots, article pages, watermarks, or fake broadcast UI.
 
-This keeps the screen visual-first. Remotion chooses the profile treatment
-(`news`, `documentary`, `storytelling`, and future profiles) while Obify decides
-what the scene is about. The contract strips old labels such as `News Brief`,
-`Verified Update`, `Source`, and `Fact Check`, limits screen copy, and prevents
-duplicate support/highlight text from stacking on top of the headline.
+This keeps the screen visual-first. Obify decides what the scene is about, and
+the renderer applies the supported media, timing, and overlay treatment. Planning
+strips old labels such as `News Brief`, `Verified Update`, `Source`, and `Fact
+Check`, limits screen copy, and prevents duplicate support/highlight text from
+stacking on top of the headline.
 
 ## Cache Migration Policy
 

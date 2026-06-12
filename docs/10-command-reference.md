@@ -935,7 +935,7 @@ Renders the MP4. Non-dry-run builds require `manifest.yaml` to contain current
 plan provenance, the same gate used by `generate all`.
 
 `--scene` renders one scene through the production renderer, including
-Remotion visuals and overlapping voiceover, music, ambience, and SFX.
+scene visuals and overlapping voiceover, music, ambience, and SFX.
 Unrelated assets are not required, but earlier scenes need measured timing
 or manifest duration hints so overlapping audio can be positioned accurately.
 The MP4 is written to `cache/build/scenes/<scene_id>.mp4`.

@@ -9,5 +9,3 @@ dist/
 .venv/
 venv/
 tests/fixtures/tiny-video/
-remotion/node_modules/
-remotion/out/

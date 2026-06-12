@@ -36,7 +36,7 @@ BASE_VISUAL_DIRECTOR_INSTRUCTIONS = (
     "Each prompt must be self-contained and name the visible subject, action, environment, period, lighting, "
     "mood, and composition. Generated images and videos must be visual-only scene media: never bake in headlines, "
     "captions, lower-thirds, score bugs, UI panels, data labels, title cards, subtitles, watermarks, logos, or readable text. "
-    "Leave natural negative space for Remotion overlays, but do not describe renderer components or on-screen text in the prompt. "
+    "Leave natural negative space for renderer overlays, but do not describe renderer components or on-screen text in the prompt. "
     "When a scene lists characters, name the visible characters exactly and include distinguishing continuity "
     "traits; if a listed character is not visible, say so in the prompt. "
     "For still clips, use ken_burns and camera metadata to describe the intended still-to-motion treatment. "

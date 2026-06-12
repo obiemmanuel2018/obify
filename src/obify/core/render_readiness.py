@@ -56,13 +56,14 @@ def check_render_readiness(
         )
 
     anchor_issues = _check_anchor_timing(manifest_path, settings=settings, status_cb=status_cb)
-    if anchor_issues:
+    if any(issue.level == "error" for issue in anchor_issues):
         return RenderReadinessReport(
             video_dir=video_dir,
             output_path=None,
             scene_list=None,
             issues=anchor_issues,
         )
+    issues.extend(anchor_issues)
 
     try:
         scene_list = assemble(manifest_path, settings=settings, status_cb=status_cb)
@@ -100,9 +101,10 @@ def _check_anchor_timing(
         for issue in scene.report.issues:
             clip = f"{issue.clip_id}: " if issue.clip_id else ""
             anchor = f" anchor={issue.anchor!r}" if issue.anchor else ""
+            level = "error" if scene.source == "missing_voiceover" else "warning"
             issues.append(
                 RenderReadinessIssue(
-                    issue.level,
+                    level,
                     f"visual anchor timing failed: {clip}{issue.message}{anchor}",
                     scene.scene_id,
                 )

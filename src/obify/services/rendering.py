@@ -13,7 +13,7 @@ from obify.orchestration.queue import JobOutcome, JobResult, run_videos
 from obify.renderers.base import FakeRenderer
 from obify.services.projects import resolve_video_path
 
-RendererName = Literal["fake", "ffmpeg", "hybrid"]
+RendererName = Literal["fake", "ffmpeg"]
 
 
 @dataclass(frozen=True)
@@ -99,23 +99,5 @@ def _select_renderer(name: str, *, settings: Settings):
         return FFmpegRenderer(
             ffmpeg_exe=settings.ffmpeg.exe,
             temp_dir=settings.ffmpeg.temp_dir,
-        )
-    if normalized == "hybrid":
-        from obify.renderers.ffmpeg.renderer import FFmpegRenderer
-        from obify.renderers.hybrid.renderer import HybridRenderer
-        from obify.renderers.remotion.renderer import RemotionRenderer
-
-        return HybridRenderer(
-            remotion=RemotionRenderer(
-                workspace=settings.remotion.workspace,
-                composition=settings.remotion.composition,
-                concurrency=settings.remotion.concurrency,
-                timeout_ms=settings.remotion.timeout_ms,
-            ),
-            ffmpeg=FFmpegRenderer(
-                ffmpeg_exe=settings.ffmpeg.exe,
-                temp_dir=settings.ffmpeg.temp_dir,
-            ),
-            refresh_contract=None,
         )
     raise ValueError(f"unknown renderer: {name!r}")

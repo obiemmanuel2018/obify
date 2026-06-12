@@ -24,7 +24,6 @@ from obify.core.settings import (
     ResearchSelectedTopicSettings,
     PlanningSettings,
     ResearchSettings,
-    RemotionSettings,
     RendererSettings,
     Settings,
     SettingsError,
@@ -37,7 +36,7 @@ from obify.core.settings import (
 def test_missing_file_returns_defaults(tmp_path: Path):
     s = load_settings(tmp_path / "nope.yaml")
     assert s == Settings()
-    assert s.renderer.default == "hybrid"
+    assert s.renderer.default == "ffmpeg"
     assert s.ffmpeg.exe is None
     assert s.content_root == Path.home() / "obify" / "content"
     assert s.planning.planner == "script"
@@ -199,40 +198,6 @@ def test_research_settings_reject_unknown_llm_provider(tmp_path: Path):
 
     with pytest.raises(SettingsError, match="research.smart_llm has unsupported provider"):
         load_settings(p)
-
-
-def test_remotion_settings_parsed(tmp_path: Path):
-    p = tmp_path / "settings.yaml"
-    p.write_text(
-        "remotion:\n"
-        "  workspace: C:/obify-remotion\n"
-        "  composition: DocumentaryEpisode\n"
-        "  concurrency: 4\n"
-        "  timeout_ms: 240000\n",
-        encoding="utf-8",
-    )
-
-    s = load_settings(p)
-
-    assert s.remotion == RemotionSettings(
-        workspace=Path("C:/obify-remotion"),
-        composition="DocumentaryEpisode",
-        concurrency=4,
-        timeout_ms=240000,
-    )
-
-
-def test_remotion_timeout_defaults_to_unbounded(tmp_path: Path):
-    p = tmp_path / "settings.yaml"
-    p.write_text(
-        "remotion:\n"
-        "  timeout_ms: 0\n",
-        encoding="utf-8",
-    )
-
-    s = load_settings(p)
-
-    assert s.remotion.timeout_ms is None
 
 
 def test_generation_provider_settings_parsed(tmp_path: Path):

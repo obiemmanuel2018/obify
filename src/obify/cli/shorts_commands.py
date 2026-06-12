@@ -118,13 +118,6 @@ def shorts_build_cmd(
             "ffmpeg_exe": settings.ffmpeg.exe,
             "ffmpeg_temp_dir": settings.ffmpeg.temp_dir,
         }
-        if name.lower() == "hybrid":
-            renderer_kwargs.update(
-                remotion_workspace=settings.remotion.workspace,
-                remotion_composition=settings.remotion.composition,
-                remotion_concurrency=settings.remotion.concurrency,
-                remotion_timeout_ms=settings.remotion.timeout_ms,
-            )
         selected_renderer = _select_renderer(name, **renderer_kwargs)
         progress = BuildProgress(video_name=f"{video_path.name} shorts")
         with progress as rp:

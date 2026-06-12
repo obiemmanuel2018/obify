@@ -35,10 +35,16 @@ SPEC = RoleSpec(
         "thumbnail": {
             "concept": "curiosity-first thumbnail hook; include why it makes someone click, the one visual question, focal subject, and one-second emotion",
             "brief": "resolved creative brief string",
+            "visual_hook": "the concrete visual contradiction, question, reveal, or consequence that makes the image clickable",
+            "focal_subject": "the single dominant face, object, artifact, product, or scene element that must read first",
+            "one_second_emotion": "the emotion the viewer should feel immediately, such as shock, doubt, urgency, curiosity, grief, or recognition",
             "prompt": "generation-ready 16:9 thumbnail prompt using the best hook type for the episode/profile, with a large readable subject, tension, contrast, mobile-safe composition, and no misleading elements",
             "negative_prompt": "exclude text artifacts, clutter, generic stock look, tiny subjects, weak contrast, misleading claims, and episode-inaccurate details",
             "text_overlay": "1-4 punchy words or empty string",
+            "text_layout": "where exact text should be overlaid, with safe area, contrast treatment, and subject avoidance notes",
             "composition_notes": "mobile readability notes: focal hierarchy, text-safe area, contrast, and what must read at 120x68px",
+            "color_contrast": "simple high-contrast palette direction, including background/foreground separation",
+            "forbidden_visuals": ["episode-inaccurate or low-performing visual elements to avoid"],
             "public_figures": {
                 "enabled": "boolean",
                 "require_episode_relevance": "boolean",

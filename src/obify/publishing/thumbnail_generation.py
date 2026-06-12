@@ -14,10 +14,12 @@ from obify.publishing.files import load_publish_plan, relative_to_video
 from obify.publishing.models import ThumbnailGenerationResult
 from obify.publishing.package import package_markdown
 from obify.publishing.thumbnails import (
+    clean_text_overlay,
     thumbnail_default_count,
     thumbnail_model,
     thumbnail_variant_prompt,
 )
+from obify.publishing.thumbnail_quality import apply_exact_text_overlay
 
 
 def generate_publish_thumbnails(
@@ -41,6 +43,10 @@ def generate_publish_thumbnails(
     prompt = str(package.get("thumbnail", {}).get("prompt") or "").strip()
     if not prompt:
         raise ValueError("publish package is missing thumbnail.prompt")
+    thumbnail = package.get("thumbnail") if isinstance(package.get("thumbnail"), dict) else {}
+    negative_prompt = str(thumbnail.get("negative_prompt") or "").strip()
+    text_overlay = clean_text_overlay(thumbnail.get("text_overlay"))
+    text_layout = str(thumbnail.get("text_layout") or "").strip()
     character_params = _thumbnail_character_params(video_dir, package)
 
     thumbnails_dir = video_dir / "assets" / "thumbnails"
@@ -58,13 +64,17 @@ def generate_publish_thumbnails(
                 output_path=output_path,
                 provider=provider,
                 model=thumbnail_model(settings, provider),
-                prompt=thumbnail_variant_prompt(prompt, index=index, count=count),
+                prompt=thumbnail_variant_prompt(package, index=index, count=count),
                 status=status,
                 params={
                     "purpose": "youtube_thumbnail",
                     "aspect_ratio": "16:9",
                     "recommended_size": "1280x720",
                     "package_path": str(plan_result.package_json_path),
+                    "negative_prompt": negative_prompt,
+                    "text_overlay": text_overlay,
+                    "text_layout": text_layout,
+                    "deterministic_text_overlay": bool(text_overlay),
                     **character_params,
                 },
             )
@@ -88,6 +98,9 @@ def generate_publish_thumbnails(
     )
     output_paths = tuple(job.output_path for job in jobs)
     if not dry_run:
+        if text_overlay:
+            for path in output_paths:
+                apply_exact_text_overlay(path, text_overlay, layout=text_layout)
         package.setdefault("thumbnail", {})["generated_paths"] = [
             relative_to_video(path, video_dir) for path in output_paths if path.exists()
         ]

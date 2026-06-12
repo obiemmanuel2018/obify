@@ -197,7 +197,12 @@ def _clip_ken_burns(clip: VisualClip, *, scene_idx: int = 0, clip_idx: int = 0) 
     }[camera.intensity]
 
 
-def _grade_video_filter(grade) -> str:
+def _grade_video_filter(
+    grade,
+    *,
+    include_vignette: bool = True,
+    include_grain: bool = True,
+) -> str:
     if grade is None:
         return ""
     contrast = {"soft": 0.96, "normal": 1.0, "strong": 1.08}[grade.contrast]
@@ -208,13 +213,13 @@ def _grade_video_filter(grade) -> str:
         filters.append("colorbalance=rs=0.04:gs=0.01:bs=-0.03")
     elif grade.temperature == "cool":
         filters.append("colorbalance=rs=-0.03:gs=0.0:bs=0.04")
-    if grade.vignette == "subtle":
+    if include_vignette and grade.vignette == "subtle":
         filters.append("vignette=PI/7")
-    elif grade.vignette == "strong":
+    elif include_vignette and grade.vignette == "strong":
         filters.append("vignette=PI/4")
-    if grade.grain == "fine":
+    if include_grain and grade.grain == "fine":
         filters.append("noise=alls=4:allf=t")
-    elif grade.grain == "visible":
+    elif include_grain and grade.grain == "visible":
         filters.append("noise=alls=8:allf=t")
     return ",".join(filters)
 
@@ -238,7 +243,14 @@ def _per_input_video_filter_flat(
     out_label = f"[v_{scene_idx}_{clip_idx}]"
     visual = clip.visual
     ken_burns = _clip_ken_burns(clip, scene_idx=scene_idx, clip_idx=clip_idx)
-    grade_filter = _grade_video_filter(clip.grade)
+    # Temporal grain and vignette are expensive per-frame filters in long
+    # motion-first builds. Keep them for still/Ken Burns fallback renders, but
+    # do not repaint already-rendered motion/video assets during assembly.
+    grade_filter = _grade_video_filter(
+        clip.grade,
+        include_vignette=isinstance(visual, StillVisual),
+        include_grain=isinstance(visual, StillVisual),
+    )
     motion_duration_filter = ""
     if isinstance(visual, (MotionVisual, VideoVisual)) and visual.fit == "trim":
         # A finite motion source may be shorter than its effective crossfade
@@ -621,13 +633,32 @@ def _timeline_inter_scene_transitions(
 
 
 def should_render_chunked(scene_list: SceneList) -> bool:
+    ken_burns_inputs = _ken_burns_input_count(_all_scenes(scene_list))
+    if ken_burns_inputs > 0:
+        threshold = (
+            PREMIUM_CHUNKED_RENDER_VISUAL_INPUTS
+            if scene_list.output.ken_burns_quality == "premium"
+            else CHUNKED_RENDER_VISUAL_INPUTS
+        )
+        return ken_burns_inputs >= threshold
     visual_inputs = sum(len(scene.visuals) for scene in _all_scenes(scene_list))
-    threshold = (
-        PREMIUM_CHUNKED_RENDER_VISUAL_INPUTS
-        if scene_list.output.ken_burns_quality == "premium"
-        else CHUNKED_RENDER_VISUAL_INPUTS
+    return visual_inputs >= CHUNKED_RENDER_VISUAL_INPUTS
+
+
+def _ken_burns_input_count(scenes: list[Scene]) -> int:
+    return sum(
+        1
+        for scene_idx, scene in enumerate(scenes)
+        for clip_idx, clip in enumerate(scene.visuals)
+        if isinstance(clip.visual, StillVisual)
+        and _clip_ken_burns(clip, scene_idx=scene_idx, clip_idx=clip_idx) is not None
     )
-    return visual_inputs >= threshold
+
+
+def _filter_complex_thread_args(scenes: list[Scene]) -> list[str]:
+    if _ken_burns_input_count(scenes) > 0:
+        return ["-filter_complex_threads", "1"]
+    return []
 
 
 def _x264_output_args(
@@ -638,6 +669,8 @@ def _x264_output_args(
     crf: str | None = None,
     audio: bool = True,
     low_memory: bool = False,
+    h264_encoder: str = "libx264",
+    intermediate: bool = False,
 ) -> list[str]:
     try:
         codec = CODEC_MAP[output.codec]
@@ -660,19 +693,27 @@ def _x264_output_args(
         audio_bitrate = "192k"
     else:
         profile = _render_profile(output)
-        selected_crf = crf if crf is not None else (
-            None if profile.min_video_bitrate is not None else profile.crf
-        )
         audio_bitrate = profile.audio_bitrate
-        args = ["-c:v", codec]
-        args.extend([
-            "-preset", profile.preset,
-            "-profile:v", "high",
-            "-level", _h264_level(output),
-            "-x264-params", profile.x264_params,
-        ])
-        if profile.min_video_bitrate is not None:
-            args.extend(["-b:v", profile.min_video_bitrate])
+        if h264_encoder == codec:
+            selected_crf = crf if crf is not None else (
+                "16" if intermediate else (
+                    None if profile.min_video_bitrate is not None else profile.crf
+                )
+            )
+            args = ["-c:v", codec]
+            args.extend([
+                "-preset", "veryfast" if intermediate else profile.preset,
+                "-profile:v", "high",
+                "-level", _h264_level(output),
+                "-x264-params", profile.x264_params,
+            ])
+            if profile.min_video_bitrate is not None and not intermediate:
+                args.extend(["-b:v", profile.min_video_bitrate])
+        else:
+            selected_crf = None
+            bitrate = _hardware_h264_bitrate(output)
+            args = ["-c:v", h264_encoder, "-b:v", bitrate]
+            args.extend(["-maxrate", _double_bitrate(bitrate), "-bufsize", _double_bitrate(bitrate)])
     if selected_crf is not None:
         args.extend(["-crf", selected_crf])
     args.extend(["-pix_fmt", PIX_FMT, "-r", str(output.framerate)])
@@ -684,6 +725,32 @@ def _x264_output_args(
         args.extend(["-movflags", "+faststart"])
     args.extend(["-t", _fmt(duration_sec), output_path.as_posix()])
     return args
+
+
+def _hardware_h264_bitrate(output: OutputSettings) -> str:
+    base = {
+        "draft": 5000,
+        "balanced": 8000,
+        "premium": 12000,
+        "master": 18000,
+    }.get(output.render_quality, 12000)
+    pixels = output.width * output.height
+    if pixels >= 3840 * 2160:
+        base *= 4
+    elif pixels >= 2560 * 1440:
+        base *= 2
+    if output.framerate > 30:
+        base = int(base * 1.5)
+    return f"{base}k"
+
+
+def _double_bitrate(value: str) -> str:
+    if not value.endswith("k"):
+        return value
+    try:
+        return f"{int(value[:-1]) * 2}k"
+    except ValueError:
+        return value
 
 
 def _h264_level(output: OutputSettings) -> str:
@@ -860,7 +927,8 @@ def build_scene_video_command(scene: Scene, output: OutputSettings, output_path:
     overlay_chunks, final_label = _scene_text_overlay_chunks(0, scene, output)
     chunks.extend(overlay_chunks)
 
-    cmd.extend(["-filter_complex_threads", "1", "-filter_complex", ";".join(chunks)])
+    cmd.extend(_filter_complex_thread_args([scene]))
+    cmd.extend(["-filter_complex", ";".join(chunks)])
     cmd.extend(["-map", final_label])
     cmd.extend(_x264_output_args(
         output, output_path, duration_sec=scene.duration_sec, crf="16", audio=False,
@@ -930,6 +998,8 @@ def build_command(
     output_path: Path,
     *,
     timeline: EditTimeline | None = None,
+    h264_encoder: str = "libx264",
+    intermediate: bool = False,
 ) -> list[str]:
     cmd: list[str] = ["ffmpeg", "-y"]
     timeline = timeline or timeline_from_scene_list(scene_list)
@@ -1066,16 +1136,19 @@ def build_command(
     v_label = "[vout_master]"
     a_label = "[aout_master]"
 
-    # Long episodes fan out into many still-image, zoompan, xfade, drawtext, and
+    # Ken Burns still graphs can fan out into many zoompan, xfade, drawtext, and
     # audio filters. FFmpeg's default filtergraph threading can initialize too
     # much of that graph at once on Windows, exhausting memory before the first
-    # frame is emitted. Keep graph execution serial; encoding still uses its
-    # normal codec threading.
-    cmd.extend(["-filter_complex_threads", "1", "-filter_complex", ";".join(chunks)])
+    # frame is emitted. Keep those graphs serial; motion/video-only assemblies
+    # can use FFmpeg's normal filter threading for better throughput.
+    cmd.extend(_filter_complex_thread_args(all_scenes))
+    cmd.extend(["-filter_complex", ";".join(chunks)])
     cmd.extend(["-map", v_label, "-map", a_label])
 
     cmd.extend(_x264_output_args(
         scene_list.output, output_path, duration_sec=total, audio=True,
+        h264_encoder=h264_encoder,
+        intermediate=intermediate,
     ))
     return cmd
 
@@ -1086,6 +1159,8 @@ def build_chunked_stitch_command(
     output_path: Path,
     *,
     timeline: EditTimeline | None = None,
+    h264_encoder: str = "libx264",
+    intermediate: bool = False,
 ) -> list[str]:
     """Build the final command for pre-rendered scene video chunks.
 
@@ -1184,95 +1259,13 @@ def build_chunked_stitch_command(
         f"[aout]{_master_audio_filter(total_duration_sec=total)}[aout_master]"
     )
 
-    cmd.extend(["-filter_complex_threads", "1", "-filter_complex", ";".join(chunks)])
+    cmd.extend(["-filter_complex", ";".join(chunks)])
     cmd.extend(["-map", "[vout_master]", "-map", "[aout_master]"])
     cmd.extend(_x264_output_args(
         scene_list.output, output_path, duration_sec=total, audio=True,
+        h264_encoder=h264_encoder,
+        intermediate=intermediate,
     ))
-    return cmd
-
-
-def build_visual_master_finalize_command(
-    scene_list: SceneList,
-    visual_master_path: Path,
-    output_path: Path,
-    *,
-    timeline: EditTimeline | None = None,
-) -> list[str]:
-    """Mux a designed visual master with the existing SceneList audio contract."""
-
-    cmd: list[str] = ["ffmpeg", "-y", "-i", visual_master_path.as_posix()]
-    timeline = timeline or timeline_from_scene_list(scene_list)
-    all_scenes = _all_scenes(scene_list)
-    if not all_scenes:
-        raise ValueError("visual-master finalization requires at least one scene")
-
-    vo_offset = 1
-    for scene in all_scenes:
-        cmd.extend(_audio_input_args(scene))
-
-    music_cues = _timeline_music_cues(timeline)
-    music_input_indices: list[int] = []
-    for cue in music_cues:
-        music_input_indices.append(vo_offset + len(all_scenes) + len(music_input_indices))
-        cmd.extend(_music_input_args(cue))
-
-    total = timeline.duration_sec
-    norm = (
-        f"scale={scene_list.output.width}:{scene_list.output.height}:"
-        "force_original_aspect_ratio=increase,"
-        f"crop={scene_list.output.width}:{scene_list.output.height},"
-        f"fps={scene_list.output.framerate},format={PIX_FMT},setsar=1,setpts=PTS-STARTPTS"
-    )
-    chunks = [f"[0:v]{norm}[v_master_input]"]
-    vo_label = "[vo_only]" if music_cues else "[aout]"
-    audio_chunks, _ = _audio_chain(
-        len(all_scenes),
-        vo_offset,
-        scene_list.audio.voiceover_gain_db,
-        scene_list.audio.voiceover_cleanup,
-        final_label=vo_label,
-    )
-    chunks.extend(audio_chunks)
-
-    if music_cues:
-        voiceover_windows = _voiceover_windows(all_scenes)
-        music_labels: list[str] = []
-        for index, cue in enumerate(music_cues):
-            label = f"[m_{index}]"
-            chunks.append(
-                music_chunk(
-                    input_label=f"[{music_input_indices[index]}:a]",
-                    out_label=label,
-                    mix=cue.mix,
-                    total_duration_sec=_music_playback_duration(cue, total),
-                    start_sec=cue.start_sec,
-                    source_offset_sec=cue.source_offset_sec,
-                    voiceover_windows=voiceover_windows,
-                )
-            )
-            music_labels.append(label)
-        music_bus = music_labels[0]
-        if len(music_labels) > 1:
-            chunks.append(
-                f"{''.join(music_labels)}amix=inputs={len(music_labels)}:"
-                "duration=longest:dropout_transition=0:normalize=0[music_pre_duck]"
-            )
-            music_bus = "[music_pre_duck]"
-        chunks.append(
-            f"[vo_only]{music_bus}amix=inputs=2:duration=first:"
-            "dropout_transition=0:normalize=0[aout]"
-        )
-
-    chunks.append(
-        f"[v_master_input]{_master_video_filter(scene_list.output.style, total_duration_sec=total)},"
-        f"scale=iw:ih:out_range=tv,format={PIX_FMT},setparams=range=tv"
-        "[vout_master]"
-    )
-    chunks.append(f"[aout]{_master_audio_filter(total_duration_sec=total)}[aout_master]")
-    cmd.extend(["-filter_complex_threads", "1", "-filter_complex", ";".join(chunks)])
-    cmd.extend(["-map", "[vout_master]", "-map", "[aout_master]"])
-    cmd.extend(_x264_output_args(scene_list.output, output_path, duration_sec=total, audio=True))
     return cmd
 
 

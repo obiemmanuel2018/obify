@@ -10,6 +10,7 @@ from obify.publishing.settings import (
     publishing_youtube_settings,
     resolved_thumbnail_brief,
 )
+from obify.publishing.thumbnail_quality import publish_thumbnail_quality_issues
 
 
 def normalize_agent_package(
@@ -43,10 +44,16 @@ def normalize_agent_package(
         "thumbnail": {
             "concept": thumbnail["concept"].strip(),
             "brief": str(thumbnail.get("brief") or resolved_brief),
+            "visual_hook": optional_string(thumbnail.get("visual_hook")),
+            "focal_subject": optional_string(thumbnail.get("focal_subject")),
+            "one_second_emotion": optional_string(thumbnail.get("one_second_emotion")),
             "prompt": thumbnail["prompt"].strip(),
             "negative_prompt": thumbnail["negative_prompt"].strip(),
             "text_overlay": str(thumbnail.get("text_overlay") or ""),
+            "text_layout": optional_string(thumbnail.get("text_layout")),
             "composition_notes": thumbnail["composition_notes"].strip(),
+            "color_contrast": optional_string(thumbnail.get("color_contrast")),
+            "forbidden_visuals": string_list(thumbnail.get("forbidden_visuals")),
             "public_figures": normalize_public_figures(
                 thumbnail.get("public_figures"),
                 fallback=public_figures,
@@ -86,6 +93,7 @@ def publish_issues(package: dict[str, Any], video_dir: Path) -> list[str]:
     if isinstance(generated_paths, list) and generated_paths:
         if not any((video_dir / str(path)).exists() for path in generated_paths):
             issues.append("thumbnail generated_paths are listed but none exist on disk")
+    issues.extend(publish_thumbnail_quality_issues(package, video_dir))
     if not package.get("tags"):
         issues.append("tags are missing")
     if not package.get("upload_checklist"):
@@ -116,6 +124,15 @@ def package_markdown(package: dict[str, Any]) -> str:
             "## Thumbnail Prompt",
             "",
             str(thumbnail.get("prompt") or ""),
+            "",
+            "## Thumbnail Art Direction",
+            "",
+            f"- Visual hook: {thumbnail.get('visual_hook') or 'Not specified.'}",
+            f"- Focal subject: {thumbnail.get('focal_subject') or 'Not specified.'}",
+            f"- One-second emotion: {thumbnail.get('one_second_emotion') or 'Not specified.'}",
+            f"- Text overlay: {thumbnail.get('text_overlay') or 'None'}",
+            f"- Text layout: {thumbnail.get('text_layout') or 'Not specified.'}",
+            f"- Color contrast: {thumbnail.get('color_contrast') or 'Not specified.'}",
             "",
             "## Tags",
             "",
@@ -152,6 +169,10 @@ def string_list(value: Any) -> list[str]:
         if isinstance(item, str) and item.strip():
             items.append(item.strip())
     return items
+
+
+def optional_string(value: Any) -> str:
+    return value.strip() if isinstance(value, str) and value.strip() else ""
 
 
 def hashtags(value: Any) -> list[str]:

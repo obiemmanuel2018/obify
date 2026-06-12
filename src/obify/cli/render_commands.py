@@ -48,7 +48,7 @@ from obify.cli.generation_commands import (
 @click.option("--force", is_flag=True, help="Re-render even if state says done.")
 @click.option("--scene", "scene_id", default=None, help="Render one scene through the production pipeline.")
 @click.option("--renderer", type=_RENDERER_CHOICE, default=None,
-              show_default=True, help="Renderer to use (default from settings or 'hybrid').")
+              show_default=True, help="Renderer to use (default from settings or 'ffmpeg').")
 @click.pass_context
 def build(
     ctx: click.Context,
@@ -68,13 +68,6 @@ def build(
         "ffmpeg_exe": settings.ffmpeg.exe,
         "ffmpeg_temp_dir": settings.ffmpeg.temp_dir,
     }
-    if name.lower() == "hybrid":
-        renderer_kwargs.update(
-            remotion_workspace=settings.remotion.workspace,
-            remotion_composition=settings.remotion.composition,
-            remotion_concurrency=settings.remotion.concurrency,
-            remotion_timeout_ms=settings.remotion.timeout_ms,
-        )
     r = _select_renderer(name, **renderer_kwargs)
 
     bp = BuildProgress(video_name=video_path.name)
@@ -285,13 +278,6 @@ def batch(ctx: click.Context, channel_path: Path, force: bool,
         "ffmpeg_exe": settings.ffmpeg.exe,
         "ffmpeg_temp_dir": settings.ffmpeg.temp_dir,
     }
-    if name.lower() == "hybrid":
-        renderer_kwargs.update(
-            remotion_workspace=settings.remotion.workspace,
-            remotion_composition=settings.remotion.composition,
-            remotion_concurrency=settings.remotion.concurrency,
-            remotion_timeout_ms=settings.remotion.timeout_ms,
-        )
     r = _select_renderer(name, **renderer_kwargs)
 
     with BatchProgress(total_videos=len(video_dirs)) as bp:

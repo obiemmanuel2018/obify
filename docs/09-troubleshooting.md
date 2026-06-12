@@ -72,6 +72,25 @@ If a one-shot render hits a memory-style FFmpeg failure, obify retries with
 chunked rendering. If a premium scene chunk still fails, obify retries that
 scene at standard Ken Burns quality so the build can continue.
 
+## FFmpeg Runs Out of Disk Space
+
+Symptoms may include:
+
+```text
+No space left on device
+Error writing trailer
+```
+
+Fix:
+
+- Free disk space on the drive that holds your Windows temp directory.
+- Set FFmpeg scratch output to a drive with more free space:
+
+```yaml
+ffmpeg:
+  temp_dir: D:/obify-temp
+```
+
 ## No Manifest Found
 
 Error usually means obify found the episode folder, but there is no

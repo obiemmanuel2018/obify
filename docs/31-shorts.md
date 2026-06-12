@@ -87,7 +87,7 @@ obify shorts compile <video> --selected short-01 --force
 Writes vertical `1080x1920` manifests under `shorts/<short-id>/`.
 
 ```powershell
-obify shorts build <video> --renderer hybrid --force
+obify shorts build <video> --renderer ffmpeg --force
 ```
 
 Renders compiled shorts through the same renderer queue as `obify build`.

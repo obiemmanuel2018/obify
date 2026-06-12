@@ -14,15 +14,7 @@ class FFmpegSettings:
 
 @dataclass(frozen=True)
 class RendererSettings:
-    default: str = "hybrid"
-
-
-@dataclass(frozen=True)
-class RemotionSettings:
-    workspace: Path = Path("remotion")
-    composition: str = "Episode"
-    concurrency: int = 1
-    timeout_ms: int | None = None
+    default: str = "ffmpeg"
 
 
 @dataclass(frozen=True)
@@ -310,7 +302,6 @@ class Settings:
     content_root: Path = field(default_factory=_default_content_root)
     renderer: RendererSettings = field(default_factory=RendererSettings)
     ffmpeg: FFmpegSettings = field(default_factory=FFmpegSettings)
-    remotion: RemotionSettings = field(default_factory=RemotionSettings)
     planning: PlanningSettings = field(default_factory=PlanningSettings)
     generation: GenerationSettings = field(default_factory=GenerationSettings)
     research: ResearchSettings = field(default_factory=ResearchSettings)
@@ -414,11 +405,25 @@ def load_settings(path: Path | None = None) -> Settings:
         raise SettingsError(f"could not parse {path}: {e}") from e
     if not isinstance(raw, dict):
         raise SettingsError(f"{path}: top-level must be a mapping, got {type(raw).__name__}")
+    allowed_top_level = {
+        "content_root",
+        "renderer",
+        "ffmpeg",
+        "planning",
+        "generation",
+        "research",
+        "whisper_cache_dir",
+    }
+    unknown_top_level = sorted(set(raw) - allowed_top_level)
+    if unknown_top_level:
+        raise SettingsError(
+            "settings contains unsupported key(s): "
+            + ", ".join(unknown_top_level)
+        )
 
     cr = raw.get("content_root")
     rd = raw.get("renderer", {}) or {}
     fm = raw.get("ffmpeg", {}) or {}
-    rm = raw.get("remotion", {}) or {}
     pl = raw.get("planning", {}) or {}
     gn = raw.get("generation", {}) or {}
     rs = raw.get("research", {}) or {}
@@ -429,12 +434,11 @@ def load_settings(path: Path | None = None) -> Settings:
 
     return Settings(
         content_root=Path(cr).expanduser() if cr else _default_content_root(),
-        renderer=RendererSettings(default=rd.get("default", "hybrid")),
+        renderer=RendererSettings(default=rd.get("default", "ffmpeg")),
         ffmpeg=FFmpegSettings(
             exe=fm.get("exe"),
             temp_dir=Path(ffmpeg_temp_dir).expanduser() if ffmpeg_temp_dir else None,
         ),
-        remotion=_remotion_settings(rm),
         planning=planning,
         generation=generation,
         research=_research_settings(rs),
@@ -1058,31 +1062,6 @@ def _generation_settings(value) -> GenerationSettings:
     )
 
 
-def _remotion_settings(value) -> RemotionSettings:
-    if not isinstance(value, dict):
-        raise SettingsError("remotion must be a mapping")
-    allowed = {"workspace", "composition", "concurrency", "timeout_ms"}
-    unknown = sorted(set(value) - allowed)
-    if unknown:
-        raise SettingsError("remotion contains unsupported key(s): " + ", ".join(unknown))
-    workspace = value.get("workspace")
-    return RemotionSettings(
-        workspace=Path(workspace).expanduser() if workspace else Path("remotion"),
-        composition=_non_empty_string(
-            value.get("composition"),
-            default="Episode",
-            label="remotion.composition",
-        ),
-        concurrency=_int_at_least(
-            value.get("concurrency"),
-            default=1,
-            label="remotion.concurrency",
-            minimum=1,
-        ),
-        timeout_ms=_optional_remotion_timeout_ms(value.get("timeout_ms")),
-    )
-
-
 def _audio_mix_loudness_floor_settings(value) -> AudioMixLoudnessFloorSettings:
     if not isinstance(value, dict):
         raise SettingsError("generation.audio_mix_floors must be a mapping")
@@ -1432,16 +1411,6 @@ def _float_between(
     if parsed < minimum or parsed > maximum:
         raise SettingsError(f"{label} must be between {minimum} and {maximum}")
     return parsed
-
-
-def _optional_remotion_timeout_ms(value) -> int | None:
-    parsed = _int_at_least(
-        value,
-        default=None,
-        label="remotion.timeout_ms",
-        minimum=0,
-    )
-    return parsed or None
 
 
 def _int_at_least(value, *, default: int | None, label: str, minimum: int) -> int | None:

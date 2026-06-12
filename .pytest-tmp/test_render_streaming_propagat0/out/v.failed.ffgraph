@@ -1,1 +1,0 @@
-[0:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1,fps=30[v_0_0];[v_0_0]fps=30,format=yuv420p,settb=1/30,setpts=PTS-STARTPTS[v_scene_0];[v_scene_0]null[vout];[1:a]anull[aout];[vout]unsharp=lx=5:ly=5:la=0.4[vout_master];[aout]afade=t=in:st=0:d=1,afade=t=out:st=0:d=2,alimiter=limit=0.89:level=disabled[aout_master]

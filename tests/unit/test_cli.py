@@ -2265,7 +2265,7 @@ def test_doctor_fails_when_ffprobe_missing(monkeypatch):
     assert "ffprobe" in result.output.lower()
 
 
-def test_build_default_renderer_is_hybrid(tmp_path: Path, stub_duration):
+def test_build_default_renderer_is_ffmpeg(tmp_path: Path, stub_duration):
     v = _make_video(tmp_path)
     settings_path = tmp_path / "settings.yaml"
     settings_path.write_text("", encoding="utf-8")
@@ -2274,13 +2274,9 @@ def test_build_default_renderer_is_hybrid(tmp_path: Path, stub_duration):
         runner = CliRunner()
         runner.invoke(cli, ["--settings", str(settings_path), "build", str(v)])
         sel.assert_called_once_with(
-            "hybrid",
+            "ffmpeg",
             ffmpeg_exe=None,
             ffmpeg_temp_dir=None,
-            remotion_workspace=Path("remotion"),
-            remotion_composition="Episode",
-            remotion_concurrency=1,
-            remotion_timeout_ms=None,
         )
 
 
@@ -2566,7 +2562,7 @@ def test_init_creates_workspace_skeleton(tmp_path: Path):
         (workspace / "obify.settings.yaml").read_text(encoding="utf-8")
     )
     assert data["content_root"] == "./content"
-    assert data["renderer"]["default"] == "hybrid"
+    assert data["renderer"]["default"] == "ffmpeg"
     env = (workspace / ".env").read_text(encoding="utf-8")
     assert "ANTHROPIC_API_KEY=" in env
     assert "ELEVENLABS_API_KEY=" in env
@@ -3129,6 +3125,14 @@ def test_publish_thumbnail_defaults_to_one_image_with_fake_provider(tmp_path: Pa
     assert "Thumbnail jobs complete: 1" in result.output
     assert (video / "assets" / "thumbnails" / "thumbnail-01.png").exists()
     assert not (video / "assets" / "thumbnails" / "thumbnail-02.png").exists()
+    payload = (video / "assets" / "thumbnails" / "thumbnail-01.png").read_bytes()
+    data = json.loads(payload.split(b"\n", 1)[1].decode("utf-8"))
+    assert "YouTube thumbnail production rules" in data["prompt"]
+    assert "Do not render any text inside the generated image" in data["prompt"]
+    assert data["params"]["recommended_size"] == "1280x720"
+    assert data["params"]["negative_prompt"] == "misleading evidence, fake documents, clutter"
+    assert data["params"]["text_overlay"] == "EPISODE ONE"
+    assert data["params"]["deterministic_text_overlay"] is True
     package = json.loads(
         (video / "publish" / "youtube-package.json").read_text(encoding="utf-8")
     )
@@ -3171,6 +3175,12 @@ def test_publish_thumbnail_uses_channel_default_count_when_count_is_omitted(
     assert "Thumbnail jobs complete: 2" in result.output
     assert (video / "assets" / "thumbnails" / "thumbnail-01.png").exists()
     assert (video / "assets" / "thumbnails" / "thumbnail-02.png").exists()
+    payload_1 = (video / "assets" / "thumbnails" / "thumbnail-01.png").read_bytes()
+    payload_2 = (video / "assets" / "thumbnails" / "thumbnail-02.png").read_bytes()
+    data_1 = json.loads(payload_1.split(b"\n", 1)[1].decode("utf-8"))
+    data_2 = json.loads(payload_2.split(b"\n", 1)[1].decode("utf-8"))
+    assert "face-left/text-right composition" in data_1["prompt"]
+    assert "object or evidence close-up" in data_2["prompt"]
 
 
 def test_publish_thumbnail_count_generates_multiple_images_with_fake_provider(
@@ -3199,6 +3209,9 @@ def test_publish_thumbnail_count_generates_multiple_images_with_fake_provider(
     assert (video / "assets" / "thumbnails" / "thumbnail-01.png").exists()
     assert (video / "assets" / "thumbnails" / "thumbnail-02.png").exists()
     assert (video / "assets" / "thumbnails" / "thumbnail-03.png").exists()
+    payload = (video / "assets" / "thumbnails" / "thumbnail-03.png").read_bytes()
+    data = json.loads(payload.split(b"\n", 1)[1].decode("utf-8"))
+    assert "before/after or consequence contrast" in data["prompt"]
 
 
 def test_publish_thumbnail_sends_named_character_references_to_provider(tmp_path: Path):
@@ -3263,6 +3276,48 @@ def test_publish_thumbnail_sends_named_character_references_to_provider(tmp_path
     assert data["params"]["characters"] == ["peggy-smith"]
     assert data["params"]["character_references_approved"] is True
     assert data["params"]["character_reference_images"] == [reference.as_posix()]
+
+
+def test_publish_review_flags_overlong_thumbnail_text(tmp_path: Path):
+    video = tmp_path / "episode-01"
+    video.mkdir()
+    (video / "publish").mkdir()
+    (video / "publish" / "youtube-package.json").write_text(
+        json.dumps(
+            {
+                "platform": "youtube",
+                "episode_slug": "episode-01",
+                "channel": "Test",
+                "publishing_settings": {"thumbnail": {"default_count": 1}},
+                "selected_title": "Episode One",
+                "title_options": ["Episode One"],
+                "description": "Description",
+                "thumbnail": {
+                    "concept": "Clear hook.",
+                    "brief": "",
+                    "prompt": "Make a thumbnail.",
+                    "negative_prompt": "bad",
+                    "text_overlay": "THIS IS WAY TOO MANY WORDS",
+                    "composition_notes": "Readable.",
+                    "public_figures": {},
+                    "generated_paths": [],
+                },
+                "tags": ["story"],
+                "hashtags": ["#Story"],
+                "chapters": [],
+                "sources": [],
+                "pinned_comment": "Comment",
+                "seo_notes": [],
+                "upload_checklist": ["Check thumbnail."],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    reviewed = CliRunner().invoke(cli, ["publish", "review", str(video), "--force"])
+
+    assert reviewed.exit_code == 0, reviewed.output
+    assert "thumbnail text_overlay should be 1-4 words" in reviewed.output
 
 
 def test_publish_review_and_package_write_upload_files(tmp_path: Path):

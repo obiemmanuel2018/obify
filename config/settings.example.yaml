@@ -7,22 +7,13 @@
 # content_root: C:/Users/YourName/Desktop/Automation/content
 
 renderer:
-  default: hybrid          # one of: fake, ffmpeg, hybrid
+  default: ffmpeg          # one of: fake, ffmpeg
 
 ffmpeg:
   # Optional: path to ffmpeg binary if not on PATH.
   # exe: 'C:\ffmpeg\bin\ffmpeg.exe'
   # Optional: put large render chunks on a drive with more free space.
   # temp_dir: D:/obify-temp
-
-# Optional visual-composition workspace used by the hybrid renderer.
-# FFmpeg still performs final audio mixing, muxing, encoding, probing, and QA.
-remotion:
-  workspace: ./remotion
-  composition: Episode
-  concurrency: 1
-  # Leave null/0 to avoid imposing an Obify-side Remotion timeout on long renders.
-  timeout_ms: null
 
 planning:
   # Planning itself is local and always compiles script.md into

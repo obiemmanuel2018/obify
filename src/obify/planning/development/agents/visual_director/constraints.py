@@ -228,7 +228,7 @@ def _profile_visual_rules(
             ),
             (
                 "Do not bake chart labels, tickers, lower-thirds, headlines, source boxes, or numbers into generated images; "
-                "Remotion owns all screen text and data highlights."
+                "the renderer owns all screen text and data highlights."
             ),
             (
                 "Avoid fake exchange logos, real company logos, fabricated financial documents, celebrity executives, "
@@ -243,7 +243,7 @@ def _profile_visual_rules(
             ),
             (
                 "Do not include readable specs, callout labels, UI panels, product scores, logos, or review verdict text in generated media; "
-                "Remotion renders those overlays."
+                "the renderer adds those overlays."
             ),
             (
                 "Avoid fake brand claims, proprietary UI, fabricated logos, and advertising-style glamour unless approved media supplies the exact asset."
@@ -257,7 +257,7 @@ def _profile_visual_rules(
             ),
             (
                 "Avoid childish clipart, cartoon classroom graphics, dense infographic walls, and readable baked-in labels; "
-                "leave clean space for Remotion to add the single headline, support line, and highlight."
+                "leave clean space for renderer-added headline, support line, and highlight overlays."
             ),
         ]
     if profile == "sports":
@@ -268,7 +268,7 @@ def _profile_visual_rules(
             ),
             (
                 "Do not bake score bugs, team names, jersey branding, headlines, lower-thirds, or stat labels into generated images; "
-                "Remotion handles all screen text."
+                "the renderer handles all screen text."
             ),
         ]
     if content_mode == "news":
@@ -288,7 +288,7 @@ def _profile_visual_rules(
             ),
             (
                 "Keep frames alive and broadcast-safe with real-world detail, purposeful foreground objects, active workspaces, "
-                "natural light, credible camera perspective, environmental motion cues, and clean negative space for Remotion text."
+                "natural light, credible camera perspective, environmental motion cues, and clean negative space for renderer text."
             ),
         ]
     if content_mode == "review" or format_profile in {"tech_review"}:

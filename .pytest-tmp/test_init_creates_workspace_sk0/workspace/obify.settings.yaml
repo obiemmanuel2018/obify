@@ -1,3 +1,0 @@
-content_root: ./content
-renderer:
-  default: ffmpeg

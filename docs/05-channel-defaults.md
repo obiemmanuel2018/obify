@@ -166,7 +166,8 @@ Episode `story.md` frontmatter can override these with `content_mode` and
 `format_profile`. For example, a news channel can default to
 `reported_update`, while one episode uses `format_profile: explainer`.
 
-Remotion chooses the screen design from the effective format/profile:
+Obify uses the effective format/profile to steer visual planning and renderer
+overlay restraint:
 
 - `reported_update`, `news_report` -> news
 - `market_explainer`, `macro`, business/economics aliases -> finance
@@ -177,7 +178,7 @@ Remotion chooses the screen design from the effective format/profile:
 - `documentary` content -> documentary unless a specialized format is set
 
 The agent still writes only a compact presentation hint per scene: one headline,
-one short supporting line, and an optional single highlight. Remotion owns all
+one short supporting line, and an optional single highlight. The renderer owns
 screen typography and overlays; generated visuals should not contain baked-in
 headlines, labels, charts, lower-thirds, source boxes, or UI panels.
 
@@ -229,8 +230,9 @@ to repeat them.
 
 `presentation`
 
-Defines the default Remotion profile and visual guardrails. Episode frontmatter
-or scene output can still specialize the presentation profile when needed.
+Defines the default presentation profile and visual guardrails. Episode
+frontmatter or scene output can still specialize the presentation profile when
+needed.
 
 `development.visual_strategy`
 
@@ -263,9 +265,9 @@ not capped by this setting.
 
 `brand`
 
-The channel identity passed into Remotion renders. Obify starts with the
-base renderer style, then applies `brand.colors` and `brand.fonts` from
-`channel.yaml` or an episode override.
+The channel identity used by render planning and overlays. Obify starts with
+the base renderer style, then applies `brand.colors` and `brand.fonts` from
+`channel.yaml` or an episode override where supported.
 
 Supported color keys:
 
@@ -279,7 +281,7 @@ brand:
     foreground: "#f5f7fa"
 ```
 
-These map into Remotion style tokens:
+These map into renderer style tokens:
 
 - `primary` -> accent color
 - `secondary` -> signal/support color
@@ -287,7 +289,7 @@ These map into Remotion style tokens:
 - `background` -> paper/surface color
 - `foreground` -> ink/text color
 
-You can also use the explicit Remotion token names directly:
+You can also use the explicit renderer token names directly:
 
 ```yaml
 brand:
@@ -309,8 +311,9 @@ brand:
     mono: "IBM Plex Mono"
 ```
 
-Remotion receives these as CSS `font-family` values. Use fonts that are
-available to the Remotion render environment, or include fallbacks in the value:
+Renderer overlays receive these as CSS-style `font-family` values where
+supported. Use fonts that are available to the render environment, or include
+fallbacks in the value:
 
 ```yaml
 brand:

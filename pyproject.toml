@@ -33,6 +33,9 @@ research = [
 mcp = [
     "mcp>=1.0",
 ]
+after-effects = [
+    "after-effects-automation>=0.1.6",
+]
 
 [project.scripts]
 obify = "obify.cli.main:cli"

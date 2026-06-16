@@ -23,6 +23,10 @@ CHANNEL_ASSET_SUBDIRS = (
     "assets/music",
     "assets/sfx",
 )
+CHANNEL_TEMPLATE_SUBDIRS = (
+    "templates/adapters",
+    "templates/vendor",
+)
 VIDEO_INPUT_SUBDIRS = (
     "inputs/references",
     "inputs/brand",
@@ -45,6 +49,9 @@ VIDEO_CACHE_SUBDIRS = (
     "cache/render",
     "cache/qa",
 )
+VIDEO_TEMPLATE_SUBDIRS = (
+    "templates",
+)
 
 
 @dataclass(frozen=True)
@@ -65,7 +72,7 @@ class ProjectConfig:
 
 def create_channel_layout(channel_dir: Path) -> ProjectLayout:
     created_dirs: list[Path] = []
-    for subdir in (*CHANNEL_INPUT_SUBDIRS, *CHANNEL_ASSET_SUBDIRS, "videos"):
+    for subdir in (*CHANNEL_INPUT_SUBDIRS, *CHANNEL_ASSET_SUBDIRS, *CHANNEL_TEMPLATE_SUBDIRS, "videos"):
         path = channel_dir / subdir
         path.mkdir(parents=True, exist_ok=True)
         created_dirs.append(path)
@@ -74,7 +81,7 @@ def create_channel_layout(channel_dir: Path) -> ProjectLayout:
 
 def create_video_layout(video_dir: Path) -> ProjectLayout:
     created_dirs: list[Path] = []
-    for subdir in (*VIDEO_INPUT_SUBDIRS, *VIDEO_ASSET_SUBDIRS, *VIDEO_CACHE_SUBDIRS, "output"):
+    for subdir in (*VIDEO_INPUT_SUBDIRS, *VIDEO_ASSET_SUBDIRS, *VIDEO_CACHE_SUBDIRS, *VIDEO_TEMPLATE_SUBDIRS, "output"):
         path = video_dir / subdir
         path.mkdir(parents=True, exist_ok=True)
         created_dirs.append(path)

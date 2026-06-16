@@ -12,6 +12,22 @@ class FFmpegSettings:
     temp_dir: Path | None = None  # None means use the OS temp directory
 
 
+def _default_templates_dir() -> Path:
+    return Path.home() / "obify" / "templates"
+
+
+@dataclass(frozen=True)
+class AfterEffectsSettings:
+    app_exe: str | None = None
+    aerender_exe: str | None = None
+    templates_dir: Path = field(default_factory=_default_templates_dir)
+    template: str | None = None
+    render_mode: str | None = None
+    allow_title_fallback: bool = True
+    optional_overlay_passes: bool = False
+    require_smoke_render: bool = False
+
+
 @dataclass(frozen=True)
 class RendererSettings:
     default: str = "ffmpeg"
@@ -302,6 +318,7 @@ class Settings:
     content_root: Path = field(default_factory=_default_content_root)
     renderer: RendererSettings = field(default_factory=RendererSettings)
     ffmpeg: FFmpegSettings = field(default_factory=FFmpegSettings)
+    after_effects: AfterEffectsSettings = field(default_factory=AfterEffectsSettings)
     planning: PlanningSettings = field(default_factory=PlanningSettings)
     generation: GenerationSettings = field(default_factory=GenerationSettings)
     research: ResearchSettings = field(default_factory=ResearchSettings)
@@ -409,6 +426,7 @@ def load_settings(path: Path | None = None) -> Settings:
         "content_root",
         "renderer",
         "ffmpeg",
+        "after_effects",
         "planning",
         "generation",
         "research",
@@ -424,6 +442,7 @@ def load_settings(path: Path | None = None) -> Settings:
     cr = raw.get("content_root")
     rd = raw.get("renderer", {}) or {}
     fm = raw.get("ffmpeg", {}) or {}
+    ae = raw.get("after_effects", {}) or {}
     pl = raw.get("planning", {}) or {}
     gn = raw.get("generation", {}) or {}
     rs = raw.get("research", {}) or {}
@@ -439,9 +458,70 @@ def load_settings(path: Path | None = None) -> Settings:
             exe=fm.get("exe"),
             temp_dir=Path(ffmpeg_temp_dir).expanduser() if ffmpeg_temp_dir else None,
         ),
+        after_effects=_after_effects_settings(ae),
         planning=planning,
         generation=generation,
         research=_research_settings(rs),
+    )
+
+
+def _after_effects_settings(value) -> AfterEffectsSettings:
+    if not isinstance(value, dict):
+        raise SettingsError("after_effects must be a mapping")
+    allowed = {
+        "app_exe",
+        "aerender_exe",
+        "templates_dir",
+        "template",
+        "render_mode",
+        "allow_title_fallback",
+        "optional_overlay_passes",
+        "require_smoke_render",
+    }
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise SettingsError("after_effects contains unsupported key(s): " + ", ".join(unknown))
+    templates_dir = value.get("templates_dir")
+    return AfterEffectsSettings(
+        app_exe=_optional_non_empty_string(
+            value.get("app_exe"),
+            default=None,
+            label="after_effects.app_exe",
+        ),
+        aerender_exe=_optional_non_empty_string(
+            value.get("aerender_exe"),
+            default=None,
+            label="after_effects.aerender_exe",
+        ),
+        templates_dir=(
+            Path(templates_dir).expanduser() if templates_dir else _default_templates_dir()
+        ),
+        template=_optional_non_empty_string(
+            value.get("template"),
+            default=None,
+            label="after_effects.template",
+        ),
+        render_mode=_optional_choice(
+            value.get("render_mode"),
+            default=None,
+            label="after_effects.render_mode",
+            choices={"after_effects", "hybrid", "overlay"},
+        ),
+        allow_title_fallback=_bool(
+            value.get("allow_title_fallback"),
+            default=True,
+            label="after_effects.allow_title_fallback",
+        ),
+        optional_overlay_passes=_bool(
+            value.get("optional_overlay_passes"),
+            default=False,
+            label="after_effects.optional_overlay_passes",
+        ),
+        require_smoke_render=_bool(
+            value.get("require_smoke_render"),
+            default=False,
+            label="after_effects.require_smoke_render",
+        ),
     )
 
 

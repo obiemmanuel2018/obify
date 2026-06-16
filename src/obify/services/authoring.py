@@ -853,14 +853,79 @@ def _channel_command_guide(
             "",
             f"```powershell\nobify build {episode_slug} --force\n```",
             "",
-            f"## {next_step + 7}. Export Timeline For Chapters",
+            f"## {next_step + 7}. Optional After Effects Templates",
+            "",
+            "Channel-scoped AE template packages live under "
+            f"`content/channels/{channel_slug}/templates/vendor/`. Shareable Obify adapter metadata lives under "
+            f"`content/channels/{channel_slug}/templates/adapters/`. Episode-specific override templates can live under "
+            f"`content/channels/{channel_slug}/videos/{episode_slug}/templates/`.",
+            "",
+            "A template package should contain `template.obify.yaml`, `template.mapping.yaml`, the user-licensed "
+            "AE project file, and any allowed local fonts/assets. Paid template files, fonts, previews, plugins, "
+            "and vendor media remain the user's licensing responsibility.",
+            "",
+            "Install a reviewed template globally, or copy it into this channel's `templates/vendor/` folder:",
+            "",
+            "```powershell\nobify ae template install C:\\path\\to\\template-package --name cinematic-doc\n```",
+            "",
+            "After adding a template, inspect and validate it:",
+            "",
+            "\n".join(
+                [
+                    "```powershell",
+                    "obify ae template validate cinematic-doc",
+                    "obify ae template inspect cinematic-doc",
+                    "obify ae template map validate cinematic-doc",
+                    "obify ae template security cinematic-doc --strict",
+                    "obify ae template compatibility cinematic-doc",
+                    "obify ae template smoke cinematic-doc --execute",
+                    "```",
+                ]
+            ),
+            "",
+            "Select a channel default in `channel.yaml`:",
+            "",
+            "\n".join(
+                [
+                    "```yaml",
+                    "render:",
+                    "  renderer: after_effects",
+                    "  template: cinematic-doc",
+                    "  mode: hybrid",
+                    "  adapter: cinematic-documentary",
+                    "```",
+                ]
+            ),
+            "",
+            "A single episode can override the channel default in its `obify.yaml`:",
+            "",
+            "\n".join(
+                [
+                    "```yaml",
+                    "render:",
+                    "  template: kinetic-shorts",
+                    "  mode: after_effects",
+                    "  adapter: kinetic-shorts",
+                    "```",
+                ]
+            ),
+            "",
+            "Use the one-command AE path after the template is reviewed:",
+            "",
+            f"```powershell\nobify produce {episode_slug} --template cinematic-doc --renderer after_effects --approve-template-risk\n```",
+            "",
+            "For a non-rendering AE preflight/export run:",
+            "",
+            f"```powershell\nobify produce {episode_slug} --template cinematic-doc --skip-generation --skip-render\n```",
+            "",
+            f"## {next_step + 8}. Export Timeline For Chapters",
             "",
             f"```powershell\nobify timeline export {episode_slug}\n```",
             "",
             "This writes `cache/timeline/timeline.json` and `cache/timeline/timeline.md`. "
             "The publish package uses these scene start times for accurate YouTube chapters.",
             "",
-            f"## {next_step + 8}. Prepare YouTube Package",
+            f"## {next_step + 9}. Prepare YouTube Package",
             "",
             f"```powershell\nobify publish plan {episode_slug}\n```",
             "",
@@ -869,14 +934,14 @@ def _channel_command_guide(
             "when you want a specific thumbnail or packaging angle. Channel defaults live in "
             "`channel.yaml` under `publishing.youtube`.",
             "",
-            f"## {next_step + 9}. Generate Thumbnail",
+            f"## {next_step + 10}. Generate Thumbnail",
             "",
             f"```powershell\nobify publish thumbnail {episode_slug}\n```",
             "",
             "By default this generates one thumbnail image. Use `--count 3` or another "
             "number when you want multiple options.",
             "",
-            f"## {next_step + 10}. Review And Finalize Upload Package",
+            f"## {next_step + 11}. Review And Finalize Upload Package",
             "",
             "\n".join(
                 [
@@ -887,7 +952,7 @@ def _channel_command_guide(
                 ]
             ),
             "",
-            f"## {next_step + 11}. Create YouTube Shorts",
+            f"## {next_step + 12}. Create YouTube Shorts",
             "",
             "After the full episode is rendered, create vertical Shorts derivatives from the "
             "same manifest and generated assets.",

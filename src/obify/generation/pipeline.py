@@ -7,6 +7,7 @@ from obify.core.run_context import new_run_id, utc_now_iso
 from obify.generation.cache import write_generation_summary
 from obify.generation.cost import estimate_job_cost, estimate_plan_cost
 from obify.generation.errors import GenerationCostError
+from obify.generation.adaptation import template_adaptation_metadata
 from obify.generation.jobs import (
     GenerationJobResult,
     GenerationPipelineResult,
@@ -227,6 +228,9 @@ def _job_summary_payload(
     character_lock = _job_character_lock(job)
     if character_lock is not None:
         payload["character_lock"] = character_lock
+    adaptation = template_adaptation_metadata(job) or job.params.get("template_adaptation")
+    if adaptation:
+        payload["template_adaptation"] = adaptation
     return payload
 
 

@@ -136,7 +136,7 @@ _GEN_PROVIDER_CHOICE = click.Choice(
     ["fake", "elevenlabs", "elevenlabs_music", "elevenlabs_sfx", "fal", "depthflow"],
     case_sensitive=False,
 )
-_RENDERER_CHOICE = click.Choice(["fake", "ffmpeg"], case_sensitive=False)
+_RENDERER_CHOICE = click.Choice(["fake", "ffmpeg", "after_effects"], case_sensitive=False)
 
 
 def _generation_provider_registry(
@@ -1510,12 +1510,40 @@ def _select_renderer(
     *,
     ffmpeg_exe: str | None = None,
     ffmpeg_temp_dir: Path | None = None,
+    after_effects_app_exe: str | None = None,
+    after_effects_aerender_exe: str | None = None,
+    after_effects_templates_dir: Path | None = None,
+    after_effects_content_root: Path | None = None,
+    after_effects_template: str | None = None,
+    after_effects_render_mode: str | None = None,
+    after_effects_allow_title_fallback: bool = True,
+    after_effects_optional_overlay_passes: bool = False,
+    after_effects_ffmpeg_exe: str | None = None,
+    after_effects_ffmpeg_temp_dir: Path | None = None,
+    after_effects_require_smoke_render: bool = False,
 ):
-    if name == "fake":
+    normalized = name.lower()
+    if normalized == "fake":
         return FakeRenderer()
-    if name == "ffmpeg":
+    if normalized == "ffmpeg":
         from obify.renderers.ffmpeg.renderer import FFmpegRenderer
         return FFmpegRenderer(ffmpeg_exe=ffmpeg_exe, temp_dir=ffmpeg_temp_dir)
+    if normalized == "after_effects":
+        from obify.renderers.after_effects.renderer import AfterEffectsRenderer
+
+        return AfterEffectsRenderer(
+            app_exe=after_effects_app_exe,
+            aerender_exe=after_effects_aerender_exe,
+            templates_dir=after_effects_templates_dir,
+            content_root=after_effects_content_root,
+            template=after_effects_template,
+            render_mode=after_effects_render_mode,
+            allow_title_fallback=after_effects_allow_title_fallback,
+            optional_overlay_passes=after_effects_optional_overlay_passes,
+            ffmpeg_exe=after_effects_ffmpeg_exe,
+            ffmpeg_temp_dir=after_effects_ffmpeg_temp_dir,
+            require_smoke_render=after_effects_require_smoke_render,
+        )
     raise click.UsageError(f"unknown renderer: {name!r}")
 
 

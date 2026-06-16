@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from obify.core.settings import Settings
+from obify.generation.adaptation import template_adaptation_metadata
 from obify.generation.models import AssetType, GenerationJob, GenerationPlan, JobStatus
 from obify.generation.planner import plan_generation
 from obify.generation.providers import ProviderRegistry
@@ -65,6 +66,7 @@ def check_generation_readiness(
         _check_job_shape(job, provider_override=provider_override, issues=issues)
         _check_output_parent(job, issues)
         _check_video_source(job, planned_outputs, issues)
+        _check_template_adaptation(job, issues)
         if job.status == JobStatus.PENDING:
             _check_character_lock(job, issues)
             _check_provider(
@@ -186,6 +188,34 @@ def _check_provider(
     env_var = _api_key_env(provider_name, settings)
     if env_var and not os.environ.get(env_var):
         _issue(issues, "error", f"missing API key env var {env_var}", job)
+
+
+def _check_template_adaptation(
+    job: GenerationJob,
+    issues: list[GenerationReadinessIssue],
+) -> None:
+    if job.asset_type not in {AssetType.STILL, AssetType.MOTION, AssetType.VIDEO}:
+        return
+    if "template_direction" not in job.params:
+        return
+    metadata = template_adaptation_metadata(job) or job.params.get("template_adaptation") or {}
+    if not isinstance(metadata, dict) or not metadata:
+        _issue(issues, "warning", "template direction exists but adaptation metadata is missing", job)
+        return
+    if not metadata.get("script_intent"):
+        _issue(issues, "warning", "template adaptation missing script intent", job)
+    if not metadata.get("must_preserve"):
+        _issue(issues, "warning", "template adaptation missing required story facts", job)
+    if not metadata.get("safe_areas"):
+        _issue(issues, "warning", "template adaptation missing safe-area constraints", job)
+    if not metadata.get("palette"):
+        _issue(issues, "warning", "template adaptation missing palette constraints", job)
+    if not metadata.get("negative_space"):
+        _issue(issues, "warning", "template adaptation missing typography-safe composition guidance", job)
+    motion = metadata.get("motion")
+    if job.asset_type in {AssetType.MOTION, AssetType.VIDEO}:
+        if not isinstance(motion, dict) or not motion.get("generated_motion_guidance"):
+            _issue(issues, "warning", "template adaptation missing motion pace guidance", job)
 
 
 def _api_key_env(provider_name: str, settings: Settings) -> str | None:

@@ -2686,7 +2686,7 @@ def test_create_channel_uses_content_root(tmp_path: Path):
         "duration": 8,
         "resolution": "720p",
     }
-    assert data["publishing"]["youtube"]["thumbnail"]["default_count"] == 1
+    assert data["publishing"]["youtube"]["thumbnail"]["default_count"] == 2
     assert "cinematic" in data["publishing"]["youtube"]["thumbnail"]["default_brief"]
     assert (
         data["publishing"]["youtube"]["thumbnail"]["public_figures"]["enabled"] is True
@@ -2713,6 +2713,14 @@ def test_create_channel_uses_content_root(tmp_path: Path):
     )
     assert "obify presentation" not in command_text
     assert "obify build episode-01 --force" in command_text
+    assert "Optional After Effects Templates" in command_text
+    assert "templates/vendor/" in command_text
+    assert "templates/adapters/" in command_text
+    assert "obify ae template validate cinematic-doc" in command_text
+    assert "obify ae template security cinematic-doc --strict" in command_text
+    assert "obify ae template smoke cinematic-doc --execute" in command_text
+    assert "obify produce episode-01 --template cinematic-doc --renderer after_effects --approve-template-risk" in command_text
+    assert "obify produce episode-01 --template cinematic-doc --skip-generation --skip-render" in command_text
     assert "obify timeline export episode-01" in command_text
     assert "cache/timeline/timeline.json" in command_text
     assert "accurate YouTube chapters" in command_text

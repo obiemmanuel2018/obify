@@ -67,6 +67,17 @@ def build(
     renderer_kwargs = {
         "ffmpeg_exe": settings.ffmpeg.exe,
         "ffmpeg_temp_dir": settings.ffmpeg.temp_dir,
+        "after_effects_app_exe": settings.after_effects.app_exe,
+        "after_effects_aerender_exe": settings.after_effects.aerender_exe,
+        "after_effects_templates_dir": settings.after_effects.templates_dir,
+        "after_effects_content_root": settings.content_root,
+        "after_effects_template": settings.after_effects.template,
+        "after_effects_render_mode": settings.after_effects.render_mode,
+        "after_effects_allow_title_fallback": settings.after_effects.allow_title_fallback,
+        "after_effects_optional_overlay_passes": settings.after_effects.optional_overlay_passes,
+        "after_effects_ffmpeg_exe": settings.ffmpeg.exe,
+        "after_effects_ffmpeg_temp_dir": settings.ffmpeg.temp_dir,
+        "after_effects_require_smoke_render": settings.after_effects.require_smoke_render,
     }
     r = _select_renderer(name, **renderer_kwargs)
 
@@ -277,6 +288,17 @@ def batch(ctx: click.Context, channel_path: Path, force: bool,
     renderer_kwargs = {
         "ffmpeg_exe": settings.ffmpeg.exe,
         "ffmpeg_temp_dir": settings.ffmpeg.temp_dir,
+        "after_effects_app_exe": settings.after_effects.app_exe,
+        "after_effects_aerender_exe": settings.after_effects.aerender_exe,
+        "after_effects_templates_dir": settings.after_effects.templates_dir,
+        "after_effects_content_root": settings.content_root,
+        "after_effects_template": settings.after_effects.template,
+        "after_effects_render_mode": settings.after_effects.render_mode,
+        "after_effects_allow_title_fallback": settings.after_effects.allow_title_fallback,
+        "after_effects_optional_overlay_passes": settings.after_effects.optional_overlay_passes,
+        "after_effects_ffmpeg_exe": settings.ffmpeg.exe,
+        "after_effects_ffmpeg_temp_dir": settings.ffmpeg.temp_dir,
+        "after_effects_require_smoke_render": settings.after_effects.require_smoke_render,
     }
     r = _select_renderer(name, **renderer_kwargs)
 

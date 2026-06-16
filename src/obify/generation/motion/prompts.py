@@ -6,7 +6,7 @@ from obify.generation.models import GenerationJob
 
 
 def motion_prompt(job: GenerationJob) -> str:
-    prompt = (job.prompt or "").strip()
+    prompt = _template_adapted_prompt(job)
     intent = _motion_intent(job.params.get("motion_intent"))
     if not intent:
         return prompt
@@ -20,6 +20,32 @@ def motion_prompt(job: GenerationJob) -> str:
     if prompt:
         instructions.insert(1, f"Source image description: {prompt}")
     return " ".join(part for part in instructions if part)
+
+
+def _template_adapted_prompt(job: GenerationJob) -> str:
+    prompt = (job.prompt or "").strip()
+    direction = job.params.get("template_direction")
+    if not isinstance(direction, dict):
+        return prompt
+    visual = direction.get("visual_style_brief")
+    motion = direction.get("motion_plan")
+    parts = [prompt] if prompt else []
+    if isinstance(visual, dict) and visual.get("prompt_guidance"):
+        parts.append("Template visual adaptation: " + str(visual["prompt_guidance"]))
+    if isinstance(motion, dict) and motion.get("generated_motion_guidance"):
+        parts.append("Template motion adaptation: " + str(motion["generated_motion_guidance"]))
+    adaptation = job.params.get("template_adaptation")
+    if isinstance(adaptation, dict):
+        if adaptation.get("safe_areas"):
+            parts.append(f"Preserve safe-area composition: {adaptation['safe_areas']}.")
+        if adaptation.get("palette"):
+            parts.append("Maintain palette: " + ", ".join(str(item) for item in adaptation["palette"]) + ".")
+        if adaptation.get("avoid_rules"):
+            parts.append("Avoid: " + "; ".join(str(item) for item in adaptation["avoid_rules"]) + ".")
+    if len(parts) == 1:
+        return prompt
+    parts.append("Preserve the scene meaning exactly and do not add unsupported facts.")
+    return " ".join(parts)
 
 
 def _motion_intent(raw: Any) -> dict[str, Any] | None:

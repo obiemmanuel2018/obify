@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from obify.core.manifest import (
     load_manifest,
 )
 from obify.core.characters import character_lock_context, load_character_registry
+from obify.generation.adaptation import template_adaptation_metadata
 from obify.generation.models import AssetType, GenerationJob, GenerationPlan, JobStatus
 from obify.generation.motion_intent import depthflow_motion_intent
 from obify.generation.timing import load_voiceover_timing_cache
@@ -265,7 +267,11 @@ def _still_job(
         prompt=spec.generation.prompt,
         status=_status(output, include_existing),
         reason=_reason(output, include_existing),
-        params={**_params(spec.generation, defaults), **lock.to_params()},
+        params={
+            **_params(spec.generation, defaults),
+            **lock.to_params(),
+            **_template_params(video_dir, scene_id),
+        },
     )
 
 
@@ -340,6 +346,7 @@ def _motion_job(
         if include_timing_hints:
             params["timing_source"] = TIMING_SOURCE_HINT
     params["clip_id"] = clip_id
+    params.update(_template_params(video_dir, scene_id))
     params["motion_intent"] = depthflow_motion_intent(
         camera=spec.camera,
         preset=preset,
@@ -389,6 +396,7 @@ def _video_job(
         if include_timing_hints:
             params["timing_source"] = TIMING_SOURCE_HINT
     params["clip_id"] = clip_id
+    params.update(_template_params(video_dir, scene_id))
     params["generation_mode"] = "image_to_video" if spec.source else "text_to_video"
     return GenerationJob(
         scene_id=scene_id,
@@ -433,6 +441,7 @@ def _depthflow_motion_job_from_still(
         if include_timing_hints:
             params["timing_source"] = TIMING_SOURCE_HINT
     params["clip_id"] = clip_id
+    params.update(_template_params(video_dir, scene_id))
     params["source_visual_type"] = "generated_still"
     params["motion_intent"] = depthflow_motion_intent(
         camera=spec.camera,
@@ -903,3 +912,78 @@ def _is_generated_ambience(spec: AmbienceSpec) -> bool:
             generation.seed,
         )
     )
+
+
+def _template_params(video_dir: Path, scene_id: str) -> dict[str, Any]:
+    context = _scene_template_direction_context(video_dir, scene_id)
+    if not context:
+        return {}
+    preview = GenerationJob(
+        scene_id=scene_id,
+        asset_type=AssetType.STILL,
+        output_path=Path(),
+        params={"template_direction": context},
+    )
+    metadata = template_adaptation_metadata(preview)
+    return {
+        key: value
+        for key, value in {
+            "template_direction": context,
+            "template_adaptation": metadata,
+        }.items()
+        if value
+    }
+
+
+def _scene_template_direction_context(video_dir: Path, scene_id: str) -> dict[str, Any]:
+    direction_dir = Path(video_dir) / "cache" / "ae" / "directing"
+    template_brief = _load_direction_json(direction_dir / "template-brief.json")
+    if template_brief is None:
+        return {}
+    scene_slot_plan = _find_by_scene_id(
+        (_load_direction_json(direction_dir / "scene-slot-plan.json") or {}).get("scenes"),
+        scene_id,
+    )
+    visual_style = _find_by_scene_id(
+        (_load_direction_json(direction_dir / "visual-style-briefs.json") or {}).get("briefs"),
+        scene_id,
+    )
+    typography = _find_by_scene_id(
+        (_load_direction_json(direction_dir / "typography-plan.json") or {}).get("scenes"),
+        scene_id,
+    )
+    motion = _find_by_scene_id(
+        (_load_direction_json(direction_dir / "motion-plan.json") or {}).get("scenes"),
+        scene_id,
+    )
+    return {
+        key: value
+        for key, value in {
+            "template": template_brief.get("template"),
+            "render_mode": template_brief.get("render_mode"),
+            "scene_slot_plan": scene_slot_plan,
+            "visual_style_brief": visual_style,
+            "typography_plan": typography,
+            "motion_plan": motion,
+        }.items()
+        if value
+    }
+
+
+def _load_direction_json(path: Path) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _find_by_scene_id(value: Any, scene_id: str) -> dict[str, Any] | None:
+    if not isinstance(value, list):
+        return None
+    for item in value:
+        if isinstance(item, dict) and item.get("scene_id") == scene_id:
+            return item
+    return None

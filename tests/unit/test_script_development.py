@@ -1618,6 +1618,51 @@ def test_visual_director_agent_input_includes_video_strategy_and_allowed_clip_ty
     assert visual_constraints["still_clip_density_strategy"] == "balanced"
 
 
+def test_visual_director_agent_input_includes_template_direction(tmp_path: Path):
+    story = tmp_path / "story.md"
+    story.write_text("---\ntitle: Template Story\n---\n\nA source idea.", encoding="utf-8")
+    direction_dir = tmp_path / "cache" / "ae" / "directing"
+    direction_dir.mkdir(parents=True)
+    (direction_dir / "template-brief.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "template": {"id": "cinematic-doc"},
+                "render_mode": "hybrid",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (direction_dir / "scene-slot-plan.json").write_text(
+        json.dumps({"version": 1, "scenes": [{"scene_id": "scene_01"}]}),
+        encoding="utf-8",
+    )
+    (direction_dir / "visual-style-briefs.json").write_text(
+        json.dumps({"version": 1, "briefs": [{"scene_id": "scene_01"}]}),
+        encoding="utf-8",
+    )
+    (direction_dir / "typography-plan.json").write_text(
+        json.dumps({"version": 1, "scenes": [{"scene_id": "scene_01"}]}),
+        encoding="utf-8",
+    )
+    (direction_dir / "motion-plan.json").write_text(
+        json.dumps({"version": 1, "scenes": [{"scene_id": "scene_01"}]}),
+        encoding="utf-8",
+    )
+    request = parse_story_file(story)
+
+    agent_input = build_stage_agent_input(
+        "visual_director",
+        context=DevelopmentChainContext(request=request),
+        settings=PlanningSettings(),
+    )
+    payload = json.loads(agent_input["input"])
+
+    assert payload["template_direction"]["template_brief"]["template"]["id"] == "cinematic-doc"
+    assert payload["template_direction"]["template_brief"]["render_mode"] == "hybrid"
+    assert "template_direction" in agent_input["system"]
+
+
 def test_sound_music_designer_agent_input_includes_ambience_contract(tmp_path: Path):
     story = tmp_path / "story.md"
     story.write_text("---\ntitle: Sound Contract\n---\n\nA small source idea.", encoding="utf-8")

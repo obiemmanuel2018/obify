@@ -14,6 +14,7 @@ from obify.generation.errors import NonRetryableProviderError, RetryableProvider
 from obify.generation.motion.prompts import motion_prompt
 from obify.generation.models import AssetType, GenerationJob
 from obify.generation.providers.base import ProgressCallback, ProviderResult, emit_progress
+from obify.generation.stills.prompts import still_prompt
 
 
 @dataclass(frozen=True)
@@ -32,7 +33,7 @@ class FalImageProvider:
             raise NonRetryableProviderError(
                 f"missing API key env var {self.settings.api_key_env}"
             )
-        if not job.prompt or not job.prompt.strip():
+        if not still_prompt(job):
             raise NonRetryableProviderError(f"image job {job.scene_id!r} requires prompt")
 
         model_id = str(job.model or self.settings.image_model)
@@ -227,7 +228,7 @@ class FalImageProvider:
             raise NonRetryableProviderError(
                 f"missing API key env var {self.settings.api_key_env}"
             )
-        if not job.prompt or not job.prompt.strip():
+        if not motion_prompt(job):
             raise NonRetryableProviderError(f"video job {job.scene_id!r} requires prompt")
 
         model_id = str(job.model or self.settings.video_model)
@@ -519,7 +520,7 @@ def _image_arguments(
     reference_argument: str = "image_urls",
     reference_mode: str = "list",
 ) -> dict[str, Any]:
-    prompt = job.prompt.strip() if job.prompt else ""
+    prompt = still_prompt(job)
     if reference_urls:
         prompt = _reference_guided_prompt(prompt, job)
     elif use_text_character_references:
@@ -547,7 +548,7 @@ def _text_video_arguments(
     default_aspect_ratio: str,
 ) -> dict[str, Any]:
     arguments: dict[str, Any] = {
-        "prompt": job.prompt.strip() if job.prompt else "",
+        "prompt": motion_prompt(job),
         "aspect_ratio": job.params.get("aspect_ratio") or default_aspect_ratio,
         "generate_audio": False,
     }

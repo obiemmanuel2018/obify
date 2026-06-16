@@ -10,6 +10,7 @@ from obify.core.settings import PlanningSettings
 from obify.core.story_sections import planning_story_context
 from obify.editorial.contracts import role_editorial_policy, role_research_context
 from obify.media.resolution import media_context_for_role
+from obify.templates.direction import load_template_direction_context
 
 from obify.planning.development.diagnostics import append_stage_telemetry
 from obify.planning.development.pipeline.artifacts import default_artifact_dir
@@ -170,6 +171,14 @@ def build_role_agent_input(
     media_context = media_context_for_role(spec.role, context.artifacts)
     if media_context is not None:
         payload["media_context"] = media_context
+    template_direction = _template_direction_context(context)
+    if template_direction is not None and spec.role in {
+        "scene_writer",
+        "visual_director",
+        "sound_music_designer",
+        "publisher",
+    }:
+        payload["template_direction"] = template_direction
     instructions = (
         spec.contextual_instructions_factory(settings, context)
         if spec.contextual_instructions_factory is not None
@@ -378,6 +387,22 @@ def _content_context(role: str, context: DevelopmentChainContext) -> dict[str, A
         if isinstance(research_brief, str) and research_brief.strip():
             content["research_brief"] = research_brief.strip()
     return _without_empty(content)
+
+
+def _template_direction_context(context: DevelopmentChainContext) -> dict[str, Any] | None:
+    video_dir = context.request.path.parent
+    direction = load_template_direction_context(video_dir)
+    if direction is None:
+        return None
+    return _without_empty(
+        {
+            "template_brief": direction.get("template_brief"),
+            "scene_slot_plan": direction.get("scene_slot_plan"),
+            "visual_style_briefs": direction.get("visual_style_briefs"),
+            "typography_plan": direction.get("typography_plan"),
+            "motion_plan": direction.get("motion_plan"),
+        }
+    )
 
 
 def _compact_schema(value: Any) -> Any:

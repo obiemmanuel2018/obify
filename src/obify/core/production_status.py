@@ -81,6 +81,7 @@ def inspect_production_status(video_dir: Path) -> ProductionStatus:
         "manifest_path": "manifest.yaml",
         "generation_summary_path": "cache/generation/summary.json",
         "render_summary_path": "cache/render/summary.json",
+        "after_effects_render_report_path": "cache/ae/render-report.json",
         "qa_report_path": "cache/qa/report.json",
         "publishability_report_path": "cache/qa/publishability.json",
         "voiceover_timing_path": "cache/timing/voiceover.json",
@@ -124,6 +125,11 @@ def inspect_production_status(video_dir: Path) -> ProductionStatus:
             _render_detail(render_summary),
         ))
     artifacts["render"] = _render_artifacts(render_summary)
+    checks.extend(_after_effects_render_checks(video_dir, render_summary))
+    artifacts["after_effects_render"] = _after_effects_render_artifacts(
+        video_dir,
+        render_summary,
+    )
 
     qa_report = _load_json(default_quality_report_path(video_dir))
     checks.extend(_qa_checks(video_dir, qa_report, render_summary))
@@ -443,6 +449,71 @@ def _render_artifacts(summary: dict[str, Any] | None) -> dict[str, Any] | None:
         "output_size_bytes": summary.get("output_size_bytes"),
         "output_duration_sec": summary.get("output_duration_sec"),
         "cue_alignment": summary.get("cue_alignment"),
+    }
+
+
+def _after_effects_render_checks(
+    video_dir: Path,
+    summary: dict[str, Any] | None,
+) -> list[ProductionCheck]:
+    if not summary or summary.get("renderer") not in {"after_effects", "AfterEffectsRenderer"}:
+        return []
+    report = _load_json(video_dir / "cache" / "ae" / "render-report.json")
+    if report is None:
+        return [ProductionCheck(
+            "after_effects_render",
+            False,
+            "After Effects render report is missing",
+            f"obify build {video_dir} --renderer after_effects --force",
+        )]
+    if report.get("status") != "succeeded":
+        errors = report.get("errors") or []
+        failures = report.get("failures") or []
+        failure_codes = [str(item.get("code")) for item in failures[:3] if isinstance(item, dict) and item.get("code")]
+        detail = (
+            "After Effects render failed: " + ", ".join(failure_codes)
+            if failure_codes
+            else "; ".join(str(error) for error in errors[:3]) or "After Effects render failed"
+        )
+        return [ProductionCheck(
+            "after_effects_render",
+            False,
+            detail,
+            f"obify build {video_dir} --renderer after_effects --force",
+        )]
+    return [ProductionCheck(
+        "after_effects_render",
+        True,
+        f"template {report.get('template_id') or 'unknown'} rendered through After Effects",
+    )]
+
+
+def _after_effects_render_artifacts(
+    video_dir: Path,
+    summary: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    if not summary or summary.get("renderer") not in {"after_effects", "AfterEffectsRenderer"}:
+        return None
+    report = _load_json(video_dir / "cache" / "ae" / "render-report.json")
+    if report is None:
+        return {"report_path": "cache/ae/render-report.json", "status": "missing"}
+    return {
+        "report_path": "cache/ae/render-report.json",
+        "status": report.get("status"),
+        "template_id": report.get("template_id"),
+        "render_mode": report.get("render_mode"),
+        "passes": report.get("passes") or [],
+        "adapter": report.get("adapter"),
+        "smoke": report.get("smoke"),
+        "failures": report.get("failures") or [],
+        "repair_attempts": report.get("repair_attempts") or [],
+        "config_path": _relative_to_video(Path(report["config_path"]), video_dir)
+        if report.get("config_path")
+        else None,
+        "output_path": _relative_to_video(Path(report["output_path"]), video_dir)
+        if report.get("output_path")
+        else None,
+        "errors": report.get("errors") or [],
     }
 
 

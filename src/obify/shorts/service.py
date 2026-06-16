@@ -22,7 +22,7 @@ from obify.shorts.planner import plan_shorts
 from obify.shorts.qa import qa_shorts
 
 
-RendererName = Literal["fake", "ffmpeg"]
+RendererName = Literal["fake", "ffmpeg", "after_effects"]
 
 
 @dataclass(frozen=True)

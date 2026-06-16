@@ -13,7 +13,7 @@ from obify.orchestration.queue import JobOutcome, JobResult, run_videos
 from obify.renderers.base import FakeRenderer
 from obify.services.projects import resolve_video_path
 
-RendererName = Literal["fake", "ffmpeg"]
+RendererName = Literal["fake", "ffmpeg", "after_effects"]
 
 
 @dataclass(frozen=True)
@@ -99,5 +99,21 @@ def _select_renderer(name: str, *, settings: Settings):
         return FFmpegRenderer(
             ffmpeg_exe=settings.ffmpeg.exe,
             temp_dir=settings.ffmpeg.temp_dir,
+        )
+    if normalized == "after_effects":
+        from obify.renderers.after_effects.renderer import AfterEffectsRenderer
+
+        return AfterEffectsRenderer(
+            app_exe=settings.after_effects.app_exe,
+            aerender_exe=settings.after_effects.aerender_exe,
+            templates_dir=settings.after_effects.templates_dir,
+            content_root=settings.content_root,
+            template=settings.after_effects.template,
+            render_mode=settings.after_effects.render_mode,
+            allow_title_fallback=settings.after_effects.allow_title_fallback,
+            optional_overlay_passes=settings.after_effects.optional_overlay_passes,
+            ffmpeg_exe=settings.ffmpeg.exe,
+            ffmpeg_temp_dir=settings.ffmpeg.temp_dir,
+            require_smoke_render=settings.after_effects.require_smoke_render,
         )
     raise ValueError(f"unknown renderer: {name!r}")

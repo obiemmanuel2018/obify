@@ -47,6 +47,9 @@ def init_user_config(
     settings_data = {
         "content_root": content_root.as_posix(),
         "renderer": {"default": "ffmpeg"},
+        "after_effects": {
+            "templates_dir": (content_root.parent / "templates").as_posix(),
+        },
         "planning": {
             "model": "anthropic:sonnet",
         },

@@ -24,6 +24,8 @@ def test_create_channel_layout_creates_inputs_assets_and_videos(tmp_path: Path):
         "assets/video",
         "assets/music",
         "assets/sfx",
+        "templates/adapters",
+        "templates/vendor",
         "videos",
     ):
         assert (channel / subdir).is_dir()
@@ -50,6 +52,7 @@ def test_create_video_layout_creates_script_first_project_dirs(tmp_path: Path):
         "cache/generation",
         "cache/render",
         "cache/qa",
+        "templates",
         "output",
     ):
         assert (video / subdir).is_dir()

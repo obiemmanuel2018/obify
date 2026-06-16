@@ -29,6 +29,7 @@ from obify.generation.providers.base import ProviderRegistry, ProviderResult
 from obify.generation.providers import fake_provider_registry
 from obify.generation.runner import RetryPolicy, run_generation_plan
 from obify.generation.motion.builder import _resolve_motion_job_timing
+from obify.generation.stills.prompts import still_prompt
 from obify.generation.video import build_video
 from obify.generation.music.builder import _resolve_music_timing
 from obify.generation.sfx.builder import (
@@ -43,6 +44,7 @@ from obify.generation.timing import (
 )
 from obify.core.models import AudioSettings, OutputSettings, Scene, SceneList, StillVisual, VisualClip
 from obify.generation.pipeline import _summary_payload
+from obify.generation.providers.fal import _image_arguments
 
 
 def _write_generated_manifest(video_dir: Path) -> None:
@@ -119,6 +121,125 @@ def test_plan_generation_detects_generated_assets(tmp_path: Path):
     assert "timing_source" not in motion.params
     assert motion.params["clip_id"] == "scene-01_clip_01"
     assert motion.params["resolution"] == "720p"
+
+
+def test_plan_generation_attaches_template_direction_to_visual_jobs(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    direction_dir = tmp_path / "cache" / "ae" / "directing"
+    direction_dir.mkdir(parents=True)
+    (direction_dir / "template-brief.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "template": {"id": "cinematic-doc"},
+                "render_mode": "hybrid",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (direction_dir / "scene-slot-plan.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "scenes": [
+                    {
+                        "scene_id": "scene-01",
+                        "script_intent": "Meet the sneaker.",
+                        "must_preserve": ["the sneaker is the subject"],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (direction_dir / "visual-style-briefs.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "briefs": [
+                    {
+                        "scene_id": "scene-01",
+                        "script_intent": "Meet the sneaker.",
+                        "must_preserve": ["the sneaker is the subject"],
+                        "template_slots": ["hero-image"],
+                        "visual_requirements": {
+                            "safe_areas": {
+                                "hero-image": {
+                                    "left": 0.1,
+                                    "top": 0.1,
+                                    "right": 0.9,
+                                    "bottom": 0.9,
+                                }
+                            },
+                            "palette": ["charcoal", "muted gold"],
+                            "negative_space": "leave empty left side for title",
+                            "visual_style": "cinematic product documentary",
+                        },
+                        "prompt_guidance": "charcoal palette, empty left side for title",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (direction_dir / "typography-plan.json").write_text(
+        json.dumps({"version": 1, "scenes": [{"scene_id": "scene-01", "title_card_copy": "Meet"}]}),
+        encoding="utf-8",
+    )
+    (direction_dir / "motion-plan.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "scenes": [
+                    {
+                        "scene_id": "scene-01",
+                        "motion_pace": "slow",
+                        "generated_motion_guidance": "slow push, preserve product shape",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    plan = plan_generation(tmp_path)
+    still = plan.jobs_for(AssetType.STILL)[0]
+    motion = plan.jobs_for(AssetType.MOTION)[0]
+
+    assert still.params["template_direction"]["template"]["id"] == "cinematic-doc"
+    assert still.params["template_adaptation"]["slot"] == "hero-image"
+    assert still.params["template_adaptation"]["script_intent"] == "Meet the sneaker."
+    assert still.params["template_adaptation"]["must_preserve"] == ["the sneaker is the subject"]
+    assert still.params["template_adaptation"]["safe_areas"]["hero-image"]["left"] == 0.1
+    assert "charcoal palette" in still_prompt(still)
+    assert "Safe-area constraints" in still_prompt(still)
+    assert "do not add unsupported characters" in still_prompt(still)
+    assert motion.params["template_adaptation"]["motion"]["motion_pace"] == "slow"
+
+
+def test_generation_readiness_warns_for_incomplete_template_adaptation(tmp_path: Path):
+    _write_generated_manifest(tmp_path)
+    direction_dir = tmp_path / "cache" / "ae" / "directing"
+    direction_dir.mkdir(parents=True)
+    (direction_dir / "template-brief.json").write_text(
+        json.dumps({"version": 1, "template": {"id": "cinematic-doc"}, "render_mode": "hybrid"}),
+        encoding="utf-8",
+    )
+    (direction_dir / "visual-style-briefs.json").write_text(
+        json.dumps({"version": 1, "briefs": [{"scene_id": "scene-01", "prompt_guidance": "match template"}]}),
+        encoding="utf-8",
+    )
+
+    report = check_generation_readiness(
+        tmp_path,
+        settings=Settings(),
+        provider_override="fake",
+    )
+    messages = [issue.message for issue in report.warnings]
+
+    assert any("missing script intent" in message for message in messages)
+    assert any("missing safe-area" in message for message in messages)
+    assert any("missing palette" in message for message in messages)
 
 
 def test_plan_generation_detects_generated_video_clip(tmp_path: Path):
@@ -1326,6 +1447,85 @@ def test_generation_summary_includes_character_lock_metadata(tmp_path: Path):
         "reference_image_count": 1,
         "approved": True,
     }
+
+
+def test_generation_summary_includes_template_adaptation_metadata(tmp_path: Path):
+    job = GenerationJob(
+        scene_id="scene-01",
+        asset_type=AssetType.STILL,
+        output_path=tmp_path / "assets" / "stills" / "scene-01.png",
+        provider="fake",
+        model="fake",
+        prompt="scene still",
+        status=JobStatus.PENDING,
+        params={
+            "template_direction": {
+                "template": {"id": "cinematic-doc"},
+                "render_mode": "hybrid",
+                "visual_style_brief": {
+                    "script_intent": "A tense royal court introduces Pharaoh's command.",
+                    "must_preserve": ["royal court", "tense atmosphere"],
+                    "template_slots": ["hero-image"],
+                    "visual_requirements": {
+                        "safe_areas": {"hero-image": {"left": 0.4, "right": 1.0}},
+                        "palette": ["charcoal", "muted gold"],
+                        "negative_space": "left 40 percent for title",
+                    },
+                },
+            }
+        },
+    )
+
+    payload = _summary_payload(
+        GenerationPipelineResult(
+            stages=[
+                GenerationStageResult(
+                    name="stills",
+                    run=GenerationRunResult(
+                        results=[GenerationJobResult(job=job, status=JobStatus.CACHED)]
+                    ),
+                )
+            ]
+        ),
+        run_id="generation-test",
+    )
+
+    adaptation = payload["jobs"][0]["template_adaptation"]
+    assert adaptation["template_id"] == "cinematic-doc"
+    assert adaptation["slot"] == "hero-image"
+    assert adaptation["script_intent"].startswith("A tense royal court")
+    assert adaptation["safe_areas"]["hero-image"]["left"] == 0.4
+
+
+def test_fal_image_arguments_use_template_adapted_still_prompt(tmp_path: Path):
+    job = GenerationJob(
+        scene_id="scene-01",
+        asset_type=AssetType.STILL,
+        output_path=tmp_path / "assets" / "stills" / "scene-01.png",
+        provider="fal",
+        prompt="A royal court.",
+        params={
+            "template_direction": {
+                "template": {"id": "cinematic-doc"},
+                "visual_style_brief": {
+                    "prompt_guidance": "leave left 40 percent empty for title typography",
+                },
+            },
+            "template_adaptation": {
+                "safe_areas": {"hero-image": {"left": 0.4, "right": 1.0}},
+                "palette": ["charcoal", "muted gold"],
+                "negative_space": "left 40 percent for title",
+                "avoid_rules": ["do not add unsupported characters"],
+            },
+        },
+    )
+
+    args = _image_arguments(job, default_size="landscape_16_9")
+
+    assert "A royal court" in args["prompt"]
+    assert "left 40 percent" in args["prompt"]
+    assert "Safe-area constraints" in args["prompt"]
+    assert "muted gold" in args["prompt"]
 
 
 def test_generation_readiness_skips_existing_output_api_key_check(

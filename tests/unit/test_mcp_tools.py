@@ -148,6 +148,8 @@ def test_mcp_authoring_tools_create_channel_episode_and_story(tmp_path: Path, mo
     assert "story_template_path" not in created_channel
     assert not (channel / "inputs" / "references" / "story-template.md").exists()
     assert (channel / "videos").is_dir()
+    assert (channel / "templates" / "adapters").is_dir()
+    assert (channel / "templates" / "vendor").is_dir()
 
     channels = tools.list_channels(content_root=str(content_root))
     assert channels["ok"], channels
@@ -169,6 +171,7 @@ def test_mcp_authoring_tools_create_channel_episode_and_story(tmp_path: Path, mo
     video = channel / "videos" / "episode-11-daniel-in-babylon"
     assert (video / "story.md").exists()
     assert (video / "obify.yaml").exists()
+    assert (video / "templates").is_dir()
     assert not (video / "script.md").exists()
     assert not (video / "manifest.yaml").exists()
 

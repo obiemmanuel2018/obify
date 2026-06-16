@@ -4,6 +4,7 @@ import os
 import pytest
 
 from obify.core.settings import (
+    AfterEffectsSettings,
     AudioMixFloorSettings,
     AudioMixLoudnessFloorSettings,
     DevelopmentAudioCueStrategySettings,
@@ -38,6 +39,7 @@ def test_missing_file_returns_defaults(tmp_path: Path):
     assert s == Settings()
     assert s.renderer.default == "ffmpeg"
     assert s.ffmpeg.exe is None
+    assert s.after_effects == AfterEffectsSettings()
     assert s.content_root == Path.home() / "obify" / "content"
     assert s.planning.planner == "script"
     assert s.planning.fallback == "fail"
@@ -71,6 +73,44 @@ def test_ffmpeg_temp_dir_parsed(tmp_path: Path):
     s = load_settings(p)
 
     assert s.ffmpeg == FFmpegSettings(temp_dir=render_tmp)
+
+
+def test_after_effects_settings_parsed(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    templates_dir = tmp_path / "ae-templates"
+    p.write_text(
+        "after_effects:\n"
+        "  app_exe: C:/Adobe/AfterFX.exe\n"
+        "  aerender_exe: C:/Adobe/aerender.exe\n"
+        "  template: cinematic-doc\n"
+        "  render_mode: hybrid\n"
+        "  allow_title_fallback: false\n"
+        "  optional_overlay_passes: true\n"
+        "  require_smoke_render: true\n"
+        f"  templates_dir: {templates_dir.as_posix()}\n",
+        encoding="utf-8",
+    )
+
+    s = load_settings(p)
+
+    assert s.after_effects == AfterEffectsSettings(
+        app_exe="C:/Adobe/AfterFX.exe",
+        aerender_exe="C:/Adobe/aerender.exe",
+        templates_dir=templates_dir,
+        template="cinematic-doc",
+        render_mode="hybrid",
+        allow_title_fallback=False,
+        optional_overlay_passes=True,
+        require_smoke_render=True,
+    )
+
+
+def test_after_effects_settings_reject_unknown_key(tmp_path: Path):
+    p = tmp_path / "settings.yaml"
+    p.write_text("after_effects:\n  unknown: cinematic\n", encoding="utf-8")
+
+    with pytest.raises(SettingsError, match="after_effects"):
+        load_settings(p)
 
 
 def test_research_settings_parsed(tmp_path: Path):

@@ -181,7 +181,7 @@ def _render_one(
             manifest_path=manifest_path,
             output_path=output_path,
             run_id=run_id,
-            renderer=type(renderer).__name__,
+            renderer=getattr(renderer, "renderer_name", type(renderer).__name__),
             output_size_bytes=size,
             output_duration_sec=scene_list.total_duration_sec,
             render_time_sec=render_time,

@@ -1,0 +1,45 @@
+{
+  "audience": null,
+  "format": null,
+  "hook": "In a land silenced by drought, a lone figure stands beside a brook that once sustained him\u2014until, one day, the water simply stops.",
+  "metadata": {
+    "agent_confidence": 0.86,
+    "agent_message_codes": [
+      "research_scope-limited",
+      "narrative_scope-opening_only",
+      "research_needed-contextual_details",
+      "visual_emphasis-dry_brook",
+      "claims_preserve-boundaries"
+    ],
+    "agent_role": "producer",
+    "agent_source": "producer_agent",
+    "research_status": "supplied",
+    "source": "producer_agent",
+    "stage": "production_brief"
+  },
+  "premise": "A restrained, historically framed documentary opening that introduces the prophet Elijah at the brook Cherith, focusing on the moment when the life-giving stream dries up because there has been no rain in the land, as recorded in 1 Kings 17. The sequence is designed as a compact, source-grounded test case for agent behavior, emphasizing atmosphere, solitude, and the stark transition from provision to drought without adding unresearched details.",
+  "research_need": "quick",
+  "risks": [
+    "Risk of unintentionally adding unverified historical or geographical specifics (exact location, terrain details) beyond 1 Kings 17.",
+    "Risk of drifting into theological exposition or interpretation that is not supported by the supplied research.",
+    "Risk of visually implying events or characters not mentioned in the passage (e.g., crowds, rulers on-screen) without additional sources.",
+    "Risk of over-dramatizing with invented dialogue or inner monologue for Elijah that could be mistaken for scriptural content."
+  ],
+  "source_constraints": [
+    "Use 1 Kings 17 (src-1-kings-17) as the sole narrative authority for events at the brook; do not introduce details not clearly supported by this passage.",
+    "Preserve the explicit verified claim boundary: the brook\u2019s drying is attributed to the lack of rain in the land, as stated in the supplied claim.",
+    "Mark any geographical, archaeological, or cultural background (location of Cherith, climate patterns, daily life details) as needing further research before inclusion.",
+    "Avoid theological interpretation, doctrinal conclusions, or cross-references to other biblical texts unless additional sources are explicitly provided.",
+    "Clearly distinguish between direct or closely paraphrased scripture-based narration and any atmospheric or visual extrapolation (e.g., generic drought imagery)."
+  ],
+  "story_arc": [
+    "Establish the drought-stricken landscape and the idea of a once-flowing brook now reduced to a dry streambed beside a solitary prophet.",
+    "Introduce Elijah at the brook Cherith, grounding his presence and dependence on the brook in the 1 Kings 17 narrative without expanding beyond the supplied source.",
+    "Culminate in the pivotal moment when the brook dries up because there has been no rain in the land, ending on the unresolved tension of what comes next."
+  ],
+  "target_duration_sec": 90.0,
+  "template_strategy": "Documentary cold open: begin in medias res with the dry brook and solitary prophet, then briefly widen to the narrative context from 1 Kings 17, closing on the line or paraphrase that the brook dried up because there had been no rain in the land.",
+  "title": "Agent Acceptance Probe: Elijah by the Dry Brook",
+  "tone": null,
+  "visual_style": "Cinematic historical documentary opening: slow, contemplative camera moves over a parched landscape; close-ups of cracked earth and a dry streambed; a solitary figure framed against an empty horizon; muted, earthy color palette with subtle light shifts to underscore the transition from provision to desolation."
+}

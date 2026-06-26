@@ -1,0 +1,305 @@
+"""Small, provider-neutral production policy parsed from channel and episode config."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from obify.quality.approval import PublishReadinessPolicy, readiness_policy_for_profile
+
+
+class GenerationPolicyError(ValueError):
+    """Raised when channel generation policy is incomplete or ambiguous."""
+
+
+@dataclass(frozen=True)
+class ImageGenerationPolicy:
+    provider: str = "fal"
+    model: str | None = None
+    reference_model: str | None = None
+    reference_argument: str = "image_urls"
+    reference_mode: str = "list"
+
+
+@dataclass(frozen=True)
+class VoiceGenerationPolicy:
+    provider: str = "elevenlabs"
+    voice_id: str | None = None
+    model: str | None = None
+
+
+@dataclass(frozen=True)
+class AudioGenerationPolicy:
+    provider: str = "elevenlabs"
+    enabled: bool = False
+
+
+@dataclass(frozen=True)
+class VisualQualityPolicy:
+    provider: str | None = None
+    model: str | None = None
+    enforce: bool = False
+    max_repair_attempts: int = 1
+
+
+@dataclass(frozen=True)
+class GenerationPolicy:
+    image: ImageGenerationPolicy = ImageGenerationPolicy()
+    voice: VoiceGenerationPolicy = VoiceGenerationPolicy()
+    music: AudioGenerationPolicy = AudioGenerationPolicy()
+    sfx: AudioGenerationPolicy = AudioGenerationPolicy()
+    visual_quality: VisualQualityPolicy = VisualQualityPolicy()
+    video_provider: str = "fal"
+    voice_provider: str = "elevenlabs"
+    music_provider: str = "elevenlabs"
+    sfx_provider: str = "elevenlabs"
+
+
+def load_readiness_policy(config: dict[str, Any]) -> PublishReadinessPolicy:
+    """Read channel/episode readiness profile and explicit boolean overrides."""
+
+    existing = config.get("readiness_policy")
+    if isinstance(existing, PublishReadinessPolicy):
+        return existing
+    raw = config.get("readiness") or config.get("publish_readiness") or {}
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise GenerationPolicyError("readiness must be a mapping")
+    inferred_source_grounding = _should_require_source_grounding(config)
+    if not raw and config.get("readiness_profile") is None and not inferred_source_grounding:
+        return PublishReadinessPolicy()
+    if not raw and config.get("readiness_profile") is None and inferred_source_grounding:
+        return PublishReadinessPolicy(require_source_grounding=True)
+    profile = _readiness_profile(raw.get("profile") or config.get("readiness_profile") or "publish")
+    overrides: dict[str, bool] = {}
+    for key in (
+        "require_human_approval",
+        "require_zero_warning_review",
+        "require_rendered_assembly",
+        "require_media_ready",
+        "require_real_media",
+        "require_real_voiceover",
+        "require_template_ready",
+        "require_visual_quality_review",
+        "enforce_quality_reviewer",
+        "require_source_grounding",
+    ):
+        if key in raw:
+            overrides[key] = _bool_value(raw[key], f"readiness.{key}")
+    if "require_source_grounding" not in overrides and inferred_source_grounding:
+        overrides["require_source_grounding"] = True
+    return readiness_policy_for_profile(profile, **overrides)
+
+
+def load_generation_policy(config: dict[str, Any]) -> GenerationPolicy:
+    """Read creator-facing generation choices; system settings stay credential-only."""
+
+    raw = config.get("generation") or {}
+    if not isinstance(raw, dict):
+        raise GenerationPolicyError("generation must be a mapping")
+    image = raw.get("image") or {}
+    if not isinstance(image, dict):
+        raise GenerationPolicyError("generation.image must be a mapping")
+    provider = _text(image.get("provider"), "fal")
+    if provider != "fal":
+        raise GenerationPolicyError("generation.image.provider must be fal")
+    return GenerationPolicy(
+        image=ImageGenerationPolicy(
+            provider=provider,
+            model=_optional_text(image.get("model")),
+            reference_model=_optional_text(image.get("reference_model")),
+            reference_argument=_text(image.get("reference_argument"), "image_urls"),
+            reference_mode=_reference_mode(image.get("reference_mode")),
+        ),
+        voice=_voice_policy(_voice_config(raw)),
+        video_provider=_provider_name(raw, "video", "fal"),
+        voice_provider=_provider_name(raw, "voice", "elevenlabs"),
+        music=_audio_policy(raw.get("music"), "music"),
+        sfx=_audio_policy(raw.get("sfx"), "sfx"),
+        visual_quality=_visual_quality_policy(config.get("quality")),
+        music_provider=_provider_name(raw, "music", "elevenlabs"),
+        sfx_provider=_provider_name(raw, "sfx", "elevenlabs"),
+    )
+
+
+def _provider_name(raw: dict[str, Any], key: str, default: str) -> str:
+    value = raw.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, dict):
+        raise GenerationPolicyError(f"generation.{key} must be a mapping")
+    return _text(value.get("provider"), default)
+
+
+def _voice_config(raw: dict[str, Any]) -> object:
+    if raw.get("voice") is not None:
+        return raw.get("voice")
+    return raw.get("voiceover")
+
+
+def _voice_policy(raw: object) -> VoiceGenerationPolicy:
+    if raw is None:
+        return VoiceGenerationPolicy()
+    if not isinstance(raw, dict):
+        raise GenerationPolicyError("generation.voice must be a mapping")
+    provider = _text(raw.get("provider"), "elevenlabs")
+    if provider != "elevenlabs":
+        raise GenerationPolicyError("generation.voice.provider must be elevenlabs")
+    if "require_alignment" in raw:
+        raise GenerationPolicyError("generation.voice.require_alignment is no longer configurable; ElevenLabs word alignment is mandatory")
+    return VoiceGenerationPolicy(
+        provider=provider,
+        voice_id=_optional_text(raw.get("voice_id") or raw.get("voice")),
+        model=_optional_text(raw.get("model")),
+    )
+
+
+def _audio_policy(raw: object, kind: str) -> AudioGenerationPolicy:
+    if raw is None:
+        return AudioGenerationPolicy()
+    if not isinstance(raw, dict):
+        raise GenerationPolicyError(f"generation.{kind} must be a mapping")
+    provider = _text(raw.get("provider"), "elevenlabs")
+    if provider != "elevenlabs":
+        raise GenerationPolicyError(f"generation.{kind}.provider must be elevenlabs")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise GenerationPolicyError(f"generation.{kind}.enabled must be true or false")
+    return AudioGenerationPolicy(provider=provider, enabled=enabled)
+
+
+def _visual_quality_policy(raw: object) -> VisualQualityPolicy:
+    if raw is None:
+        return VisualQualityPolicy()
+    if not isinstance(raw, dict):
+        raise GenerationPolicyError("quality must be a mapping")
+    visual = raw.get("visual")
+    if visual is None:
+        return VisualQualityPolicy()
+    if not isinstance(visual, dict):
+        raise GenerationPolicyError("quality.visual must be a mapping")
+    provider = _optional_text(visual.get("provider"))
+    if provider is not None and provider != "openai":
+        raise GenerationPolicyError("quality.visual.provider must be openai")
+    enforce = visual.get("enforce", False)
+    attempts = visual.get("max_repair_attempts", 1)
+    if not isinstance(enforce, bool):
+        raise GenerationPolicyError("quality.visual.enforce must be true or false")
+    if not isinstance(attempts, int) or attempts < 1 or attempts > 5:
+        raise GenerationPolicyError("quality.visual.max_repair_attempts must be an integer from 1 to 5")
+    return VisualQualityPolicy(
+        provider=provider,
+        model=_optional_text(visual.get("model")),
+        enforce=enforce,
+        max_repair_attempts=attempts,
+    )
+
+
+def _readiness_profile(value: object) -> str:
+    profile = _text(value, "publish")
+    if profile not in {"draft", "pilot", "publish"}:
+        raise GenerationPolicyError("readiness.profile must be draft, pilot, or publish")
+    return profile
+
+
+def _should_require_source_grounding(config: dict[str, Any]) -> bool:
+    explicit = _explicit_research_need(config)
+    if explicit in {"quick", "standard", "deep"}:
+        return True
+    text = _policy_text(config)
+    if "source_led" in text or "source led" in text:
+        return True
+    factual_keywords = (
+        "documentary",
+        "history",
+        "historical",
+        "news",
+        "explainer",
+        "research",
+        "investigation",
+        "case study",
+        "biography",
+        "true story",
+        "fact",
+        "factual",
+        "source-led",
+        "source led",
+    )
+    return any(keyword in text for keyword in factual_keywords)
+
+
+def _explicit_research_need(config: dict[str, Any]) -> str | None:
+    value = config.get("research_need")
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        return normalized if normalized in {"none", "optional", "quick", "standard", "deep"} else None
+    research = config.get("research")
+    if isinstance(research, dict):
+        value = research.get("need") or research.get("depth")
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            return normalized if normalized in {"none", "optional", "quick", "standard", "deep"} else None
+    return None
+
+
+def _policy_text(config: dict[str, Any]) -> str:
+    values: list[str] = []
+    for key in ("mode", "format", "genre", "category", "topic_type", "title", "prompt"):
+        value = config.get(key)
+        if isinstance(value, str):
+            values.append(value)
+    channel = config.get("channel")
+    if isinstance(channel, dict):
+        for key in ("mode", "beat", "audience", "episode_goal"):
+            value = channel.get(key)
+            if isinstance(value, str):
+                values.append(value)
+    content = config.get("content")
+    if isinstance(content, dict):
+        for key in ("mode", "default_format", "format", "genre"):
+            value = content.get(key)
+            if isinstance(value, str):
+                values.append(value)
+    presentation = config.get("presentation")
+    if isinstance(presentation, dict):
+        for key in ("profile", "visual_style"):
+            value = presentation.get(key)
+            if isinstance(value, str):
+                values.append(value)
+    return " ".join(values).replace("_", " ").replace("-", " ").lower()
+
+
+def _reference_mode(value: object) -> str:
+    mode = _text(value, "list")
+    if mode not in {"list", "single"}:
+        raise GenerationPolicyError("generation.image.reference_mode must be list or single")
+    return mode
+
+
+def _text(value: object, default: str) -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str) or not value.strip():
+        raise GenerationPolicyError("provider values must be non-empty strings")
+    return value.strip()
+
+
+def _optional_text(value: object) -> str | None:
+    if value is None:
+        return None
+    return _text(value, "")
+
+
+def _bool(value: object, default: bool) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise GenerationPolicyError("boolean policy values must be true or false")
+
+
+def _bool_value(value: object, field: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    raise GenerationPolicyError(f"{field} must be true or false")

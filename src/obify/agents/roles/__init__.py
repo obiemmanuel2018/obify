@@ -1,0 +1,25 @@
+"""Role definitions for Obify creative agents."""
+
+from obify.agents.roles.copy_director import AGENT_ROLE as COPY_DIRECTOR_ROLE
+from obify.agents.roles.creative_director import AGENT_ROLE as CREATIVE_DIRECTOR_ROLE
+from obify.agents.roles.producer import AGENT_ROLE as PRODUCER_ROLE
+from obify.agents.roles.publisher import AGENT_ROLE as PUBLISHER_ROLE
+from obify.agents.roles.quality_reviewer import AGENT_ROLE as QUALITY_REVIEWER_ROLE
+from obify.agents.roles.scene_writer import AGENT_ROLE as SCENE_WRITER_ROLE
+from obify.agents.roles.sound_director import AGENT_ROLE as SOUND_DIRECTOR_ROLE
+from obify.agents.roles.story_editor import AGENT_ROLE as STORY_EDITOR_ROLE
+from obify.agents.roles.timing_director import AGENT_ROLE as TIMING_DIRECTOR_ROLE
+from obify.agents.roles.visual_director import AGENT_ROLE as VISUAL_DIRECTOR_ROLE
+
+__all__ = [
+    "COPY_DIRECTOR_ROLE",
+    "CREATIVE_DIRECTOR_ROLE",
+    "PRODUCER_ROLE",
+    "PUBLISHER_ROLE",
+    "QUALITY_REVIEWER_ROLE",
+    "SCENE_WRITER_ROLE",
+    "SOUND_DIRECTOR_ROLE",
+    "STORY_EDITOR_ROLE",
+    "TIMING_DIRECTOR_ROLE",
+    "VISUAL_DIRECTOR_ROLE",
+]

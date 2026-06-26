@@ -1,0 +1,574 @@
+from __future__ import annotations
+
+import struct
+import zlib
+from dataclasses import dataclass
+from pathlib import Path
+from shutil import copy2
+from typing import Protocol
+
+from obify.domain import AssetRef, AssetRequest
+from obify.pipeline.context import PipelineContext
+from obify.pipeline.state import PipelineState
+from obify.storage import ArtifactRef
+
+
+class AssetProvider(Protocol):
+    """Provider boundary for resolving asset requests into files."""
+
+    name: str
+
+    def output_suffix(self, request: AssetRequest) -> str:
+        """Return the file suffix this provider will write for a request."""
+
+    def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
+        """Generate or select an asset and return its resolved reference."""
+
+
+class ImageAssetProvider(Protocol):
+    """Provider boundary for resolving v2 image requests."""
+
+    name: str
+
+    def output_suffix(self, request: AssetRequest) -> str:
+        """Return the image file suffix this provider will write."""
+
+    def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
+        """Generate or select an image asset and return its resolved reference."""
+
+
+class VideoAssetProvider(Protocol):
+    """Provider boundary for resolving v2 video requests."""
+
+    name: str
+
+    def output_suffix(self, request: AssetRequest) -> str:
+        """Return the video file suffix this provider will write."""
+
+    def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
+        """Generate or select a video asset and return its resolved reference."""
+
+
+@dataclass(frozen=True)
+class RoutedAssetProvider:
+    """Dispatch asset kinds to dedicated providers while retaining a safe fallback."""
+
+    fallback: AssetProvider
+    providers: dict[str, AssetProvider]
+    name: str = "routed"
+
+    def output_suffix(self, request: AssetRequest) -> str:
+        return self.providers.get(request.kind, self.fallback).output_suffix(request)
+
+    def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
+        return self.providers.get(request.kind, self.fallback).generate(request, output_path)
+
+
+@dataclass(frozen=True)
+class DeterministicImageProvider:
+    """Dependency-free local PNG provider used for cheap v2 smoke renders."""
+
+    name: str = "deterministic_png"
+
+    def output_suffix(self, request: AssetRequest) -> str:
+        return ".png"
+
+    def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        _write_placeholder_png(output_path, request)
+        return AssetRef(
+            asset_id=request.request_id,
+            kind=request.kind,
+            path=output_path.as_posix(),
+            scene_id=request.scene_id,
+            beat_id=request.beat_id,
+            duration_sec=request.duration_sec,
+            width=1280,
+            height=720,
+            metadata={
+                "provider": self.name,
+                "placeholder": True,
+                "source_request_id": request.request_id,
+            },
+        )
+
+
+@dataclass(frozen=True)
+class PlaceholderVideoProvider:
+    """Dependency-free placeholder provider for requested video assets."""
+
+    name: str = "placeholder_video"
+
+    def output_suffix(self, request: AssetRequest) -> str:
+        return ".placeholder.txt"
+
+    def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(_placeholder_body(request), encoding="utf-8")
+        return AssetRef(
+            asset_id=request.request_id,
+            kind=request.kind,
+            path=output_path.as_posix(),
+            scene_id=request.scene_id,
+            beat_id=request.beat_id,
+            duration_sec=request.duration_sec,
+            metadata={
+                "provider": self.name,
+                "placeholder": True,
+                "source_request_id": request.request_id,
+            },
+        )
+
+
+@dataclass(frozen=True)
+class ImportedImageProvider:
+    """Image provider that imports user-supplied local media with fallback."""
+
+    fallback: ImageAssetProvider = DeterministicImageProvider()
+    name: str = "imported_image"
+
+    def output_suffix(self, request: AssetRequest) -> str:
+        source = _import_source_path(request)
+        if source is not None and source.exists() and _is_supported_image_path(source):
+            return source.suffix.lower()
+        return self.fallback.output_suffix(request)
+
+    def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
+        source = _import_source_path(request)
+        if source is not None and source.exists() and _is_supported_image_path(source):
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            copy2(source, output_path)
+            return AssetRef(
+                asset_id=request.request_id,
+                kind=request.kind,
+                path=output_path.as_posix(),
+                scene_id=request.scene_id,
+                beat_id=request.beat_id,
+                duration_sec=request.duration_sec,
+                metadata={
+                    "provider": self.name,
+                    "placeholder": False,
+                    "imported": True,
+                    "source_request_id": request.request_id,
+                    "source_path": source.as_posix(),
+                },
+            )
+
+        asset = self.fallback.generate(request, output_path)
+        reason = "missing_source_path" if source is None else "source_unavailable_or_unsupported"
+        return AssetRef(
+            asset_id=asset.asset_id,
+            kind=asset.kind,
+            path=asset.path,
+            scene_id=asset.scene_id,
+            beat_id=asset.beat_id,
+            status=asset.status,
+            duration_sec=asset.duration_sec,
+            width=asset.width,
+            height=asset.height,
+            metadata={
+                **asset.metadata,
+                "provider": self.name,
+                "fallback_provider": self.fallback.name,
+                "import_fallback_reason": reason,
+                **({"source_path": source.as_posix()} if source is not None else {}),
+            },
+        )
+
+
+@dataclass(frozen=True)
+class ImportedVideoProvider:
+    """Video provider that imports user-supplied local media with fallback."""
+
+    fallback: VideoAssetProvider = PlaceholderVideoProvider()
+    name: str = "imported_video"
+
+    def output_suffix(self, request: AssetRequest) -> str:
+        source = _import_source_path(request)
+        if source is not None and source.exists() and _is_supported_video_path(source):
+            return source.suffix.lower()
+        return self.fallback.output_suffix(request)
+
+    def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
+        source = _import_source_path(request)
+        if source is not None and source.exists() and _is_supported_video_path(source):
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            copy2(source, output_path)
+            return AssetRef(
+                asset_id=request.request_id,
+                kind=request.kind,
+                path=output_path.as_posix(),
+                scene_id=request.scene_id,
+                beat_id=request.beat_id,
+                duration_sec=request.duration_sec,
+                metadata={
+                    "provider": self.name,
+                    "placeholder": False,
+                    "imported": True,
+                    "source_request_id": request.request_id,
+                    "source_path": source.as_posix(),
+                },
+            )
+
+        asset = self.fallback.generate(request, output_path)
+        reason = "missing_source_path" if source is None else "source_unavailable_or_unsupported"
+        return AssetRef(
+            asset_id=asset.asset_id,
+            kind=asset.kind,
+            path=asset.path,
+            scene_id=asset.scene_id,
+            beat_id=asset.beat_id,
+            status=asset.status,
+            duration_sec=asset.duration_sec,
+            width=asset.width,
+            height=asset.height,
+            metadata={
+                **asset.metadata,
+                "provider": self.name,
+                "fallback_provider": self.fallback.name,
+                "import_fallback_reason": reason,
+                **({"source_path": source.as_posix()} if source is not None else {}),
+            },
+        )
+
+
+@dataclass(frozen=True)
+class PlaceholderAssetProvider:
+    """Deterministic local provider used before real media generators are configured."""
+
+    name: str = "placeholder"
+    image_provider: ImageAssetProvider = DeterministicImageProvider()
+    video_provider: VideoAssetProvider = PlaceholderVideoProvider()
+
+    def output_suffix(self, request: AssetRequest) -> str:
+        if request.kind == "image":
+            return self.image_provider.output_suffix(request)
+        if request.kind == "video":
+            return self.video_provider.output_suffix(request)
+        if request.kind in {"music", "sfx", "voiceover"}:
+            return ".placeholder.txt"
+        return ".json"
+
+    def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
+        if request.kind == "image":
+            return self.image_provider.generate(request, output_path)
+        if request.kind == "video":
+            return self.video_provider.generate(request, output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(_placeholder_body(request), encoding="utf-8")
+        return AssetRef(
+            asset_id=request.request_id,
+            kind=request.kind,
+            path=output_path.as_posix(),
+            scene_id=request.scene_id,
+            beat_id=request.beat_id,
+            duration_sec=request.duration_sec,
+            metadata={
+                "provider": self.name,
+                "placeholder": True,
+                "source_request_id": request.request_id,
+            },
+        )
+
+
+@dataclass(frozen=True)
+class AssetStage:
+    """Resolve requested media into cached asset references."""
+
+    provider: AssetProvider = PlaceholderAssetProvider()
+    name: str = "assets"
+
+    def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        if state.assets is None or not state.assets.requests:
+            return state
+
+        existing_ids = {asset.asset_id for asset in state.assets.assets}
+        decisions_by_request = _decisions_by_request(state)
+        generated_assets: list[AssetRef] = []
+        updated = state
+        for request in state.assets.requests:
+            if request.request_id in existing_ids:
+                continue
+            decision = decisions_by_request.get(request.request_id)
+            if request.metadata.get("asset_decision_kind") == "blocked":
+                continue
+            output_path = _output_path(context, request, provider=self.provider)
+            imported_asset = _import_asset(context, request, output_path, decision=decision)
+            cached_asset = None if imported_asset is not None else _cached_asset(context, request, output_path, provider=self.provider)
+            asset = imported_asset or cached_asset or self.provider.generate(request, output_path)
+            relative_asset = _relative_asset(context, _asset_with_decision(asset, decision, request))
+            generated_assets.append(relative_asset)
+            updated = updated.with_registered_artifact(
+                ArtifactRef(
+                    artifact_id=relative_asset.asset_id,
+                    path=output_path,
+                    kind=relative_asset.kind,
+                    stage=self.name,
+                    metadata={
+                        "source_request_id": request.request_id,
+                        **relative_asset.metadata,
+                    },
+                )
+            )
+
+        plan = type(state.assets)(
+            requests=state.assets.requests,
+            assets=(*state.assets.assets, *generated_assets),
+            metadata={
+                **state.assets.metadata,
+                "asset_generation_stage": self.name,
+                "generated_asset_count": len(generated_assets),
+                "reused_cached_asset_count": sum(1 for asset in generated_assets if asset.metadata.get("cached")),
+                "blocked_asset_request_count": sum(
+                    1 for request in state.assets.requests if request.metadata.get("asset_decision_kind") == "blocked"
+                ),
+                "asset_provider": self.provider.name,
+                **_provider_metadata(self.provider),
+            },
+        )
+        return updated.with_assets(plan)
+
+
+def _output_path(context: PipelineContext, request: AssetRequest, *, provider: AssetProvider) -> Path:
+    source = _import_source_path(request)
+    if request.metadata.get("asset_decision_kind") == "import" and source is not None and _source_supported_for_kind(source, request.kind):
+        return context.cache.asset_artifact(request.kind, f"{request.request_id}{source.suffix.lower()}")
+    suffix = provider.output_suffix(request)
+    return context.cache.asset_artifact(request.kind, f"{request.request_id}{suffix}")
+
+
+def _import_asset(
+    context: PipelineContext,
+    request: AssetRequest,
+    output_path: Path,
+    *,
+    decision: object | None,
+) -> AssetRef | None:
+    if request.metadata.get("asset_decision_kind") != "import":
+        return None
+    source = _import_source_path(request)
+    if source is None or not source.exists() or not _source_supported_for_kind(source, request.kind):
+        return None
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    copy2(source, output_path)
+    return AssetRef(
+        asset_id=request.request_id,
+        kind=request.kind,
+        path=output_path.as_posix(),
+        scene_id=request.scene_id,
+        beat_id=request.beat_id,
+        duration_sec=request.duration_sec,
+        metadata={
+            "provider": "import",
+            "placeholder": False,
+            "imported": True,
+            "source_request_id": request.request_id,
+            "source_path": source.as_posix(),
+            "asset_decision_source_path": getattr(decision, "source_path", None),
+        },
+    )
+
+
+def _cached_asset(
+    context: PipelineContext,
+    request: AssetRequest,
+    output_path: Path,
+    *,
+    provider: AssetProvider,
+) -> AssetRef | None:
+    if not output_path.exists() or output_path.stat().st_size <= 0:
+        return None
+    placeholder = _cached_output_is_placeholder(output_path, provider=provider)
+    return AssetRef(
+        asset_id=request.request_id,
+        kind=request.kind,
+        path=output_path.as_posix(),
+        scene_id=request.scene_id,
+        beat_id=request.beat_id,
+        duration_sec=request.duration_sec,
+        metadata={
+            "provider": provider.name,
+            "placeholder": placeholder,
+            "cached": True,
+            "cache_policy": "reuse_existing_output",
+            "source_request_id": request.request_id,
+            "cache_path": context.project.relative_path(output_path),
+        },
+    )
+
+
+def _cached_output_is_placeholder(output_path: Path, *, provider: AssetProvider) -> bool:
+    provider_name = getattr(provider, "name", "")
+    if provider_name in {"placeholder", "deterministic_png", "placeholder_video"}:
+        return True
+    return output_path.name.endswith(".placeholder.txt")
+
+
+def _provider_metadata(provider: AssetProvider) -> dict[str, str]:
+    metadata: dict[str, str] = {}
+    image_provider = getattr(provider, "image_provider", None)
+    if image_provider is not None:
+        metadata["image_asset_provider"] = image_provider.name
+    video_provider = getattr(provider, "video_provider", None)
+    if video_provider is not None:
+        metadata["video_asset_provider"] = video_provider.name
+    routed = getattr(provider, "providers", None)
+    if isinstance(routed, dict):
+        metadata["routed_asset_providers"] = ",".join(
+            f"{kind}:{candidate.name}" for kind, candidate in sorted(routed.items())
+        )
+    return metadata
+
+
+def _decisions_by_request(state: PipelineState) -> dict[str, object]:
+    if state.asset_decisions is None:
+        return {}
+    return {decision.request_id: decision for decision in state.asset_decisions.decisions}
+
+
+def _asset_with_decision(asset: AssetRef, decision: object | None, request: AssetRequest) -> AssetRef:
+    metadata = dict(asset.metadata)
+    metadata.update(
+        {
+            **_request_metadata_for_asset(request),
+            "asset_decision_id": request.metadata.get("asset_decision_id"),
+            "asset_decision_kind": request.metadata.get("asset_decision_kind"),
+            "asset_decision_reason": request.metadata.get("asset_decision_reason"),
+        }
+    )
+    if decision is not None:
+        metadata["asset_decision_source_path"] = getattr(decision, "source_path", None)
+        metadata["asset_decision_estimated_cost"] = getattr(decision, "estimated_cost", None)
+    return AssetRef(
+        asset_id=asset.asset_id,
+        kind=asset.kind,
+        path=asset.path,
+        scene_id=asset.scene_id,
+        beat_id=asset.beat_id,
+        status=asset.status,
+        duration_sec=asset.duration_sec,
+        width=asset.width,
+        height=asset.height,
+        metadata=metadata,
+    )
+
+
+def _request_metadata_for_asset(request: AssetRequest) -> dict[str, object]:
+    preserved_keys = (
+        "clip_id",
+        "character_ids",
+        "visible_characters",
+        "template_role",
+        "template_id",
+        "template_slot_id",
+        "composition_hints",
+        "visual_anchor",
+        "motion_style",
+    )
+    return {key: request.metadata[key] for key in preserved_keys if key in request.metadata}
+
+
+def _import_source_path(request: AssetRequest) -> Path | None:
+    for key in ("source_path", "local_path", "image_path", "video_path"):
+        value = request.metadata.get(key)
+        if isinstance(value, str) and value.strip():
+            return Path(value)
+    return None
+
+
+def _is_supported_image_path(path: Path) -> bool:
+    return path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def _is_supported_video_path(path: Path) -> bool:
+    return path.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"}
+
+
+def _is_supported_audio_path(path: Path) -> bool:
+    return path.suffix.lower() in {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
+
+
+def _source_supported_for_kind(path: Path, kind: str) -> bool:
+    if kind == "image":
+        return _is_supported_image_path(path)
+    if kind == "video":
+        return _is_supported_video_path(path)
+    if kind in {"music", "sfx", "voiceover"}:
+        return _is_supported_audio_path(path)
+    if kind == "subtitle":
+        return path.suffix.lower() in {".srt", ".vtt", ".ass"}
+    return path.exists()
+
+
+def _relative_asset(context: PipelineContext, asset: AssetRef) -> AssetRef:
+    return AssetRef(
+        asset_id=asset.asset_id,
+        kind=asset.kind,
+        path=context.project.relative_path(Path(asset.path)),
+        scene_id=asset.scene_id,
+        beat_id=asset.beat_id,
+        status=asset.status,
+        duration_sec=asset.duration_sec,
+        width=asset.width,
+        height=asset.height,
+        metadata=asset.metadata,
+    )
+
+
+def _placeholder_body(request: AssetRequest) -> str:
+    lines = [
+        f"asset_request_id: {request.request_id}",
+        f"kind: {request.kind}",
+        f"scene_id: {request.scene_id or ''}",
+        f"beat_id: {request.beat_id or ''}",
+        f"duration_sec: {request.duration_sec or ''}",
+        f"prompt: {request.prompt or ''}",
+        f"style_tags: {', '.join(request.style_tags)}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _write_placeholder_png(path: Path, request: AssetRequest) -> None:
+    width = 1280
+    height = 720
+    background = _placeholder_color(request.request_id)
+    accent = tuple(min(255, channel + 42) for channel in background)
+    dark = tuple(max(0, channel - 18) for channel in background)
+    accent_pixel = bytes(accent)
+    background_pixel = bytes(background)
+    dark_pixel = bytes(dark)
+    border = b"\x00" + accent_pixel * width
+    row_a = b"\x00" + accent_pixel * 18 + background_pixel * (width - 36) + accent_pixel * 18
+    row_b = b"\x00" + accent_pixel * 18 + dark_pixel * (width - 36) + accent_pixel * 18
+    rows = []
+    for y in range(height):
+        if y < 18 or y >= height - 18:
+            rows.append(border)
+        elif (y // 80) % 2 == 0:
+            rows.append(row_a)
+        else:
+            rows.append(row_b)
+    raw = b"".join(rows)
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + _png_chunk(b"IDAT", zlib.compress(raw, level=6))
+        + _png_chunk(b"IEND", b"")
+    )
+
+
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    checksum = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", checksum)
+
+
+def _placeholder_color(seed: str) -> tuple[int, int, int]:
+    total = sum(ord(char) for char in seed)
+    palette = (
+        (28, 40, 60),
+        (35, 54, 42),
+        (57, 42, 62),
+        (70, 58, 30),
+        (30, 63, 70),
+    )
+    return palette[total % len(palette)]

@@ -1,0 +1,14 @@
+{
+  "audience": null,
+  "channel_id": null,
+  "constraints": [],
+  "episode_id": "agent-acceptance",
+  "format": "standard",
+  "language": "en",
+  "metadata": {},
+  "production_mode": "ffmpeg",
+  "source_prompt": "A historical documentary opening about Elijah by the dry brook.",
+  "target_duration_sec": null,
+  "title": "Agent Acceptance Probe",
+  "tone": null
+}

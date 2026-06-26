@@ -1,221 +1,51 @@
-# obify global settings (copy to settings.yaml and edit).
-# Loaded from $OBIFY_HOME/settings.yaml or --settings <path>.
+# Obify V2 global settings
+# Copy to:
+#   C:/Users/<you>/.config/obify/settings.yaml
+#
+# This file is intentionally small. It is for machine-level runtime settings
+# and private provider credentials only.
+#
+# Put creative behavior in channel.yaml or episode obify.yaml:
+# - research provider/depth/query/source policy
+# - generation policy and models
+# - agent role/model choices
+# - readiness profile
+# - templates and media behavior
 
-# Default: ~/obify/content  (expands to C:/Users/<you>/obify/content on Windows)
-# content_root: ~/obify/content
-# A common local setup is:
+# Default: ~/obify/content
 # content_root: C:/Users/YourName/Desktop/Automation/content
 
-renderer:
-  default: ffmpeg          # one of: fake, ffmpeg
-
 ffmpeg:
-  # Optional: path to ffmpeg binary if not on PATH.
-  # exe: 'C:\ffmpeg\bin\ffmpeg.exe'
-  # Optional: put large render chunks on a drive with more free space.
-  # temp_dir: D:/obify-temp
+  # Optional when ffmpeg is already on PATH.
+  exe: null
+  # Optional: use a drive with more free space for large render work.
+  temp_dir: null
 
-planning:
-  # Planning itself is local and always compiles script.md into
-  # cache/planning/plan.json. The provider/model settings below are only used
-  # by story development:
-  #   obify script develop story.md
-  # which turns a raw story into an Obify-ready script.md before planning.
-  #
-  # Older configs may still include planner/fallback. They are accepted for
-  # compatibility, but story development fails if the configured agent fails.
-  # Use provider:model format. API key env vars are inferred from provider:
-  #   anthropic -> ANTHROPIC_API_KEY
-  #   openai -> OPENAI_API_KEY
-  model: anthropic:claude-sonnet-4-6
-  temperature: 0.2
-  # Story development can need enough room for visual/audio direction.
-  max_tokens: 20000
-  # Repair attempts are used by script development when the agent returns
-  # invalid JSON or invalid script output. Keep low to control LLM spend.
-  max_repair_attempts: 1
-  development:
-    # True agentic development is the default. Leave this false so missing or
-    # empty role-agent output fails instead of silently using deterministic
-    # creative fallbacks. Set true only for offline/dev smoke tests.
-    allow_deterministic_fallback: false
-    # Optional per-agent models. Stages not listed fall back to planning.model.
-    # models:
-    #   producer: anthropic:claude-opus-4-6
-    #   scene_writer: openai:gpt-5.5
-    #   visual_director: anthropic:claude-haiku-4-5
-    # Optional global fallback quality defaults. Prefer setting these per
-    # channel under channel.yaml -> development so each channel can tune
-    # visual pacing, generated-video spend, music beds, and SFX density.
-    # visual_strategy:
-    #   stills:
-    #     max_per_scene: null
-    #   video:
-    #     mode: selective              # one of: off, selective, unlimited
-    #     target_per_episode: 3
-    # audio_strategy:
-    #   music:
-    #     target_tracks: 2
-    #   sfx:
-    #     target_cues: 6
+after_effects:
+  # Optional unless using After Effects/Nexrender execution.
+  app_exe: null
+  aerender_exe: null
+  nexrender_work_dir: null
+  nexrender_min_free_gb: 10.0
+  templates_dir: ~/obify/templates
 
-# Channel-level opening policy lives in each channel.yaml, not global settings:
-#
-# opening:
-#   channel_announcement:
-#     enabled: true
-#     ident_image_path: assets/brand/intent.png
+providers:
+  # Used by OpenAI-backed agents and visual review.
+  openai:
+    api_key: null
 
-research:
-  # Used by `obify research readiness` and `obify research run`.
-  # GPT Researcher is the live provider; manual research remains the offline
-  # provider used by deterministic tests and hand-supplied evidence.
-  provider: gpt_researcher       # one of: gpt_researcher, manual
-  depth: standard                # one of: quick, standard, deep
-  report_type: research_report
-  report_format: markdown
-  tone: objective
-  retriever: tavily
-  # GPT Researcher reads these through environment variables. Obify sets them
-  # explicitly from YAML during research calls so cost/quality is predictable.
-  fast_llm: openai:gpt-4o-mini
-  smart_llm: openai:gpt-4o
-  strategic_llm: openai:gpt-4o
-  # Anthropic Claude models are supported for LLM slots, for example:
-  # fast_llm: Anthropic/claude-haiku-4-5
-  # smart_llm: Anthropic/claude-sonnet-4-5
-  # strategic_llm: Anthropic/claude-sonnet-4-5
-  # Keep embeddings on OpenAI; Obify rejects non-OpenAI embeddings.
-  embedding: openai:text-embedding-3-small
-  openai_api_key_env: OPENAI_API_KEY
-  anthropic_api_key_env: ANTHROPIC_API_KEY
-  tavily_api_key_env: TAVILY_API_KEY
-  max_subtopics: 5
-  # Optional recency scope for news research: daily, weekly, or monthly.
-  # weekly starts on Monday and all windows end at reporting_cutoff.
-  time_window: weekly
-  discovery:
-    # Used by `obify discover topics`. Channels can override this under
-    # research.discovery in channel.yaml.
-    depth: standard              # one of: quick, standard, deep
-    max_topics: 5
-  selected_topic:
-    # Used by `obify research run` after `obify discover select` writes a
-    # Discovery Result into story.md.
-    depth: deep                  # one of: quick, standard, deep
-  # quick uses GPT Researcher's quick_search. standard and deep both use
-  # recursive research; deep uses a wider, deeper internal preset.
-  # Optional override. Defaults are quick=180, standard=900, deep=1800.
-  # timeout_sec: 1800
+  # Used by Anthropic/Claude-backed agents.
+  anthropic:
+    api_key: null
 
-generation:
-  # `obify generate readiness` checks these provider settings and verifies
-  # required API key environment variables before paid generation calls.
-  # Generation order is: voiceover -> stills -> music -> sfx -> motion -> video.
-  # Each provider block below matches the built-in defaults unless you override
-  # them for your environment.
-  # Minimum mix levels applied during `obify manifest compile`. If the sound
-  # designer makes a cue quieter than these floors, Obify raises it to the floor.
-  # Less negative is louder.
-  audio_mix_floors:
-    music:
-      base_gain_db: -16.0
-      ducked_gain_db: -22.0
-    ambience:
-      base_gain_db: -14.0
-      ducked_gain_db: -20.0
-    sfx_background:
-      base_gain_db: -20.0
-      ducked_gain_db: -26.0
-    sfx_foreground:
-      base_gain_db: -16.0
-      ducked_gain_db: -22.0
-  providers:
-    elevenlabs:
-      api_key_env: ELEVENLABS_API_KEY
-      base_url: https://api.elevenlabs.io
-      voice_id: JBFqnCBsd6RMkjVDRZzb
-      model_id: eleven_v3
-    elevenlabs_music:
-      api_key_env: ELEVENLABS_API_KEY
-      base_url: https://api.elevenlabs.io
-      model_id: music_v1
-      output_format: mp3_44100_128
-      force_instrumental: true
-    elevenlabs_sfx:
-      api_key_env: ELEVENLABS_API_KEY
-      base_url: https://api.elevenlabs.io
-      model_id: eleven_text_to_sound_v2
-      output_format: mp3_44100_128
-      prompt_influence: 0.3
-    fal:
-      api_key_env: FAL_KEY
-      image_model: openai/gpt-image-2
-      image_size: landscape_16_9
-      # Character-locked stills use this reference-capable endpoint whenever
-      # approved character reference images are attached to a still job.
-      # Channel or episode still defaults can override this with reference_model.
-      image_reference_model: openai/gpt-image-2/edit
-      # Set the provider argument name it expects for uploaded reference images.
-      image_reference_argument: image_urls
-      image_reference_mode: list      # one of: list, single
-      # Default motion model for Obify: Kling 2.1 Master image-to-video.
-      motion_model: fal-ai/kling-video/v2.1/master/image-to-video
-      # Default generated-video model: Seedance text-to-video.
-      video_model: bytedance/seedance-2.0/text-to-video
-      # Quote aspect ratios in YAML so "16:9" is read as a string.
-      motion_aspect_ratio: "16:9"
-      motion_cfg_scale: 0.5
-      # Optional provider-specific defaults can be added here as the fal
-      # integration grows, but keep API keys in .env or the shell.
-    depthflow:
-      # Optional local motion provider for image-to-parallax video. Obify calls
-      # this as an external executable; it does not vendor DepthFlow itself.
-      exe: depthflow
-      default_model: cinematic-parallax
-      # Default adapter follows the documented DepthFlow CLI:
-      #   depthflow input -i image.png [animation] main --render --no-turbo -o output.mp4 --time 5
-      # --no-turbo is intentional on Windows: the faster export path can
-      # produce an empty MP4 on some OpenGL/FFmpeg combinations.
-      # Depth maps are generated before parallax videos and cached under each
-      # video's cache/depthflow/depthmaps directory. Obify disables DepthFlow's
-      # broken non-interactive Torch auto-install and calls this estimator
-      # explicitly when a cached depth map is missing.
-      depth_estimator: anything2 # one of: anything2, anything1, depthpro, zoedepth, marigold
-      depth_model: small
-      # DepthFlow's renderer expects an 8-bit depth image. Higher precision
-      # estimator output can render as an effectively static clip.
-      depth_dtype: uint8
-      # Optional escape hatch if your DepthFlow install exposes different args.
-      # Tokens {animation_args} and {resolution_args} expand to multiple args.
-      # command_template:
-      #   - "{exe}"
-      #   - input
-      #   - -i
-      #   - "{input}"
-      #   - "{animation_args}"
-      #   - main
-      #   - --render
-      #   - --no-turbo
-      #   - -o
-      #   - "{output}"
-      #   - --time
-      #   - "{duration}"
-      #   - "{resolution_args}"
-      # Optional template for depth map generation.
-      # depth_command_template:
-      #   - "{exe}"
-      #   - estimator
-      #   - "{depth_estimator}"
-      #   - -i
-      #   - "{input}"
-      #   - -o
-      #   - "{output}"
-      #   - --dtype
-      #   - "{depth_dtype}"
-      #   - --model
-      #   - "{depth_model}"
-  retry:
-    max_attempts: 3
-    initial_delay_sec: 1.0
-    backoff_factor: 2.0
+  # Used for image/video generation through Fal.
+  fal:
+    api_key: null
+
+  # Used for voiceover, music, and SFX generation.
+  elevenlabs:
+    api_key: null
+
+  # Used for research source discovery.
+  tavily:
+    api_key: null

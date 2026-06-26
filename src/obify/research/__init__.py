@@ -1,41 +1,29 @@
-from obify.research.artifacts import (
-    default_research_artifact_dir,
-    load_research_dossier,
-    write_raw_research_artifacts,
-    write_research_dossier,
+"""V2 research providers and normalization helpers."""
+
+from obify.research.briefing import normalize_source_notes, research_briefing, research_validation_issues
+from obify.research.gpt_researcher import (
+    GPTResearcherError,
+    GPTResearcherProvider,
+    gpt_researcher_output_to_dossier,
 )
-from obify.research.briefs import ResearchBrief, build_research_brief
-from obify.research.modes import discovery_enabled
-from obify.research.models import (
-    MediaCandidate,
-    RawResearchResult,
-    ResearchClaim,
-    ResearchConflict,
-    ResearchDossier,
-    ResearchQuote,
-    ResearchRequest,
-    ResearchSource,
-)
-from obify.research.normalization import ResearchNormalizationError, normalize_research_result
-from obify.research.service import ResearchService
+from obify.research.manual import ManualResearchProvider, research_dossier_from_mapping
+from obify.research.normalizer import ResearchNormalizerOptions, normalize_research_dossier
+from obify.research.contracts import ResearchProvider
+from obify.research.tavily import TavilyResearchError, TavilyResearchProvider, tavily_response_to_dossier
 
 __all__ = [
-    "MediaCandidate",
-    "RawResearchResult",
-    "ResearchClaim",
-    "ResearchBrief",
-    "ResearchConflict",
-    "ResearchDossier",
-    "ResearchNormalizationError",
-    "ResearchQuote",
-    "ResearchRequest",
-    "ResearchService",
-    "ResearchSource",
-    "build_research_brief",
-    "default_research_artifact_dir",
-    "discovery_enabled",
-    "load_research_dossier",
-    "normalize_research_result",
-    "write_raw_research_artifacts",
-    "write_research_dossier",
+    "GPTResearcherError",
+    "GPTResearcherProvider",
+    "ManualResearchProvider",
+    "ResearchProvider",
+    "ResearchNormalizerOptions",
+    "TavilyResearchError",
+    "TavilyResearchProvider",
+    "gpt_researcher_output_to_dossier",
+    "normalize_research_dossier",
+    "normalize_source_notes",
+    "research_briefing",
+    "research_dossier_from_mapping",
+    "research_validation_issues",
+    "tavily_response_to_dossier",
 ]

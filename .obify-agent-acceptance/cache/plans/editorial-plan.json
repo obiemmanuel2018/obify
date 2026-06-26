@@ -1,0 +1,116 @@
+{
+  "beats": [
+    {
+      "beat_id": "editorial-001",
+      "metadata": {
+        "character_ids": [],
+        "lower_third": null,
+        "music_note": "Sparse, low, sustained strings or drones with subtle ambient textures, emphasizing stillness and tension rather than melodrama.",
+        "sfx_note": "Dry wind, faint rustle of dust or grit; no running water or wildlife sounds.",
+        "source_ids": [
+          "src-1-kings-17"
+        ],
+        "source_notes": [
+          "Atmospheric beat only; visualizes generic drought conditions consistent with 1 Kings 17 but does not assert new factual claims.",
+          "Do not specify exact geography or climate patterns; avoid naming Cherith or Israel yet to keep claims minimal and source-neutral."
+        ],
+        "timing_risk": "Keep this opening under ~20 seconds to preserve time for the explicit scriptural moment of the brook drying up.",
+        "title_card": "In a land silenced by drought...",
+        "visual_anchor": "Slow, gliding shot along a cracked, empty streambed cutting through a muted, barren landscape under a pale sky."
+      },
+      "purpose": "Drop the viewer in medias res into a drought-stricken setting, visually signaling desolation and the absence of water while keeping narration minimal and non-specific, preparing for the introduction of Elijah and the brook.",
+      "summary": "Open on a parched landscape and a dry streambed, establishing drought and silence before identifying Elijah."
+    },
+    {
+      "beat_id": "editorial-002",
+      "metadata": {
+        "character_ids": [
+          "elijah"
+        ],
+        "lower_third": "Elijah \u2014 prophet of the LORD (1 Kings 17)",
+        "music_note": "Maintain the sparse score; introduce a slight melodic motif as Elijah is revealed to underscore his isolation.",
+        "sfx_note": "Wind continues; perhaps a faint creak of leather or cloth when Elijah shifts, but no spoken words.",
+        "source_ids": [
+          "src-1-kings-17"
+        ],
+        "source_notes": [
+          "Ground Elijah\u2019s presence at the brook in 1 Kings 17 (src-1-kings-17), which describes him staying by the brook Cherith.",
+          "Do not depict other characters (e.g., Ahab, crowds) at the brook; 1 Kings 17 does not place them in this scene.",
+          "Avoid specific costume or ethnicity claims; keep wardrobe generic and period-neutral without voiced assertions."
+        ],
+        "timing_risk": "Limit to ~20\u201325 seconds; visual contemplation is important, but the narrative must still reach the drying-brook moment clearly.",
+        "title_card": null,
+        "visual_anchor": "Medium-wide shot of a solitary robed figure standing or sitting near the edge of the dry streambed, framed against an empty horizon."
+      },
+      "purpose": "Anchor the drought imagery to a single human presence, framing Elijah as a lone prophet dependent on the brook, while avoiding invented backstory or dialogue.",
+      "summary": "Reveal a solitary figure beside the dry brook, visually introducing Elijah without adding biographical detail."
+    },
+    {
+      "beat_id": "editorial-003",
+      "metadata": {
+        "character_ids": [
+          "elijah"
+        ],
+        "lower_third": null,
+        "music_note": "Slight build in the score as context is given, but remain understated and documentary in tone.",
+        "sfx_note": "Subtle emphasis on the absence of water\u2014perhaps a brief sound design contrast between imagined past trickling (very soft, almost memory-like) fading into present silence.",
+        "source_ids": [
+          "src-1-kings-17"
+        ],
+        "source_notes": [
+          "Narration may paraphrase 1 Kings 17:2\u20135 about the word of the LORD sending Elijah to the brook Cherith to drink from it, but should stay close to the text and avoid theological commentary.",
+          "Clearly distinguish between direct or closely paraphrased scripture and any neutral explanatory phrasing (e.g., \u2018Here, Elijah had found water.\u2019).",
+          "Source: src-1-kings-17."
+        ],
+        "timing_risk": "Keep narration concise (~20 seconds) to avoid drifting into exposition or interpretation beyond the supplied passage.",
+        "title_card": null,
+        "visual_anchor": "Closer shots of the streambed where faint traces of former water flow are visible\u2014smooth stones, eroded banks\u2014intercut with Elijah\u2019s hands or feet near the dry channel."
+      },
+      "purpose": "Briefly explain, in documentary style, that Elijah had been staying by this brook as his source of water, grounding the scene in 1 Kings 17 without expanding beyond the passage.",
+      "summary": "Contextualize Elijah\u2019s dependence on the brook Cherith using restrained, scripture-grounded narration."
+    },
+    {
+      "beat_id": "editorial-004",
+      "metadata": {
+        "character_ids": [
+          "elijah"
+        ],
+        "claim_ids": [
+          "claim-brook-dried-up"
+        ],
+        "lower_third": null,
+        "music_note": "Subtle swell as the line about the brook drying is delivered, then cut to a held, unresolved chord under the final image.",
+        "sfx_note": "Wind rises slightly, then drops into near-silence on the final frame, emphasizing the unresolved tension.",
+        "source_ids": [
+          "src-1-kings-17"
+        ],
+        "source_notes": [
+          "State or closely paraphrase the verified claim: \u2018The brook dried up because there had been no rain in the land.\u2019 (claim-brook-dried-up, src-1-kings-17).",
+          "Avoid adding reasons or theological explanations beyond the text; simply attribute the drying to the lack of rain as the passage does.",
+          "Do not depict new events (e.g., ravens arriving, next instructions to Elijah) that move beyond the drying-brook moment; those belong outside this opening.",
+          "Source: src-1-kings-17; claim: claim-brook-dried-up."
+        ],
+        "timing_risk": "Reserve at least ~25\u201330 seconds for this beat so the key claim lands clearly and the ending has room to breathe.",
+        "title_card": "\u201c...the brook dried up, because there had been no rain in the land.\u201d\n\u2014 1 Kings 17",
+        "visual_anchor": "Tight close-up of the empty streambed where water once flowed, then a slow tilt up to Elijah\u2019s still, contemplative figure against the barren landscape."
+      },
+      "purpose": "Deliver the core verified claim from 1 Kings 17 as the climax of the opening, visually and verbally emphasizing the dried brook and the cause\u2014no rain in the land\u2014while leaving what comes next unanswered.",
+      "summary": "Depict the pivotal moment: the brook has dried up because there has been no rain in the land, ending on unresolved tension."
+    }
+  ],
+  "metadata": {
+    "agent_confidence": 0.86,
+    "agent_message_codes": [
+      "structure-cold_open_arc",
+      "risk-unverified_context",
+      "sourcing-applied"
+    ],
+    "agent_role": "story_editor",
+    "agent_source": "story_editor_agent",
+    "agent_used": true,
+    "research_status": "supplied",
+    "source": "story_editor_agent"
+  },
+  "premise": "A restrained, historically framed documentary opening that introduces the prophet Elijah at the brook Cherith from 1 Kings 17, focusing on the stark moment when the life-giving stream dries up because there has been no rain in the land. The sequence emphasizes atmosphere, solitude, and the transition from provision to drought without adding unresearched details.",
+  "title": "Agent Acceptance Probe: Elijah by the Dry Brook"
+}

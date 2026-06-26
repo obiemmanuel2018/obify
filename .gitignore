@@ -1,6 +1,8 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.pytest-*/
+.acceptance-*/
 .coverage
 htmlcov/
 *.egg-info/
@@ -8,5 +10,7 @@ build/
 dist/
 .venv/
 venv/
+node_modules/
+scratch/
 tests/fixtures/tiny-video/
 .tmp/

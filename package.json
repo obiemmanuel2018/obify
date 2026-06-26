@@ -1,0 +1,11 @@
+{
+  "name": "obify-ae-rendering",
+  "private": true,
+  "description": "Node-side After Effects rendering tools for Obify v2.",
+  "optionalDependencies": {
+    "@nexrender/cli": "^1.63.3",
+    "@nexrender/core": "^1.63.3",
+    "@nexrender/worker": "^1.63.3",
+    "@nexrender/action-encode": "^1.1.4"
+  }
+}

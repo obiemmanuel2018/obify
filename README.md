@@ -1,86 +1,46 @@
-# obify
+# Obify
 
-Obify is a CLI for planning, generating, assembling, rendering, and reviewing
-multi-channel story videos.
+Obify is a V2-only production pipeline for turning an episode brief into a
+reviewed video. It plans editorial beats, scenes, voice timing, visuals, sound,
+templates, rendering, assembly, and human publishing approval as one persisted
+workflow.
 
-It can start from `script.md`, compile a production `manifest.yaml`, generate
-voiceover, stills, music, sound effects, and motion clips, then render the final
-MP4.
+## Production Flow
 
-## Start Here
+```text
+brief -> script -> editorial -> scenes -> voiceover/timing -> visuals/sound
+      -> assets -> scene templates -> render -> assembly/audio -> review -> approval
+```
 
-The README is intentionally short. Use the docs for setup and day-to-day work:
+FFmpeg is the dependable default. After Effects is optional and runs through
+mapped, trusted Nexrender packages at scene level, allowing mixed FFmpeg and AE
+episodes to assemble into one final MP4.
 
-- [Docs index](docs/index.md)
-- [Installation](docs/02-installation.md)
-- [Getting started](docs/getting-started.md)
-- [Provider setup](docs/20-provider-setup.md)
-- [Command reference](docs/10-command-reference.md)
-- [Troubleshooting](docs/09-troubleshooting.md)
+## Commands
 
-Architecture notes live in
-[docs/superpowers/specs/2026-05-08-obify-design.md](docs/superpowers/specs/2026-05-08-obify-design.md).
+```powershell
+obify run <episode> --production-mode ffmpeg --execute-render --require-rendered-assembly
+obify inspect <episode>
+obify resume <episode> --execute-next-stage
+obify approve <episode> --decision approve
+```
 
-## Quick Install
+For an AE template package:
 
-For the complete setup, including FFmpeg, provider keys, and optional DepthFlow
-local motion generation, use [docs/02-installation.md](docs/02-installation.md).
+```powershell
+obify templates ae validate <package>
+obify templates ae trust <package> --confirm-license
+obify run <episode> --production-mode hybrid --execute-render --execute-nexrender
+```
 
-Minimal local install:
+See [the production runbook](docs/34-v2-production-runbook.md) for the full
+operator workflow.
+
+## Development
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"
-obify doctor
+pytest tests/unit/test_v2_structure.py
 ```
-
-For live GPT Researcher support, install:
-
-```powershell
-python -m pip install -e ".[dev,research]"
-```
-
-## Core Workflow
-
-```powershell
-obify script validate <video>
-obify plan <video>
-obify plan inspect <video>
-obify plan approve <video>
-obify manifest compile <video> --force
-obify generate readiness <video>
-obify generate cost <video>
-obify generate all <video> --max-cost 10
-obify render readiness <video>
-obify build <video> --force
-obify qa <video>
-```
-
-## Smoke Test
-
-Dry run:
-
-```powershell
-obify smoke run
-```
-
-Live smoke:
-
-```powershell
-obify smoke run examples/smoke-video --live --force --max-cost 2
-```
-
-Set provider API keys before live generation. See
-[docs/02-installation.md](docs/02-installation.md) and
-[docs/20-provider-setup.md](docs/20-provider-setup.md).
-
-## Testing
-
-```powershell
-pytest tests/unit
-pytest tests/integration
-pytest
-```
-
-Integration tests require FFmpeg and `ffprobe` on `PATH`.

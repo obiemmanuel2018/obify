@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from obify.agents.base import AgentInput, AgentMessage, AgentResult, AgentRole
+from obify.agents.structured_outputs import output_model_for_role, output_schema_for_role
+
+
+class AgentProviderError(RuntimeError):
+    """Raised when an external agent provider cannot produce valid intent."""
+
+
+class AgentProviderClient(Protocol):
+    """Provider SDK boundary for model-backed creative agents."""
+
+    def run(
+        self,
+        *,
+        role: AgentRole,
+        model: str,
+        prompt: str,
+        instructions: str,
+        temperature: float,
+        output_model: type[Any] | None = None,
+        output_schema: dict[str, Any] | None = None,
+    ) -> object:
+        """Return the provider response as an Obify-style JSON object."""
+
+
+@dataclass(frozen=True)
+class ProviderBackedCreativeAgent:
+    """Model-backed creative agent that speaks Obify's AgentResult contract."""
+
+    role: AgentRole
+    model: str
+    client: AgentProviderClient
+    provider: str
+    temperature: float = 0.2
+    name: str = "provider_backed_creative_agent"
+
+    def run(self, inputs: AgentInput) -> AgentResult:
+        if inputs.role != self.role:
+            raise AgentProviderError(f"{self.role} agent received input for role {inputs.role}")
+        raw = self.client.run(
+            role=self.role,
+            model=self.model,
+            prompt=prompt_for_input(inputs),
+            instructions=instructions_for_role(inputs.role),
+            temperature=self.temperature,
+            output_model=output_model_for_role(self.role),
+            output_schema=output_schema_for_role(self.role),
+        )
+        normalized = parse_json_response(raw, provider=self.provider)
+        return agent_result_from_response(normalized, role=self.role, model=self.model, provider=self.provider)
+
+
+def instructions_for_role(role: AgentRole) -> str:
+    return (
+        f"You are Obify's {role}. Return only JSON. "
+        "Never render files, mutate project state, or call external tools unless Obify explicitly passes them. "
+        "Produce structured creative intent for the deterministic pipeline. "
+        "Use exact enum values when a contract lists them."
+    )
+
+
+def prompt_for_input(inputs: AgentInput) -> str:
+    payload = {
+        "role": inputs.role,
+        "task": inputs.task,
+        "context": inputs.context,
+        "constraints": inputs.constraints,
+        "prior_intent": inputs.prior_intent,
+        "response_contract": {
+            "intent": "object; required creative decision payload for this role",
+            "role_contract": _role_contract(inputs.role),
+            "notes": "array of short strings",
+            "messages": "array of {level, message, code}",
+            "confidence": "number from 0 to 1 or null",
+            "metadata": "object",
+        },
+    }
+    return json.dumps(payload, ensure_ascii=False, default=_json_default)
+
+
+def _role_contract(role: AgentRole) -> dict[str, Any]:
+    if role == "producer":
+        return {
+            "required_intent_fields": ("title", "premise", "hook", "research_need", "story_arc", "source_constraints"),
+            "research_need": {"type": "string", "enum": ("none", "quick", "standard", "deep")},
+            "story_arc": "array of at least two short strings",
+            "source_constraints": "array of at least one short string",
+            "optional_fields": ("audience", "format", "tone", "target_duration_sec", "visual_style", "template_strategy", "risks"),
+        }
+    if role == "story_editor":
+        return {
+            "required_intent_fields": ("title", "premise", "beats"),
+            "beats": "non-empty array of objects",
+            "beat_required_fields": ("summary", "purpose", "visual_anchor"),
+            "beat_optional_fields": (
+                "character_ids",
+                "source_notes",
+                "lower_third",
+                "title_card",
+                "music_note",
+                "sfx_note",
+                "timing_risk",
+            ),
+        }
+    if role == "scene_writer":
+        return {
+            "required_intent_fields": ("segments or scenes",),
+            "segments": "non-empty array of scene objects",
+            "segment_required_fields": ("text", "visual_anchor"),
+            "segment_optional_fields": (
+                "segment_id",
+                "scene_id",
+                "estimated_duration_sec",
+                "speaker",
+                "character_ids",
+                "source_notes",
+                "source_ids",
+                "claim_ids",
+                "lower_third",
+                "title_card",
+                "music_note",
+                "sfx_note",
+                "timing_risk",
+                "template_tags",
+            ),
+            "research_rule": "when research is supplied, include source_notes, source_ids, or claim_ids for factual segments",
+        }
+    if role == "visual_director":
+        return {
+            "required_intent_fields": ("prompt",),
+            "asset_action": {"type": "string", "enum": ("reuse_existing", "import", "generate")},
+            "optional_fields": (
+                "source_path",
+                "negative_prompt",
+                "composition_notes",
+                "continuity_notes",
+                "template_fit_notes",
+                "generation_priority",
+                "provider_model",
+            ),
+            "decision_rule": "reuse/import only when a concrete source_path is already available; otherwise choose generate",
+        }
+    if role == "sound_director":
+        return {"required_intent_fields": ("prompt",)}
+    if role == "copy_director":
+        return {
+            "required_intent_fields": ("text",),
+            "role": {"type": "string", "enum": ("title", "lower_third", "caption", "quote", "chapter", "timeline", "date", "cta", "generic")},
+            "rule": "text must fit the slot_max_chars value supplied in context",
+        }
+    if role == "creative_director":
+        return {"required_intent_fields": ("template_id or preferred_tags", "reason")}
+    if role == "quality_reviewer":
+        return {
+            "required_intent_fields": ("status", "reason"),
+            "status": {"type": "string", "enum": ("approved", "revise", "blocked")},
+            "score_fields": (
+                "story_score",
+                "visual_score",
+                "audio_score",
+                "template_score",
+                "publishability_score",
+            ),
+            "findings": "array of {severity, category, message, fix_hint, scene_id, artifact_id}",
+            "finding_categories": ("editorial", "timing", "visual", "audio", "template", "render", "publishability"),
+        }
+    return {"required_intent_fields": ()}
+
+
+def agent_result_from_response(
+    raw: dict[str, Any],
+    *,
+    role: AgentRole,
+    model: str,
+    provider: str,
+) -> AgentResult:
+    intent = raw.get("intent")
+    if not isinstance(intent, dict):
+        intent = raw if _looks_like_direct_intent(raw) else {}
+    notes = tuple(str(item).strip() for item in raw.get("notes", ()) if str(item).strip()) if isinstance(raw.get("notes"), list) else ()
+    confidence = raw.get("confidence")
+    messages = tuple(_message_from_raw(item) for item in raw.get("messages", ()) if isinstance(item, dict)) if isinstance(raw.get("messages"), list) else ()
+    metadata = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
+    return AgentResult(
+        intent=intent,
+        notes=notes,
+        messages=messages,
+        confidence=float(confidence) if isinstance(confidence, (int, float)) else None,
+        metadata={**metadata, "provider": provider, "model": model, "role": role},
+    )
+
+
+def parse_json_response(value: object, *, provider: str) -> dict[str, Any]:
+    if hasattr(value, "model_dump"):
+        dumped = value.model_dump(mode="json")  # type: ignore[attr-defined]
+        if isinstance(dumped, dict):
+            return dumped
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        raise AgentProviderError(f"{provider} agent returned an empty response")
+    try:
+        result = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise AgentProviderError(f"{provider} agent did not return valid JSON") from exc
+    if not isinstance(result, dict):
+        raise AgentProviderError(f"{provider} agent returned a non-object response")
+    return result
+
+
+def _looks_like_direct_intent(raw: dict[str, Any]) -> bool:
+    reserved = {"notes", "messages", "confidence", "metadata"}
+    return bool(set(raw) - reserved)
+
+
+def _message_from_raw(raw: dict[str, Any]) -> AgentMessage:
+    level = raw.get("level")
+    if level not in {"info", "warning", "error"}:
+        level = "info"
+    return AgentMessage(
+        level=level,
+        message=str(raw.get("message") or "").strip() or "Agent emitted an empty message.",
+        code=str(raw["code"]).strip() if raw.get("code") else None,
+    )
+
+
+def _json_default(value: Any) -> str:
+    return str(value)

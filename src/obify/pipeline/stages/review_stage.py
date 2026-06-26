@@ -12,10 +12,15 @@ from obify.quality.scene_template_contract import (
     build_scene_template_contract_report,
     scene_template_contract_findings,
 )
+from obify.quality.source_grounding import (
+    build_source_grounding_report,
+    source_grounding_findings,
+)
 from obify.quality.template_readiness import (
     build_template_readiness_report,
     template_readiness_findings,
 )
+from obify.research import research_briefing
 
 
 @dataclass(frozen=True)
@@ -40,13 +45,16 @@ class ReviewStage:
         )
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        source_grounding_report = build_source_grounding_report(state)
+        source_grounding_path = context.cache.review_artifact("source-grounding")
+        context.manifests.write_json(source_grounding_path, source_grounding_report)
         contract_report = build_scene_template_contract_report(state)
         contract_path = context.cache.plan_artifact("scene-template-contract")
         context.manifests.write_json(contract_path, contract_report)
         readiness_report = build_template_readiness_report(state)
         readiness_path = context.cache.plan_artifact("template-readiness")
         context.manifests.write_json(readiness_path, readiness_report)
-        base_findings = tuple(_findings(state, contract_report, readiness_report))
+        base_findings = tuple(_findings(state, source_grounding_report, contract_report, readiness_report))
         agent_review = self._agent_review(context=context, state=state, deterministic_findings=base_findings)
         findings = (*base_findings, *agent_review["findings"])
         agent_blocks = agent_review["status"] == "blocked" or (
@@ -63,6 +71,10 @@ class ReviewStage:
                 "finding_count": str(len(findings)),
                 "error_count": str(sum(1 for finding in findings if finding.severity == "error")),
                 "warning_count": str(sum(1 for finding in findings if finding.severity == "warning")),
+                "source_grounding_path": context.project.relative_path(source_grounding_path),
+                "source_grounding_status": str(source_grounding_report.get("status") or "unknown"),
+                "source_grounding_ready": str(bool(source_grounding_report.get("ready"))).lower(),
+                "source_grounding_issue_count": str(source_grounding_report.get("issue_count", 0)),
                 "scene_template_contract_path": context.project.relative_path(contract_path),
                 "scene_template_contract_ready": str(bool(contract_report.get("ready"))).lower(),
                 "scene_template_contract_issue_count": str(contract_report.get("issue_count", 0)),

@@ -2648,9 +2648,9 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                 "temperature": 0.3,
             },
             "research": {
-                "scanner": "gpt-5.4-mini",
-                "reasoning": "gpt-5.4",
-                "synthesis": "gpt-5.4",
+                "scanner": "gpt-4.0-mini",
+                "reasoning": "gpt-4.0",
+                "synthesis": "gpt-4.0",
                 "embedding": "text-embedding-3-small",
             },
         },

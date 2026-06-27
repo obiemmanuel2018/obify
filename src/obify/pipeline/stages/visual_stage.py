@@ -15,6 +15,7 @@ from obify.pipeline.stage_cache import (
     stamp_asset_requests_for_stage,
 )
 from obify.pipeline.state import PipelineState
+from obify.research import evidence_packet_for_role
 
 
 @dataclass(frozen=True)
@@ -67,14 +68,15 @@ class VisualStage:
             built_requests = []
             diagnostics = []
             for index, clip in enumerate(state.clips.clips, start=1):
-                agent_intent, diagnostic = self._agent_intent_for_clip(clip)
+                scene = _scene_for_clip(state.scenes, clip)
+                agent_intent, diagnostic = self._agent_intent_for_clip(clip, scene=scene, state=state)
                 if diagnostic:
                     diagnostics.append(diagnostic)
                 built_requests.append(
                     _request_from_clip(
                     clip=clip,
                     index=index,
-                    scene=_scene_for_clip(state.scenes, clip),
+                    scene=scene,
                     tone=episode.tone,
                     language=episode.language,
                     agent_intent=agent_intent,
@@ -89,7 +91,7 @@ class VisualStage:
             built_requests = []
             diagnostics = []
             for index, (scene, beat) in enumerate(_iter_visual_beats(state.scenes), start=1):
-                agent_intent, diagnostic = self._agent_intent(scene, beat)
+                agent_intent, diagnostic = self._agent_intent(scene, beat, state=state)
                 if diagnostic:
                     diagnostics.append(diagnostic)
                 built_requests.append(
@@ -126,7 +128,13 @@ class VisualStage:
         plan = stamp_asset_requests_for_stage(plan, stage_name=self.name, input_fingerprint=input_fingerprint)
         return state.with_assets(plan)
 
-    def _agent_intent(self, scene: ScenePlan, beat: SceneBeat) -> tuple[dict[str, Any] | None, dict | None]:
+    def _agent_intent(
+        self,
+        scene: ScenePlan,
+        beat: SceneBeat,
+        *,
+        state: PipelineState,
+    ) -> tuple[dict[str, Any] | None, dict | None]:
         if self.agents is None or self.agents.get("visual_director") is None:
             return None, None
         result = self.agents.run(
@@ -145,6 +153,13 @@ class VisualStage:
                     "character_ids": beat.metadata.get("character_ids") or beat.metadata.get("visible_characters") or (),
                     "source_path": beat.metadata.get("source_path"),
                     "selected_existing_media": beat.metadata.get("selected_existing_media"),
+                    "research_packet": evidence_packet_for_role(
+                        state.research,
+                        "visual_director",
+                        focus_text=_visual_focus_text(scene=scene, beat=beat),
+                        source_ids=beat.metadata.get("source_ids") or scene.metadata.get("source_ids"),
+                        claim_ids=beat.metadata.get("claim_ids") or scene.metadata.get("claim_ids"),
+                    ),
                     "template_id": beat.metadata.get("template_id"),
                     "template_role": beat.metadata.get("template_role"),
                     "template_composition_hints": beat.metadata.get("template_composition_hints"),
@@ -171,7 +186,13 @@ class VisualStage:
             )
         return _visual_agent_metadata(intent), None
 
-    def _agent_intent_for_clip(self, clip: Clip) -> tuple[dict[str, Any] | None, dict | None]:
+    def _agent_intent_for_clip(
+        self,
+        clip: Clip,
+        *,
+        scene: ScenePlan | None,
+        state: PipelineState,
+    ) -> tuple[dict[str, Any] | None, dict | None]:
         if self.agents is None or self.agents.get("visual_director") is None:
             return None, None
         result = self.agents.run(
@@ -192,6 +213,13 @@ class VisualStage:
                     "motion_style": clip.motion_style,
                     "source_path": clip.metadata.get("source_path"),
                     "selected_existing_media": clip.metadata.get("selected_existing_media"),
+                    "research_packet": evidence_packet_for_role(
+                        state.research,
+                        "visual_director",
+                        focus_text=_clip_focus_text(clip=clip, scene=scene),
+                        source_ids=clip.metadata.get("source_ids") or (scene.metadata.get("source_ids") if scene is not None else None),
+                        claim_ids=clip.metadata.get("claim_ids") or (scene.metadata.get("claim_ids") if scene is not None else None),
+                    ),
                     "template_id": clip.metadata.get("template_id"),
                     "template_composition_hints": clip.metadata.get("template_composition_hints"),
                 },
@@ -391,6 +419,32 @@ def _template_direction(state: PipelineState, scene_id: str) -> TemplateDirectio
 
 def _scene_for_clip(scenes: tuple[ScenePlan, ...], clip: Clip) -> ScenePlan | None:
     return next((scene for scene in scenes if scene.scene_id == clip.scene_id), None)
+
+
+def _visual_focus_text(*, scene: ScenePlan, beat: SceneBeat) -> str:
+    return " ".join(
+        str(value or "")
+        for value in (
+            scene.title,
+            scene.narration,
+            beat.description,
+            beat.metadata.get("visual_anchor"),
+            beat.metadata.get("source_notes"),
+        )
+    ).strip()
+
+
+def _clip_focus_text(*, clip: Clip, scene: ScenePlan | None) -> str:
+    return " ".join(
+        str(value or "")
+        for value in (
+            scene.title if scene is not None else None,
+            scene.narration if scene is not None else None,
+            clip.narration,
+            clip.visual_brief,
+            clip.metadata.get("source_notes"),
+        )
+    ).strip()
 
 
 def _validate_visual_director_intent(intent: dict[str, Any]) -> None:

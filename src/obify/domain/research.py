@@ -44,3 +44,19 @@ class ResearchDossier:
     uncertainties: tuple[str, ...] = ()
     visual_opportunities: tuple[str, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ResearchEvidencePacket:
+    """Compact role-specific view of a ResearchDossier for agent handoff."""
+
+    role: str
+    topic: str
+    status: str
+    summary: str | None = None
+    claims: tuple[dict[str, Any], ...] = ()
+    sources: tuple[dict[str, Any], ...] = ()
+    uncertainties: tuple[str, ...] = ()
+    visual_opportunities: tuple[str, ...] = ()
+    instructions: tuple[str, ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)

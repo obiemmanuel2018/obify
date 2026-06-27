@@ -25,7 +25,7 @@ class AssemblyStage:
         if state.render is None:
             raise ValueError("PipelineState does not contain a RenderPlan.")
 
-        jobs = _eligible_jobs(state.render.jobs, require_rendered=self.require_rendered)
+        jobs = _eligible_jobs(context, state.render.jobs, require_rendered=self.require_rendered)
         voiceover = state.timing.voiceover if state.timing is not None else None
         assembly_manifest = context.project.dist_dir / "final.obify.json"
         context.ensure_layout()
@@ -89,9 +89,9 @@ class AssemblyStage:
         return updated
 
 
-def _eligible_jobs(jobs: tuple[RenderJob, ...], *, require_rendered: bool) -> tuple[RenderJob, ...]:
+def _eligible_jobs(context: PipelineContext, jobs: tuple[RenderJob, ...], *, require_rendered: bool) -> tuple[RenderJob, ...]:
     if require_rendered:
-        return tuple(job for job in jobs if job.status == "rendered")
+        return tuple(job for job in jobs if job.status == "rendered" or context.project.resolve(job.output_path).exists())
     return tuple(job for job in jobs if job.status in {"ready", "rendered"})
 
 
@@ -133,7 +133,7 @@ def _write_assembly_manifest(
     }
     if final_output_error:
         payload["final_output_error"] = final_output_error
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _assemble_final_output(

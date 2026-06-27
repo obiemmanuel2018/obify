@@ -109,6 +109,11 @@ def _decision_for_request(
     if source_path is not None and not force_regenerate:
         resolved = _resolve_project_path(context, source_path)
         if resolved.exists():
+            import_source = str(request.metadata.get("source") or "request_metadata")
+            metadata = {"import_source": import_source}
+            for key in ("media_library_scope", "media_library_match_score", "media_library_match_reason"):
+                if key in request.metadata:
+                    metadata[key] = request.metadata[key]
             return _decision(
                 request,
                 index=index,
@@ -117,7 +122,7 @@ def _decision_for_request(
                 clip_id=clip_id,
                 source_path=resolved.as_posix(),
                 estimated_cost=0.0,
-                metadata={"import_source": "request_metadata"},
+                metadata=metadata,
             )
         return _decision(
             request,

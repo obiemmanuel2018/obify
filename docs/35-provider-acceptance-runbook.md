@@ -31,10 +31,15 @@ The acceptance channel should enable:
 ```yaml
 generation:
   image:
+    enabled: true
     provider: fal
     model: openai/gpt-image-2
+    reference_model: openai/gpt-image-2/edit
   voice:
+    enabled: true
     provider: elevenlabs
+    voice_id: your_elevenlabs_voice_id
+    model: eleven_v3
   music:
     provider: elevenlabs
     enabled: true
@@ -43,6 +48,7 @@ generation:
     enabled: true
 quality:
   visual:
+    enabled: true
     provider: openai
     model: gpt-4.1-mini
     enforce: true

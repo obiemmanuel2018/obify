@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -110,7 +112,7 @@ def export_nexrender_job(
     )
     job_path = job_path or _default_job_path(request)
     job_path.parent.mkdir(parents=True, exist_ok=True)
-    job_path.write_text(json.dumps(job, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    job_path.write_text(json.dumps(job, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
     return NexrenderJobExport(package=package, job_path=job_path, job=job)
 
 
@@ -122,16 +124,24 @@ def build_nexrender_job(
     output_path: Path,
 ) -> dict[str, Any]:
     render_comp = mapping.render_comp or package.manifest.entry_comp
-    assets = _nexrender_assets(
-        request=request,
-        mapping=mapping,
-    )
+    assets = [
+        *_package_script_assets(package),
+        *_nexrender_assets(
+            request=request,
+            mapping=mapping,
+        ),
+    ]
     template = {
         "src": package.ae_project_path.resolve().as_uri(),
         "composition": render_comp,
     }
+    frame_end = _frame_end_for_duration(request.job.duration_sec)
+    if frame_end is not None:
+        template["frameStart"] = 0
+        template["frameEnd"] = frame_end
     if package.manifest.nexrender.output_module:
         template["outputModule"] = package.manifest.nexrender.output_module
+    if package.manifest.nexrender.output_ext:
         template["outputExt"] = package.manifest.nexrender.output_ext
     return {
         "template": template,
@@ -155,8 +165,16 @@ def build_nexrender_job(
             "template_id": package.id,
             "template_root": package.root.resolve().as_posix(),
             "routing_explanation": request.job.metadata.get("template_routing_explanation") or {},
+            "template_timing_chunk_id": request.job.metadata.get("template_timing_chunk_id"),
+            "template_timing": request.job.metadata.get("template_timing") or {},
         },
     }
+
+
+def _frame_end_for_duration(duration_sec: float | None, *, frame_rate: float = 30.0) -> int | None:
+    if duration_sec is None or duration_sec <= 0:
+        return None
+    return max(1, int(math.ceil(duration_sec * frame_rate)) - 1)
 
 
 def execute_nexrender_job(
@@ -241,12 +259,13 @@ def execute_nexrender_job(
             message="nexrender completed but output was not written",
         )
 
+    trim_message = _trim_to_planned_duration(request.output_path, request.job.duration_sec, settings=settings)
     return RenderJobResult(
         job_id=request.job.job_id,
         output_path=request.output_path,
         success=True,
         renderer="after_effects",
-        message="nexrender render completed",
+        message="; ".join(item for item in ("nexrender render completed", trim_message) if item),
     )
 
 
@@ -270,6 +289,25 @@ def _nexrender_assets(
             continue
         assets.append(_asset_for_slot(request=request, slot=slot, value=value))
     return assets
+
+
+def _package_script_assets(package: Package) -> list[dict[str, Any]]:
+    relink_script = package.root / "scripts" / "obify-relink-footage.jsx"
+    if not relink_script.exists():
+        return []
+    return [
+        {
+            "type": "script",
+            "src": relink_script.resolve().as_uri(),
+            "parameters": [
+                {
+                    "type": "string",
+                    "key": "packageRoot",
+                    "value": str(package.root.resolve()),
+                }
+            ],
+        }
+    ]
 
 
 def _asset_for_slot(
@@ -369,6 +407,63 @@ def _diagnose_nexrender_failure(message: str) -> str:
     return f"{message}\nAdobe diagnosis: {diagnosis}\nAdobe log: {log_path}"
 
 
+def _trim_to_planned_duration(output_path: Path, duration_sec: float | None, *, settings: Settings | None) -> str | None:
+    if duration_sec is None or duration_sec <= 0:
+        return None
+    current = _probe_duration(output_path, settings=settings)
+    if current is None or current <= duration_sec + 0.25:
+        return None
+    ffmpeg = str(settings.ffmpeg.exe) if settings and settings.ffmpeg.exe else "ffmpeg"
+    with tempfile.NamedTemporaryFile(prefix=output_path.stem + "-", suffix=output_path.suffix, delete=False) as handle:
+        temp_path = Path(handle.name)
+    command = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(output_path),
+        "-t",
+        f"{duration_sec:.3f}",
+        "-c",
+        "copy",
+        str(temp_path),
+    ]
+    completed = subprocess.run(command, capture_output=True, text=True)
+    if completed.returncode != 0 or not temp_path.exists() or temp_path.stat().st_size == 0:
+        temp_path.unlink(missing_ok=True)
+        return f"trim skipped: ffmpeg failed to trim AE output to {duration_sec:.3f}s"
+    shutil.move(str(temp_path), str(output_path))
+    return f"trimmed AE output from {current:.3f}s to {duration_sec:.3f}s"
+
+
+def _probe_duration(path: Path, *, settings: Settings | None) -> float | None:
+    ffprobe = "ffprobe"
+    if settings and settings.ffmpeg.exe:
+        ffmpeg_path = Path(settings.ffmpeg.exe)
+        candidate = ffmpeg_path.with_name("ffprobe.exe" if ffmpeg_path.suffix.lower() == ".exe" else "ffprobe")
+        if candidate.exists():
+            ffprobe = str(candidate)
+    command = [
+        ffprobe,
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=nw=1:nk=1",
+        str(path),
+    ]
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+        if completed.returncode != 0:
+            return None
+        return float(completed.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def _handoff_path(request: RenderJobRequest) -> Path:
     return request.output_path.with_suffix(request.output_path.suffix + ".handoff.json")
 
@@ -390,6 +485,8 @@ def _write_failed_handoff(
         "template_renderer": request.job.metadata.get("template_renderer"),
         "template_slots": request.job.metadata.get("template_slots", ()),
         "template_routing_explanation": request.job.metadata.get("template_routing_explanation") or {},
+        "template_timing_chunk_id": request.job.metadata.get("template_timing_chunk_id"),
+        "template_timing": request.job.metadata.get("template_timing") or {},
         "input_asset_ids": request.job.input_asset_ids,
         "status": "failed",
         "execution_supported": False,
@@ -398,7 +495,7 @@ def _write_failed_handoff(
     }
     path = _handoff_path(request)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False), encoding="utf-8")
     return path
 
 
@@ -421,6 +518,8 @@ def _write_nexrender_handoff(
         "template_renderer": request.job.metadata.get("template_renderer"),
         "template_slots": request.job.metadata.get("template_slots", ()),
         "template_routing_explanation": request.job.metadata.get("template_routing_explanation") or {},
+        "template_timing_chunk_id": request.job.metadata.get("template_timing_chunk_id"),
+        "template_timing": request.job.metadata.get("template_timing") or {},
         "input_asset_ids": request.job.input_asset_ids,
         "nexrender_job_path": str(export.job_path),
         "status": status,
@@ -430,5 +529,5 @@ def _write_nexrender_handoff(
     }
     path = _handoff_path(request)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False), encoding="utf-8")
     return path

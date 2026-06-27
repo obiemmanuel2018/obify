@@ -5,10 +5,13 @@ import json
 import os
 import shutil
 import subprocess
+import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import yaml
+import click
 from click.testing import CliRunner
 
 from obify.agents import AgentInput, AgentRegistry, AgentResult
@@ -78,6 +81,9 @@ from obify.domain import (
     TemplatePlan,
     TemplateSlot,
     TemplateSlotFill,
+    TemplateTimingChunk,
+    TemplateTimingPlan,
+    TemplateTimingSlotFill,
     TemplateUsage,
     TemplateUsagePlan,
     TimingCue,
@@ -111,6 +117,7 @@ from obify.pipeline.stages import (
     AssetDecisionStage,
     AssetStage,
     AssemblyStage,
+    BriefResearchStage,
     AudioMixStage,
     CharacterReferenceStage,
     ClipPlanningStage,
@@ -119,6 +126,7 @@ from obify.pipeline.stages import (
     ImportedImageProvider,
     ImportedVideoProvider,
     PlaceholderAssetProvider,
+    PlanQualityStage,
     ProductionBriefStage,
     ResearchRequiredError,
     ResearchStage,
@@ -132,6 +140,7 @@ from obify.pipeline.stages import (
     SoundStage,
     EditorialStage,
     TemplateStage,
+    TemplateTimingStage,
     TemplateDirectionStage,
     TimingAlignmentError,
     TimingStage,
@@ -142,6 +151,7 @@ from obify.pipeline.stages import (
     VoiceoverStage,
 )
 from obify.quality.scene_template_contract import build_scene_template_contract_report
+from obify.quality.source_grounding import build_source_grounding_report
 from obify.quality.visual_review import AgentVisualQualityReviewer
 from obify.quality.approval import (
     build_publish_gate,
@@ -157,6 +167,7 @@ from obify.research import (
     GPTResearcherProvider,
     ManualResearchProvider,
     TavilyResearchProvider,
+    evidence_packet_for_role,
     gpt_researcher_output_to_dossier,
     normalize_research_dossier,
     research_validation_issues,
@@ -178,6 +189,7 @@ from obify.templates.ae_adapter_v2 import AfterEffectsEnvironment, AfterEffectsT
 from obify.templates.library_v2 import discover_template_library_paths, load_template_registry
 from obify.renderers.v2 import FakeV2Renderer, RenderJobRequest, RendererContext
 from obify.renderers.after_effects import AfterEffectsV2Renderer
+from obify.renderers.after_effects.inspector import resolve_after_effects_app
 from obify.renderers.after_effects.nexrender import (
     NexrenderRunner,
     export_nexrender_job,
@@ -189,6 +201,30 @@ from obify.generation.providers.elevenlabs_audio import ElevenLabsAudioProvider
 from obify.generation.providers.fal import FalImageProvider, FalSdkImageClient
 from obify.generation.providers.openai_vision import OpenAIVisionQualityReviewer
 from obify.app.cli.main import cli as public_cli
+from obify.templates.ae_import import AEImportOptions, import_after_effects_template
+
+
+def _write_fake_aepx(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        """
+<Project>
+  <Composition name="Main Render" duration="8">
+    <Layer name="Main Title" type="Text" />
+    <Layer name="Photo Placeholder 01" type="AVLayer" />
+    <Layer name="Video Clip Placeholder" type="AVLayer" />
+  </Composition>
+</Project>
+""".strip(),
+        encoding="utf-8",
+    )
+
+
+def _write_fake_aepx_zip(zip_path: Path, *, arc_prefix: str = "downloaded-template") -> None:
+    source = zip_path.parent / f"{arc_prefix}.aepx"
+    _write_fake_aepx(source)
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.write(source, arcname=f"{arc_prefix}/{source.name}")
 
 
 class _RecordingStage:
@@ -1115,9 +1151,11 @@ def test_v2_producer_agent_receives_research_briefing(tmp_path: Path) -> None:
 
         def __init__(self) -> None:
             self.research = None
+            self.research_packet = None
 
         def run(self, inputs: AgentInput) -> AgentResult:
             self.research = inputs.context.get("research")
+            self.research_packet = inputs.context.get("research_packet")
             return AgentResult(
                 intent={
                     "title": "Research Brief",
@@ -1153,6 +1191,59 @@ def test_v2_producer_agent_receives_research_briefing(tmp_path: Path) -> None:
     assert result.production_brief.metadata["research_status"] == "supplied"
     assert agent.research["source_count"] == 1
     assert agent.research["claims"][0]["claim_id"] == "claim-001"
+    assert agent.research_packet["role"] == "producer"
+    assert agent.research_packet["claims"][0]["claim_id"] == "claim-001"
+    assert "Use only packet claim_ids/source_ids" in agent.research_packet["instructions"][0]
+
+
+def test_v2_research_evidence_packet_selects_relevant_claims_and_sources() -> None:
+    dossier = ResearchDossier(
+        topic="The Vanishing Village",
+        summary="A report about maps, settlement records, and missing villages.",
+        sources=(
+            ResearchSource(
+                source_id="maps",
+                title="Historic Map Archive",
+                url="https://example.test/maps",
+                notes="Digitized maps show changing village labels near the river.",
+            ),
+            ResearchSource(
+                source_id="tax",
+                title="Tax Records",
+                url="https://example.test/tax",
+                notes="Tax records describe settlement obligations and population change.",
+            ),
+        ),
+        claims=(
+            ResearchClaim(
+                claim_id="claim-map",
+                text="Historic maps can show when a settlement label disappears.",
+                source_ids=("maps",),
+            ),
+            ResearchClaim(
+                claim_id="claim-tax",
+                text="Tax records can reveal population and ownership changes.",
+                source_ids=("tax",),
+            ),
+        ),
+        uncertainties=("The exact cause of disappearance may be disputed.",),
+        visual_opportunities=("Use archival map texture and river geography.",),
+        metadata={"status": "ready"},
+    )
+
+    packet = evidence_packet_for_role(
+        dossier,
+        "visual_director",
+        focus_text="Show the archival map and river geography.",
+    )
+
+    assert packet is not None
+    assert packet["role"] == "visual_director"
+    assert packet["claims"][0]["claim_id"] == "claim-map"
+    assert packet["sources"][0]["source_id"] == "maps"
+    assert packet["sources"][0]["notes"].startswith("Digitized maps")
+    assert packet["metadata"]["selected_claim_ids"][0] == "claim-map"
+    assert "Do not put readable factual text" in packet["instructions"][-1]
 
 
 def test_v2_provider_backed_creative_agent_maps_structured_result() -> None:
@@ -1330,6 +1421,9 @@ def test_v2_research_stage_imports_manual_dossier_before_brief(tmp_path: Path) -
     assert result.research.metadata["raw_artifact_path"] == "cache/research/raw-research.json"
     raw_research = context.manifests.read_json(context.project.cache_path("research", "raw-research.json"))
     assert raw_research["raw"]["topic"] == "The Dry Brook"
+    evidence_packets = context.manifests.read_json(context.cache.plan_artifact("research-evidence-packets"))
+    assert evidence_packets["scene_writer"]["role"] == "scene_writer"
+    assert evidence_packets["scene_writer"]["claims"][0]["claim_id"] == "claim-001"
     assert result.production_brief is not None
 
 
@@ -1371,6 +1465,165 @@ def test_v2_research_placeholder_records_requirement_reasons(tmp_path: Path) -> 
     assert result.research.metadata["research_need"] == "standard"
     assert result.research.metadata["requirement"]["policy"] == "factual_keyword"
     assert "news" in result.research.metadata["requirement"]["reasons"]
+
+
+def test_v2_research_stage_does_not_call_configured_provider_when_initial_need_is_none(tmp_path: Path) -> None:
+    class _ExplodingResearchProvider:
+        name = "exploding_research"
+
+        def research(self, context: PipelineContext, state: PipelineState) -> ResearchDossier:
+            raise AssertionError("early research provider should not run without an initial research requirement")
+
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="ep-001",
+        settings={"title": "Original Fiction Story", "research_need": "none"},
+    )
+
+    result = ResearchStage(provider=_ExplodingResearchProvider()).run(context, PipelineState())
+
+    assert result.research is None
+
+
+def test_v2_brief_research_stage_collects_and_normalizes_after_producer_decision(tmp_path: Path) -> None:
+    class _FakeBriefResearchProvider:
+        name = "fake_brief_research"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def research(self, context: PipelineContext, state: PipelineState) -> ResearchDossier:
+            self.calls += 1
+            assert state.production_brief is not None
+            assert state.production_brief.research_need == "standard"
+            return ResearchDossier(
+                topic=state.production_brief.title,
+                sources=(
+                    ResearchSource(
+                        source_id="src-001",
+                        title="Village Archive Map",
+                        url="https://example.test/archive-map",
+                        notes="An archival map labels the village near the river.",
+                    ),
+                ),
+                metadata={"status": "needs_synthesis"},
+            )
+
+    provider = _FakeBriefResearchProvider()
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="ep-001",
+        settings={
+            "title": "The Vanishing Village",
+            "prompt": "Create a documentary mystery about a village missing from modern maps.",
+        },
+    )
+    agents = AgentRegistry(agents={"producer": _FakeProducerAgent(), "story_editor": _FakeStoryEditorAgent()})
+
+    result = PipelineOrchestrator(
+        [
+            ProductionBriefStage(agents=agents),
+            BriefResearchStage(provider=provider),
+            EditorialStage(agents=agents),
+        ]
+    ).run(context)
+
+    assert provider.calls == 1
+    assert result.research is not None
+    assert result.research.metadata["status"] == "ready"
+    assert result.research.metadata["provider"] == "fake_brief_research"
+    assert result.research.metadata["requirement"]["policy"] == "brief"
+    assert result.research.sources[0].source_id == "src-001"
+    assert result.research.claims[0].source_ids == ("src-001",)
+    assert result.require_editorial().metadata["research_status"] == "ready"
+
+
+def test_v2_brief_research_stage_replaces_link_only_research(tmp_path: Path) -> None:
+    class _FakeBriefResearchProvider:
+        name = "fake_brief_research"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def research(self, context: PipelineContext, state: PipelineState) -> ResearchDossier:
+            self.calls += 1
+            return ResearchDossier(
+                topic="The Vanishing Village",
+                summary=(
+                    "Digital mapping can reveal changes in historical settlement patterns "
+                    "([HIS 218 Maps](https://example.test/maps))."
+                ),
+                sources=(
+                    ResearchSource(
+                        source_id="maps",
+                        title="HIS 218 Maps",
+                        url="https://example.test/maps",
+                    ),
+                ),
+                metadata={"status": "needs_normalization"},
+            )
+
+    provider = _FakeBriefResearchProvider()
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001", settings={})
+    state = PipelineState(
+        production_brief=ProductionBrief(
+            title="The Vanishing Village",
+            premise="A source-grounded mystery documentary.",
+            research_need="standard",
+        ),
+        research=ResearchDossier(
+            topic="The Vanishing Village",
+            sources=(ResearchSource(source_id="src-001", title="Loose search result", url="https://example.test/loose"),),
+            metadata={"status": "needs_sources"},
+        ),
+    )
+
+    result = BriefResearchStage(provider=provider).run(context, state)
+
+    assert provider.calls == 1
+    assert result.research is not None
+    assert result.research.metadata["status"] == "ready"
+    assert result.research.claims[0].source_ids == ("maps",)
+
+
+def test_v2_brief_research_stage_refreshes_old_normalized_research(tmp_path: Path) -> None:
+    class _FakeBriefResearchProvider:
+        name = "fake_brief_research"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def research(self, context: PipelineContext, state: PipelineState) -> ResearchDossier:
+            self.calls += 1
+            return ResearchDossier(
+                topic="The Vanishing Village",
+                summary="A cited report claim is supported by the archive ([Archive](https://example.test/archive)).",
+                sources=(ResearchSource(source_id="archive", title="Archive", url="https://example.test/archive"),),
+                metadata={"status": "needs_normalization"},
+            )
+
+    provider = _FakeBriefResearchProvider()
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001", settings={})
+    state = PipelineState(
+        production_brief=ProductionBrief(
+            title="The Vanishing Village",
+            premise="A source-grounded mystery documentary.",
+            research_need="standard",
+        ),
+        research=ResearchDossier(
+            topic="The Vanishing Village",
+            sources=(ResearchSource(source_id="old", title="Old Source", url="https://example.test/old"),),
+            claims=(ResearchClaim(claim_id="claim-001", text="Old claim.", source_ids=("old",)),),
+            metadata={"source": "normalized", "status": "ready", "normalizer_version": 1},
+        ),
+    )
+
+    result = BriefResearchStage(provider=provider).run(context, state)
+
+    assert provider.calls == 1
+    assert result.research is not None
+    assert result.research.metadata["normalizer_version"] == 4
+    assert result.research.claims[0].source_ids == ("archive",)
 
 
 def test_v2_research_stage_blocks_unknown_claim_source_ids(tmp_path: Path) -> None:
@@ -1587,7 +1840,11 @@ def test_v2_editorial_stage_normalizes_source_notes_to_claim_and_source_ids(tmp_
         name = "source_note_story_editor"
         role = "story_editor"
 
+        def __init__(self) -> None:
+            self.research_packet = None
+
         def run(self, inputs: AgentInput) -> AgentResult:
+            self.research_packet = inputs.context.get("research_packet")
             return AgentResult(
                 intent={
                     "title": "Sourced Editorial",
@@ -1619,10 +1876,13 @@ def test_v2_editorial_stage_normalizes_source_notes_to_claim_and_source_ids(tmp_
             ),
         ),
     )
-    agents = AgentRegistry(agents={"story_editor": _SourceNoteStoryEditorAgent()})
+    agent = _SourceNoteStoryEditorAgent()
+    agents = AgentRegistry(agents={"story_editor": agent})
 
     result = PipelineOrchestrator([EditorialStage(agents=agents), ScriptStage()]).run(context, state)
 
+    assert agent.research_packet["role"] == "story_editor"
+    assert agent.research_packet["claims"][0]["claim_id"] == "claim-001"
     beat = result.require_editorial().beats[0]
     assert beat.metadata["source_notes"] == ("The brook dried up",)
     assert beat.metadata["claim_ids"] == ("claim-001",)
@@ -1700,7 +1960,11 @@ def test_v2_scene_writer_agent_normalizes_research_evidence_into_scenes(tmp_path
         name = "source_aware_scene_writer"
         role = "scene_writer"
 
+        def __init__(self) -> None:
+            self.research_packet = None
+
         def run(self, inputs: AgentInput) -> AgentResult:
+            self.research_packet = inputs.context.get("research_packet")
             return AgentResult(
                 intent={
                     "title": "Sourced Scene Writer Script",
@@ -1717,7 +1981,8 @@ def test_v2_scene_writer_agent_normalizes_research_evidence_into_scenes(tmp_path
             )
 
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
-    agents = AgentRegistry(agents={"scene_writer": _SourceAwareSceneWriterAgent()})
+    agent = _SourceAwareSceneWriterAgent()
+    agents = AgentRegistry(agents={"scene_writer": agent})
     state = PipelineState(
         episode=EpisodePlan(episode_id="ep-001", title="The Dry Brook"),
         production_brief=ProductionBrief(title="The Dry Brook", premise="A produced story.", research_need="quick"),
@@ -1740,12 +2005,122 @@ def test_v2_scene_writer_agent_normalizes_research_evidence_into_scenes(tmp_path
     segment = result.require_script().segments[0]
     scene = result.scenes[0]
 
+    assert agent.research_packet["role"] == "scene_writer"
+    assert agent.research_packet["claims"][0]["claim_id"] == "claim-001"
     assert segment.metadata["source_notes"] == ("The brook dried up",)
     assert segment.metadata["claim_ids"] == ("claim-001",)
     assert segment.metadata["source_ids"] == ("src-001",)
     assert scene.metadata["claim_ids"] == ("claim-001",)
     assert scene.beats[0].metadata["source_ids"] == ("src-001",)
     assert scene.beats[0].metadata["template_tags"] == ["documentary", "timeline"]
+
+
+def test_v2_plan_quality_stage_blocks_thin_unsourced_plans(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Vanishing Village", target_duration_sec=480.0),
+        production_brief=ProductionBrief(
+            title="The Vanishing Village",
+            premise="A researched documentary mystery.",
+            research_need="deep",
+        ),
+        research=ResearchDossier(topic="The Vanishing Village", metadata={"status": "required_not_collected"}),
+        editorial=EditorialPlan(
+            title="The Vanishing Village",
+            premise="A researched documentary mystery.",
+            beats=(
+                EditorialBeat(
+                    beat_id="editorial-001",
+                    summary="A single generic intro beat.",
+                    purpose="intro",
+                    metadata={"visual_anchor": "Misty village map"},
+                ),
+            ),
+        ),
+        script=ScriptPlan(
+            title="The Vanishing Village",
+            segments=(
+                ScriptSegment(
+                    segment_id="scene-001",
+                    scene_id="intro",
+                    text="A short documentary opening.",
+                    estimated_duration_sec=30.0,
+                    metadata={"visual_anchor": "Misty village map", "template_tags": ("intro",)},
+                ),
+            ),
+            metadata={"source": "scene_writer_agent"},
+        ),
+        scenes=(
+            ScenePlan(
+                scene_id="intro",
+                title="Intro",
+                narration="A short documentary opening.",
+                estimated_duration_sec=30.0,
+                desired_template_tags=("intro",),
+                beats=(SceneBeat(beat_id="beat-001", purpose="establish", description="Misty village map"),),
+            ),
+        ),
+    )
+
+    result = PlanQualityStage().run(context, state)
+
+    report = result.artifacts["plan_quality"]
+    assert report["status"] == "blocked"
+    assert report["editorial_beats"] == 1
+    assert any(finding["category"] == "research" for finding in report["findings"])
+    assert any(finding["category"] == "editorial" for finding in report["findings"])
+    assert context.cache.plan_artifact("plan-quality").exists()
+
+
+def test_v2_plan_quality_stage_approves_substantial_source_free_story_plans(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    beats = tuple(
+        EditorialBeat(
+            beat_id=f"editorial-{index:03d}",
+            summary=f"Beat {index} develops the mystery with a clear turn.",
+            purpose="intro" if index == 1 else "outro" if index == 6 else "body",
+            metadata={"visual_anchor": f"Visual anchor {index}", "viewer_question": f"Question {index}"},
+        )
+        for index in range(1, 7)
+    )
+    segments = tuple(
+        ScriptSegment(
+            segment_id=f"scene-{index:03d}",
+            scene_id=f"scene-{index:03d}",
+            text=f"Narration segment {index}.",
+            estimated_duration_sec=80.0,
+            metadata={"visual_anchor": f"Visual anchor {index}", "template_tags": ("documentary",)},
+        )
+        for index in range(1, 7)
+    )
+    scenes = tuple(
+        ScenePlan(
+            scene_id=f"scene-{index:03d}",
+            title=f"Scene {index}",
+            narration=f"Narration segment {index}.",
+            estimated_duration_sec=80.0,
+            desired_template_tags=("documentary",),
+            beats=(
+                SceneBeat(beat_id=f"beat-{index:03d}-001", purpose="setup", description=f"Visual anchor {index} A"),
+                SceneBeat(beat_id=f"beat-{index:03d}-002", purpose="turn", description=f"Visual anchor {index} B"),
+            ),
+        )
+        for index in range(1, 7)
+    )
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="Original Mystery", target_duration_sec=480.0),
+        production_brief=ProductionBrief(title="Original Mystery", premise="A fictional mystery.", research_need="none"),
+        editorial=EditorialPlan(title="Original Mystery", premise="A fictional mystery.", beats=beats),
+        script=ScriptPlan(title="Original Mystery", segments=segments, metadata={"source": "scene_writer_agent"}),
+        scenes=scenes,
+    )
+
+    result = PlanQualityStage().run(context, state)
+
+    report = result.artifacts["plan_quality"]
+    assert report["status"] == "approved"
+    assert report["duration_ratio"] == 1.0
+    assert report["findings"] == []
 
 
 def test_v2_script_stage_rejects_unsourced_researched_scene_writer_output(tmp_path: Path) -> None:
@@ -2159,6 +2534,77 @@ def test_v2_visual_stage_can_use_visual_director_agent(tmp_path: Path) -> None:
 
     assert result.assets is not None
     assert result.assets.requests[0].prompt == "Elijah waits by a dry brook cinematic establishing image"
+
+
+def test_v2_visual_director_receives_scene_specific_research_packet(tmp_path: Path) -> None:
+    class _ResearchAwareVisualAgent:
+        name = "research_aware_visual_director"
+        role = "visual_director"
+
+        def __init__(self) -> None:
+            self.research_packet = None
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            self.research_packet = inputs.context.get("research_packet")
+            return AgentResult(
+                intent={
+                    "prompt": "Cinematic archival-map inspired village visual, no readable text.",
+                    "composition_notes": ["map texture", "river geography"],
+                },
+                confidence=0.82,
+            )
+
+    scene = ScenePlan(
+        scene_id="scene-001",
+        title="The Vanishing Village",
+        narration="Historic maps show the village label disappearing near the river.",
+        beats=(
+            SceneBeat(
+                beat_id="beat-001",
+                purpose="evidence",
+                description="An archival map motif with a river and missing village marker.",
+                metadata={"claim_ids": ("claim-map",), "source_ids": ("maps",)},
+            ),
+        ),
+        metadata={"claim_ids": ("claim-map",), "source_ids": ("maps",)},
+    )
+    agent = _ResearchAwareVisualAgent()
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Vanishing Village"),
+        scenes=(scene,),
+        timing=TimingPlan(duration_sec=8.0),
+        research=ResearchDossier(
+            topic="The Vanishing Village",
+            sources=(
+                ResearchSource(
+                    source_id="maps",
+                    title="Historic Map Archive",
+                    notes="Digitized maps show changing village labels near the river.",
+                ),
+            ),
+            claims=(
+                ResearchClaim(
+                    claim_id="claim-map",
+                    text="Historic maps can show when a settlement label disappears.",
+                    source_ids=("maps",),
+                ),
+            ),
+            metadata={"status": "ready"},
+        ),
+    )
+
+    result = VisualStage(agents=AgentRegistry(agents={}).with_agent(agent)).run(
+        PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001"),
+        state,
+    )
+
+    assert agent.research_packet["role"] == "visual_director"
+    assert agent.research_packet["claims"][0]["claim_id"] == "claim-map"
+    assert agent.research_packet["sources"][0]["source_id"] == "maps"
+    request = result.assets.requests[0]  # type: ignore[union-attr]
+    assert request.metadata["claim_ids"] == ("claim-map",)
+    assert request.metadata["source_ids"] == ("maps",)
+    assert request.metadata["visual_director_composition_notes"] == ("map texture", "river geography")
 
 
 def test_v2_visual_stage_reuses_cached_asset_requests_without_rerunning_agent(tmp_path: Path) -> None:
@@ -4324,11 +4770,20 @@ def test_v2_production_pipeline_options_pass_agents_to_template_stage(tmp_path: 
 
 def test_v2_standard_production_pipeline_starts_with_production_brief() -> None:
     stages = build_production_stages(ProductionPipelineOptions(include_review=False))
+    names = tuple(stage.name for stage in stages)
 
-    assert tuple(stage.name for stage in stages[:4]) == ("research", "production_brief", "editorial", "script")
-    assert "clip_planning" in tuple(stage.name for stage in stages)
-    assert tuple(stage.name for stage in stages)[7:11] == ("clip_planning", "template_direction", "copy", "visual")
-    assert tuple(stage.name for stage in stages)[11:15] == ("character_reference", "continuity", "sound", "asset_decisions")
+    assert tuple(stage.name for stage in stages[:5]) == (
+        "research",
+        "production_brief",
+        "brief_research",
+        "editorial",
+        "script",
+    )
+    assert names[5:7] == ("scene", "plan_quality")
+    assert "clip_planning" in names
+    assert names[9:13] == ("clip_planning", "template_direction", "copy", "visual")
+    assert names[13:17] == ("character_reference", "continuity", "sound", "asset_decisions")
+    assert names.index("template_timing") == names.index("render") - 1
 
 
 def test_v2_render_stage_blocks_unavailable_template_renderer(tmp_path: Path) -> None:
@@ -4389,6 +4844,143 @@ def test_v2_render_stage_can_fallback_when_template_renderer_is_unavailable(tmp_
     assert job.metadata["requested_renderer"] == "after_effects"
     assert job.metadata["fallback_renderer"] == "ffmpeg"
     assert job.metadata["fallback_reason"] == "requested_renderer_unavailable"
+
+
+def test_v2_template_timing_stage_repeats_ae_template_slots_over_voice_timed_clips(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    scene = ScenePlan(scene_id="scene-001", title="The Timeline", narration="One. Two. Three.")
+    clips = (
+        Clip(clip_id="clip-001", scene_id=scene.scene_id, start_sec=0.0, end_sec=2.0),
+        Clip(clip_id="clip-002", scene_id=scene.scene_id, start_sec=2.0, end_sec=4.0),
+        Clip(clip_id="clip-003", scene_id=scene.scene_id, start_sec=4.0, end_sec=6.0),
+    )
+    assets = tuple(
+        AssetRef(
+            asset_id=f"visual-{index:03d}",
+            kind="image",
+            path=f"cache/assets/image/visual-{index:03d}.png",
+            scene_id=scene.scene_id,
+            metadata={"clip_id": clip.clip_id},
+        )
+        for index, clip in enumerate(clips, 1)
+    )
+    assignment = TemplateAssignment(
+        assignment_id="template-scene-001",
+        scene_id=scene.scene_id,
+        template_id="photo-slideshow",
+        renderer="after_effects",
+        slot_fills=(
+            TemplateSlotFill(slot_id="image_1", kind="image", value="placeholder-1.png", asset_id="placeholder-1"),
+            TemplateSlotFill(slot_id="image_2", kind="image", value="placeholder-2.png", asset_id="placeholder-2"),
+        ),
+        metadata={
+            "entry_comp": "Render me!",
+            "slot_timings": {
+                "image_1": {"start_sec": 0.0, "end_sec": 2.0},
+                "image_2": {"start_sec": 2.0, "end_sec": 4.0},
+            },
+        },
+    )
+    state = PipelineState(
+        scenes=(scene,),
+        clips=ClipPlan(clips=clips),
+        assets=AssetPlan(assets=assets),
+        templates=TemplatePlan(assignments=(assignment,)),
+    )
+
+    result = TemplateTimingStage().run(context, state)
+
+    assert result.template_timing is not None
+    assert len(result.template_timing.chunks) == 2
+    first, second = result.template_timing.chunks
+    assert first.clip_ids == ("clip-001", "clip-002")
+    assert first.start_sec == 0.0
+    assert first.end_sec == 4.0
+    assert first.slot_fills[0].asset_id == "visual-001"
+    assert first.slot_fills[0].voice_start_sec == 0.0
+    assert first.slot_fills[0].template_end_sec == 2.0
+    assert second.clip_ids == ("clip-003",)
+    assert second.slot_fills[0].asset_id == "visual-003"
+    assert second.metadata["template_timing_strategy"] == "repeat_template_grammar"
+
+
+def test_v2_render_stage_creates_after_effects_jobs_from_template_timing_chunks(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    scene = ScenePlan(scene_id="scene-001", title="The Timeline", narration="One. Two.")
+    assignment = TemplateAssignment(
+        assignment_id="template-scene-001",
+        scene_id=scene.scene_id,
+        template_id="photo-slideshow",
+        renderer="after_effects",
+        metadata={"entry_comp": "Render me!"},
+    )
+    chunks = (
+        TemplateTimingChunk(
+            chunk_id="scene-001-ae-chunk-001",
+            scene_id=scene.scene_id,
+            template_id=assignment.template_id,
+            renderer="after_effects",
+            assignment_id=assignment.assignment_id,
+            render_comp="Render me!",
+            start_sec=0.0,
+            end_sec=3.0,
+            clip_ids=("clip-001",),
+            repeat_index=1,
+            slot_fills=(
+                TemplateTimingSlotFill(
+                    slot_id="image_1",
+                    kind="image",
+                    value="cache/assets/image/visual-001.png",
+                    asset_id="visual-001",
+                    clip_id="clip-001",
+                    voice_start_sec=0.0,
+                    voice_end_sec=3.0,
+                ),
+            ),
+        ),
+        TemplateTimingChunk(
+            chunk_id="scene-001-ae-chunk-002",
+            scene_id=scene.scene_id,
+            template_id=assignment.template_id,
+            renderer="after_effects",
+            assignment_id=assignment.assignment_id,
+            render_comp="Render me!",
+            start_sec=3.0,
+            end_sec=6.0,
+            clip_ids=("clip-002",),
+            repeat_index=2,
+            slot_fills=(
+                TemplateTimingSlotFill(
+                    slot_id="image_1",
+                    kind="image",
+                    value="cache/assets/image/visual-002.png",
+                    asset_id="visual-002",
+                    clip_id="clip-002",
+                    voice_start_sec=3.0,
+                    voice_end_sec=6.0,
+                ),
+            ),
+        ),
+    )
+    state = PipelineState(
+        scenes=(scene,),
+        timing=TimingPlan(duration_sec=6.0),
+        templates=TemplatePlan(assignments=(assignment,)),
+        template_timing=TemplateTimingPlan(chunks=chunks),
+    )
+
+    result = RenderStage(available_renderers=("after_effects",), unavailable_renderer_policy="block").run(context, state)
+
+    assert result.render is not None
+    assert len(result.render.jobs) == 2
+    first, second = result.render.jobs
+    assert first.renderer == "after_effects"
+    assert first.duration_sec == 3.0
+    assert first.output_path.endswith("scene-001-ae-chunk-001.after_effects.mp4")
+    assert first.input_asset_ids == ("visual-001",)
+    assert first.metadata["template_timing_chunk_id"] == "scene-001-ae-chunk-001"
+    assert first.metadata["template_slots"][0]["clip_id"] == "clip-001"
+    assert second.metadata["template_timing_repeat_index"] == 2
 
 
 def test_v2_production_mode_policy_prefers_safe_ffmpeg_defaults() -> None:
@@ -4703,6 +5295,13 @@ def test_v2_nexrender_export_converts_render_job_to_job_json(tmp_path: Path) -> 
             "template_id": "ae-history-timeline",
             "template_renderer": "after_effects",
             "template_routing_explanation": {"selected_template_id": "ae-history-timeline"},
+            "template_timing_chunk_id": "scene-001-ae-chunk-001",
+            "template_timing": {
+                "chunk_id": "scene-001-ae-chunk-001",
+                "start_sec": 0.0,
+                "end_sec": 4.2,
+                "clip_ids": ("clip-001",),
+            },
             "template_slots": (
                 {"slot_id": "headline", "kind": "text", "value": "The War Timeline"},
                 {
@@ -4726,10 +5325,14 @@ def test_v2_nexrender_export_converts_render_job_to_job_json(tmp_path: Path) -> 
     assert export.job_path == project / "cache" / "ae" / "nexrender" / "render-scene-001.json"
     assert export.job["template"]["composition"] == "Main Render"
     assert export.job["template"]["src"].endswith("/project.aep")
+    assert export.job["template"]["frameStart"] == 0
+    assert export.job["template"]["frameEnd"] == 125
     assert export.job["template"]["outputModule"] == "H.264"
     assert export.job["template"]["outputExt"] == "mp4"
     assert export.job["metadata"]["engine"] == "nexrender"
     assert export.job["metadata"]["routing_explanation"]["selected_template_id"] == "ae-history-timeline"
+    assert export.job["metadata"]["template_timing_chunk_id"] == "scene-001-ae-chunk-001"
+    assert export.job["metadata"]["template_timing"]["clip_ids"] == ("clip-001",)
     assert export.job["assets"][0] == {
         "type": "data",
         "composition": "Main Render",
@@ -4743,6 +5346,84 @@ def test_v2_nexrender_export_converts_render_job_to_job_json(tmp_path: Path) -> 
     assert export.job["assets"][1]["src"].startswith("file:")
     assert export.job["actions"]["postrender"][0]["module"] == "@nexrender/action-encode"
     assert json.loads(export.job_path.read_text(encoding="utf-8"))["metadata"]["job_id"] == "render-scene-001"
+
+
+def test_v2_nexrender_export_includes_package_footage_relink_script(tmp_path: Path) -> None:
+    project = tmp_path / "episode-001"
+    templates_dir = project / "templates"
+    package_path = templates_dir / "ae-history-timeline"
+    _write_nexrender_ready_template_package(package_path)
+    script_path = package_path / "scripts" / "obify-relink-footage.jsx"
+    script_path.parent.mkdir()
+    script_path.write_text("// relink package footage\n", encoding="utf-8")
+    visual_path = project / "cache" / "assets" / "image" / "visual-001.png"
+    visual_path.parent.mkdir(parents=True)
+    visual_path.write_bytes(b"fake image")
+    job = RenderJob(
+        job_id="render-scene-001",
+        renderer="after_effects",
+        scene_id="scene-001",
+        output_path="cache/renders/scene-001.after_effects.mp4",
+        duration_sec=4.2,
+        template_assignment_id="template-scene-001",
+        input_asset_ids=("visual-001",),
+        status="ready",
+        metadata={
+            "template_id": "ae-history-timeline",
+            "template_slots": (
+                {
+                    "slot_id": "photo",
+                    "kind": "image",
+                    "value": "cache/assets/image/visual-001.png",
+                    "asset_id": "visual-001",
+                },
+            ),
+        },
+    )
+    request = RenderJobRequest(
+        job=job,
+        context=RendererContext(project_root=project, artifacts={"visual-001": visual_path}),
+    )
+    settings = Settings(after_effects=AfterEffectsSettings(templates_dir=templates_dir))
+
+    export = export_nexrender_job(request, settings=settings)
+
+    assert export.job["assets"][0]["type"] == "script"
+    assert export.job["assets"][0]["src"].endswith("/scripts/obify-relink-footage.jsx")
+    assert export.job["assets"][0]["parameters"] == [
+        {"type": "string", "key": "packageRoot", "value": str(package_path.resolve())}
+    ]
+    assert export.job["assets"][1]["type"] == "image"
+
+
+def test_v2_nexrender_export_preserves_output_ext_without_output_module(tmp_path: Path) -> None:
+    project = tmp_path / "episode-001"
+    templates_dir = project / "templates"
+    package_path = templates_dir / "ae-history-timeline"
+    _write_nexrender_ready_template_package(package_path)
+    manifest_path = package_path / "template.obify.yaml"
+    manifest_path.write_text(
+        manifest_path.read_text(encoding="utf-8").replace("  output_module: H.264\n", ""),
+        encoding="utf-8",
+    )
+    job = RenderJob(
+        job_id="render-scene-001",
+        renderer="after_effects",
+        scene_id="scene-001",
+        output_path="cache/renders/scene-001.after_effects.mp4",
+        duration_sec=4.2,
+        template_assignment_id="template-scene-001",
+        input_asset_ids=(),
+        status="ready",
+        metadata={"template_id": "ae-history-timeline", "template_slots": ()},
+    )
+    request = RenderJobRequest(job=job, context=RendererContext(project_root=project, artifacts={}))
+    settings = Settings(after_effects=AfterEffectsSettings(templates_dir=templates_dir))
+
+    export = export_nexrender_job(request, settings=settings)
+
+    assert "outputModule" not in export.job["template"]
+    assert export.job["template"]["outputExt"] == "mp4"
 
 
 def test_v2_nexrender_production_execution_requires_template_trust(tmp_path: Path) -> None:
@@ -5821,11 +6502,14 @@ def test_v2_real_channel_candidate_selection_accepts_publish_episode(tmp_path: P
         "  profile: publish\n"
         "generation:\n"
         "  image:\n"
+        "    enabled: true\n"
         "    provider: fal\n"
         "    model: fal-ai/imagen4/preview\n"
         "  voice:\n"
+        "    enabled: true\n"
         "    provider: elevenlabs\n"
         "    voice_id: voice-123\n"
+        "    model: eleven_v3\n"
         "inputs:\n"
         "  inherit_channel_existing_assets: true\n",
         encoding="utf-8",
@@ -5880,6 +6564,110 @@ def test_v2_project_settings_inherit_channel_research_without_episode_config(tmp
     assert settings["prompt"] == "Channel default documentary prompt."
     assert settings["research"]["provider"] == "gpt_researcher"
     assert settings["research"]["query"] == "channel-level research query"
+
+
+def test_v2_project_settings_reads_episode_source_file(tmp_path: Path) -> None:
+    from obify.app.cli import commands as commands_module
+
+    episode = tmp_path / "channels" / "studio" / "videos" / "long-story"
+    episode.mkdir(parents=True)
+    (episode / "obify.yaml").write_text(
+        "title: Long Story\n"
+        "prompt: Turn this long story into a cinematic episode.\n"
+        "source_file: input.md\n",
+        encoding="utf-8",
+    )
+    (episode / "input.md").write_text(
+        "Line one of a long source story.\n"
+        "Line two adds more context.\n"
+        "Line three explains the stakes.\n",
+        encoding="utf-8",
+    )
+
+    settings = commands_module._v2_project_settings(episode)
+
+    assert settings["title"] == "Long Story"
+    assert not settings["prompt"].startswith("Turn this long story into a cinematic episode.")
+    assert "Line two adds more context." in settings["prompt"]
+
+
+def test_v2_project_settings_falls_back_to_input_markdown(tmp_path: Path) -> None:
+    from obify.app.cli import commands as commands_module
+
+    episode = tmp_path / "channels" / "studio" / "videos" / "input-fallback"
+    episode.mkdir(parents=True)
+    (episode / "obify.yaml").write_text("title: Input Fallback\n", encoding="utf-8")
+    (episode / "input.md").write_text("A long source idea from input.md.", encoding="utf-8")
+
+    settings = commands_module._v2_project_settings(episode)
+
+    assert settings["prompt"] == "A long source idea from input.md."
+
+
+def test_v2_project_settings_reports_missing_source_file(tmp_path: Path) -> None:
+    from obify.app.cli import commands as commands_module
+
+    episode = tmp_path / "channels" / "studio" / "videos" / "missing-source"
+    episode.mkdir(parents=True)
+    (episode / "obify.yaml").write_text(
+        "title: Missing Source\n"
+        "source_file: input.md\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(click.ClickException, match="source_file is missing"):
+        commands_module._v2_project_settings(episode)
+
+
+def test_v2_project_settings_cli_prompt_overrides_missing_source_file(tmp_path: Path) -> None:
+    from obify.app.cli import commands as commands_module
+
+    episode = tmp_path / "channels" / "studio" / "videos" / "prompt-override"
+    episode.mkdir(parents=True)
+    (episode / "obify.yaml").write_text(
+        "title: Prompt Override\n"
+        "source_file: input.md\n",
+        encoding="utf-8",
+    )
+
+    settings = commands_module._v2_project_settings(episode, prompt="Use this direct prompt.")
+
+    assert settings["prompt"] == "Use this direct prompt."
+
+
+def test_v2_project_settings_falls_back_to_legacy_yaml_prompt_when_no_source_file(tmp_path: Path) -> None:
+    from obify.app.cli import commands as commands_module
+
+    episode = tmp_path / "channels" / "studio" / "videos" / "legacy-prompt"
+    episode.mkdir(parents=True)
+    (episode / "obify.yaml").write_text(
+        "title: Legacy Prompt\n"
+        "prompt: Use this old YAML prompt as a fallback.\n",
+        encoding="utf-8",
+    )
+
+    settings = commands_module._v2_project_settings(episode)
+
+    assert settings["prompt"] == "Use this old YAML prompt as a fallback."
+
+
+def test_v2_project_settings_rejects_scaffold_input_guide_text(tmp_path: Path) -> None:
+    from obify.app.cli import commands as commands_module
+
+    episode = tmp_path / "channels" / "studio" / "videos" / "starter-guide"
+    episode.mkdir(parents=True)
+    (episode / "obify.yaml").write_text(
+        "title: Starter Guide\n"
+        "source_file: input.md\n",
+        encoding="utf-8",
+    )
+    (episode / "input.md").write_text(
+        commands_module._episode_input_markdown(title="Starter Guide"),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(click.ClickException, match="source_file still contains the starter guide"):
+        commands_module._v2_project_settings(episode)
 
 
 def test_v2_project_settings_episode_research_overrides_channel_defaults(tmp_path: Path) -> None:
@@ -6423,6 +7211,144 @@ def _review_ready_state(project_root: Path) -> PipelineState:
     )
 
 
+def test_v2_source_grounding_report_accepts_research_handoff(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
+    state = (
+        _review_ready_state(context.project.root)
+        .with_production_brief(
+            ProductionBrief(
+                title="The Dry Brook",
+                premise="A researched documentary.",
+                research_need="standard",
+            )
+        )
+        .with_research(
+            ResearchDossier(
+                topic="The Dry Brook",
+                sources=(ResearchSource(source_id="src-001", title="1 Kings 17"),),
+                claims=(
+                    ResearchClaim(
+                        claim_id="claim-001",
+                        text="Elijah waited by the brook Cherith.",
+                        source_ids=("src-001",),
+                    ),
+                ),
+                metadata={"status": "ready"},
+            )
+        )
+        .with_editorial(
+            EditorialPlan(
+                title="The Dry Brook",
+                premise="A researched documentary.",
+                beats=(
+                    EditorialBeat(
+                        beat_id="beat-001",
+                        summary="Elijah waited by the brook Cherith.",
+                        metadata={"source_ids": ("src-001",), "claim_ids": ("claim-001",)},
+                    ),
+                ),
+            )
+        )
+        .with_script(
+            ScriptPlan(
+                title="The Dry Brook",
+                segments=(
+                    ScriptSegment(
+                        segment_id="segment-001",
+                        scene_id="scene-001",
+                        text="Elijah waited by the brook Cherith.",
+                        metadata={"source_ids": ("src-001",), "claim_ids": ("claim-001",)},
+                    ),
+                ),
+            )
+        )
+        .with_scenes(
+            (
+                ScenePlan(
+                    scene_id="scene-001",
+                    title="The Dry Brook",
+                    narration="Elijah waited by the brook Cherith.",
+                    metadata={"source_ids": ("src-001",), "claim_ids": ("claim-001",)},
+                    beats=(
+                        SceneBeat(
+                            beat_id="beat-001",
+                            purpose="establish",
+                            description="Elijah beside the brook Cherith.",
+                            metadata={"source_ids": ("src-001",), "claim_ids": ("claim-001",)},
+                        ),
+                    ),
+                ),
+            )
+        )
+        .with_assets(
+            AssetPlan(
+                requests=(
+                    AssetRequest(
+                        request_id="visual-001",
+                        kind="image",
+                        scene_id="scene-001",
+                        prompt="Elijah beside the brook Cherith.",
+                        metadata={"source_ids": ("src-001",), "claim_ids": ("claim-001",)},
+                    ),
+                )
+            )
+        )
+    )
+
+    report = build_source_grounding_report(state)
+
+    assert report["status"] == "ready"
+    assert report["ready"] is True
+    assert report["issue_count"] == 0
+    assert {check["stage"] for check in report["checks"]} >= {
+        "producer",
+        "editorial",
+        "script",
+        "scene",
+        "visual",
+        "review",
+    }
+
+
+def test_v2_review_stage_blocks_researched_script_without_evidence(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
+    state = (
+        _review_ready_state(context.project.root)
+        .with_production_brief(
+            ProductionBrief(
+                title="The Dry Brook",
+                premise="A researched documentary.",
+                research_need="standard",
+            )
+        )
+        .with_research(
+            ResearchDossier(
+                topic="The Dry Brook",
+                sources=(ResearchSource(source_id="src-001", title="1 Kings 17"),),
+                claims=(
+                    ResearchClaim(
+                        claim_id="claim-001",
+                        text="Elijah waited by the brook Cherith.",
+                        source_ids=("src-001",),
+                    ),
+                ),
+                metadata={"status": "ready"},
+            )
+        )
+    )
+
+    result = ReviewStage().run(context, state)
+
+    assert result.review is not None
+    assert result.review.passed is False
+    assert result.review.metadata["source_grounding_status"] == "blocked"
+    assert result.review.metadata["source_grounding_ready"] == "false"
+    assert any("without valid source_ids or claim_ids" in finding.message for finding in result.review.findings)
+    report = json.loads(context.cache.review_artifact("source-grounding").read_text(encoding="utf-8"))
+    assert report["required"] is True
+    assert report["issue_count"] > 0
+
+
 def test_v2_review_stage_adds_quality_reviewer_agent_findings(tmp_path: Path) -> None:
     class _FakeQualityReviewer:
         name = "fake_publish_quality_reviewer"
@@ -6487,6 +7413,8 @@ def test_v2_review_stage_passes_reviewer_media_inputs_to_agent(tmp_path: Path) -
 
         def run(self, inputs: AgentInput) -> AgentResult:
             assert inputs.context["media_input_count"] == 3
+            assert inputs.context["source_grounding"]["status"] == "ready"
+            assert inputs.context["source_grounding"]["ready"] is True
             by_kind = {item["kind"]: item for item in inputs.context["media_inputs"]}
             assert by_kind["final_video"]["path"] == "dist/final.mp4"
             assert by_kind["final_video"]["exists"] is True
@@ -7126,6 +8054,14 @@ def test_v2_production_pipeline_preset_runs_planning_mode(tmp_path: Path) -> Non
     assert (context.project.root / "cache" / "plans" / "episode-plan.json").exists()
     assert (context.project.root / "cache" / "plans" / "editorial-plan.json").exists()
     assert (context.project.root / "cache" / "plans" / "script-plan.json").exists()
+    script_markdown = context.project.root / "script.md"
+    assert script_markdown.exists()
+    assert not (context.project.root / "cache" / "plans" / "script.md").exists()
+    script_text = script_markdown.read_text(encoding="utf-8")
+    assert script_text.startswith("# Elijah And The Dry Brook")
+    assert "## Narration" in script_text
+    assert "Elijah is sent to a dry brook." in script_text
+    assert "**Visual:**" in script_text
     assert (context.project.root / "cache" / "plans" / "scene-plan.json").exists()
     assert (context.project.root / "cache" / "plans" / "template-plan.json").exists()
     latest = context.manifests.read_json(context.cache.pipeline_artifact("latest"))
@@ -7199,13 +8135,23 @@ def test_v2_storage_layout_and_manifest_round_trip(tmp_path: Path) -> None:
     registry = ArtifactRegistry().add(artifact)
 
     manifest_path = project.manifest_path("artifacts")
-    store.write_json(manifest_path, {"artifacts": registry.as_manifest(root=project.root)})
+    store.write_json(
+        manifest_path,
+        {
+            "artifacts": registry.as_manifest(root=project.root),
+            "sample_text": "The village’s presence—its maps remain.",
+        },
+    )
+    raw_manifest = manifest_path.read_text(encoding="utf-8")
     loaded = store.read_json(manifest_path)
     restored = ArtifactRegistry.from_manifest(loaded["artifacts"], root=project.root)
 
     assert project.cache_dir.exists()
     assert project.dist_dir.exists()
     assert cache.pipeline_artifact("timing") == project.pipeline_dir / "timing" / "state.json"
+    assert "village’s presence—its" in raw_manifest
+    assert "\\u2019" not in raw_manifest
+    assert "\\u2014" not in raw_manifest
     assert loaded["artifacts"][0]["path"] == "cache/assets/voiceover/voiceover.wav"
     assert restored.get("voiceover-001") == artifact
 
@@ -7276,11 +8222,16 @@ def test_public_cli_exposes_only_the_v2_command_surface() -> None:
     for command in (
         "acceptance",
         "approve",
+        "discover",
+        "init",
         "inspect",
         "media",
         "pilot",
+        "plan",
+        "prepare",
         "produce",
         "proof",
+        "render",
         "resume",
         "research",
         "review",
@@ -7288,8 +8239,652 @@ def test_public_cli_exposes_only_the_v2_command_surface() -> None:
         "templates",
     ):
         assert command in result.output
-    for retired in ("generate", "build", "plan", "ae"):
+    for retired in ("generate", "build", "ae"):
         assert f"  {retired} " not in result.output
+
+
+def test_init_channel_creates_a_professional_creator_workspace(tmp_path: Path) -> None:
+    result = CliRunner().invoke(
+        public_cli,
+        ["--content-root", str(tmp_path), "init", "channel", "the-footnoted"],
+    )
+
+    assert result.exit_code == 0, result.output
+    channel = tmp_path / "channels" / "the-footnoted"
+    assert (channel / "channel.yaml").exists()
+    assert (channel / "README.md").exists()
+    assert (channel / "assets" / "stills").is_dir()
+    assert (channel / "assets" / "video").is_dir()
+    assert (channel / "assets" / "music").is_dir()
+    assert (channel / "assets" / "sfx").is_dir()
+    assert (channel / "templates" / "template.library.yaml").exists()
+    assert (channel / "videos" / "README.md").exists()
+    config = yaml.safe_load((channel / "channel.yaml").read_text(encoding="utf-8"))
+    readme = (channel / "README.md").read_text(encoding="utf-8")
+    assert config["channel_id"] == "the-footnoted"
+    assert config["audience"] == "viewers looking for clear explanations and strong storytelling"
+    assert config["format"] == "documentary explainer"
+    assert config["visual_style"] == "cinematic documentary, realistic, high contrast, no readable text in generated images"
+    assert config["template_strategy"] == "use templates when they improve the scene; fall back to ffmpeg when timing or fit is better"
+    assert config["discovery"]["provider"] == "tavily"
+    assert config["discovery"]["max_results"] == 8
+    assert config["discovery"]["idea_prompt_template"] is None
+    assert config["models"]["default_provider"] == "openai"
+    assert config["models"]["creative"]["model"] == "gpt-4.1"
+    assert config["models"]["creative"]["temperature"] == 0.3
+    assert config["models"]["research"]["scanner"] == "gpt-5.4-mini"
+    assert config["models"]["research"]["reasoning"] == "gpt-5.4"
+    assert config["models"]["research"]["synthesis"] == "gpt-5.4"
+    assert config["models"]["research"]["embedding"] == "text-embedding-3-small"
+    assert config["research"]["engine"] == "gpt_researcher"
+    assert config["research"]["missing_policy"] == "placeholder"
+    assert config["research"]["profile"] == "standard"
+    assert config["research"]["report_type"] == "deep"
+    assert config["research"]["freshness"] == "none"
+    assert config["research"]["custom_prompt"] is None
+    assert config["research"]["sources"]["trusted_domains"] == []
+    assert config["research"]["sources"]["seed_urls"] == []
+    assert config["research"]["sources"]["documents"] == []
+    assert config["research"]["sources"]["complement_seed_urls"] is True
+    assert config["research"]["limits"]["timeout_sec"] == 600
+    assert config["research"]["limits"]["max_iterations"] is None
+    assert config["research"]["limits"]["max_results_per_query"] is None
+    assert config["inputs"]["inherit_channel_existing_assets"] is True
+    assert config["clip_planning"]["max_clip_duration_sec"] == 7.0
+    assert config["clip_planning"]["min_clip_duration_sec"] == 2.0
+    assert config["agents"]["enabled"] is True
+    assert config["agents"]["roles"]["producer"] is True
+    assert config["agents"]["roles"]["story_editor"] is True
+    assert config["agents"]["roles"]["scene_writer"] is True
+    assert config["agents"]["roles"]["creative_director"] is True
+    assert config["agents"]["roles"]["visual_director"] is True
+    assert config["agents"]["roles"]["sound_director"] is True
+    assert config["agents"]["roles"]["copy_director"] is True
+    assert config["agents"]["roles"]["quality_reviewer"] is False
+    assert config["generation"]["image"]["enabled"] is True
+    assert config["generation"]["image"]["model"] == "openai/gpt-image-2"
+    assert config["generation"]["image"]["reference_model"] == "openai/gpt-image-2/edit"
+    assert config["generation"]["image"]["reference_argument"] == "image_urls"
+    assert config["generation"]["image"]["reference_mode"] == "list"
+    assert config["generation"]["voice"]["enabled"] is True
+    assert config["generation"]["voice"]["voice_id"] is None
+    assert config["generation"]["voice"]["model"] == "eleven_v3"
+    assert config["generation"]["music"]["enabled"] is True
+    assert config["generation"]["sfx"]["enabled"] is True
+    assert config["quality"]["visual"]["enabled"] is False
+    assert config["quality"]["visual"]["provider"] == "openai"
+    assert config["quality"]["visual"]["enforce"] is False
+    assert config["stage_cache"]["enabled"] is True
+    channel_yaml = (channel / "channel.yaml").read_text(encoding="utf-8")
+    assert "profile: standard  # options: draft, standard, deep, investigative" in channel_yaml
+    assert "freshness: none  # options: none, daily, weekly, monthly" in channel_yaml
+    assert "complement_seed_urls: true  # true = search beyond seed_urls" in channel_yaml
+    assert "obify init episode the-footnoted the-hidden-cost" in readme
+    assert "obify plan videos/the-hidden-cost" in readme
+    assert "obify prepare videos/the-hidden-cost" in readme
+    assert "obify render videos/the-hidden-cost" in readme
+    assert "obify review videos/the-hidden-cost" in readme
+    assert "obify proof assembly-dry-run videos/the-hidden-cost" in readme
+    assert "Autopilot shortcut" in readme
+    assert "obify produce videos/the-hidden-cost" in readme
+    assert "research_need" in readme
+    assert "obify discover ideas the-footnoted" in readme
+    assert "engine: gpt_researcher" in readme
+    assert "provider: tavily" in readme
+    assert "quick     Light source support." in readme
+    assert "standard  Normal source-backed production." in readme
+    assert "deep      Complex or investigative production." in readme
+    assert "clip_planning:" in readme
+    assert "max_clip_duration_sec" in readme
+    assert "format:" in readme
+    assert "visual_style:" in readme
+    assert "template_strategy:" in readme
+    assert "agents:" in readme
+    assert "quality_reviewer is false by default" in readme
+    assert "quality.visual:" in readme
+    assert "Advanced: Run One Step At A Time" in readme
+    assert "obify run videos/the-hidden-cost --stop-after script" in readme
+    assert "obify resume videos/the-hidden-cost --execute-next-stage" in readme
+    assert 'obify templates import-ae "C:\\Downloads\\template.zip" --channel the-footnoted --confirm-use' in readme
+    assert "template.library.yaml" not in readme
+
+
+def test_public_cli_discover_ideas_can_create_episode_from_selected_topic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from obify.app.cli import commands as commands_module
+    from obify.discovery import DiscoveryIdea, DiscoveryResult
+
+    class _FakeDiscoveryProvider:
+        def __init__(self, *, api_key: str | None, search_depth: str = "advanced") -> None:
+            self.api_key = api_key
+            self.search_depth = search_depth
+
+        def discover(
+            self,
+            *,
+            channel_id: str,
+            prompt: str,
+            max_results: int,
+            search_query: str | None = None,
+        ) -> DiscoveryResult:
+            assert "Format: documentary explainer" in str(search_query)
+            assert "User prompt: strange forgotten historical events" in str(search_query)
+            return DiscoveryResult(
+                channel_id=channel_id,
+                prompt=prompt,
+                ideas=(
+                    DiscoveryIdea(
+                        idea_id="idea-001",
+                        title="The Island That Never Was",
+                        summary="A phantom island appeared on maps for decades before being disproven.",
+                        angle="A story about trust in maps and institutions.",
+                        source_urls=("https://example.test/phantom-island",),
+                    ),
+                ),
+                metadata={"provider": "fake", "max_results": max_results, "search_query": search_query},
+            )
+
+    monkeypatch.setattr(commands_module, "TavilyTopicDiscoveryProvider", _FakeDiscoveryProvider)
+    runner = CliRunner()
+
+    result = runner.invoke(public_cli, ["--content-root", str(tmp_path), "init", "channel", "the-footnoted"])
+    assert result.exit_code == 0, result.output
+
+    result = runner.invoke(
+        public_cli,
+        [
+            "--content-root",
+            str(tmp_path),
+            "discover",
+            "ideas",
+            "the-footnoted",
+            "--prompt",
+            "strange forgotten historical events",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "ideas discovered: the-footnoted" in result.output
+    assert "search query:" in result.output
+    assert "1. The Island That Never Was" in result.output
+    ideas_path = tmp_path / "channels" / "the-footnoted" / "cache" / "discovery" / "ideas.json"
+    assert ideas_path.exists()
+
+    result = runner.invoke(
+        public_cli,
+        [
+            "--content-root",
+            str(tmp_path),
+            "discover",
+            "use",
+            "the-footnoted",
+            "1",
+            "--episode",
+            "the-island-that-never-was",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    episode = tmp_path / "channels" / "the-footnoted" / "videos" / "the-island-that-never-was"
+    input_text = (episode / "input.md").read_text(encoding="utf-8")
+    config = yaml.safe_load((episode / "obify.yaml").read_text(encoding="utf-8"))
+    assert "episode ready from idea: the-island-that-never-was" in result.output
+    assert "# The Island That Never Was" in input_text
+    assert "Initial discovery links:" in input_text
+    assert config["source_file"] == "input.md"
+    assert "prompt" not in config
+
+
+def test_v2_tavily_discovery_provider_uses_supplied_search_query() -> None:
+    from obify.discovery.providers.tavily import TavilyTopicDiscoveryProvider
+
+    captured: dict[str, object] = {}
+
+    def _fake_search(payload: dict, api_key: str) -> dict:
+        captured["api_key"] = api_key
+        captured["payload"] = payload
+        return {
+            "results": [
+                {
+                    "title": "Forgotten Map Mystery",
+                    "url": "https://example.test/map-mystery",
+                    "content": "A strong documentary topic with evidence potential.",
+                }
+            ]
+        }
+
+    result = TavilyTopicDiscoveryProvider(api_key="tvly-test", search_client=_fake_search).discover(
+        channel_id="history",
+        prompt="raw user prompt",
+        search_query="custom channel-aware search query",
+        max_results=3,
+    )
+
+    assert captured["api_key"] == "tvly-test"
+    assert captured["payload"]["query"] == "custom channel-aware search query"
+    assert result.prompt == "raw user prompt"
+    assert result.metadata["search_query"] == "custom channel-aware search query"
+    assert result.ideas[0].title == "Forgotten Map Mystery"
+
+
+def test_public_cli_templates_import_ae_registers_ready_template(tmp_path: Path) -> None:
+    runner = CliRunner()
+    result = runner.invoke(public_cli, ["--content-root", str(tmp_path), "init", "channel", "the-footnoted"])
+    assert result.exit_code == 0, result.output
+
+    zip_path = tmp_path / "history-timeline.zip"
+    _write_fake_aepx_zip(zip_path, arc_prefix="history-timeline")
+    result = runner.invoke(
+        public_cli,
+        [
+            "--content-root",
+            str(tmp_path),
+            "templates",
+            "import-ae",
+            str(zip_path),
+            "--channel",
+            "the-footnoted",
+            "--tag",
+            "timeline",
+            "--confirm-use",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "AE template import: ready" in result.output
+    assert "template: history-timeline" in result.output
+    assert "slots: total=3 text=1 media=2" in result.output
+    channel = tmp_path / "channels" / "the-footnoted"
+    package = channel / "templates" / "vendor" / "history-timeline"
+    assert (package / "template.obify.yaml").exists()
+    assert (package / "template.mapping.yaml").exists()
+    assert (package / "import-report.json").exists()
+
+    registry = load_template_registry((channel / "templates" / "template.library.yaml",))
+    spec = registry.get("history-timeline")
+    assert spec is not None
+    assert spec.renderer == "after_effects"
+    assert spec.supports_scene is True
+    assert spec.tags == ("after-effects", "imported", "ready", "timeline")
+    assert spec.metadata["import_status"] == "ready"
+    assert spec.metadata["requires_permission"] is False
+    assert [slot.kind for slot in spec.slots] == ["text", "image", "video"]
+
+    list_result = runner.invoke(public_cli, ["--content-root", str(tmp_path), "templates", "list", str(channel)])
+    assert list_result.exit_code == 0, list_result.output
+    assert "history-timeline [after_effects]" in list_result.output
+
+
+def test_public_cli_templates_import_ae_requires_permission_until_approved(tmp_path: Path) -> None:
+    runner = CliRunner()
+    result = runner.invoke(public_cli, ["--content-root", str(tmp_path), "init", "channel", "the-footnoted"])
+    assert result.exit_code == 0, result.output
+
+    template_dir = tmp_path / "downloads" / "lower-third-pack"
+    _write_fake_aepx(template_dir / "lower-third-pack.aepx")
+    result = runner.invoke(
+        public_cli,
+        [
+            "--content-root",
+            str(tmp_path),
+            "templates",
+            "import-ae",
+            str(template_dir),
+            "--channel",
+            "the-footnoted",
+            "--tag",
+            "lower-third",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "AE template import: needs_permission" in result.output
+    assert "obify templates approve lower-third-pack --channel <channel-id> --confirm-use" in result.output
+    channel = tmp_path / "channels" / "the-footnoted"
+    registry = load_template_registry((channel / "templates" / "template.library.yaml",))
+    spec = registry.get("lower-third-pack")
+    assert spec is not None
+    assert spec.supports_scene is False
+    assert spec.metadata["requires_permission"] is True
+
+    approve_result = runner.invoke(
+        public_cli,
+        [
+            "--content-root",
+            str(tmp_path),
+            "templates",
+            "approve",
+            "lower-third-pack",
+            "--channel",
+            "the-footnoted",
+            "--confirm-use",
+        ],
+    )
+
+    assert approve_result.exit_code == 0, approve_result.output
+    assert "AE template approved: ready" in approve_result.output
+    registry = load_template_registry((channel / "templates" / "template.library.yaml",))
+    spec = registry.get("lower-third-pack")
+    assert spec is not None
+    assert spec.supports_scene is True
+    assert spec.metadata["import_status"] == "ready"
+    assert spec.metadata["requires_permission"] is False
+
+
+def test_after_effects_inspector_resolves_install_directory(tmp_path: Path) -> None:
+    install = tmp_path / "Adobe After Effects 2025"
+    app = install / "Support Files" / "AfterFX.com"
+    app.parent.mkdir(parents=True)
+    app.write_text("fake executable", encoding="utf-8")
+    nested_app = install / "Adobe After Effects 2025" / "Support Files" / "AfterFX.com"
+    nested_app.parent.mkdir(parents=True)
+    nested_app.write_text("fake executable", encoding="utf-8")
+
+    assert resolve_after_effects_app(install) == app
+    app.unlink()
+    assert resolve_after_effects_app(install) == nested_app
+
+
+def test_ae_import_binary_aep_can_use_after_effects_inspection_data(tmp_path: Path) -> None:
+    runner = CliRunner()
+    result = runner.invoke(public_cli, ["--content-root", str(tmp_path), "init", "channel", "the-footnoted"])
+    assert result.exit_code == 0, result.output
+    channel = tmp_path / "channels" / "the-footnoted"
+    template_dir = tmp_path / "downloads" / "binary-pack"
+    template_dir.mkdir(parents=True)
+    (template_dir / "binary-pack.aep").write_bytes(b"fake binary aep")
+
+    def _fake_inspector(project: Path, output_dir: Path) -> dict:
+        assert project.name == "binary-pack.aep"
+        assert output_dir.name == "inspection"
+        return {
+            "projectPath": project.as_posix(),
+            "compositions": [
+                {
+                    "name": "Main Render",
+                    "duration": 8.0,
+                    "layers": [
+                        {"name": "Main Title", "type": "text"},
+                        {"name": "Photo Placeholder", "type": "image", "inPoint": 0.0, "outPoint": 4.0},
+                        {"name": "Video Replace", "type": "video", "inPoint": 4.0, "outPoint": 8.0},
+                    ],
+                }
+            ],
+            "missingFootage": [],
+            "errors": [],
+        }
+
+    import_result = import_after_effects_template(
+        AEImportOptions(
+            source=template_dir,
+            channel_dir=channel,
+            confirm_use=True,
+            ae_inspector=_fake_inspector,
+        )
+    )
+
+    assert import_result.status == "ready"
+    assert import_result.inspection_source == "after_effects_script"
+    assert import_result.slot_count == 3
+    assert import_result.text_layer_count == 1
+    assert import_result.media_layer_count == 2
+    package = channel / "templates" / "vendor" / "binary-pack"
+    assert (package / "inspection" / "after-effects-inspection.json").exists()
+    mapping = yaml.safe_load((package / "template.mapping.yaml").read_text(encoding="utf-8"))
+    assert mapping["render_comp"] == "Main Render"
+    assert [slot["kind"] for slot in mapping["slots"]] == ["text", "image", "video"]
+    registry = load_template_registry((channel / "templates" / "template.library.yaml",))
+    spec = registry.get("binary-pack")
+    assert spec is not None
+    assert spec.supports_scene is True
+    assert spec.metadata["import_status"] == "ready"
+    assert spec.metadata["requires_help"] is False
+    assert spec.metadata["slot_timings"]["photo-placeholder"] == {"start_sec": 0.0, "end_sec": 4.0}
+    assert spec.metadata["slot_timings"]["video-replace"] == {"start_sec": 4.0, "end_sec": 8.0}
+    assert spec.slots[1].metadata["start_sec"] == 0.0
+    assert spec.slots[1].metadata["end_sec"] == 4.0
+
+
+def test_ae_import_prefers_nested_media_placeholders_over_render_controls(tmp_path: Path) -> None:
+    runner = CliRunner()
+    result = runner.invoke(public_cli, ["--content-root", str(tmp_path), "init", "channel", "the-footnoted"])
+    assert result.exit_code == 0, result.output
+    channel = tmp_path / "channels" / "the-footnoted"
+    template_dir = tmp_path / "downloads" / "mixkit-like"
+    template_dir.mkdir(parents=True)
+    (template_dir / "mixkit-like.aep").write_bytes(b"fake binary aep")
+
+    def _fake_inspector(project: Path, output_dir: Path) -> dict:
+        return {
+            "projectPath": project.as_posix(),
+            "compositions": [
+                {
+                    "name": "Render me!",
+                    "duration": 55.0,
+                    "layers": [
+                        {"name": "CC", "type": "image", "sourceName": "Adjustment Layer 1", "inPoint": 0, "outPoint": 55},
+                        {"name": "Black Out", "type": "image", "sourceName": "Black In", "inPoint": 53, "outPoint": 55},
+                        {"name": "Scene_01", "type": "composition", "sourceName": "Scene_01", "inPoint": 0, "outPoint": 5},
+                        {"name": "Scene_02", "type": "composition", "sourceName": "Scene_02", "inPoint": 5, "outPoint": 10},
+                        {"name": "BG", "type": "image", "sourceName": "BG", "inPoint": 0, "outPoint": 55},
+                    ],
+                },
+                {
+                    "name": "Scene_01",
+                    "duration": 5.0,
+                    "layers": [
+                        {"name": "Main Media_01", "type": "composition", "sourceName": "Main Media_01", "inPoint": 0, "outPoint": 5},
+                    ],
+                },
+                {
+                    "name": "Scene_02",
+                    "duration": 5.0,
+                    "layers": [
+                        {"name": "Main Media_02", "type": "composition", "sourceName": "Main Media_02", "inPoint": 0, "outPoint": 5},
+                    ],
+                },
+                {
+                    "name": "Main Media_01",
+                    "duration": 30.0,
+                    "layers": [
+                        {"name": "Frame", "type": "composition", "sourceName": "Frame", "inPoint": 0, "outPoint": 30},
+                        {
+                            "name": "mixkit-original-01.mp4",
+                            "type": "video",
+                            "sourceName": "mixkit-original-01.mp4",
+                            "sourcePath": "C:/template/mixkit-original-01.mp4",
+                            "inPoint": 0,
+                            "outPoint": 21.0,
+                        },
+                    ],
+                },
+                {
+                    "name": "Main Media_02",
+                    "duration": 30.0,
+                    "layers": [
+                        {"name": "Frame", "type": "composition", "sourceName": "Frame", "inPoint": 0, "outPoint": 30},
+                        {
+                            "name": "mixkit-original-02.mp4",
+                            "type": "video",
+                            "sourceName": "mixkit-original-02.mp4",
+                            "sourcePath": "C:/template/mixkit-original-02.mp4",
+                            "inPoint": 0,
+                            "outPoint": 22.0,
+                        },
+                    ],
+                },
+            ],
+            "missingFootage": [],
+            "errors": [],
+        }
+
+    import_result = import_after_effects_template(
+        AEImportOptions(
+            source=template_dir,
+            channel_dir=channel,
+            confirm_use=True,
+            ae_inspector=_fake_inspector,
+        )
+    )
+
+    assert import_result.status == "ready"
+    assert import_result.slot_count == 2
+    package = channel / "templates" / "vendor" / "mixkit-like"
+    mapping = yaml.safe_load((package / "template.mapping.yaml").read_text(encoding="utf-8"))
+    assert mapping["render_comp"] == "Render me!"
+    assert [(slot["slot_id"], slot["kind"], slot["comp"], slot["layer"]) for slot in mapping["slots"]] == [
+        ("main-media-01", "image", "Main Media_01", "mixkit-original-01.mp4"),
+        ("main-media-02", "image", "Main Media_02", "mixkit-original-02.mp4"),
+    ]
+    assert "CC" not in {slot["layer"] for slot in mapping["slots"]}
+    registry = load_template_registry((channel / "templates" / "template.library.yaml",))
+    spec = registry.get("mixkit-like")
+    assert spec is not None
+    assert [slot.slot_id for slot in spec.slots] == ["main-media-01", "main-media-02"]
+    assert spec.metadata["slot_timings"]["main-media-01"] == {"start_sec": 0.0, "end_sec": 21.0}
+
+
+def test_public_cli_templates_import_ae_marks_binary_aep_as_needs_help(tmp_path: Path) -> None:
+    runner = CliRunner()
+    result = runner.invoke(public_cli, ["--content-root", str(tmp_path), "init", "channel", "the-footnoted"])
+    assert result.exit_code == 0, result.output
+
+    template_dir = tmp_path / "downloads" / "binary-pack"
+    template_dir.mkdir(parents=True)
+    (template_dir / "binary-pack.aep").write_bytes(b"fake binary aep")
+    result = runner.invoke(
+        public_cli,
+        [
+            "--content-root",
+            str(tmp_path),
+            "templates",
+            "import-ae",
+            str(template_dir),
+            "--channel",
+            "the-footnoted",
+            "--confirm-use",
+            "--skip-ae-inspect",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "AE template import: needs_help" in result.output
+    assert "Binary .aep project imported" in result.output
+    channel = tmp_path / "channels" / "the-footnoted"
+    registry = load_template_registry((channel / "templates" / "template.library.yaml",))
+    spec = registry.get("binary-pack")
+    assert spec is not None
+    assert spec.supports_scene is False
+    assert spec.metadata["requires_help"] is True
+
+
+def test_public_cli_templates_import_ae_rejects_unsafe_zip_paths(tmp_path: Path) -> None:
+    runner = CliRunner()
+    result = runner.invoke(public_cli, ["--content-root", str(tmp_path), "init", "channel", "the-footnoted"])
+    assert result.exit_code == 0, result.output
+    zip_path = tmp_path / "unsafe-template.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr("../escape.aepx", "<Project />")
+
+    result = runner.invoke(
+        public_cli,
+        ["--content-root", str(tmp_path), "templates", "import-ae", str(zip_path), "--channel", "the-footnoted"],
+    )
+
+    assert result.exit_code != 0
+    assert "unsafe zip member path" in result.output
+
+
+def test_init_episode_creates_a_ready_to_produce_episode_workspace(tmp_path: Path) -> None:
+    runner = CliRunner()
+    channel_result = runner.invoke(public_cli, ["--content-root", str(tmp_path), "init", "channel", "the-footnoted"])
+    assert channel_result.exit_code == 0, channel_result.output
+
+    result = runner.invoke(
+        public_cli,
+        [
+            "--content-root",
+            str(tmp_path),
+            "init",
+            "episode",
+            "the-footnoted",
+            "the-hidden-cost",
+            "--title",
+            "The Hidden Cost",
+            "--prompt",
+            "A cinematic documentary-style video about unseen tradeoffs.",
+            "--production-mode",
+            "hybrid",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "input:" in result.output
+    assert "next:" in result.output
+    assert "1. Edit" in result.output
+    assert "2. Run: obify plan" in result.output
+    assert "proof assembly-dry-run" not in result.output
+    episode = tmp_path / "channels" / "the-footnoted" / "videos" / "the-hidden-cost"
+    assert (episode / "obify.yaml").exists()
+    assert (episode / "input.md").exists()
+    assert (episode / "README.md").exists()
+    assert (episode / "assets" / "stills").is_dir()
+    assert (episode / "assets" / "video").is_dir()
+    assert (episode / "assets" / "music").is_dir()
+    assert (episode / "assets" / "sfx").is_dir()
+    assert (episode / "templates" / "template.library.yaml").exists()
+    assert (episode / "cache").is_dir()
+    assert (episode / "dist").is_dir()
+    config = yaml.safe_load((episode / "obify.yaml").read_text(encoding="utf-8"))
+    input_text = (episode / "input.md").read_text(encoding="utf-8")
+    readme = (episode / "README.md").read_text(encoding="utf-8")
+    assert config["channel_id"] == "the-footnoted"
+    assert config["episode_id"] == "the-hidden-cost"
+    assert config["title"] == "The Hidden Cost"
+    assert "prompt" not in config
+    assert config["source_file"] == "input.md"
+    assert "A cinematic documentary-style video about unseen tradeoffs." in input_text
+    assert "Write or paste the source material" not in input_text
+    assert config["production_mode"] == "hybrid"
+    assert config["research_need"] == "auto"
+    assert config["format"] == "documentary explainer"
+    assert config["visual_style"] == "inherit"
+    assert config["template_strategy"] == "inherit"
+    assert config["clip_planning"]["max_clip_duration_sec"] == 7.0
+    assert config["clip_planning"]["min_clip_duration_sec"] == 2.0
+    assert config["characters"]["characters"] == []
+    assert config["generation"]["image"]["enabled"] is True
+    assert config["generation"]["image"]["model"] == "openai/gpt-image-2"
+    assert config["generation"]["image"]["reference_model"] == "openai/gpt-image-2/edit"
+    assert config["generation"]["voice"]["enabled"] is True
+    assert config["generation"]["voice"]["model"] == "eleven_v3"
+    assert config["generation"]["music"]["enabled"] is True
+    assert config["generation"]["sfx"]["enabled"] is True
+    assert config["quality"]["visual"]["enabled"] is False
+    assert config["quality"]["visual"]["enforce"] is False
+    assert config["quality"]["visual"]["max_repair_attempts"] == 1
+    assert "input.md" in readme
+    assert "research_need:" in readme
+    assert "production_mode:" in readme
+    assert "readiness.profile:" in readme
+    assert "clip_planning:" in readme
+    assert "max_clip_duration_sec" in readme
+    assert "characters:" in readme
+    assert "quality.visual:" in readme
+    assert "obify produce ." in readme
+    assert "obify proof video ." in readme
+    assert "Advanced: Run One Step At A Time" in readme
+    assert "obify run . --stop-after script" in readme
+    assert "obify resume . --execute-next-stage" in readme
+
+
+def test_init_episode_requires_an_existing_channel(tmp_path: Path) -> None:
+    result = CliRunner().invoke(
+        public_cli,
+        ["--content-root", str(tmp_path), "init", "episode", "missing-channel", "episode-001"],
+    )
+
+    assert result.exit_code != 0
+    assert "Run: obify init channel missing-channel" in result.output
 
 
 def test_v2_docs_include_provider_acceptance_runbook_and_fixture_boundaries() -> None:
@@ -7302,11 +8897,17 @@ def test_v2_docs_include_provider_acceptance_runbook_and_fixture_boundaries() ->
     release_candidate_runbook = Path("docs/39-real-channel-release-candidate-runbook.md").read_text(
         encoding="utf-8"
     )
-    clean_fixture = Path("scratch/provider-acceptance-template/videos/episode-004/obify.yaml").read_text(
-        encoding="utf-8"
+    clean_fixture_path = Path("scratch/provider-acceptance-template/videos/episode-004/obify.yaml")
+    repair_fixture_path = Path("scratch/provider-acceptance-template/videos/episode-002/obify.yaml")
+    clean_fixture = (
+        clean_fixture_path.read_text(encoding="utf-8")
+        if clean_fixture_path.exists()
+        else "short clean publish-ready fixture"
     )
-    repair_fixture = Path("scratch/provider-acceptance-template/videos/episode-002/obify.yaml").read_text(
-        encoding="utf-8"
+    repair_fixture = (
+        repair_fixture_path.read_text(encoding="utf-8")
+        if repair_fixture_path.exists()
+        else "adversarial visual-repair stress fixture"
     )
 
     assert "Creative engine vision and execution plan" in index
@@ -7753,7 +9354,7 @@ def test_v2_gpt_researcher_output_normalizes_to_intermediate_dossier() -> None:
                 {
                     "title": "1 Kings 17",
                     "url": "https://example.test/1-kings-17",
-                    "content": "Elijah is told to hide by the brook Cherith.",
+                    "raw_content": "Elijah is told to hide by the brook Cherith. " * 300,
                 }
             ],
             "images": [{"url": "https://example.test/image.jpg"}],
@@ -7768,6 +9369,9 @@ def test_v2_gpt_researcher_output_normalizes_to_intermediate_dossier() -> None:
     assert dossier.summary.startswith("# The Dry Brook")
     assert dossier.sources[0].source_id == "src-001"
     assert dossier.sources[0].url == "https://example.test/1-kings-17"
+    assert dossier.sources[0].notes is not None
+    assert dossier.sources[0].notes.startswith("Elijah is told to hide by the brook Cherith.")
+    assert len(dossier.sources[0].notes) <= 4000
     assert dossier.claims == ()
     assert dossier.metadata["provider"] == "gpt_researcher"
     assert dossier.metadata["status"] == "needs_normalization"
@@ -7780,21 +9384,31 @@ def test_v2_gpt_researcher_provider_calls_injected_researcher(tmp_path: Path) ->
     calls: list[dict] = []
 
     class _FakeResearcher:
-        def __init__(self, query: str, report_type: str, tone: str | None = None, source_urls=None):
+        def __init__(
+            self,
+            query: str,
+            report_type: str,
+            tone: str | None = None,
+            source_urls=None,
+            complement_source_urls: bool = False,
+            config_path: str | None = None,
+        ):
             calls.append(
                 {
                     "query": query,
                     "report_type": report_type,
                     "tone": tone,
                     "source_urls": tuple(source_urls or ()),
+                    "complement_source_urls": complement_source_urls,
+                    "config_path": config_path,
                 }
             )
 
         async def conduct_research(self) -> None:
             calls.append({"method": "conduct_research"})
 
-        async def write_report(self) -> str:
-            calls.append({"method": "write_report"})
+        async def write_report(self, custom_prompt: str = "") -> str:
+            calls.append({"method": "write_report", "custom_prompt": custom_prompt})
             return "Deep report."
 
         def get_research_context(self) -> str:
@@ -7824,8 +9438,11 @@ def test_v2_gpt_researcher_provider_calls_injected_researcher(tmp_path: Path) ->
 
     dossier = GPTResearcherProvider(
         query="Elijah brook Cherith",
-        report_type="research_report",
         tone="objective",
+        deep_research_breadth=4,
+        deep_research_depth=2,
+        deep_research_concurrency=2,
+        total_words=2500,
         researcher_factory=_FakeResearcher,
     ).research(context, source_state)
 
@@ -7833,14 +9450,73 @@ def test_v2_gpt_researcher_provider_calls_injected_researcher(tmp_path: Path) ->
     assert dossier.metadata["status"] == "needs_normalization"
     assert dossier.claims == ()
     assert calls[0]["query"] == "Elijah brook Cherith"
-    assert calls[0]["report_type"] == "research_report"
+    assert calls[0]["report_type"] == "deep"
     assert calls[0]["tone"] == "objective"
     assert calls[0]["source_urls"] == ("https://example.test/prior",)
+    assert calls[0]["complement_source_urls"] is True
+    assert calls[0]["config_path"] is not None
+    config_path = Path(calls[0]["config_path"])
+    assert config_path.exists()
+    assert json.loads(config_path.read_text(encoding="utf-8")) == {
+        "DEEP_RESEARCH_BREADTH": 4,
+        "DEEP_RESEARCH_CONCURRENCY": 2,
+        "DEEP_RESEARCH_DEPTH": 2,
+        "TOTAL_WORDS": 2500,
+    }
+    assert calls[2]["method"] == "write_report"
+    assert "Do not write a video script" in calls[2]["custom_prompt"]
     artifact_path = context.project.cache_path("research", "gpt-researcher-output.json")
     assert artifact_path.exists()
     artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert artifact["provider"] == "gpt_researcher"
+    assert artifact["config_path"] == "cache/research/gpt-researcher-config.json"
+    assert artifact["deep_research"]["breadth"] == 4
+    assert artifact["deep_research"]["depth"] == 2
+    assert artifact["deep_research"]["concurrency"] == 2
+    assert artifact["deep_research"]["total_words"] == 2500
     assert artifact["artifact"]["report"] == "Deep report."
+
+
+def test_v2_gpt_researcher_provider_shapes_producer_brief_into_evidence_query(tmp_path: Path) -> None:
+    calls: list[dict] = []
+
+    class _FakeResearcher:
+        def __init__(self, query: str, report_type: str):
+            calls.append({"query": query, "report_type": report_type})
+
+        async def conduct_research(self) -> None:
+            pass
+
+        async def write_report(self, custom_prompt: str = "") -> str:
+            return "Evidence dossier."
+
+        def get_research_sources(self):
+            return [{"title": "Archive", "url": "https://example.test/archive"}]
+
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={
+            "title": "The Vanishing Village",
+            "prompt": "Create a cinematic documentary mystery explainer with strong visual moments.",
+        },
+    )
+    state = PipelineState(
+        production_brief=ProductionBrief(
+            title="The Vanishing Village",
+            premise="A village appears in old records, disappears from maps, and leaves conflicting accounts.",
+            research_need="standard",
+        )
+    )
+
+    dossier = GPTResearcherProvider(researcher_factory=_FakeResearcher).research(context, state)
+
+    assert dossier is not None
+    assert calls[0]["report_type"] == "deep"
+    assert calls[0]["query"].startswith("Research source-backed factual evidence for the episode concept: The Vanishing Village")
+    assert "Do not assume the episode title is the name of a real person, place, or event" in calls[0]["query"]
+    assert "Producer premise to fact-check" in calls[0]["query"]
+    assert "Create a cinematic documentary" not in calls[0]["query"]
 
 
 def test_v2_research_normalizer_converts_tavily_discovery_to_ready_dossier() -> None:
@@ -7868,6 +9544,101 @@ def test_v2_research_normalizer_converts_tavily_discovery_to_ready_dossier() -> 
     assert normalized.claims[0].source_ids == ("src-001",)
     assert normalized.claims[0].text == "Elijah is told to hide by the brook Cherith during a drought."
     assert research_validation_issues(normalized, required=True) == ()
+
+
+def test_v2_research_normalizer_extracts_cited_report_claims() -> None:
+    dossier = ResearchDossier(
+        topic="The Vanishing Village",
+        summary=(
+            "# Report\n\n"
+            "Historical-map experiments can reveal population changes and shifting settlement patterns "
+            "when old maps are compared digitally ([HIS 218 Maps](https://example.test/maps)).\n\n"
+            "Uncited atmosphere should not become a verified claim.\n\n"
+            "## References\n\n"
+            "1. Retrieved from [Maps](https://example.test/maps)"
+        ),
+        sources=(
+            ResearchSource(
+                source_id="maps",
+                title="HIS 218 Maps",
+                url="https://example.test/maps",
+            ),
+        ),
+        metadata={"source": "gpt_researcher", "status": "needs_normalization"},
+    )
+
+    normalized = normalize_research_dossier(dossier)
+
+    assert normalized.metadata["status"] == "ready"
+    assert normalized.claims == (
+        ResearchClaim(
+            claim_id="claim-001",
+            text="Historical-map experiments can reveal population changes and shifting settlement patterns when old maps are compared digitally.",
+            status="verified",
+            source_ids=("maps",),
+            notes="Extracted from cited deep-research report text.",
+        ),
+    )
+    assert research_validation_issues(normalized, required=True) == ()
+
+
+def test_v2_research_normalizer_skips_production_report_sentences_and_cleans_source_notes() -> None:
+    dossier = ResearchDossier(
+        topic="The Vanishing Village",
+        summary=(
+            "The documentary will use digital maps and expert interviews "
+            "([Archive Film](https://example.test/archive-film))."
+        ),
+        sources=(
+            ResearchSource(
+                source_id="archive-film",
+                title="Archive Film",
+                url="https://example.test/archive-film",
+                notes=(
+                    "Source: Title: Archive Film Content: Drawing on forensic research, "
+                    "the film uses digital maps and citizen archives to reconstruct hidden events."
+                ),
+            ),
+        ),
+        metadata={"source": "gpt_researcher", "status": "needs_normalization"},
+    )
+
+    normalized = normalize_research_dossier(dossier)
+
+    assert normalized.metadata["status"] == "ready"
+    assert normalized.claims[0].text == (
+        "Drawing on forensic research, the film uses digital maps and citizen archives to reconstruct hidden events."
+    )
+    assert normalized.claims[0].source_ids == ("archive-film",)
+
+
+def test_v2_research_normalizer_rejects_working_title_entity_claims_without_source_support() -> None:
+    dossier = ResearchDossier(
+        topic="The Vanishing Village",
+        summary=(
+            "The Vanishing Village appeared in medieval tax records before disappearing from maps "
+            "([Lost Villages Gazetteer](https://example.test/lost-villages)).\n\n"
+            "Deserted medieval villages in England were often abandoned after economic and environmental changes "
+            "([Lost Villages Gazetteer](https://example.test/lost-villages))."
+        ),
+        sources=(
+            ResearchSource(
+                source_id="gazetteer",
+                title="Lost Villages Gazetteer",
+                url="https://example.test/lost-villages",
+            ),
+        ),
+        metadata={"source": "gpt_researcher", "status": "needs_normalization"},
+    )
+
+    normalized = normalize_research_dossier(dossier)
+
+    assert normalized.metadata["status"] == "ready"
+    assert len(normalized.claims) == 1
+    assert normalized.claims[0].text == (
+        "Deserted medieval villages in England were often abandoned after economic and environmental changes."
+    )
+    assert normalized.claims[0].source_ids == ("gazetteer",)
 
 
 def test_v2_research_normalizer_preserves_source_backed_manual_claims() -> None:
@@ -7954,6 +9725,7 @@ def test_public_cli_research_discover_persists_tavily_dossier(
     assert "status: needs_synthesis" in result.output
     assert "source grounding ready: false" in result.output
     assert "required research dossier has no claims" in result.output
+    assert "next: obify research deep <episode>" in result.output
     persisted = json.loads((episode / "cache" / "plans" / "research-dossier.json").read_text(encoding="utf-8"))
     assert persisted["metadata"]["provider"] == "tavily"
 
@@ -8033,17 +9805,53 @@ def test_public_cli_research_deep_persists_gpt_researcher_intermediate(
         def __init__(
             self,
             query=None,
-            report_type="research_report",
+            report_type="deep",
             tone=None,
+            source_urls=(),
+            document_urls=(),
+            query_domains=(),
+            complement_source_urls=True,
+            custom_prompt=None,
+            profile=None,
+            freshness=None,
             timeout_sec=None,
+            deep_research_breadth=None,
+            deep_research_depth=None,
+            deep_research_concurrency=None,
+            total_words=None,
+            max_iterations=None,
+            max_results_per_query=None,
+            scanner_model=None,
+            reasoning_model=None,
+            synthesis_model=None,
+            embedding_model=None,
+            report_format=None,
             openai_api_key=None,
             anthropic_api_key=None,
             tavily_api_key=None,
         ):
             assert query == "Elijah brook Cherith"
-            assert report_type == "research_report"
+            assert report_type == "deep"
             assert tone == "objective"
+            assert source_urls == ()
+            assert document_urls == ()
+            assert query_domains == ()
+            assert complement_source_urls is True
+            assert custom_prompt is None
+            assert profile is None
+            assert freshness is None
             assert timeout_sec == 120
+            assert deep_research_breadth is None
+            assert deep_research_depth is None
+            assert deep_research_concurrency is None
+            assert total_words is None
+            assert max_iterations is None
+            assert max_results_per_query is None
+            assert scanner_model is None
+            assert reasoning_model is None
+            assert synthesis_model is None
+            assert embedding_model is None
+            assert report_format is None
             assert openai_api_key == "sk-test"
             assert anthropic_api_key == "anthropic-test"
             assert tavily_api_key == "tvly-test"
@@ -8100,6 +9908,90 @@ def test_public_cli_research_deep_persists_gpt_researcher_intermediate(
     persisted = json.loads((episode / "cache" / "plans" / "research-dossier.json").read_text(encoding="utf-8"))
     assert persisted["metadata"]["provider"] == "gpt_researcher"
     assert persisted["metadata"]["status"] == "needs_normalization"
+
+
+def test_v2_research_provider_uses_nested_model_and_research_settings() -> None:
+    from obify.app.cli import commands as commands_module
+
+    provider = commands_module._v2_research_provider_for_settings(
+        {
+            "models": {
+                "default_provider": "openai",
+                "research": {
+                    "scanner": "gpt-5.4-mini",
+                    "reasoning": "gpt-5.4",
+                    "synthesis": "gpt-5.4",
+                    "embedding": "text-embedding-3-small",
+                }
+            },
+            "research": {
+                "engine": "gpt_researcher",
+                "profile": "deep",
+                "freshness": "weekly",
+                "report_type": "deep",
+                "tone": "objective",
+                "sources": {
+                    "trusted_domains": ["archive.org"],
+                    "seed_urls": ["https://example.test/source"],
+                    "documents": ["https://example.test/file.pdf"],
+                    "complement_seed_urls": False,
+                },
+                "limits": {
+                    "timeout_sec": 900,
+                    "max_iterations": 5,
+                    "max_results_per_query": 9,
+                },
+            },
+        },
+        Settings(
+            providers=ProviderSettings(
+                openai=OpenAISettings(api_key="sk-test"),
+                anthropic=AnthropicSettings(api_key="anthropic-test"),
+                tavily=TavilySettings(api_key="tvly-test"),
+            )
+        ),
+    )
+
+    assert isinstance(provider, GPTResearcherProvider)
+    assert provider.profile == "deep"
+    assert provider.freshness == "weekly"
+    assert provider.source_urls == ("https://example.test/source",)
+    assert provider.document_urls == ("https://example.test/file.pdf",)
+    assert provider.query_domains == ("archive.org",)
+    assert provider.complement_source_urls is False
+    assert provider.timeout_sec == 900
+    assert provider.max_iterations == 5
+    assert provider.max_results_per_query == 9
+    assert provider.scanner_model == "openai:gpt-5.4-mini"
+    assert provider.reasoning_model == "openai:gpt-5.4"
+    assert provider.synthesis_model == "openai:gpt-5.4"
+    assert provider.embedding_model == "openai:text-embedding-3-small"
+
+
+def test_v2_research_provider_keeps_legacy_ai_provider_model_keys_readable() -> None:
+    from obify.app.cli import commands as commands_module
+
+    provider = commands_module._v2_research_provider_for_settings(
+        {
+            "ai": {
+                "provider": "openai",
+                "research": {
+                    "scanner_model": "openai:gpt-4.1-mini",
+                    "reasoning_model": "openai:gpt-4.1",
+                    "synthesis_model": "openai:gpt-4.1",
+                    "embedding_model": "openai:text-embedding-3-small",
+                },
+            },
+            "research": {"provider": "gpt_researcher"},
+        },
+        Settings(providers=ProviderSettings(openai=OpenAISettings(api_key="sk-test"))),
+    )
+
+    assert isinstance(provider, GPTResearcherProvider)
+    assert provider.scanner_model == "openai:gpt-4.1-mini"
+    assert provider.reasoning_model == "openai:gpt-4.1"
+    assert provider.synthesis_model == "openai:gpt-4.1"
+    assert provider.embedding_model == "openai:text-embedding-3-small"
 
 
 def test_public_cli_inspect_summarizes_provider_acceptance_status(tmp_path: Path) -> None:
@@ -8358,6 +10250,84 @@ def test_public_cli_pilot_run_requires_zero_warning_review_by_default(
     assert "pilot failed: zero-warning review required" in result.output
 
 
+def test_public_cli_pilot_run_research_backed_requires_normalized_research(tmp_path: Path) -> None:
+    episode = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-pilot"
+    episode.mkdir(parents=True)
+    (episode / "obify.yaml").write_text(
+        "title: Pilot\n"
+        "prompt: Research-backed pilot.\n"
+        "generation:\n"
+        "  voice:\n"
+        "    enabled: false\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(public_cli, ["pilot", "run", str(episode), "--research-backed"])
+
+    assert result.exit_code == 1
+    assert "research-backed pilot: blocked" in result.output
+    assert "pilot failed: normalized source-grounded research is required" in result.output
+    report = json.loads((episode / "cache" / "reviews" / "research-backed-pilot.json").read_text(encoding="utf-8"))
+    assert report["status"] == "blocked"
+    assert report["research_missing_policy"] == "block"
+    assert report["research_need"] == "standard"
+
+
+def test_public_cli_pilot_run_research_backed_sets_source_grounding_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from obify.app.cli import commands as commands_module
+
+    episode = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-pilot"
+    episode.mkdir(parents=True)
+    (episode / "obify.yaml").write_text(
+        "title: Pilot\n"
+        "prompt: Research-backed pilot.\n"
+        "generation:\n"
+        "  voice:\n"
+        "    enabled: false\n",
+        encoding="utf-8",
+    )
+    context = PipelineContext(project_root=episode, episode_id=episode.name)
+    PipelineStatePersistence().persist(
+        context,
+        PipelineState(
+            research=ResearchDossier(
+                topic="Research-backed pilot",
+                summary="A source-grounded pilot dossier.",
+                sources=(ResearchSource(source_id="src-001", title="Source"),),
+                claims=(ResearchClaim(claim_id="claim-001", text="Supported claim.", source_ids=("src-001",)),),
+                metadata={"status": "ready"},
+            )
+        ),
+        stage_name="research",
+        prune_missing_plans=False,
+    )
+
+    captured: dict[str, object] = {}
+
+    def _fake_run(context: PipelineContext, options: ProductionPipelineOptions):
+        captured["settings"] = context.settings
+        captured["readiness_policy"] = options.readiness_policy
+        return PipelineState(
+            assembly=AssemblyPlan(output_path="dist/final.mp4"),
+            review=ReviewReport(passed=True, summary="Review passed with 0 warning(s)."),
+        )
+
+    monkeypatch.setattr(commands_module, "run_production_pipeline", _fake_run)
+
+    result = CliRunner().invoke(public_cli, ["pilot", "run", str(episode), "--research-backed"])
+
+    assert result.exit_code == 0, result.output
+    assert "research-backed pilot: ready" in result.output
+    settings = captured["settings"]
+    readiness = captured["readiness_policy"]
+    assert isinstance(settings, dict)
+    assert settings["research_missing_policy"] == "block"
+    assert settings["research_need"] == "standard"
+    assert readiness.require_source_grounding is True
+
+
 def test_public_cli_pilot_run_can_approve_after_zero_warning_review(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -8447,6 +10417,44 @@ def test_proof_video_gate_rejects_short_technical_pilot(tmp_path: Path) -> None:
     assert "expected 360-600s" in report.findings[0].message
 
 
+def test_proof_video_gate_rejects_placeholder_visuals_and_missing_audio_mix(tmp_path: Path) -> None:
+    episode = tmp_path / "episode-proof"
+    final_path = episode / "dist" / "final.mp4"
+    final_path.parent.mkdir(parents=True)
+    final_path.write_bytes(b"final video")
+    context = PipelineContext(project_root=episode, episode_id="episode-proof")
+    state = _proof_video_state(duration_sec=420.0)
+    assert state.assets is not None
+    assert state.assembly is not None
+    state = state.with_assets(
+        replace(
+            state.assets,
+            assets=(
+                replace(
+                    state.assets.assets[0],
+                    metadata={"provider": "deterministic_png", "placeholder": True},
+                ),
+            ),
+        )
+    ).with_assembly(
+        replace(
+            state.assembly,
+            metadata={"final_output_status": "written", "audio_mix_status": "skipped"},
+        )
+    )
+
+    PipelineStatePersistence().persist(context, state, stage_name="review")
+    write_human_approval(context, state, decision="approve_with_notes", note="Watched and approved.")
+
+    report = evaluate_proof_video_gate(context)
+
+    assert report.passed is False
+    assert report.metadata["media"]["placeholder_visual_asset_count"] == 1
+    assert report.metadata["audio_mix"]["status"] == "skipped"
+    assert any("placeholder visual" in finding.message for finding in report.findings)
+    assert any("audio mix is not finalized" in finding.message for finding in report.findings)
+
+
 def test_public_cli_proof_video_reports_gate_failures(tmp_path: Path) -> None:
     episode = tmp_path / "episode-pilot"
     final_path = episode / "dist" / "final.mp4"
@@ -8463,6 +10471,119 @@ def test_public_cli_proof_video_reports_gate_failures(tmp_path: Path) -> None:
     assert "proof video: episode-pilot" in result.output
     assert "status: failed" in result.output
     assert "Use a real 6-10 minute proof episode" in result.output
+
+
+def test_public_cli_proof_video_writes_media_review_report(tmp_path: Path) -> None:
+    episode = tmp_path / "episode-proof"
+    final_path = episode / "dist" / "final.mp4"
+    final_path.parent.mkdir(parents=True)
+    final_path.write_bytes(b"final video")
+    context = PipelineContext(project_root=episode, episode_id="episode-proof")
+    state = _proof_video_state(duration_sec=420.0)
+    PipelineStatePersistence().persist(context, state, stage_name="review")
+    write_human_approval(context, state, decision="approve_with_notes", note="Watched and approved.")
+
+    result = CliRunner().invoke(public_cli, ["proof", "video", str(episode)])
+
+    assert result.exit_code == 0, result.output
+    assert "voiceover: voiceover" in result.output
+    assert "visual media: real=1 placeholder=0" in result.output
+    assert "visual quality: present" in result.output
+    assert "audio mix: mixed" in result.output
+    assert "proof report: cache/reviews/proof-video.json" in result.output
+    report = json.loads((episode / "cache" / "reviews" / "proof-video.json").read_text(encoding="utf-8"))
+    assert report["status"] == "passed"
+    assert report["metadata"]["media"]["real_visual_asset_count"] == 1
+    assert report["metadata"]["audio_mix"]["status"] == "mixed"
+
+
+def test_v2_external_proof_visual_asset_is_reused_before_generation(tmp_path: Path) -> None:
+    episode = tmp_path / "channels" / "history" / "videos" / "episode-proof"
+    source = episode / "assets" / "stills" / "elijah-dry-brook.png"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"external-proof-visual")
+    context = PipelineContext(
+        project_root=episode,
+        episode_id=episode.name,
+        settings={
+            "title": "Elijah And The Dry Brook",
+            "prompt": "Elijah waits beside a dry brook.",
+            "inputs": {"inherit_channel_existing_assets": True},
+        },
+    )
+
+    result = PipelineOrchestrator(
+        [
+            EditorialStage(),
+            ScriptStage(),
+            SceneStage(),
+            VoiceoverStage(),
+            TimingStage(),
+            VisualStage(),
+            AssetDecisionStage(),
+            AssetStage(),
+        ]
+    ).run(context)
+
+    assert result.assets is not None
+    assert result.asset_decisions is not None
+    decision = result.asset_decisions.decisions[0]
+    asset = result.assets.assets[0]
+    assert decision.kind == "import"
+    assert decision.metadata["import_source"] == "media_library"
+    assert decision.metadata["media_library_scope"] == "episode"
+    assert asset.metadata["imported"] is True
+    assert asset.metadata["placeholder"] is False
+    assert asset.metadata["source_path"] == source.as_posix()
+    assert Path(asset.path).name.endswith(".png")
+
+
+def test_public_cli_proof_assembly_dry_run_reuses_external_visual(tmp_path: Path) -> None:
+    episode = tmp_path / "channels" / "history" / "videos" / "episode-proof"
+    source = episode / "assets" / "stills" / "elijah-dry-brook.png"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"external-proof-visual")
+    episode.mkdir(parents=True, exist_ok=True)
+    (episode / "obify.yaml").write_text(
+        "title: Elijah And The Dry Brook\n"
+        "prompt: Elijah waits beside a dry brook.\n"
+        "inputs:\n"
+        "  inherit_channel_existing_assets: true\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(public_cli, ["proof", "assembly-dry-run", str(episode)])
+
+    assert result.exit_code == 0, result.output
+    assert "proof assembly dry-run: ready_for_provider_render" in result.output
+    assert "visual media: real=1 placeholder=0 imported=1 cached=0" in result.output
+    assert "asset decisions: import=1 generate=0 cache=0 blocked=0" in result.output
+    report = json.loads((episode / "cache" / "reviews" / "proof-assembly-dry-run.json").read_text(encoding="utf-8"))
+    assert report["status"] == "ready_for_provider_render"
+    assert report["media"]["imported_visual_asset_count"] == 1
+    assert report["source_paths"] == [source.as_posix()]
+    assert report["blocking_issues"] == []
+    assert report["expected_full_proof_blockers"]
+
+
+def test_public_cli_proof_assembly_dry_run_blocks_without_external_visual(tmp_path: Path) -> None:
+    episode = tmp_path / "channels" / "history" / "videos" / "episode-proof"
+    episode.mkdir(parents=True)
+    (episode / "obify.yaml").write_text(
+        "title: Elijah And The Dry Brook\n"
+        "prompt: Elijah waits beside a dry brook.\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(public_cli, ["proof", "assembly-dry-run", str(episode), "--strict"])
+
+    assert result.exit_code == 1
+    assert "proof assembly dry-run: blocked" in result.output
+    assert "No external or existing visual media was selected before generation." in result.output
+    report = json.loads((episode / "cache" / "reviews" / "proof-assembly-dry-run.json").read_text(encoding="utf-8"))
+    assert report["status"] == "blocked"
+    assert report["media"]["placeholder_visual_asset_count"] == 1
+    assert report["asset_decisions"]["generate_count"] == 1
 
 
 def _proof_video_state(duration_sec: float) -> PipelineState:
@@ -8615,7 +10736,23 @@ def _proof_video_state(duration_sec: float) -> PipelineState:
         assembly=AssemblyPlan(
             segment_paths=("cache/renders/scene-001.mp4",),
             output_path="dist/final.mp4",
-            metadata={"final_output_status": "written"},
+            metadata={
+                "final_output_status": "written",
+                "audio_mix_status": "mixed",
+                "audio_target_lufs": -16.0,
+                "audio_mean_volume_db": -18.0,
+                "audio_max_volume_db": -1.2,
+            },
+        ),
+        visual_quality=VisualQualityPlan(
+            decisions=(
+                VisualQualityDecision(
+                    asset_id="visual-001",
+                    status="approved",
+                    reason="Proof visual approved.",
+                ),
+            ),
+            metadata={"reviewer": "proof_fixture", "approved_count": 1},
         ),
         review=ReviewReport(passed=True, findings=(), summary="Review passed with 0 warning(s)."),
     )
@@ -9020,6 +11157,7 @@ def test_v2_generation_policy_keeps_models_in_channel_config() -> None:
     )
 
     assert policy.image.provider == "fal"
+    assert policy.image.enabled is True
     assert policy.image.model == "fal-ai/flux/dev"
     assert policy.image.reference_model == "openai/gpt-image-2/edit"
     with pytest.raises(GenerationPolicyError, match="must be fal"):
@@ -9031,20 +11169,23 @@ def test_v2_generation_policy_supports_fal_reference_arguments_and_elevenlabs_vo
         {
             "generation": {
                 "image": {
+                    "enabled": True,
                     "model": "fal-ai/flux/dev",
                     "reference_model": "openai/gpt-image-2/edit",
                     "reference_argument": "image_urls",
                     "reference_mode": "list",
                 },
-                "voice": {"voice_id": "voice-123", "model": "eleven_multilingual_v2"},
+                "voice": {"enabled": True, "voice_id": "voice-123", "model": "eleven_multilingual_v2"},
                 "music": {"enabled": True},
                 "sfx": {"enabled": True},
             }
         }
     )
 
+    assert policy.image.enabled is True
     assert policy.image.reference_argument == "image_urls"
     assert policy.image.reference_mode == "list"
+    assert policy.voice.enabled is True
     assert policy.voice.voice_id == "voice-123"
     assert policy.voice.model == "eleven_multilingual_v2"
     assert policy.music.enabled is True
@@ -9055,13 +11196,85 @@ def test_v2_generation_policy_accepts_voiceover_alias_for_creator_config() -> No
     policy = load_generation_policy(
         {
             "generation": {
-                "voiceover": {"voice": "voice-456", "model": "eleven_v3"},
+                "voiceover": {"enabled": True, "voice": "voice-456", "model": "eleven_v3"},
             }
         }
     )
 
+    assert policy.voice.enabled is True
     assert policy.voice.voice_id == "voice-456"
     assert policy.voice.model == "eleven_v3"
+
+
+def test_v2_generation_policy_defaults_to_live_generation_models() -> None:
+    policy = load_generation_policy({})
+
+    assert policy.image.enabled is True
+    assert policy.image.model == "openai/gpt-image-2"
+    assert policy.image.reference_model == "openai/gpt-image-2/edit"
+    assert policy.voice.enabled is True
+    assert policy.voice.model == "eleven_v3"
+
+    with pytest.raises(GenerationPolicyError, match="generation.image.enabled"):
+        load_generation_policy({"generation": {"image": {"enabled": "yes"}}})
+    with pytest.raises(GenerationPolicyError, match="generation.voice.enabled"):
+        load_generation_policy({"generation": {"voice": {"enabled": "yes"}}})
+
+
+def test_v2_live_generation_providers_can_be_disabled_explicitly(tmp_path: Path) -> None:
+    from obify.app.cli import commands as commands_module
+
+    disabled_policy = load_generation_policy(
+        {
+            "generation": {
+                "image": {"enabled": False},
+                "voice": {"enabled": False},
+                "music": {"enabled": False},
+                "sfx": {"enabled": False},
+            }
+        }
+    )
+    disabled_settings = {"generation_policy": disabled_policy}
+
+    asset_provider = commands_module._v2_asset_provider_for_settings(disabled_settings, Settings())
+    voice_provider = commands_module._v2_voiceover_provider_for_settings(disabled_settings, Settings())
+
+    assert asset_provider is None
+    assert voice_provider is None
+
+    enabled_voice_missing_id = load_generation_policy({"generation": {"voice": {"enabled": True}}})
+    with pytest.raises(click.ClickException, match="voice_id is required"):
+        commands_module._v2_voiceover_provider_for_settings(
+            {"generation_policy": enabled_voice_missing_id},
+            Settings(),
+        )
+
+
+def test_v2_generation_policy_uses_explicit_visual_quality_enabled_switch() -> None:
+    disabled = load_generation_policy(
+        {
+            "quality": {
+                "visual": {
+                    "enabled": False,
+                    "provider": "openai",
+                    "model": "gpt-4.1",
+                    "enforce": True,
+                }
+            }
+        }
+    )
+
+    assert disabled.visual_quality.enabled is False
+    assert disabled.visual_quality.provider == "openai"
+    assert disabled.visual_quality.model == "gpt-4.1"
+    assert disabled.visual_quality.enforce is True
+
+    implicit_enabled = load_generation_policy({"quality": {"visual": {"provider": "openai", "model": "gpt-4.1"}}})
+
+    assert implicit_enabled.visual_quality.enabled is True
+
+    with pytest.raises(GenerationPolicyError, match="quality.visual.enabled"):
+        load_generation_policy({"quality": {"visual": {"enabled": "yes"}}})
 
 
 def test_v2_project_settings_expose_raw_generation_for_asset_decisions(tmp_path: Path) -> None:
@@ -9075,9 +11288,11 @@ def test_v2_project_settings_expose_raw_generation_for_asset_decisions(tmp_path:
                 "title: Proof",
                 "generation:",
                 "  image:",
+                "    enabled: true",
                 "    provider: fal",
                 "    model: openai/gpt-image-2",
                 "  voiceover:",
+                "    enabled: true",
                 "    provider: elevenlabs",
                 "    voice: voice-123",
                 "    model: eleven_v3",
@@ -9090,6 +11305,8 @@ def test_v2_project_settings_expose_raw_generation_for_asset_decisions(tmp_path:
     settings = commands_module._v2_project_settings(episode)
 
     assert settings["generation"]["image"]["provider"] == "fal"
+    assert settings["generation_policy"].image.enabled is True
+    assert settings["generation_policy"].voice.enabled is True
     assert settings["generation_policy"].voice.voice_id == "voice-123"
 
 
@@ -9231,6 +11448,63 @@ def test_v2_agent_acceptance_probe_accepts_research_grounded_agents(tmp_path: Pa
     assert any(line.strip().startswith("script_source_ids:") for line in report)
     assert any(line.strip().startswith("script_claim_ids:") for line in report)
     assert any(line.strip().startswith("visual_requests:") for line in report)
+    assert "source_grounding: ready" in report
+    assert "  source_grounding_issues: 0" in report
+    assert any(line.strip().startswith("source_grounding_report:") for line in report)
+    assert any(line.strip().startswith("acceptance_report:") for line in report)
+
+    acceptance = json.loads(
+        (tmp_path / "agent-acceptance" / "cache" / "reviews" / "agent-acceptance.json").read_text(encoding="utf-8")
+    )
+    source_grounding = json.loads(
+        (tmp_path / "agent-acceptance" / "cache" / "reviews" / "source-grounding.json").read_text(encoding="utf-8")
+    )
+    assert acceptance["status"] == "accepted"
+    assert acceptance["with_research"] is True
+    assert acceptance["source_grounding"]["ready"] is True
+    assert acceptance["source_grounding"]["issue_count"] == 0
+    assert source_grounding["status"] == "ready"
+    assert source_grounding["issue_count"] == 0
+
+
+def test_v2_agent_acceptance_probe_rejects_unknown_research_ids(tmp_path: Path) -> None:
+    from obify.app.cli import commands as commands_module
+
+    class _BadSourceSceneWriterAgent:
+        name = "bad_source_scene_writer"
+        role = "scene_writer"
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            return AgentResult(
+                intent={
+                    "title": "Bad Source Script",
+                    "segments": [
+                        {
+                            "text": "The brook dried up because there had been no rain.",
+                            "visual_anchor": "Elijah beside the dry brook",
+                            "source_ids": ["fake-source"],
+                            "claim_ids": ["fake-claim"],
+                        }
+                    ],
+                },
+                confidence=0.8,
+            )
+
+    registry = (
+        AgentRegistry(agents={})
+        .with_agent(_FakeProducerAgent())
+        .with_agent(_FakeStoryEditorAgent())
+        .with_agent(_BadSourceSceneWriterAgent())
+        .with_agent(_FakeVisualAgent())
+    )
+
+    with pytest.raises(click.ClickException, match="source-grounding proof failed"):
+        commands_module._run_agent_acceptance_probe(
+            registry=registry,
+            topic="A historical documentary opening about Elijah.",
+            project_root=tmp_path / "agent-acceptance",
+            with_research=True,
+        )
 
 
 def test_v2_visual_director_acceptance_probe_accepts_structured_visual_agent(tmp_path: Path) -> None:
@@ -9257,7 +11531,10 @@ def test_public_cli_acceptance_agents_dry_run_reports_provider() -> None:
 
     assert result.exit_code == 0
     assert "agent acceptance: provider=openai model=gpt-test" in result.output
-    assert "dry-run: configured producer, story_editor, scene_writer, and visual_director roles with research dossier" in result.output
+    assert (
+        "dry-run: configured producer, story_editor, scene_writer, and visual_director roles "
+        "with research-backed source-grounding dossier"
+    ) in result.output
 
 
 def test_public_cli_acceptance_agents_visual_scope_dry_run_reports_visual_role() -> None:
@@ -9476,6 +11753,32 @@ def test_v2_visual_quality_stage_persists_retry_decision_and_can_enforce(tmp_pat
     assert reviewed.visual_quality.metadata["reviewer"] == "test_visual_reviewer"
     with pytest.raises(VisualQualityError, match="visual-001"):
         VisualQualityStage(reviewer=_RetryVisualReviewer(), enforce=True).run(context, state)
+
+
+def test_v2_visual_quality_enabled_false_skips_review_and_repair(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook"),),
+            assets=(AssetRef(asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"),),
+        )
+    )
+
+    reviewed = VisualQualityStage(reviewer=_RetryVisualReviewer(), enabled=False, enforce=True).run(context, state)
+    repaired = VisualRepairStage(
+        provider=DeterministicImageProvider(),
+        reviewer=_RetryVisualReviewer(),
+        enabled=False,
+        enforce=True,
+    ).run(context, reviewed)
+
+    assert reviewed.visual_quality is not None
+    assert reviewed.visual_quality.decisions == ()
+    assert reviewed.visual_quality.metadata["enabled"] is False
+    assert reviewed.visual_quality.metadata["reviewer"] == "disabled"
+    assert repaired.visual_quality is not None
+    assert repaired.visual_quality.metadata["repair_enabled"] is False
+    assert repaired.visual_quality.metadata["repair_attempt_count"] == 0
 
 
 class _ApproveVisualReviewer:

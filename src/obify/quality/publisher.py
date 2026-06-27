@@ -58,7 +58,7 @@ def write_publish_package(context: PipelineContext, state: PipelineState) -> tup
     manifest_path = context.cache.review_artifact("publish-package")
     checklist_path = context.project.reviews_dir / "publish-checklist.md"
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(package, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    manifest_path.write_text(json.dumps(package, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
     checklist_path.write_text(_checklist_markdown(package), encoding="utf-8")
     return manifest_path, checklist_path
 

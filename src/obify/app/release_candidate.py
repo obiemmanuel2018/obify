@@ -215,14 +215,14 @@ def build_real_channel_candidate_selection(
         _candidate_check(
             "voice_generation",
             "Voice generation policy is configured",
-            generation["voice"]["voice_id"] is not None or generation["voice"]["model"] is not None,
+            generation["voice"].get("enabled") is True and generation["voice"]["voice_id"] is not None,
             False,
             generation["voice"]["summary"],
         ),
         _candidate_check(
             "image_generation",
             "Image generation policy is configured",
-            generation["image"]["model"] is not None,
+            generation["image"].get("enabled") is True and generation["image"]["model"] is not None,
             False,
             generation["image"]["summary"],
         ),
@@ -341,26 +341,32 @@ def _candidate_generation(config: dict[str, Any]) -> dict[str, Any]:
         return {
             "status": "invalid",
             "error": str(exc),
-            "image": {"model": None, "summary": f"invalid: {exc}"},
-            "voice": {"model": None, "voice_id": None, "summary": f"invalid: {exc}"},
+            "image": {"enabled": False, "model": None, "summary": f"invalid: {exc}"},
+            "voice": {"enabled": False, "model": None, "voice_id": None, "summary": f"invalid: {exc}"},
         }
     return {
         "status": "ready",
         "image": {
+            "enabled": policy.image.enabled,
             "provider": policy.image.provider,
             "model": policy.image.model,
             "reference_model": policy.image.reference_model,
-            "summary": f"provider={policy.image.provider} model={policy.image.model or '-'}",
+            "summary": f"enabled={str(policy.image.enabled).lower()} provider={policy.image.provider} model={policy.image.model or '-'}",
         },
         "voice": {
+            "enabled": policy.voice.enabled,
             "provider": policy.voice.provider,
             "model": policy.voice.model,
             "voice_id": policy.voice.voice_id,
-            "summary": f"provider={policy.voice.provider} model={policy.voice.model or '-'} voice={policy.voice.voice_id or '-'}",
+            "summary": (
+                f"enabled={str(policy.voice.enabled).lower()} provider={policy.voice.provider} "
+                f"model={policy.voice.model or '-'} voice={policy.voice.voice_id or '-'}"
+            ),
         },
         "music": {"provider": policy.music.provider, "enabled": policy.music.enabled},
         "sfx": {"provider": policy.sfx.provider, "enabled": policy.sfx.enabled},
         "visual_quality": {
+            "enabled": policy.visual_quality.enabled,
             "provider": policy.visual_quality.provider,
             "model": policy.visual_quality.model,
             "enforce": policy.visual_quality.enforce,
@@ -507,4 +513,4 @@ def _short_text(value: str | None) -> str:
 
 
 def _json_dumps(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, indent=2) + "\n"
+    return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"

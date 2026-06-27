@@ -14,7 +14,7 @@ from obify.agents import (
 from obify.domain import ProductionBrief, ResearchClaim, ResearchDossier, ResearchSource
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
-from obify.research import research_briefing
+from obify.research import evidence_packet_for_role, research_briefing
 
 
 @dataclass(frozen=True)
@@ -54,6 +54,11 @@ class ProductionBriefStage:
                     "target_duration_sec": context.settings.get("target_duration_sec"),
                     "production_mode": context.settings.get("production_mode"),
                     "research": research_briefing(state.research),
+                    "research_packet": evidence_packet_for_role(
+                        state.research,
+                        "producer",
+                        focus_text=_source_text(context),
+                    ),
                 },
                 constraints=(
                     "return structured production strategy only",

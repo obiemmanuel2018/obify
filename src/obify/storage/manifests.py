@@ -12,7 +12,7 @@ class ManifestStore:
     def write_json(self, path: Path, data: Any) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            json.dumps(_jsonable(data), indent=2, sort_keys=True) + "\n",
+            json.dumps(_jsonable(data), indent=2, sort_keys=True, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
         return path

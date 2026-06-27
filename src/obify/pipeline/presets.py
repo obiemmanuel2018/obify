@@ -12,12 +12,14 @@ from obify.pipeline.stages import (
     AssetDecisionStage,
     AssetProvider,
     AssetStage,
+    BriefResearchStage,
     CharacterReferenceStage,
     ClipPlanningStage,
     PlaceholderAssetProvider,
     ContinuityStage,
     CopyStage,
     EditorialStage,
+    PlanQualityStage,
     ProductionBriefStage,
     ResearchStage,
     RenderStage,
@@ -28,6 +30,7 @@ from obify.pipeline.stages import (
     TemplateStage,
     TemplateDirectionStage,
     TemplateReadinessStage,
+    TemplateTimingStage,
     TimingStage,
     VisualStage,
     VisualQualityStage,
@@ -76,6 +79,7 @@ class ProductionPipelineOptions:
     require_visual_quality_review: bool = False
     enforce_quality_reviewer: bool = False
     readiness_policy: Any | None = None
+    visual_quality_enabled: bool = True
     visual_repair_max_attempts: int = 1
     visual_quality_reviewer: VisualQualityReviewer | None = None
 
@@ -106,9 +110,11 @@ def build_production_stages(
     stages = [
         ResearchStage(provider=options.research_provider),
         ProductionBriefStage(agents=options.agents),
+        BriefResearchStage(provider=options.research_provider),
         EditorialStage(agents=options.agents),
         ScriptStage(agents=options.agents),
         SceneStage(),
+        PlanQualityStage(),
         VoiceoverStage(provider=options.voiceover_provider) if options.voiceover_provider is not None else VoiceoverStage(),
         TimingStage(),
         ClipPlanningStage(agents=options.agents),
@@ -120,10 +126,11 @@ def build_production_stages(
         SoundStage(agents=options.agents),
         AssetDecisionStage(),
         AssetStage(provider=asset_provider),
-        VisualQualityStage(reviewer=visual_quality_reviewer),
+        VisualQualityStage(reviewer=visual_quality_reviewer, enabled=options.visual_quality_enabled),
         VisualRepairStage(
             provider=asset_provider,
             reviewer=visual_quality_reviewer,
+            enabled=options.visual_quality_enabled,
             max_attempts=options.visual_repair_max_attempts,
             enforce=options.require_visual_quality_review
             or (readiness.require_visual_quality_review if readiness is not None else False),
@@ -132,6 +139,7 @@ def build_production_stages(
         TemplateReadinessStage(
             enforce=options.require_template_ready or (readiness.require_template_ready if readiness is not None else False)
         ),
+        TemplateTimingStage(),
         RenderStage(
             renderers=renderers,
             available_renderers=policy.available_renderers,

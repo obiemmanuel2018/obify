@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 from obify.agents.base import AgentInput, AgentMessage, AgentResult, AgentRole
@@ -57,12 +58,23 @@ class ProviderBackedCreativeAgent:
 
 
 def instructions_for_role(role: AgentRole) -> str:
-    return (
+    base = (
         f"You are Obify's {role}. Return only JSON. "
         "Never render files, mutate project state, or call external tools unless Obify explicitly passes them. "
         "Produce structured creative intent for the deterministic pipeline. "
         "Use exact enum values when a contract lists them."
     )
+    role_prompt = _role_prompt_text(role)
+    if role_prompt:
+        return f"{base}\n\nRole guidance:\n{role_prompt}"
+    return base
+
+
+def _role_prompt_text(role: AgentRole) -> str:
+    path = Path(__file__).resolve().parents[1] / "prompts" / f"{role}.md"
+    if not path.exists():
+        return ""
+    return path.read_text(encoding="utf-8").strip()
 
 
 def prompt_for_input(inputs: AgentInput) -> str:
@@ -92,6 +104,10 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "story_arc": "array of at least two short strings",
             "source_constraints": "array of at least one short string",
             "optional_fields": ("audience", "format", "tone", "target_duration_sec", "visual_style", "template_strategy", "risks"),
+            "quality_bar": (
+                "Create a sharp audience promise, a first-15-seconds hook, and a story arc with tension, escalation, "
+                "truth boundaries, and payoff. Prefer specific, visual, source-aware direction over generic documentary language."
+            ),
         }
     if role == "story_editor":
         return {
@@ -101,11 +117,21 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "beat_optional_fields": (
                 "character_ids",
                 "source_notes",
+                "source_ids",
+                "claim_ids",
+                "viewer_question",
+                "tension",
+                "turn",
                 "lower_third",
                 "title_card",
                 "music_note",
                 "sfx_note",
                 "timing_risk",
+            ),
+            "quality_bar": (
+                "Build a real retention structure. For an 8 minute episode, use roughly 6 to 10 beats: cold open, setup, "
+                "evidence, contradiction, escalation, truth boundary, payoff. Every beat needs a visual anchor and a viewer question, "
+                "tension, or turn."
             ),
         }
     if role == "scene_writer":
@@ -130,6 +156,11 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "template_tags",
             ),
             "research_rule": "when research is supplied, include source_notes, source_ids, or claim_ids for factual segments",
+            "duration_rule": "write enough narration and scene turns to fit target_duration_sec within about 15 percent",
+            "quality_bar": (
+                "Write voiceover-ready narration with specific visual anchors, not an outline. Keep uncertainty honest when sources "
+                "are missing. Create a strong opening, varied scene rhythm, and enough substance for the requested runtime."
+            ),
         }
     if role == "visual_director":
         return {

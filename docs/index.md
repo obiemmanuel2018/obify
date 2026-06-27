@@ -6,6 +6,7 @@ Obify has one supported architecture: the V2 production pipeline.
 - [Creative engine vision and execution plan](../CREATIVE_ENGINE_PLAN.md)
 - [Production contract map](37-production-contract-map.md)
 - [Agent intelligence architecture plan](38-agent-intelligence-architecture-plan.md)
+- [After Effects template import plan](40-after-effects-template-import-plan.md)
 - [Provider acceptance runbook](35-provider-acceptance-runbook.md)
 - [Production channel pilot runbook](36-production-channel-pilot-runbook.md)
 - [Real channel release candidate runbook](39-real-channel-release-candidate-runbook.md)

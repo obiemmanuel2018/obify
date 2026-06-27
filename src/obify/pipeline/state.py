@@ -21,6 +21,7 @@ from obify.domain import (
     ScriptPlan,
     TemplatePlan,
     TemplateDirectionPlan,
+    TemplateTimingPlan,
     TemplateUsagePlan,
     TimingPlan,
     VoiceoverAlignment,
@@ -50,6 +51,7 @@ class PipelineState:
     template_direction: TemplateDirectionPlan | None = None
     template_usage: TemplateUsagePlan | None = None
     templates: TemplatePlan | None = None
+    template_timing: TemplateTimingPlan | None = None
     render: RenderPlan | None = None
     assembly: AssemblyPlan | None = None
     review: ReviewReport | None = None
@@ -112,6 +114,9 @@ class PipelineState:
 
     def with_templates(self, templates: TemplatePlan) -> "PipelineState":
         return replace(self, templates=templates)
+
+    def with_template_timing(self, template_timing: TemplateTimingPlan) -> "PipelineState":
+        return replace(self, template_timing=template_timing)
 
     def with_render(self, render: RenderPlan) -> "PipelineState":
         return replace(self, render=render)

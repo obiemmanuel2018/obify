@@ -22,8 +22,10 @@ from obify.domain import (
     ReviewReport,
     ScenePlan,
     ScriptPlan,
+    ScriptSegment,
     TemplatePlan,
     TemplateDirectionPlan,
+    TemplateTimingPlan,
     TemplateUsagePlan,
     TimingPlan,
     VoiceoverAlignment,
@@ -51,6 +53,7 @@ PLAN_ATTRS: tuple[tuple[str, str], ...] = (
     ("template_direction", "template-direction-plan"),
     ("template_usage", "template-usage-plan"),
     ("templates", "template-plan"),
+    ("template_timing", "template-timing-plan"),
     ("render", "render-plan"),
     ("assembly", "assembly-plan"),
     ("review", "review-report"),
@@ -75,6 +78,7 @@ PLAN_LOADERS: tuple[tuple[str, str, type[Any]], ...] = (
     ("template_direction", "template-direction-plan", TemplateDirectionPlan),
     ("template_usage", "template-usage-plan", TemplateUsagePlan),
     ("templates", "template-plan", TemplatePlan),
+    ("template_timing", "template-timing-plan", TemplateTimingPlan),
     ("render", "render-plan", RenderPlan),
     ("assembly", "assembly-plan", AssemblyPlan),
     ("review", "review-report", ReviewReport),
@@ -204,8 +208,17 @@ def _write_plan_snapshots(context: PipelineContext, state: PipelineState, *, pru
         path = context.cache.plan_artifact(artifact_name)
         if value is not None:
             context.manifests.write_json(path, value)
+            if attr == "script":
+                _write_script_markdown(context, value)
         elif prune_missing and path.exists():
             path.unlink()
+            if attr == "script":
+                script_md = context.project.root / "script.md"
+                if script_md.exists():
+                    script_md.unlink()
+                stale_cache_script = context.project.plans_dir / "script.md"
+                if stale_cache_script.exists():
+                    stale_cache_script.unlink()
 
 
 def _write_pipeline_state(context: PipelineContext, state: PipelineState, *, stage_name: str) -> None:
@@ -216,6 +229,85 @@ def _write_pipeline_state(context: PipelineContext, state: PipelineState, *, sta
             "state": _state_index(state),
         },
     )
+
+
+def _write_script_markdown(context: PipelineContext, script: ScriptPlan) -> None:
+    path = context.project.root / "script.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_script_markdown(script), encoding="utf-8")
+    stale_cache_script = context.project.plans_dir / "script.md"
+    if stale_cache_script.exists():
+        stale_cache_script.unlink()
+
+
+def _script_markdown(script: ScriptPlan) -> str:
+    lines: list[str] = [
+        f"# {script.title}",
+        "",
+    ]
+    if script.synopsis:
+        lines.extend(("## Synopsis", "", str(script.synopsis).strip(), ""))
+    if script.metadata:
+        lines.extend(("## Script Summary", ""))
+        for key in (
+            "source",
+            "research_status",
+            "estimated_duration_sec",
+            "target_duration_sec",
+            "duration_ratio",
+            "duration_fit",
+        ):
+            if key in script.metadata and script.metadata[key] not in (None, "", (), []):
+                lines.append(f"- **{_human_label(key)}:** {_inline_value(script.metadata[key])}")
+        lines.append("")
+    lines.extend(("## Narration", ""))
+    for index, segment in enumerate(script.segments, start=1):
+        heading = segment.scene_id or segment.segment_id or f"segment-{index:03d}"
+        duration = f" - {segment.estimated_duration_sec:.1f}s" if segment.estimated_duration_sec else ""
+        speaker = f" - {segment.speaker}" if segment.speaker else ""
+        lines.extend((f"### {index}. {heading}{duration}{speaker}", "", segment.text.strip(), ""))
+        metadata_lines = _segment_metadata_lines(segment)
+        if metadata_lines:
+            lines.extend(metadata_lines)
+            lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _segment_metadata_lines(segment: ScriptSegment) -> list[str]:
+    metadata = segment.metadata or {}
+    fields = (
+        ("visual_anchor", "Visual"),
+        ("source_ids", "Sources"),
+        ("claim_ids", "Claims"),
+        ("character_ids", "Characters"),
+        ("template_tags", "Template Tags"),
+        ("lower_third", "Lower Third"),
+        ("title_card", "Title Card"),
+        ("music_note", "Music"),
+        ("sfx_note", "SFX"),
+        ("timing_risk", "Timing Risk"),
+    )
+    lines: list[str] = []
+    for key, label in fields:
+        value = metadata.get(key)
+        if value not in (None, "", (), []):
+            lines.append(f"- **{label}:** {_inline_value(value)}")
+    source_notes = metadata.get("source_notes")
+    if source_notes not in (None, "", (), []):
+        lines.append(f"- **Source Notes:** {_inline_value(source_notes)}")
+    return lines
+
+
+def _inline_value(value: Any) -> str:
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(item) for item in value if str(item).strip())
+    if isinstance(value, dict):
+        return ", ".join(f"{key}={item}" for key, item in value.items() if item not in (None, "", (), []))
+    return str(value)
+
+
+def _human_label(value: str) -> str:
+    return value.replace("_", " ").title()
 
 
 def _state_index(state: PipelineState) -> dict[str, Any]:
@@ -286,6 +378,8 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_voiceover_alignment(value)
     if attr == "clips":
         return state.with_clips(value)
+    if attr == "template_timing":
+        return state.with_template_timing(value)
     if attr == "asset_decisions":
         return state.with_asset_decisions(value)
     if attr == "assets":

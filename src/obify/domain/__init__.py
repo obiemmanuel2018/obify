@@ -15,7 +15,7 @@ from obify.domain.decisions import AssetDecision, AssetDecisionPlan, TemplateUsa
 from obify.domain.editorial import EditorialBeat, EditorialPlan
 from obify.domain.episode import EpisodePlan
 from obify.domain.production import ProductionBrief
-from obify.domain.research import ResearchClaim, ResearchDossier, ResearchSource
+from obify.domain.research import ResearchClaim, ResearchDossier, ResearchEvidencePacket, ResearchSource
 from obify.domain.render import AssemblyPlan, RenderJob, RenderPlan
 from obify.domain.review import ReviewFinding, ReviewReport
 from obify.domain.scene import SceneBeat, ScenePlan
@@ -27,6 +27,9 @@ from obify.domain.templates import (
     TemplateSlot,
     TemplateSlotFill,
     TemplateSlotKind,
+    TemplateTimingChunk,
+    TemplateTimingPlan,
+    TemplateTimingSlotFill,
 )
 from obify.domain.template_direction import TemplateDirection, TemplateDirectionPlan
 from obify.domain.timing import TimingCue, TimingPlan, VoiceoverPlan
@@ -54,6 +57,7 @@ __all__ = [
     "ProductionBrief",
     "ResearchClaim",
     "ResearchDossier",
+    "ResearchEvidencePacket",
     "ResearchSource",
     "RenderJob",
     "RenderPlan",
@@ -72,6 +76,9 @@ __all__ = [
     "TemplateSlot",
     "TemplateSlotFill",
     "TemplateSlotKind",
+    "TemplateTimingChunk",
+    "TemplateTimingPlan",
+    "TemplateTimingSlotFill",
     "TemplateUsage",
     "TemplateUsagePlan",
     "TimingCue",

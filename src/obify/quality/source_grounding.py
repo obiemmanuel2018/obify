@@ -115,7 +115,7 @@ def _editorial_checks(
             stage="editorial",
             artifact_id=beat.beat_id,
             text=beat.summary,
-            required=required,
+            required=False,
         )
     if required and state.editorial.beats and evidence_count == 0:
         issues.append(

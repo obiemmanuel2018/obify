@@ -6,7 +6,11 @@ from typing import Literal
 from obify.domain import ProductionBrief, ResearchDossier
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
-from obify.research import ManualResearchProvider, ResearchProvider, research_validation_issues
+from obify.research.briefing import research_validation_issues
+from obify.research.contracts import ResearchProvider
+from obify.research.evidence import persist_evidence_packets
+from obify.research.manual import ManualResearchProvider
+from obify.research.normalizer import NORMALIZER_VERSION, normalize_research_dossier
 
 
 ResearchMissingPolicy = Literal["placeholder", "block", "skip"]
@@ -28,12 +32,41 @@ class ResearchStage:
         if state.research is not None:
             return state
 
-        provider = self.provider or ManualResearchProvider()
+        manual_dossier = ManualResearchProvider().research(context, state)
+        if manual_dossier is not None:
+            raw_path = _write_raw_research_artifact(context)
+            requirement = _research_requirement(context, state.production_brief)
+            validation_issues = research_validation_issues(dossier=manual_dossier, required=requirement["need"] != "none")
+            if validation_issues and _missing_policy(context, self.missing_policy) == "block":
+                raise ResearchRequiredError("Research dossier is not source-grounded enough: " + "; ".join(validation_issues))
+            enriched = _with_stage_metadata(
+                manual_dossier,
+                provider_name=ManualResearchProvider.name,
+                raw_artifact_path=context.project.relative_path(raw_path) if raw_path is not None else None,
+                requirement=requirement,
+                validation_issues=validation_issues,
+            )
+            persist_evidence_packets(context, enriched, focus_text=_focus_text(context, state))
+            return state.with_research(enriched)
+
         missing_policy = _missing_policy(context, self.missing_policy)
+        requirement = _research_requirement(context, state.production_brief)
+        need = requirement["need"]
+        if need == "none" or missing_policy == "skip":
+            return state
+
+        provider = self.provider
+        if provider is None:
+            if missing_policy == "block":
+                reasons = ", ".join(requirement["reasons"]) if requirement["reasons"] else "explicit research requirement"
+                raise ResearchRequiredError(
+                    f"Research is required for this episode ({need}) but no dossier was supplied. Reason: {reasons}."
+                )
+            return state.with_research(_research_required_dossier(context, requirement))
+
         dossier = provider.research(context, state)
         if dossier is not None:
             raw_path = _write_raw_research_artifact(context)
-            requirement = _research_requirement(context, state.production_brief)
             validation_issues = research_validation_issues(dossier, required=requirement["need"] != "none")
             if validation_issues and missing_policy == "block":
                 raise ResearchRequiredError("Research dossier is not source-grounded enough: " + "; ".join(validation_issues))
@@ -44,18 +77,65 @@ class ResearchStage:
                 requirement=requirement,
                 validation_issues=validation_issues,
             )
+            persist_evidence_packets(context, enriched, focus_text=_focus_text(context, state))
             return state.with_research(enriched)
 
-        requirement = _research_requirement(context, state.production_brief)
-        need = requirement["need"]
-        if need == "none" or missing_policy == "skip":
-            return state
         if missing_policy == "block":
             reasons = ", ".join(requirement["reasons"]) if requirement["reasons"] else "explicit research requirement"
             raise ResearchRequiredError(
                 f"Research is required for this episode ({need}) but no dossier was supplied. Reason: {reasons}."
             )
         return state.with_research(_research_required_dossier(context, requirement))
+
+
+@dataclass(frozen=True)
+class BriefResearchStage:
+    """Collect source-grounding research after Producer decides the episode needs it."""
+
+    provider: ResearchProvider | None = None
+    missing_policy: ResearchMissingPolicy = "placeholder"
+    normalize: bool = True
+    name: str = "brief_research"
+
+    def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        requirement = _research_requirement(context, state.production_brief)
+        need = requirement["need"]
+        if need == "none":
+            return state
+        if _research_is_source_grounded(state.research):
+            return state
+
+        missing_policy = _missing_policy(context, self.missing_policy)
+        if self.provider is None:
+            if missing_policy == "block":
+                raise ResearchRequiredError(
+                    _missing_research_message(need, requirement, provider_configured=False)
+                )
+            if state.research is not None:
+                return state
+            return state.with_research(_research_required_dossier(context, requirement))
+
+        dossier = self.provider.research(context, state)
+        if dossier is None:
+            if missing_policy == "block":
+                raise ResearchRequiredError(_missing_research_message(need, requirement, provider_configured=True))
+            if state.research is not None:
+                return state
+            return state.with_research(_research_required_dossier(context, requirement))
+
+        normalized = normalize_research_dossier(dossier) if self.normalize else dossier
+        validation_issues = research_validation_issues(normalized, required=True)
+        if validation_issues and missing_policy == "block":
+            raise ResearchRequiredError("Research dossier is not source-grounded enough: " + "; ".join(validation_issues))
+        enriched = _with_stage_metadata(
+            normalized,
+            provider_name=self.provider.name,
+            raw_artifact_path=None,
+            requirement=requirement,
+            validation_issues=validation_issues,
+        )
+        persist_evidence_packets(context, enriched, focus_text=_focus_text(context, state))
+        return state.with_research(enriched)
 
 
 def _with_stage_metadata(
@@ -102,6 +182,19 @@ def _write_raw_research_artifact(context: PipelineContext):
             "raw": raw,
         },
     )
+
+
+def _focus_text(context: PipelineContext, state: PipelineState) -> str:
+    return " ".join(
+        str(value or "")
+        for value in (
+            context.settings.get("title"),
+            context.settings.get("source_prompt"),
+            context.settings.get("prompt"),
+            context.settings.get("story_text"),
+            state.production_brief.premise if state.production_brief is not None else None,
+        )
+    ).strip()
 
 
 def _research_need(context: PipelineContext, brief: ProductionBrief | None) -> str:
@@ -193,4 +286,20 @@ def _research_required_dossier(context: PipelineContext, requirement: dict) -> R
             "research_need": requirement["need"],
             "requirement": requirement,
         },
+    )
+
+
+def _research_is_source_grounded(dossier: ResearchDossier | None) -> bool:
+    if dossier and dossier.metadata.get("source") == "normalized" and dossier.metadata.get("normalizer_version") != NORMALIZER_VERSION:
+        return False
+    return bool(dossier and not research_validation_issues(dossier, required=True))
+
+
+def _missing_research_message(need: str, requirement: dict, *, provider_configured: bool) -> str:
+    reasons = ", ".join(requirement["reasons"]) if requirement["reasons"] else "producer requested source grounding"
+    if provider_configured:
+        return f"Research is required for this episode ({need}) but the configured provider returned no dossier. Reason: {reasons}."
+    return (
+        f"Research is required for this episode ({need}) but no research provider or dossier is configured. "
+        f"Reason: {reasons}. Run `obify research discover`, `obify research deep`, or `obify research import`, then normalize."
     )

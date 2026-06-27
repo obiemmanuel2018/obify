@@ -21,6 +21,7 @@ class VisualRepairError(ValueError):
 class VisualRepairStage:
     provider: AssetProvider
     reviewer: VisualQualityReviewer = MetadataVisualQualityReviewer()
+    enabled: bool = True
     max_attempts: int = 1
     enforce: bool = False
     name: str = "visual_repair"
@@ -28,11 +29,13 @@ class VisualRepairStage:
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         if state.visual_quality is None or state.assets is None:
             return state
+        if not self.enabled:
+            return state.with_visual_quality(_with_repair_metadata(state.visual_quality, {}, 0, enabled=False))
         if self.max_attempts < 1:
             raise ValueError("max_attempts must be at least 1")
         retry_decisions = tuple(item for item in state.visual_quality.decisions if item.status == "retry")
         if not retry_decisions:
-            return state.with_visual_quality(_with_repair_metadata(state.visual_quality, {}, 0))
+            return state.with_visual_quality(_with_repair_metadata(state.visual_quality, {}, 0, enabled=True))
 
         requests = {item.request_id: item for item in state.assets.requests}
         working = state
@@ -95,6 +98,7 @@ class VisualRepairStage:
             ),
             selections,
             attempts,
+            enabled=True,
         )
         final = working.with_visual_quality(plan)
         if attempts:
@@ -188,11 +192,14 @@ def _repair_request(request: AssetRequest, decision: VisualQualityDecision, atte
     )
 
 
-def _with_repair_metadata(plan: VisualQualityPlan, selections: dict[str, str], attempts: int) -> VisualQualityPlan:
+def _with_repair_metadata(
+    plan: VisualQualityPlan, selections: dict[str, str], attempts: int, *, enabled: bool
+) -> VisualQualityPlan:
     return VisualQualityPlan(
         decisions=plan.decisions,
         metadata={
             **plan.metadata,
+            "repair_enabled": enabled,
             "repair_attempt_count": attempts,
             "selected_asset_ids": selections,
         },

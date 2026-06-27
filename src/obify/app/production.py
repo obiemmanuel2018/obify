@@ -14,28 +14,31 @@ class GenerationPolicyError(ValueError):
 
 @dataclass(frozen=True)
 class ImageGenerationPolicy:
+    enabled: bool = True
     provider: str = "fal"
-    model: str | None = None
-    reference_model: str | None = None
+    model: str | None = "openai/gpt-image-2"
+    reference_model: str | None = "openai/gpt-image-2/edit"
     reference_argument: str = "image_urls"
     reference_mode: str = "list"
 
 
 @dataclass(frozen=True)
 class VoiceGenerationPolicy:
+    enabled: bool = True
     provider: str = "elevenlabs"
     voice_id: str | None = None
-    model: str | None = None
+    model: str | None = "eleven_v3"
 
 
 @dataclass(frozen=True)
 class AudioGenerationPolicy:
     provider: str = "elevenlabs"
-    enabled: bool = False
+    enabled: bool = True
 
 
 @dataclass(frozen=True)
 class VisualQualityPolicy:
+    enabled: bool = False
     provider: str | None = None
     model: str | None = None
     enforce: bool = False
@@ -104,11 +107,13 @@ def load_generation_policy(config: dict[str, Any]) -> GenerationPolicy:
     provider = _text(image.get("provider"), "fal")
     if provider != "fal":
         raise GenerationPolicyError("generation.image.provider must be fal")
+    image_enabled = _enabled_value(image.get("enabled"), "generation.image.enabled")
     return GenerationPolicy(
         image=ImageGenerationPolicy(
+            enabled=image_enabled,
             provider=provider,
-            model=_optional_text(image.get("model")),
-            reference_model=_optional_text(image.get("reference_model")),
+            model=_optional_text(image.get("model")) or "openai/gpt-image-2",
+            reference_model=_optional_text(image.get("reference_model")) or "openai/gpt-image-2/edit",
             reference_argument=_text(image.get("reference_argument"), "image_urls"),
             reference_mode=_reference_mode(image.get("reference_mode")),
         ),
@@ -146,12 +151,14 @@ def _voice_policy(raw: object) -> VoiceGenerationPolicy:
     provider = _text(raw.get("provider"), "elevenlabs")
     if provider != "elevenlabs":
         raise GenerationPolicyError("generation.voice.provider must be elevenlabs")
+    enabled = _enabled_value(raw.get("enabled"), "generation.voice.enabled")
     if "require_alignment" in raw:
         raise GenerationPolicyError("generation.voice.require_alignment is no longer configurable; ElevenLabs word alignment is mandatory")
     return VoiceGenerationPolicy(
+        enabled=enabled,
         provider=provider,
         voice_id=_optional_text(raw.get("voice_id") or raw.get("voice")),
-        model=_optional_text(raw.get("model")),
+        model=_optional_text(raw.get("model")) or "eleven_v3",
     )
 
 
@@ -182,13 +189,19 @@ def _visual_quality_policy(raw: object) -> VisualQualityPolicy:
     provider = _optional_text(visual.get("provider"))
     if provider is not None and provider != "openai":
         raise GenerationPolicyError("quality.visual.provider must be openai")
+    enabled = visual.get("enabled")
     enforce = visual.get("enforce", False)
     attempts = visual.get("max_repair_attempts", 1)
+    if enabled is None:
+        enabled = bool(provider or visual.get("model") or enforce)
+    if not isinstance(enabled, bool):
+        raise GenerationPolicyError("quality.visual.enabled must be true or false")
     if not isinstance(enforce, bool):
         raise GenerationPolicyError("quality.visual.enforce must be true or false")
     if not isinstance(attempts, int) or attempts < 1 or attempts > 5:
         raise GenerationPolicyError("quality.visual.max_repair_attempts must be an integer from 1 to 5")
     return VisualQualityPolicy(
+        enabled=enabled,
         provider=provider,
         model=_optional_text(visual.get("model")),
         enforce=enforce,
@@ -300,6 +313,14 @@ def _bool(value: object, default: bool) -> bool:
 
 
 def _bool_value(value: object, field: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    raise GenerationPolicyError(f"{field} must be true or false")
+
+
+def _enabled_value(value: object, field: str) -> bool:
+    if value is None:
+        return True
     if isinstance(value, bool):
         return value
     raise GenerationPolicyError(f"{field} must be true or false")

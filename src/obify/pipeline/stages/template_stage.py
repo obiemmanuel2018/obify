@@ -232,6 +232,9 @@ def _assignment_for_scene(
             "template_role": spec.role,
             "template_duration_sec": spec.duration_sec,
             "template_repeatable": bool(spec.metadata.get("repeatable", True)),
+            "entry_comp": _string_or_none(spec.metadata.get("entry_comp")),
+            "render_comp": _string_or_none(spec.metadata.get("render_comp")) or _string_or_none(spec.metadata.get("entry_comp")),
+            "slot_timings": _slot_timings(spec),
             "template_composition_hints": _composition_hints(spec.metadata),
             "scene_role": scene.role,
             "route_score": route.score,
@@ -355,6 +358,33 @@ def _template_role_grammar(registry: TemplateRegistry) -> tuple[dict[str, object
         }
         for template in registry.templates
     )
+
+
+def _slot_timings(spec) -> dict[str, dict[str, float]]:
+    timings: dict[str, dict[str, float]] = {}
+    raw = spec.metadata.get("slot_timings")
+    if isinstance(raw, dict):
+        for slot_id, value in raw.items():
+            if not isinstance(slot_id, str) or not isinstance(value, dict):
+                continue
+            start_sec = _float_or_none(value.get("start_sec"))
+            end_sec = _float_or_none(value.get("end_sec"))
+            if start_sec is None and end_sec is None:
+                continue
+            timings[slot_id] = {
+                **({"start_sec": start_sec} if start_sec is not None else {}),
+                **({"end_sec": end_sec} if end_sec is not None else {}),
+            }
+    for slot in spec.slots:
+        start_sec = _float_or_none(slot.metadata.get("start_sec"))
+        end_sec = _float_or_none(slot.metadata.get("end_sec"))
+        if start_sec is None and end_sec is None:
+            continue
+        timings[slot.slot_id] = {
+            **({"start_sec": start_sec} if start_sec is not None else {}),
+            **({"end_sec": end_sec} if end_sec is not None else {}),
+        }
+    return timings
 
 
 def _routing_explanation(
@@ -512,6 +542,13 @@ def _string_or_none(value) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _float_or_none(value) -> float | None:
+    try:
+        return float(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _string_tuple(value) -> tuple[str, ...]:

@@ -14,7 +14,7 @@ from obify.agents import (
 from obify.domain import EditorialPlan, EpisodePlan, ScriptPlan, ScriptSegment
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
-from obify.research import normalize_source_notes, research_briefing
+from obify.research import evidence_packet_for_role, normalize_source_notes, research_briefing
 
 
 @dataclass(frozen=True)
@@ -55,6 +55,7 @@ class ScriptStage:
                 **({"agent_diagnostics": (diagnostic,)} if diagnostic else {}),
             },
         )
+        script = _with_script_quality_metadata(script, target_duration_sec=episode.target_duration_sec)
         return state.with_episode(episode).with_script(script)
 
     def _agent_script(
@@ -73,6 +74,11 @@ class ScriptStage:
                     "episode": episode,
                     "production_brief": state.production_brief,
                     "research": research_briefing(state.research),
+                    "research_packet": evidence_packet_for_role(
+                        state.research,
+                        "scene_writer",
+                        focus_text=_script_focus_text(context, state, episode),
+                    ),
                     "editorial": state.editorial,
                     "settings": context.settings,
                 },
@@ -80,14 +86,17 @@ class ScriptStage:
                     "base the script on ProductionBrief and ResearchDossier when available",
                     "return scene-level narration, visual anchors, characters, source notes, source IDs, claim IDs, copy, sound, and timing risk",
                     "each segment must include a visual_anchor",
-                    "when research is supplied, at least one factual segment must include source_notes, source_ids, or claim_ids",
+                    "write toward the requested target_duration_sec; keep total estimated_duration_sec within about 15 percent",
+                    "for an 8 minute documentary, produce enough narration and scene turns to support the full runtime",
+                    "when research is required but not collected, use uncertainty language and source_notes placeholders instead of inventing facts",
+                    "when research sources are supplied, at least one factual segment must include source_notes, source_ids, or claim_ids",
                     "do not invent unsupported factual claims",
                 ),
             )
         )
         try:
             intent = validated_intent(result, role="scene_writer")
-            _validate_scene_writer_intent(intent, research_supplied=state.research is not None)
+            _validate_scene_writer_intent(intent, research_supplied=_research_has_evidence(state))
         except AgentContractError as exc:
             return None, agent_failure_diagnostic(
                 result,
@@ -98,11 +107,14 @@ class ScriptStage:
                 fallback="deterministic script plan",
             )
         return (
-            _script_from_intent(
+            _with_script_quality_metadata(
+                _script_from_intent(
                 episode,
                 state,
                 intent,
                 trace=agent_trace_metadata(result, role="scene_writer", source="scene_writer_agent"),
+                ),
+                target_duration_sec=episode.target_duration_sec,
             ),
             None,
         )
@@ -123,6 +135,21 @@ def _episode_from_context(context: PipelineContext) -> EpisodePlan:
         tone=context.settings.get("tone"),
         language=context.settings.get("language", "en"),
     )
+
+
+def _script_focus_text(context: PipelineContext, state: PipelineState, episode: EpisodePlan) -> str:
+    editorial_text = " ".join(beat.summary for beat in state.editorial.beats) if state.editorial is not None else ""
+    return " ".join(
+        str(value or "")
+        for value in (
+            episode.title,
+            episode.source_prompt,
+            state.production_brief.premise if state.production_brief is not None else None,
+            editorial_text,
+            context.settings.get("script_text"),
+            context.settings.get("prompt"),
+        )
+    ).strip()
 
 
 def _segments_from_editorial_or_text(*, editorial: EditorialPlan | None, text: str) -> tuple[ScriptSegment, ...]:
@@ -297,6 +324,23 @@ def _estimate_spoken_duration(text: str) -> float:
     return max(3.0, round(word_count / 2.6, 2))
 
 
+def _with_script_quality_metadata(script: ScriptPlan, *, target_duration_sec: float | None) -> ScriptPlan:
+    duration = round(sum(float(segment.estimated_duration_sec or 0.0) for segment in script.segments), 2)
+    metadata = dict(script.metadata)
+    metadata["estimated_duration_sec"] = duration
+    if target_duration_sec:
+        ratio = round(duration / float(target_duration_sec), 3)
+        metadata["target_duration_sec"] = float(target_duration_sec)
+        metadata["duration_ratio"] = ratio
+        if ratio < 0.85:
+            metadata["duration_fit"] = "short"
+        elif ratio > 1.15:
+            metadata["duration_fit"] = "long"
+        else:
+            metadata["duration_fit"] = "fit"
+    return ScriptPlan(title=script.title, synopsis=script.synopsis, segments=script.segments, metadata=metadata)
+
+
 def _string_or_none(value: Any) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
@@ -322,3 +366,7 @@ def _merge_string_values(*values: Any) -> tuple[str, ...]:
         elif isinstance(value, (list, tuple)):
             merged.extend(str(item).strip() for item in value if str(item).strip())
     return tuple(dict.fromkeys(merged))
+
+
+def _research_has_evidence(state: PipelineState) -> bool:
+    return bool(state.research and (state.research.sources or state.research.claims or state.research.quotes))

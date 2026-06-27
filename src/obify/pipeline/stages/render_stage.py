@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
-from obify.domain import AssetRef, Clip, RenderJob, RenderPlan, ScenePlan, TemplateAssignment
+from obify.domain import AssetRef, Clip, RenderJob, RenderPlan, ScenePlan, TemplateAssignment, TemplateTimingChunk
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 from obify.renderers.v2 import RenderJobRequest, RendererContext, V2Renderer
@@ -46,23 +46,46 @@ def _build_render_plan(
 ) -> RenderPlan:
     timing = state.require_timing()
     assignments = state.templates.assignments if state.templates is not None else ()
-    jobs = tuple(
-        _job_for_scene(
-            context=context,
-            scene=scene,
-            scene_index=index,
-            scenes=state.scenes,
-            assignment=_assignment_for_scene(scene.scene_id, assignments),
-            assets=state.assets.assets if state.assets is not None else (),
-            clips=state.clips.clips if state.clips is not None else (),
-            voiceover_asset_id=timing.voiceover.asset_id if timing.voiceover is not None else None,
-            timeline_duration_sec=timing.duration_sec,
-            default_renderer=default_renderer,
-            available_renderers=available_renderers,
-            unavailable_renderer_policy=unavailable_renderer_policy,
+    template_chunks = state.template_timing.chunks if state.template_timing is not None else ()
+    jobs_list: list[RenderJob] = []
+    assets = state.assets.assets if state.assets is not None else ()
+    clips = state.clips.clips if state.clips is not None else ()
+    voiceover_asset_id = timing.voiceover.asset_id if timing.voiceover is not None else None
+    for index, scene in enumerate(state.scenes):
+        assignment = _assignment_for_scene(scene.scene_id, assignments)
+        scene_chunks = _template_chunks_for_scene(scene.scene_id, template_chunks)
+        if assignment is not None and assignment.renderer == "after_effects" and scene_chunks:
+            jobs_list.extend(
+                _job_for_template_chunk(
+                    context=context,
+                    scene=scene,
+                    assignment=assignment,
+                    chunk=chunk,
+                    voiceover_asset_id=voiceover_asset_id,
+                    default_renderer=default_renderer,
+                    available_renderers=available_renderers,
+                    unavailable_renderer_policy=unavailable_renderer_policy,
+                )
+                for chunk in scene_chunks
+            )
+            continue
+        jobs_list.append(
+            _job_for_scene(
+                context=context,
+                scene=scene,
+                scene_index=index,
+                scenes=state.scenes,
+                assignment=assignment,
+                assets=assets,
+                clips=clips,
+                voiceover_asset_id=voiceover_asset_id,
+                timeline_duration_sec=timing.duration_sec,
+                default_renderer=default_renderer,
+                available_renderers=available_renderers,
+                unavailable_renderer_policy=unavailable_renderer_policy,
+            )
         )
-        for index, scene in enumerate(state.scenes)
-    )
+    jobs = tuple(jobs_list)
     return RenderPlan(
         jobs=jobs,
         metadata={
@@ -72,6 +95,83 @@ def _build_render_plan(
             "available_renderers": available_renderers,
             "unavailable_renderer_policy": unavailable_renderer_policy,
             "execution": "planned",
+        },
+    )
+
+
+def _job_for_template_chunk(
+    *,
+    context: PipelineContext,
+    scene: ScenePlan,
+    assignment: TemplateAssignment,
+    chunk: TemplateTimingChunk,
+    voiceover_asset_id: str | None,
+    default_renderer: str,
+    available_renderers: tuple[str, ...],
+    unavailable_renderer_policy: Literal["block", "fallback"],
+) -> RenderJob:
+    requested_renderer = _renderer_for_assignment(assignment, default_renderer)
+    renderer = _capable_renderer(
+        requested_renderer=requested_renderer,
+        default_renderer=default_renderer,
+        available_renderers=available_renderers,
+        unavailable_renderer_policy=unavailable_renderer_policy,
+    )
+    blocked = renderer is None
+    renderer = renderer or requested_renderer
+    output_name = _output_name_for_template_chunk(chunk.chunk_id, renderer)
+    input_asset_ids = tuple(fill.asset_id for fill in chunk.slot_fills if fill.asset_id)
+    if voiceover_asset_id is not None:
+        input_asset_ids = (*input_asset_ids, voiceover_asset_id)
+    input_asset_ids = tuple(dict.fromkeys(input_asset_ids))
+    return RenderJob(
+        job_id=f"render-{chunk.chunk_id}",
+        renderer=renderer,
+        scene_id=scene.scene_id,
+        output_path=context.project.relative_path(context.cache.render_artifact(output_name)),
+        duration_sec=chunk.duration_sec,
+        template_assignment_id=assignment.assignment_id,
+        input_asset_ids=input_asset_ids,
+        status="blocked" if blocked else "ready",
+        metadata={
+            "stage": "render",
+            "scene_title": scene.title,
+            "scene_role": scene.role,
+            "timeline_start_sec": chunk.start_sec,
+            "timeline_end_sec": chunk.end_sec,
+            "template_id": assignment.template_id,
+            "template_renderer": assignment.renderer,
+            "template_scope": assignment.scope,
+            "template_slots": _template_timing_slots_metadata(chunk),
+            "template_routing_explanation": _template_routing_explanation(assignment),
+            "template_timing_chunk_id": chunk.chunk_id,
+            "template_timing_repeat_index": chunk.repeat_index,
+            "template_timing": {
+                "chunk_id": chunk.chunk_id,
+                "start_sec": chunk.start_sec,
+                "end_sec": chunk.end_sec,
+                "duration_sec": chunk.duration_sec,
+                "clip_ids": chunk.clip_ids,
+                **chunk.metadata,
+            },
+            "requested_renderer": requested_renderer,
+            "available_renderers": available_renderers,
+            **(
+                {
+                    "blocked_reason": "renderer_unavailable",
+                    "unavailable_renderer": requested_renderer,
+                }
+                if blocked
+                else {}
+            ),
+            **(
+                {
+                    "fallback_renderer": renderer,
+                    "fallback_reason": "requested_renderer_unavailable",
+                }
+                if requested_renderer != renderer and not blocked
+                else {}
+            ),
         },
     )
 
@@ -221,7 +321,18 @@ def _renderer_for_assignment(assignment: TemplateAssignment | None, default_rend
 def _output_name_for_renderer(scene_id: str, renderer: str) -> str:
     if renderer == "ffmpeg":
         return f"{scene_id}.ffmpeg.mp4"
+    if renderer == "after_effects":
+        return f"{scene_id}.after_effects.mp4"
     return f"{scene_id}.{renderer}.txt"
+
+
+def _output_name_for_template_chunk(chunk_id: str, renderer: str) -> str:
+    safe_chunk_id = chunk_id.replace("\\", "-").replace("/", "-")
+    if renderer == "ffmpeg":
+        return f"{safe_chunk_id}.ffmpeg.mp4"
+    if renderer == "after_effects":
+        return f"{safe_chunk_id}.after_effects.mp4"
+    return f"{safe_chunk_id}.{renderer}.txt"
 
 
 def _template_slots_metadata(assignment: TemplateAssignment | None) -> tuple[dict[str, object], ...]:
@@ -236,6 +347,24 @@ def _template_slots_metadata(assignment: TemplateAssignment | None) -> tuple[dic
             "confidence": fill.confidence,
         }
         for fill in assignment.slot_fills
+    )
+
+
+def _template_timing_slots_metadata(chunk: TemplateTimingChunk) -> tuple[dict[str, object], ...]:
+    return tuple(
+        {
+            "slot_id": fill.slot_id,
+            "kind": fill.kind,
+            "value": fill.value,
+            "asset_id": fill.asset_id,
+            "clip_id": fill.clip_id,
+            "voice_start_sec": fill.voice_start_sec,
+            "voice_end_sec": fill.voice_end_sec,
+            "template_start_sec": fill.template_start_sec,
+            "template_end_sec": fill.template_end_sec,
+            "confidence": fill.confidence,
+        }
+        for fill in chunk.slot_fills
     )
 
 
@@ -278,6 +407,13 @@ def _assignment_for_scene(
         if assignment.scene_id == scene_id:
             return assignment
     return None
+
+
+def _template_chunks_for_scene(
+    scene_id: str,
+    chunks: tuple[TemplateTimingChunk, ...],
+) -> tuple[TemplateTimingChunk, ...]:
+    return tuple(chunk for chunk in chunks if chunk.scene_id == scene_id)
 
 
 def _execute_plan(

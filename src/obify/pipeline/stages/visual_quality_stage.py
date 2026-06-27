@@ -23,6 +23,7 @@ class VisualQualityError(ValueError):
 @dataclass(frozen=True)
 class VisualQualityStage:
     reviewer: VisualQualityReviewer = MetadataVisualQualityReviewer()
+    enabled: bool = True
     enforce: bool = False
     name: str = "visual_quality"
 
@@ -34,6 +35,7 @@ class VisualQualityStage:
             input_attrs=STAGE_INPUT_ATTRS[self.name],
             extra={
                 "reviewer": self.reviewer.name,
+                "enabled": self.enabled,
                 "enforce": self.enforce,
             },
         )
@@ -45,8 +47,24 @@ class VisualQualityStage:
             or value_matches_stage_cache(state.visual_quality, input_fingerprint=input_fingerprint)
         ):
             return state
+        if not self.enabled:
+            return state.with_visual_quality(
+                VisualQualityPlan(
+                    decisions=(),
+                    metadata={
+                        "enabled": False,
+                        "asset_count": 0,
+                        "approved_count": 0,
+                        "needs_human_review_count": 0,
+                        "retry_count": 0,
+                        "blocked_count": 0,
+                        "reviewer": "disabled",
+                        "enforced": False,
+                    },
+                )
+            )
         if state.assets is None:
-            return state.with_visual_quality(VisualQualityPlan(metadata={"asset_count": 0}))
+            return state.with_visual_quality(VisualQualityPlan(metadata={"enabled": True, "asset_count": 0}))
         requests = {request.request_id: request for request in state.assets.requests}
         decisions = tuple(
             _review_asset(self.reviewer, requests.get(asset.asset_id), asset)
@@ -62,6 +80,7 @@ class VisualQualityStage:
                 "retry_count": sum(item.status == "retry" for item in decisions),
                 "blocked_count": sum(item.status == "blocked" for item in decisions),
                 "reviewer": self.reviewer.name,
+                "enabled": True,
                 "enforced": self.enforce,
             },
         )

@@ -1848,6 +1848,190 @@ Prove Producer, Editorial, Script, Scene, Visual Director, and Review stages use
 ResearchDossier and do not invent unsupported factual claims.
 ```
 
+Completed:
+
+- added `build_source_grounding_report` for stage-by-stage research handoff proof
+- persisted `cache/reviews/source-grounding.json` during automated review
+- made ReviewStage convert source-grounding proof failures into editorial findings
+- added review metadata for source-grounding status, readiness, issue count, and report path
+- passed research briefing and source-grounding summary into the Quality Reviewer agent context
+- proved editorial, script, scene, and visual handoffs must carry valid `source_ids`
+  or `claim_ids` when source grounding is required
+
+What it adds:
+
+Obify can now prove that normalized research survives the creative pipeline.
+Producer declares the research need, Story Editor and Scene Writer carry evidence,
+Scene planning preserves it, Visual planning keeps it attached to asset requests,
+and Review blocks factual productions when any stage loses the source trail.
+
+Next gate:
+
+```text
+Batch 26 - Research-backed Agent Quality Acceptance
+
+Run live/open provider acceptance on the research-backed agent chain and prove the
+agents can produce source-linked editorial/script/visual outputs without relying
+on deterministic fallback.
+```
+
+Completed:
+
+- upgraded `obify acceptance agents --with-research` into a research-backed
+  source-grounding acceptance gate
+- reused `build_source_grounding_report` inside the agent acceptance probe
+- persisted `cache/reviews/source-grounding.json` during agent acceptance
+- persisted `cache/reviews/agent-acceptance.json` with accepted agent roles,
+  source/claim handoff IDs, and source-grounding status
+- made acceptance fail when agents return structured output with fake/unknown
+  source IDs or claim IDs
+- clarified dry-run output as a research-backed source-grounding dossier probe
+
+What it adds:
+
+Obify can now test live OpenAI/Claude-backed creative agents against the same
+source-grounding proof used by production review. A provider is not accepted
+just because it returns valid JSON; it must preserve real ResearchDossier source
+and claim IDs through Producer, Story Editor, Scene Writer, Scene planning, and
+Visual Director handoff.
+
+Next gate:
+
+```text
+Batch 27 - Research-backed Pilot Run
+
+Run a small real channel/episode pilot with normalized research, live agents,
+voice timing, visual generation, review, and approval readiness.
+```
+
+Completed:
+
+Implementation notes:
+
+- added `obify pilot run <episode> --research-backed`
+- the research-backed pilot mode forces `research_missing_policy=block`
+- when no explicit research need is configured, it defaults the pilot to
+  `research_need=standard`
+- it upgrades the run readiness policy with `require_source_grounding=True`
+- it preflights the persisted normalized dossier before provider/render spend
+- it writes `cache/reviews/research-backed-pilot.json`
+- imagegen-created visuals stay outside the core provider contract for now:
+  generate/approve them first, put them into episode/channel media folders, and
+  let Obify consume them through `visual_sources` or
+  `inputs.inherit_channel_existing_assets: true`
+
+What it adds:
+
+Obify now has a concrete rehearsal mode for factual videos. A documentary/news
+pilot cannot accidentally move into agent generation and rendering with a
+missing or intermediate research dossier. This is the bridge from source
+discovery/deep research into a real pilot episode.
+
+Next gate:
+
+```text
+Batch 28 - Proof Episode Media Review
+
+Run a longer proof episode using source-grounded research, voice timing, reusable
+imagegen/imported visuals, audio mix, automated review, and creator approval.
+```
+
+Completed:
+
+- strengthened `evaluate_proof_video_gate` beyond duration/final-file checks
+- proof now requires persisted asset and visual-quality plans
+- proof fails when visual image/video assets are missing or placeholders
+- proof fails when real voiceover timing is missing or placeholder-backed
+- proof fails when visual quality review is missing or has unapproved decisions
+- proof fails when the final audio mix did not reach `mixed`
+- proof includes source-grounding status in metadata and blocks source-required
+  episodes when the research handoff proof is not ready
+- `obify proof video <episode>` now prints voiceover, visual media, visual
+  quality, audio mix, and source-grounding summaries
+- `obify proof video <episode>` writes `cache/reviews/proof-video.json`
+
+What it adds:
+
+Obify can now separate a merely rendered MP4 from a proof episode that is safe to
+judge creatively. This is the production confidence layer for longer episodes:
+the proof must have real narration timing, real or reusable visuals,
+reviewed visuals, final audio ownership, clean automated review, and creator
+approval.
+
+Next gate:
+
+```text
+Batch 29 - External Proof Visual Asset For Dry Run
+
+Use a manually generated proof visual, place it into the episode media folder,
+and prove Obify reuses it through the existing media import/selection path. No
+imagegen-specific Obify code should be added; generated images are just normal
+creator/proof media.
+```
+
+Completed:
+
+- preserved media-library provenance through AssetDecision when SceneStage
+  already selected an existing media file
+- generated a sample proof visual with Codex image generation and copied it to:
+  `scratch/imagegen-proof-pack/assets/stills/elijah-dry-brook-lower-third-safe.png`
+- kept the generated image as a normal external/creator media asset; no
+  imagegen-specific provider, quality module, or CLI command was kept in Obify
+- proved the existing media path still imports external proof visuals before
+  generation
+
+What it adds:
+
+Obify’s architecture stays clean: Fal remains the image provider path, while
+temporarily generated proof images are treated exactly like creator-supplied
+assets. The only product behavior we kept is the general media-library
+provenance fix.
+
+Next gate:
+
+```text
+Batch 30 - Real Proof Episode Assembly Dry Run
+
+Create or select one source-grounded proof episode, attach the external proof
+visual, run the pipeline through media selection and proof reporting, and
+identify the remaining blockers before a full provider-backed render.
+```
+
+Completed:
+
+- added `obify proof assembly-dry-run <episode>`
+- the command runs a no-spend proof planning path through media selection,
+  visual asset decisions, and asset import
+- the command defaults to scanning episode/channel media folders before
+  generation
+- it writes `cache/reviews/proof-assembly-dry-run.json`
+- the report separates dry-run blockers from expected full-proof blockers
+- it reports visual media counts, visual asset-decision counts, selected source
+  paths, and the next action
+- proved the scratch proof fixture:
+  `scratch/imagegen-proof-pack`
+- the dry run imported the external visual and did not generate a visual:
+  `real=1 placeholder=0 imported=1 cached=0`
+
+What it adds:
+
+Obify now has a cheap truth gate before paid provider/render work. It can prove
+that the episode will reuse external or creator media before generation, then
+clearly list the remaining full-proof requirements: real voiceover duration,
+visual quality, templates, render, assembly, audio mix, automated review, and
+human approval.
+
+Next gate:
+
+```text
+Batch 31 - Final Proof Close-Out Decision
+
+Decide whether to run the full provider-backed proof now or pause implementation.
+If provider credits are available, run one real proof through produce/proof video.
+If not, close V2 implementation at the no-spend proof gate and document the
+remaining external-provider acceptance step.
+```
+
 Current agent configuration shape:
 
 ```yaml

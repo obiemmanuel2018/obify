@@ -6764,3 +6764,140 @@ tests/unit/test_v2_structure.py: 135 passed
 compileall src: passed
 git diff --check: passed with line-ending warnings only
 ```
+
+### 2026-06-26: Batch 27 Research-backed Pilot Run Gate Completed
+
+Status:
+
+- Added `obify pilot run <episode> --research-backed`.
+- Research-backed pilot mode now blocks before provider/render spend unless a
+  normalized source-grounded dossier exists for the episode.
+- The mode forces `research_missing_policy: block`.
+- If the episode does not explicitly declare a factual research need, the pilot
+  defaults to `research_need: standard`.
+- The run readiness policy is upgraded with
+  `require_source_grounding: true` for that pilot.
+- The preflight writes `cache/reviews/research-backed-pilot.json`.
+- Codex/imagegen visuals remain normal Obify media: generate or approve them
+  first, place them in episode/channel media folders, then Obify consumes them
+  through `visual_sources` or `inputs.inherit_channel_existing_assets: true`.
+
+Validation:
+
+```text
+tests/unit/test_v2_structure.py -k "pilot_run_research_backed or pilot_run_requires_zero_warning_review_by_default": 3 passed
+```
+
+Next gate:
+
+```text
+Batch 28 - Proof Episode Media Review
+```
+
+Run a longer proof episode using source-grounded research, voice timing,
+reusable imagegen/imported visuals, audio mix, automated review, and creator
+approval.
+
+### 2026-06-26: Batch 28 Proof Episode Media Review Completed
+
+Status:
+
+- Strengthened the proof-video gate so it checks more than duration and final
+  file existence.
+- Added required proof artifacts for `asset-plan.json` and
+  `visual-quality-plan.json`.
+- Proof now fails if visual image/video assets are missing or placeholders.
+- Proof now fails if voiceover timing is missing or placeholder-backed.
+- Proof now fails if visual quality review is missing or unapproved.
+- Proof now fails if the final audio mix did not reach `mixed`.
+- Proof metadata now includes voiceover, media, visual-quality, audio-mix, and
+  source-grounding summaries.
+- `obify proof video <episode>` now prints those summaries and writes
+  `cache/reviews/proof-video.json`.
+
+Validation:
+
+```text
+tests/unit/test_v2_structure.py -k "proof_video": 5 passed
+py_compile proof.py and commands.py: passed
+```
+
+Next gate:
+
+```text
+Batch 29 - External Proof Visual Asset For Dry Run
+```
+
+Use a manually generated proof visual, place it into the episode media folder,
+and prove Obify reuses it through the existing media import/selection path. No
+imagegen-specific Obify code should be added; generated images are just normal
+creator/proof media.
+
+### 2026-06-26: Batch 29 External Proof Visual Asset For Dry Run Completed
+
+Status:
+
+- AssetDecision now preserves media-library provenance when SceneStage already
+  selected an existing media file.
+- Generated a sample proof visual with Codex image generation and copied it into:
+  `scratch/imagegen-proof-pack/assets/stills/elijah-dry-brook-lower-third-safe.png`.
+- Kept the generated image as a normal external/creator media asset; no
+  imagegen-specific provider, quality module, or CLI command is part of Obify.
+- Proved the existing media path imports external proof visuals before
+  generation.
+
+Validation:
+
+```text
+tests/unit/test_v2_structure.py -k "external_proof_visual or proof_video": passed
+py_compile commands.py and asset_decision_stage.py: passed
+```
+
+Next gate:
+
+```text
+Batch 30 - Real Proof Episode Assembly Dry Run
+```
+
+Create or select one source-grounded proof episode, attach the external proof
+visual, run the pipeline through media selection and proof reporting, and
+identify the remaining blockers before a full provider-backed render.
+
+### 2026-06-26: Batch 30 Real Proof Episode Assembly Dry Run Completed
+
+Status:
+
+- Added `obify proof assembly-dry-run <episode>`.
+- The command runs a no-spend proof path through planning, media selection,
+  visual asset decisions, and asset import.
+- The command defaults to scanning episode/channel media folders before
+  generation.
+- The command writes `cache/reviews/proof-assembly-dry-run.json`.
+- The report separates dry-run blockers from expected full-proof blockers.
+- The report includes visual media counts, visual asset decision counts,
+  selected source paths, and next action.
+- Proved the scratch proof fixture at `scratch/imagegen-proof-pack`.
+- The dry run imported the external visual and did not generate a visual:
+  `real=1 placeholder=0 imported=1 cached=0`.
+- Expected full-proof blockers are now explicit:
+  real 6-10 minute voiceover, visual quality review, templates, render,
+  assembly, audio mix, automated review, and human approval.
+
+Validation:
+
+```text
+tests/unit/test_v2_structure.py -k "assembly_dry_run or external_proof_visual": 3 passed
+py_compile commands.py and asset_decision_stage.py: passed
+scratch proof assembly dry-run: ready_for_provider_render
+```
+
+Next gate:
+
+```text
+Batch 31 - Final Proof Close-Out Decision
+```
+
+Decide whether to run the full provider-backed proof now or pause implementation.
+If provider credits are available, run one real proof through produce/proof
+video. If not, close V2 implementation at the no-spend proof gate and document
+the remaining external-provider acceptance step.

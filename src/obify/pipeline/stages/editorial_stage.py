@@ -14,7 +14,7 @@ from obify.agents import (
 from obify.domain import EditorialBeat, EditorialPlan, EpisodePlan
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
-from obify.research import normalize_source_notes, research_briefing
+from obify.research import evidence_packet_for_role, normalize_source_notes, research_briefing
 
 
 @dataclass(frozen=True)
@@ -75,19 +75,27 @@ class EditorialStage:
                     "episode": episode,
                     "production_brief": state.production_brief,
                     "research": research_briefing(state.research),
+                    "research_packet": evidence_packet_for_role(
+                        state.research,
+                        "story_editor",
+                        focus_text=_editorial_focus_text(context, state, episode),
+                    ),
                     "settings": context.settings,
                 },
                 constraints=(
                     "return structured editorial beats only",
                     "do not invent unsupported factual claims",
                     "preserve the production brief",
-                    "when research is supplied, attach source_notes to factual beats",
+                    "create enough beats for the target duration; an 8 minute episode needs roughly 6 to 10 beats",
+                    "each beat needs a concrete visual_anchor and a clear audience question, tension, or turn",
+                    "when research is required but not collected, mark beats with source_notes placeholders instead of inventing sources",
+                    "when research sources are supplied, attach source_notes, source_ids, or claim_ids to factual beats",
                 ),
             )
         )
         try:
             intent = validated_intent(result, role="story_editor")
-            _validate_story_editor_intent(intent, research_supplied=state.research is not None)
+            _validate_story_editor_intent(intent, research_supplied=_research_has_evidence(state))
         except AgentContractError as exc:
             return None, agent_failure_diagnostic(
                 result,
@@ -123,6 +131,20 @@ def _episode_from_context(context: PipelineContext) -> EpisodePlan:
         tone=context.settings.get("tone"),
         language=context.settings.get("language", "en"),
     )
+
+
+def _editorial_focus_text(context: PipelineContext, state: PipelineState, episode: EpisodePlan) -> str:
+    return " ".join(
+        str(value or "")
+        for value in (
+            episode.title,
+            episode.source_prompt,
+            state.production_brief.premise if state.production_brief is not None else None,
+            context.settings.get("editorial_text"),
+            context.settings.get("story_text"),
+            context.settings.get("prompt"),
+        )
+    ).strip()
 
 
 def _beats_from_text(text: str) -> tuple[EditorialBeat, ...]:
@@ -182,8 +204,10 @@ def _validate_story_editor_intent(intent: dict[str, Any], *, research_supplied: 
         visual_anchor = _string_or_none(beat.get("visual_anchor"))
         if visual_anchor is None:
             raise AgentContractError(f"story_editor beat {index} missing visual_anchor.")
-    if research_supplied and not any(_string_tuple(beat.get("source_notes")) for beat in beats if isinstance(beat, dict)):
-        raise AgentContractError("story_editor agent must attach source_notes to at least one beat when research is supplied.")
+    if research_supplied and not any(_has_evidence_fields(beat) for beat in beats if isinstance(beat, dict)):
+        raise AgentContractError(
+            "story_editor agent must attach source_notes, source_ids, or claim_ids to at least one beat when research sources are supplied."
+        )
 
 
 def _beats_from_intent(value: Any, *, research=None) -> tuple[EditorialBeat, ...]:
@@ -208,6 +232,11 @@ def _beats_from_intent(value: Any, *, research=None) -> tuple[EditorialBeat, ...
                     "music_note",
                     "sfx_note",
                     "timing_risk",
+                    "source_ids",
+                    "claim_ids",
+                    "viewer_question",
+                    "tension",
+                    "turn",
                 )
                 if key in item
             }
@@ -253,3 +282,15 @@ def _string_tuple(value: Any) -> tuple[str, ...]:
     if isinstance(value, (list, tuple)):
         return tuple(str(item).strip() for item in value if str(item).strip())
     return ()
+
+
+def _has_evidence_fields(value: dict[str, Any]) -> bool:
+    return bool(
+        _string_tuple(value.get("source_notes"))
+        or _string_tuple(value.get("source_ids"))
+        or _string_tuple(value.get("claim_ids"))
+    )
+
+
+def _research_has_evidence(state: PipelineState) -> bool:
+    return bool(state.research and (state.research.sources or state.research.claims or state.research.quotes))

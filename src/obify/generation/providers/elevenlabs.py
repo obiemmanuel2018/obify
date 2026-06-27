@@ -216,7 +216,7 @@ def _write_alignment_sidecar(
     if forced_alignment is not None:
         payload["forced_alignment"] = forced_alignment
     sidecar.write_text(
-        json.dumps(payload, indent=2, sort_keys=True),
+        json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False),
         encoding="utf-8",
     )
 

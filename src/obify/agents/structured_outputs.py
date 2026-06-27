@@ -49,6 +49,11 @@ class StoryBeatOutput(BaseModel):
     visual_anchor: str
     character_ids: list[str] = Field(default_factory=list)
     source_notes: list[str] = Field(default_factory=list)
+    source_ids: list[str] = Field(default_factory=list)
+    claim_ids: list[str] = Field(default_factory=list)
+    viewer_question: str | None = None
+    tension: str | None = None
+    turn: str | None = None
     lower_third: str | None = None
     title_card: str | None = None
     music_note: str | None = None

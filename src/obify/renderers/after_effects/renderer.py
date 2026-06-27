@@ -58,7 +58,7 @@ class AfterEffectsV2Renderer:
             "failure_code": "nexrender_execution_not_enabled",
             "failure_message": "Nexrender execution is not enabled; this handoff can be used by a Nexrender runner.",
         }
-        handoff_path.write_text(json.dumps(handoff, indent=2, sort_keys=True), encoding="utf-8")
+        handoff_path.write_text(json.dumps(handoff, indent=2, sort_keys=True, ensure_ascii=False), encoding="utf-8")
         return RenderJobResult(
             job_id=request.job.job_id,
             output_path=handoff_path,

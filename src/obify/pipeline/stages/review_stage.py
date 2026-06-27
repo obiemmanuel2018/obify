@@ -55,7 +55,12 @@ class ReviewStage:
         readiness_path = context.cache.plan_artifact("template-readiness")
         context.manifests.write_json(readiness_path, readiness_report)
         base_findings = tuple(_findings(state, source_grounding_report, contract_report, readiness_report))
-        agent_review = self._agent_review(context=context, state=state, deterministic_findings=base_findings)
+        agent_review = self._agent_review(
+            context=context,
+            state=state,
+            deterministic_findings=base_findings,
+            source_grounding_report=source_grounding_report,
+        )
         findings = (*base_findings, *agent_review["findings"])
         agent_blocks = agent_review["status"] == "blocked" or (
             self.enforce_quality_reviewer and agent_review["status"] == "revise"
@@ -100,8 +105,9 @@ class ReviewStage:
         context: PipelineContext,
         state: PipelineState,
         deterministic_findings: tuple[ReviewFinding, ...],
+        source_grounding_report: dict,
     ) -> dict:
-        reviewer_context = _quality_reviewer_context(context, state, deterministic_findings)
+        reviewer_context = _quality_reviewer_context(context, state, deterministic_findings, source_grounding_report)
         empty = {
             "used": False,
             "status": None,
@@ -147,10 +153,15 @@ class ReviewStage:
             return {**empty, "used": True, "diagnostics": (diagnostic,)}
 
 
-def _findings(state: PipelineState, contract_report: dict, readiness_report: dict) -> list[ReviewFinding]:
+def _findings(
+    state: PipelineState,
+    source_grounding_report: dict,
+    contract_report: dict,
+    readiness_report: dict,
+) -> list[ReviewFinding]:
     findings: list[ReviewFinding] = []
     _check_required_plans(state, findings)
-    _check_source_grounding(state, findings)
+    _check_source_grounding(state, source_grounding_report, findings)
     _check_voiceover(state, findings)
     _check_timing_coverage(state, findings)
     _check_clip_coverage(state, findings)
@@ -170,6 +181,7 @@ def _quality_reviewer_context(
     context: PipelineContext,
     state: PipelineState,
     deterministic_findings: tuple[ReviewFinding, ...],
+    source_grounding_report: dict,
 ) -> dict:
     media_inputs = _review_media_inputs(context, state)
     return {
@@ -201,6 +213,14 @@ def _quality_reviewer_context(
             "placeholder_count": sum(1 for asset in state.assets.assets if asset.metadata.get("placeholder")) if state.assets else 0,
         },
         "asset_decisions": state.asset_decisions.metadata if state.asset_decisions else {},
+        "research": research_briefing(state.research),
+        "source_grounding": {
+            "status": source_grounding_report.get("status"),
+            "ready": source_grounding_report.get("ready"),
+            "required": source_grounding_report.get("required"),
+            "issue_count": source_grounding_report.get("issue_count"),
+            "issues": source_grounding_report.get("issues"),
+        },
         "copy": state.copy.metadata if state.copy else {},
         "visual_quality": state.visual_quality.metadata if state.visual_quality else {},
         "templates": {
@@ -418,28 +438,9 @@ def _check_required_plans(state: PipelineState, findings: list[ReviewFinding]) -
             )
 
 
-def _check_source_grounding(state: PipelineState, findings: list[ReviewFinding]) -> None:
-    if state.production_brief is None:
-        return
-    research_need = str(state.production_brief.research_need or "none")
-    if research_need not in {"none", "optional"} and state.research is None:
-        findings.append(
-            ReviewFinding(
-                severity="error",
-                category="editorial",
-                message=f"Production brief requires {research_need} research but no research dossier is present.",
-                fix_hint="Run or import research before approving a factual production.",
-            )
-        )
-    if state.research is not None and research_need != "none" and not state.research.sources:
-        findings.append(
-            ReviewFinding(
-                severity="warning",
-                category="editorial",
-                message="Research dossier has no sources.",
-                fix_hint="Add cited sources before publishing a factual video.",
-            )
-        )
+def _check_source_grounding(state: PipelineState, report: dict, findings: list[ReviewFinding]) -> None:
+    del state
+    findings.extend(source_grounding_findings(report))
 
 
 def _check_voiceover(state: PipelineState, findings: list[ReviewFinding]) -> None:

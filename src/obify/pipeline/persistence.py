@@ -29,6 +29,7 @@ from obify.domain import (
     TemplateUsagePlan,
     TimingPlan,
     VoiceoverAlignment,
+    VoiceoverChunkPlan,
     VisualQualityPlan,
 )
 from obify.pipeline.context import PipelineContext
@@ -42,6 +43,7 @@ PLAN_ATTRS: tuple[tuple[str, str], ...] = (
     ("research", "research-dossier"),
     ("editorial", "editorial-plan"),
     ("script", "script-plan"),
+    ("voiceover_chunks", "voiceover-chunk-plan"),
     ("timing", "timing-plan"),
     ("voiceover_alignment", "voiceover-alignment"),
     ("clips", "clip-plan"),
@@ -67,6 +69,7 @@ PLAN_LOADERS: tuple[tuple[str, str, type[Any]], ...] = (
     ("research", "research-dossier", ResearchDossier),
     ("editorial", "editorial-plan", EditorialPlan),
     ("script", "script-plan", ScriptPlan),
+    ("voiceover_chunks", "voiceover-chunk-plan", VoiceoverChunkPlan),
     ("timing", "timing-plan", TimingPlan),
     ("voiceover_alignment", "voiceover-alignment", VoiceoverAlignment),
     ("clips", "clip-plan", ClipPlan),
@@ -372,6 +375,8 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_editorial(value)
     if attr == "script":
         return state.with_script(value)
+    if attr == "voiceover_chunks":
+        return state.with_voiceover_chunks(value)
     if attr == "timing":
         return state.with_timing(value)
     if attr == "voiceover_alignment":

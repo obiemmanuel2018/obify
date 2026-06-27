@@ -17,6 +17,7 @@ class AlignmentWord:
 
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9']+")
+_AUDIO_TAG_RE = re.compile(r"\[[^\]]+\]")
 
 
 def words_from_elevenlabs_forced_alignment(value: object) -> tuple[AlignmentWord, ...]:
@@ -129,7 +130,7 @@ def alignment_from_words(
     word_cursor = 0
     matched_all = True
     for index, segment in enumerate(script.segments, start=1):
-        expected_tokens = _tokens(segment.text)
+        expected_tokens = _tokens(_segment_alignment_text(segment))
         if not expected_tokens:
             continue
         start_index = _find_token_window(words, expected_tokens, word_cursor)
@@ -203,3 +204,14 @@ def _find_token_window(words: tuple[AlignmentWord, ...], expected_tokens: list[s
 
 def _tokens(text: str) -> list[str]:
     return [match.group(0).lower() for match in _TOKEN_RE.finditer(text)]
+
+
+def _segment_alignment_text(segment) -> str:
+    if isinstance(segment.metadata, dict):
+        value = segment.metadata.get("spoken_text")
+        if isinstance(value, str) and value.strip():
+            return value
+        value = segment.metadata.get("tts_text")
+        if isinstance(value, str) and value.strip():
+            return _AUDIO_TAG_RE.sub(" ", value)
+    return segment.text

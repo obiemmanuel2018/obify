@@ -17,6 +17,7 @@ STAGE_OUTPUT_ATTRS: dict[str, tuple[str, ...]] = {
     "production_brief": ("production_brief", "research"),
     "editorial": ("episode", "editorial"),
     "script": ("episode", "script"),
+    "voiceover_direction": ("script", "voiceover_chunks"),
     "template_direction": ("template_direction",),
     "copy": ("copy",),
     "visual_quality": ("visual_quality",),
@@ -27,6 +28,7 @@ STAGE_PRIMARY_ATTR: dict[str, str] = {
     "production_brief": "production_brief",
     "editorial": "editorial",
     "script": "script",
+    "voiceover_direction": "voiceover_chunks",
     "template_direction": "template_direction",
     "copy": "copy",
     "visual_quality": "visual_quality",
@@ -37,6 +39,7 @@ STAGE_INPUT_ATTRS: dict[str, tuple[str, ...]] = {
     "production_brief": ("research",),
     "editorial": ("production_brief", "research"),
     "script": ("episode", "production_brief", "research", "editorial"),
+    "voiceover_direction": ("script",),
     "template_direction": ("scenes",),
     "copy": ("episode", "scenes", "template_direction"),
     "visual_quality": ("assets",),
@@ -314,6 +317,8 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_editorial(value)
     if attr == "script":
         return state.with_script(value)
+    if attr == "voiceover_chunks":
+        return state.with_voiceover_chunks(value)
     if attr == "template_direction":
         return state.with_template_direction(value)
     if attr == "copy":

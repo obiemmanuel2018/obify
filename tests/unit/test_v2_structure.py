@@ -90,6 +90,8 @@ from obify.domain import (
     TimingPlan,
     VoiceoverAlignment,
     VoiceoverAlignmentSegment,
+    VoiceoverChunk,
+    VoiceoverChunkPlan,
     VoiceoverPlan,
     VisualQualityDecision,
     VisualQualityPlan,
@@ -148,6 +150,7 @@ from obify.pipeline.stages import (
     VisualQualityError,
     VisualQualityStage,
     VisualRepairStage,
+    VoiceoverDirectionStage,
     VoiceoverStage,
 )
 from obify.quality.scene_template_contract import build_scene_template_contract_report
@@ -251,10 +254,59 @@ class _FakeSoundAgent:
     role = "sound_director"
 
     def run(self, inputs: AgentInput) -> AgentResult:
-        title = inputs.context.get("scene_title") or "episode"
+        scenes = inputs.context.get("scenes") or ()
+        scene = scenes[0] if scenes else {}
+        scene_id = scene.get("scene_id") if isinstance(scene, dict) else "scene-001"
+        title = scene.get("title") if isinstance(scene, dict) else "episode"
+        end_sec = scene.get("end_sec") if isinstance(scene, dict) else inputs.context.get("duration_sec")
         return (
             AgentResult(confidence=0.8)
-            .with_intent(prompt=f"{inputs.context['kind']} for {title}")
+            .with_intent(
+                music_beds=(
+                    {
+                        "id": "music-001",
+                        "start_sec": 0.0,
+                        "end_sec": inputs.context.get("duration_sec"),
+                        "prompt": "restrained investigative music arc under narration",
+                        "mood": "curious and tense",
+                        "duck_under_voiceover": True,
+                        "target_lufs": -24,
+                        "required": True,
+                    },
+                ),
+                ambience_beds=(
+                    {
+                        "scene_id": scene_id,
+                        "start_sec": scene.get("start_sec", 0.0) if isinstance(scene, dict) else 0.0,
+                        "end_sec": end_sec,
+                        "prompt": f"low dry wind ambience for {title}",
+                        "mood": "sparse",
+                        "duck_under_voiceover": True,
+                        "target_lufs": -30,
+                        "required": False,
+                    },
+                ),
+                sfx_moments=(
+                    {
+                        "scene_id": scene_id,
+                        "time_hint": "ending",
+                        "anchor_text": "dry brook",
+                        "duration_sec": 1.1,
+                        "prompt": f"soft distant stone shift for {title}",
+                        "mood": "subtle",
+                        "duck_under_voiceover": True,
+                        "target_lufs": -22,
+                        "required": False,
+                    },
+                ),
+                mix_notes={
+                    "voice_priority": "highest",
+                    "music_lufs": -24,
+                    "ambience_lufs": -30,
+                    "sfx_lufs": -22,
+                    "avoid": ("busy percussion",),
+                },
+            )
             .with_message("Sound direction created.", code="sound.intent")
         )
 
@@ -939,7 +991,7 @@ def test_v2_resume_executes_exactly_one_next_stage(tmp_path: Path) -> None:
     assert result.executed is True
     assert result.stage_name == "production_brief"
     assert result.state.production_brief is not None
-    assert plan_resume_dry_run(result.state).next_stage == "voiceover"
+    assert plan_resume_dry_run(result.state).next_stage == "voiceover_direction"
     latest = context.manifests.read_json(context.cache.pipeline_artifact("latest"))
     assert latest["stage"] == "production_brief"
     assert context.cache.plan_artifact("production-brief").exists()
@@ -988,11 +1040,11 @@ def test_v2_resume_until_stop_respects_max_steps(tmp_path: Path) -> None:
         max_steps=2,
     )
 
-    assert result.executed_stages == ("production_brief", "voiceover")
+    assert result.executed_stages == ("production_brief", "voiceover_direction")
     assert result.stop_reason == "max_steps"
-    assert result.dry_run.next_stage == "timing"
+    assert result.dry_run.next_stage == "voiceover"
     latest = context.manifests.read_json(context.cache.pipeline_artifact("latest"))
-    assert latest["stage"] == "voiceover"
+    assert latest["stage"] == "voiceover_direction"
 
 
 def test_v2_resume_until_stop_finishes_when_complete(tmp_path: Path) -> None:
@@ -2232,6 +2284,274 @@ def test_v2_voiceover_stage_creates_timing_spine_and_artifact(tmp_path: Path) ->
     assert "The brook runs out" in artifact.path.read_text(encoding="utf-8")
 
 
+def test_v2_voiceover_direction_stage_prepares_elevenlabs_ready_chunks(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="ep-001",
+        settings={
+            "title": "The Vanishing Village",
+            "prompt": "In 1945, the village vanished.\nBut $1,200 remained in the town fund.",
+            "voiceover": {
+                "chunking": {"max_duration_sec": 8, "target_duration_sec": 6},
+                "performance": {"style": "cinematic_documentary", "tag_density": "low"},
+            },
+        },
+    )
+
+    result = PipelineOrchestrator(
+        [EditorialStage(), ScriptStage(), SceneStage(), VoiceoverDirectionStage()]
+    ).run(context)
+
+    assert result.voiceover_chunks is not None
+    assert result.voiceover_chunks.mode == "chunked"
+    assert result.voiceover_chunks.metadata["elevenlabs_best_practice"]["normalize_text_for_speech"] is True
+    assert len(result.voiceover_chunks.chunks) >= 1
+    assert result.script is not None
+    tts_text = result.script.segments[0].metadata["tts_text"]
+    joined_chunks = "\n\n".join(chunk.tts_text for chunk in result.voiceover_chunks.chunks)
+    assert "nineteen forty-five" in joined_chunks
+    assert "one thousand two hundred dollars" in joined_chunks
+    assert tts_text.startswith("[")
+
+
+def test_v2_voiceover_stage_uses_tts_text_when_direction_exists(tmp_path: Path) -> None:
+    script = ScriptPlan(
+        title="Directed Voiceover",
+        segments=(
+            ScriptSegment(
+                segment_id="seg-001",
+                scene_id="scene-001",
+                text="In 1945, the village vanished.",
+                metadata={"tts_text": "[measured] In nineteen forty-five... the village vanished."},
+            ),
+        ),
+    )
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(script=script)
+
+    result = VoiceoverStage().run(context, state)
+
+    assert result.timing is not None
+    assert result.timing.voiceover is not None
+    transcript = context.project.resolve(result.timing.voiceover.path).read_text(encoding="utf-8")
+    assert "[measured] In nineteen forty-five" in transcript
+    assert "In 1945" not in transcript
+
+
+def test_v2_voiceover_stage_executes_chunk_plan_and_stitches_master(tmp_path: Path) -> None:
+    script = ScriptPlan(
+        title="Chunked Voiceover",
+        segments=(
+            ScriptSegment(
+                segment_id="seg-001",
+                scene_id="scene-001",
+                text="First scene.",
+                metadata={"tts_text": "[curious] First scene."},
+            ),
+            ScriptSegment(
+                segment_id="seg-002",
+                scene_id="scene-002",
+                text="Second scene.",
+                metadata={"tts_text": "[thoughtful] Second scene."},
+            ),
+        ),
+    )
+    chunks = VoiceoverChunkPlan(
+        chunks=(
+            VoiceoverChunk(
+                chunk_id="vo-001",
+                script_segment_ids=("seg-001",),
+                scene_ids=("scene-001",),
+                spoken_text="First scene.",
+                tts_text="[curious] First scene.",
+                pause_after_sec=0.5,
+            ),
+            VoiceoverChunk(
+                chunk_id="vo-002",
+                script_segment_ids=("seg-002",),
+                scene_ids=("scene-002",),
+                spoken_text="Second scene.",
+                tts_text="[thoughtful] Second scene.",
+                pause_after_sec=0.5,
+            ),
+        )
+    )
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(script=script, voiceover_chunks=chunks)
+
+    result = VoiceoverStage().run(context, state)
+
+    voiceover = result.require_timing().voiceover
+    assert voiceover is not None
+    assert voiceover.path == "cache/assets/voiceover/voiceover.fake.txt"
+    assert voiceover.metadata["chunked"] is True
+    assert voiceover.metadata["chunk_count"] == 2
+    assert voiceover.metadata["chunks"][0]["path"] == "cache/assets/voiceover/chunks/vo-001.fake.txt"
+    assert (context.project.root / "cache" / "assets" / "voiceover" / "chunks" / "vo-001.fake.txt").exists()
+    transcript = context.project.resolve(voiceover.path).read_text(encoding="utf-8")
+    assert "[curious] First scene." in transcript
+    assert "[pause 0.50s]" in transcript
+    assert "[thoughtful] Second scene." in transcript
+
+
+def test_v2_voiceover_stage_reuses_unchanged_chunks_and_regenerates_changed_chunk(tmp_path: Path) -> None:
+    class _CountingChunkProvider:
+        name = "counting"
+        voice_id = "voice-123"
+
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def output_suffix(self) -> str:
+            return ".fake.txt"
+
+        def synthesize(self, script: ScriptPlan, output_path: Path) -> VoiceoverPlan:
+            text = " ".join(segment.metadata.get("tts_text", segment.text) for segment in script.segments)
+            self.calls.append(text)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(text + "\n", encoding="utf-8")
+            return VoiceoverPlan(
+                asset_id="voiceover-main",
+                path=output_path.as_posix(),
+                duration_sec=3.0,
+                provider=self.name,
+                voice_id=self.voice_id,
+                metadata={"placeholder": True},
+            )
+
+    def _state(second_text: str) -> PipelineState:
+        script = ScriptPlan(
+            title="Chunk Reuse",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="First scene.",
+                    metadata={"tts_text": "First scene."},
+                ),
+                ScriptSegment(
+                    segment_id="seg-002",
+                    scene_id="scene-002",
+                    text=second_text,
+                    metadata={"tts_text": second_text},
+                ),
+            ),
+        )
+        chunks = VoiceoverChunkPlan(
+            chunks=(
+                VoiceoverChunk(
+                    chunk_id="vo-001",
+                    script_segment_ids=("seg-001",),
+                    scene_ids=("scene-001",),
+                    spoken_text="First scene.",
+                    tts_text="First scene.",
+                    pause_after_sec=0.5,
+                ),
+                VoiceoverChunk(
+                    chunk_id="vo-002",
+                    script_segment_ids=("seg-002",),
+                    scene_ids=("scene-002",),
+                    spoken_text=second_text,
+                    tts_text=second_text,
+                    pause_after_sec=0.0,
+                ),
+            )
+        )
+        return PipelineState(script=script, voiceover_chunks=chunks)
+
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    provider = _CountingChunkProvider()
+
+    first = VoiceoverStage(provider=provider).run(context, _state("Second scene."))
+    second = VoiceoverStage(provider=provider).run(context, _state("Second scene changed."))
+
+    assert provider.calls == ["First scene.", "Second scene.", "Second scene changed."]
+    assert first.require_timing().voiceover.metadata["chunk_cache"] == {"reused": 0, "generated": 2}
+    assert second.require_timing().voiceover.metadata["chunk_cache"] == {"reused": 1, "generated": 1}
+    assert second.require_timing().voiceover.metadata["chunks"][0]["cached"] is True
+    assert second.require_timing().voiceover.metadata["chunks"][1]["cached"] is False
+    assert (context.project.root / "cache" / "assets" / "voiceover" / "chunks" / "vo-001.fake.txt.obify.json").exists()
+    assert (context.project.root / "cache" / "assets" / "voiceover" / "voiceover.fake.txt.chunks.json").exists()
+    transcript = context.project.resolve(second.require_timing().voiceover.path).read_text(encoding="utf-8")
+    assert "First scene." in transcript
+    assert "Second scene changed." in transcript
+
+
+def test_v2_voiceover_stage_offsets_chunk_alignments_to_global_timeline(tmp_path: Path) -> None:
+    class _ChunkAlignedProvider:
+        name = "chunk_aligned"
+        voice_id = "voice-123"
+
+        def output_suffix(self) -> str:
+            return ".fake.txt"
+
+        def synthesize(self, script: ScriptPlan, output_path: Path) -> VoiceoverPlan:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(" ".join(segment.text for segment in script.segments), encoding="utf-8")
+            first_word = script.segments[0].text.split()[0]
+            return VoiceoverPlan(
+                asset_id="voiceover-main",
+                path=output_path.as_posix(),
+                duration_sec=2.0,
+                provider=self.name,
+                voice_id=self.voice_id,
+                metadata={
+                    "forced_alignment": {
+                        "words": [
+                            {"text": first_word, "start": 0.0, "end": 0.5},
+                            {"text": "scene.", "start": 0.6, "end": 1.6},
+                        ]
+                    },
+                    "alignment_source": "elevenlabs_forced_alignment",
+                },
+            )
+
+    script = ScriptPlan(
+        title="Chunked Alignment",
+        segments=(
+            ScriptSegment(segment_id="seg-001", scene_id="scene-001", text="First scene."),
+            ScriptSegment(segment_id="seg-002", scene_id="scene-002", text="Second scene."),
+        ),
+    )
+    chunks = VoiceoverChunkPlan(
+        chunks=(
+            VoiceoverChunk(
+                chunk_id="vo-001",
+                script_segment_ids=("seg-001",),
+                scene_ids=("scene-001",),
+                spoken_text="First scene.",
+                tts_text="First scene.",
+                pause_after_sec=0.5,
+            ),
+            VoiceoverChunk(
+                chunk_id="vo-002",
+                script_segment_ids=("seg-002",),
+                scene_ids=("scene-002",),
+                spoken_text="Second scene.",
+                tts_text="Second scene.",
+                pause_after_sec=0.0,
+            ),
+        )
+    )
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="Chunked Alignment"),
+        script=script,
+        voiceover_chunks=chunks,
+    )
+
+    result = VoiceoverStage(provider=_ChunkAlignedProvider()).run(context, state)
+
+    assert result.voiceover_alignment is not None
+    assert result.voiceover_alignment.source == "chunked_voiceover_alignment"
+    assert result.voiceover_alignment.segments[0].start_sec == 0.0
+    assert result.voiceover_alignment.segments[0].end_sec == 1.6
+    assert result.voiceover_alignment.segments[1].start_sec == 2.5
+    assert result.voiceover_alignment.segments[1].end_sec == 4.1
+    assert result.require_timing().voiceover.metadata["chunks"][1]["offset_sec"] == 2.5
+    assert (context.project.root / "cache" / "assets" / "voiceover" / "voiceover.fake.txt.alignment.json").exists()
+
+
 def test_v2_voiceover_stage_creates_alignment_from_provider_words(tmp_path: Path) -> None:
     class _AlignedVoiceoverProvider:
         name = "aligned"
@@ -3065,8 +3385,13 @@ def test_v2_sound_stage_can_use_sound_director_agent(tmp_path: Path) -> None:
     ).run(context)
     sound_requests = [request for request in result.assets.requests if request.metadata.get("stage") == "sound"]
 
-    assert sound_requests[0].prompt == "music for episode"
-    assert sound_requests[1].prompt == "sfx for Elijah waits by a dry brook"
+    assert tuple(request.metadata["sound_layer"] for request in sound_requests) == ("music", "ambience", "sfx_moment")
+    assert sound_requests[0].prompt == "restrained investigative music arc under narration"
+    assert sound_requests[1].prompt == "low dry wind ambience for Elijah waits by a dry brook"
+    assert sound_requests[2].metadata["anchor_text"] == "dry brook"
+    assert sound_requests[2].metadata["time_hint"] == "ending"
+    assert result.assets.metadata["sound_design_source"] == "sound_director_agent"
+    assert result.assets.metadata["sound_design"]["agent_trace"]["agent_role"] == "sound_director"
 
 
 def test_v2_sound_stage_reuses_cached_asset_requests_without_rerunning_agent(tmp_path: Path) -> None:
@@ -3096,10 +3421,14 @@ def test_v2_sound_stage_reuses_cached_asset_requests_without_rerunning_agent(tmp
     reused = PipelineOrchestrator([SoundStage(agents=second_agents)]).run(context, state)
     sound_requests = [request for request in reused.assets.requests if request.metadata.get("stage") == "sound"]  # type: ignore[union-attr]
 
-    assert tuple(request.prompt for request in sound_requests) == ("music for episode", "sfx for The Dry Brook")
+    assert tuple(request.prompt for request in sound_requests) == (
+        "restrained investigative music arc under narration",
+        "low dry wind ambience for The Dry Brook",
+        "soft distant stone shift for The Dry Brook",
+    )
     assert sound_requests[0].metadata["stage_cache"]["stage"] == "sound"
     assert reused.artifacts["sound_stage_cache"]["status"] == "reused"
-    assert reused.artifacts["sound_stage_cache"]["request_count"] == 2
+    assert reused.artifacts["sound_stage_cache"]["request_count"] == 3
 
 
 def test_v2_sound_stage_rejects_invalid_sound_director_prompt(tmp_path: Path) -> None:
@@ -3126,8 +3455,9 @@ def test_v2_sound_stage_rejects_invalid_sound_director_prompt(tmp_path: Path) ->
     assert sound_requests[1].prompt.startswith("subtle ambience")
     diagnostic = sound_requests[0].metadata["agent_diagnostics"][0]
     assert diagnostic["role"] == "sound_director"
-    assert diagnostic["fallback"] == "deterministic sound prompt"
+    assert diagnostic["fallback"] == "deterministic sound design"
     assert result.assets.metadata["agent_diagnostics"][0]["role"] == "sound_director"
+    assert result.assets.metadata["sound_design_source"] == "deterministic_sound_design"
 
 
 def test_v2_asset_decision_stage_records_import_cache_generate_and_block(tmp_path: Path) -> None:
@@ -4781,8 +5111,9 @@ def test_v2_standard_production_pipeline_starts_with_production_brief() -> None:
     )
     assert names[5:7] == ("scene", "plan_quality")
     assert "clip_planning" in names
-    assert names[9:13] == ("clip_planning", "template_direction", "copy", "visual")
-    assert names[13:17] == ("character_reference", "continuity", "sound", "asset_decisions")
+    assert names[7:11] == ("voiceover_direction", "voiceover", "timing", "clip_planning")
+    assert names[11:15] == ("template_direction", "copy", "visual", "character_reference")
+    assert names[15:18] == ("continuity", "sound", "asset_decisions")
     assert names.index("template_timing") == names.index("render") - 1
 
 
@@ -5905,6 +6236,85 @@ def test_v2_audio_mix_stage_skips_without_real_audio_inputs(tmp_path: Path) -> N
     assert result.assembly is not None
     assert result.assembly.metadata["audio_mix_status"] == "skipped"
     assert result.artifacts["audio_mix"]["status"] == "skipped"
+
+
+def test_v2_audio_mix_stage_maps_sound_design_metadata_to_mix_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import obify.pipeline.stages.audio_mix_stage as audio_mix_module
+
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    voice = context.project.root / "cache" / "assets" / "voiceover" / "voiceover.mp3"
+    music = context.project.root / "cache" / "assets" / "music" / "sound-music-001.mp3"
+    ambience = context.project.root / "cache" / "assets" / "sfx" / "sound-ambience-001.mp3"
+    hit = context.project.root / "cache" / "assets" / "sfx" / "sound-sfx-001.mp3"
+    for path in (voice, music, ambience, hit):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"audio")
+    monkeypatch.setattr(audio_mix_module, "_has_audio_stream", lambda path: True)
+    state = PipelineState(
+        timing=TimingPlan(
+            duration_sec=30.0,
+            voiceover=VoiceoverPlan(
+                asset_id="voiceover",
+                path="cache/assets/voiceover/voiceover.mp3",
+                duration_sec=30.0,
+            ),
+        ),
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="sound-music-001",
+                    kind="music",
+                    metadata={
+                        "stage": "sound",
+                        "sound_layer": "music",
+                        "start_sec": 0.0,
+                        "end_sec": 30.0,
+                        "target_lufs": -24,
+                        "duck_under_voiceover": True,
+                    },
+                ),
+                AssetRequest(
+                    request_id="sound-ambience-001",
+                    kind="sfx",
+                    metadata={
+                        "stage": "sound",
+                        "sound_layer": "ambience",
+                        "start_sec": 5.0,
+                        "end_sec": 15.0,
+                        "target_lufs": -30,
+                        "duck_under_voiceover": True,
+                    },
+                ),
+                AssetRequest(
+                    request_id="sound-sfx-001",
+                    kind="sfx",
+                    metadata={
+                        "stage": "sound",
+                        "sound_layer": "sfx_moment",
+                        "start_sec": 12.0,
+                        "end_sec": 13.2,
+                        "target_lufs": -22,
+                        "duck_under_voiceover": False,
+                    },
+                ),
+            ),
+            assets=(
+                AssetRef(asset_id="sound-music-001", kind="music", path="cache/assets/music/sound-music-001.mp3"),
+                AssetRef(asset_id="sound-ambience-001", kind="sfx", path="cache/assets/sfx/sound-ambience-001.mp3"),
+                AssetRef(asset_id="sound-sfx-001", kind="sfx", path="cache/assets/sfx/sound-sfx-001.mp3"),
+            ),
+        ),
+    )
+
+    inputs = audio_mix_module._audio_inputs(context, state)
+
+    assert tuple(item.sound_layer for item in inputs) == ("voiceover", "music", "ambience", "sfx_moment")
+    assert inputs[1].duration_sec == 30.0
+    assert inputs[2].start_sec == 5.0
+    assert inputs[2].duration_sec == 10.0
+    assert inputs[2].volume < inputs[1].volume
+    assert inputs[3].duck_under_voiceover is False
+    assert inputs[3].volume > inputs[2].volume
 
 
 def test_v2_human_approval_records_publishable_final(tmp_path: Path) -> None:
@@ -8180,6 +8590,7 @@ def test_v2_skeleton_modules_import_cleanly() -> None:
         "obify.agents.providers.openai",
         "obify.agents.providers.anthropic",
         "obify.domain",
+        "obify.domain.voiceover",
         "obify.pipeline",
         "obify.pipeline.persistence",
         "obify.pipeline.presets",
@@ -8187,6 +8598,7 @@ def test_v2_skeleton_modules_import_cleanly() -> None:
         "obify.pipeline.stages.scene_stage",
         "obify.pipeline.stages.script_stage",
         "obify.pipeline.stages.editorial_stage",
+        "obify.pipeline.stages.voiceover_direction_stage",
         "obify.pipeline.stages.voiceover_stage",
         "obify.pipeline.stages.timing_stage",
         "obify.pipeline.stages.visual_stage",
@@ -8292,6 +8704,13 @@ def test_init_channel_creates_a_professional_creator_workspace(tmp_path: Path) -
     assert config["inputs"]["inherit_channel_existing_assets"] is True
     assert config["clip_planning"]["max_clip_duration_sec"] == 7.0
     assert config["clip_planning"]["min_clip_duration_sec"] == 2.0
+    assert config["voiceover"]["mode"] == "chunked"
+    assert config["voiceover"]["chunking"]["target_duration_sec"] == 60
+    assert config["voiceover"]["chunking"]["max_duration_sec"] == 90
+    assert config["voiceover"]["performance"]["style"] == "cinematic_documentary"
+    assert config["voiceover"]["performance"]["tag_density"] == "low"
+    assert config["voiceover"]["assembly"]["stitch_master"] is True
+    assert config["voiceover"]["assembly"]["loudness_lufs"] == -16
     assert config["agents"]["enabled"] is True
     assert config["agents"]["roles"]["producer"] is True
     assert config["agents"]["roles"]["story_editor"] is True
@@ -8316,9 +8735,12 @@ def test_init_channel_creates_a_professional_creator_workspace(tmp_path: Path) -
     assert config["quality"]["visual"]["enforce"] is False
     assert config["stage_cache"]["enabled"] is True
     channel_yaml = (channel / "channel.yaml").read_text(encoding="utf-8")
-    assert "profile: standard  # options: draft, standard, deep, investigative" in channel_yaml
-    assert "freshness: none  # options: none, daily, weekly, monthly" in channel_yaml
-    assert "complement_seed_urls: true  # true = search beyond seed_urls" in channel_yaml
+    assert "# Channel Identity" in channel_yaml
+    assert "profile: standard # quick | standard | deep" in channel_yaml
+    assert "freshness: none # none | recent | breaking" in channel_yaml
+    assert "split_on: sequence # sequence | scene | beat" in channel_yaml
+    assert "tag_density: low # none | low | medium" in channel_yaml
+    assert "production_mode: ffmpeg # ffmpeg | after_effects | hybrid" in channel_yaml
     assert "obify init episode the-footnoted the-hidden-cost" in readme
     assert "obify plan videos/the-hidden-cost" in readme
     assert "obify prepare videos/the-hidden-cost" in readme

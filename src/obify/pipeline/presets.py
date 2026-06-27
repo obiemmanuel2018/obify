@@ -36,6 +36,7 @@ from obify.pipeline.stages import (
     VisualQualityStage,
     VisualRepairStage,
     VoiceoverProvider,
+    VoiceoverDirectionStage,
     VoiceoverStage,
 )
 from obify.research import ResearchProvider
@@ -115,6 +116,7 @@ def build_production_stages(
         ScriptStage(agents=options.agents),
         SceneStage(),
         PlanQualityStage(),
+        VoiceoverDirectionStage(),
         VoiceoverStage(provider=options.voiceover_provider) if options.voiceover_provider is not None else VoiceoverStage(),
         TimingStage(),
         ClipPlanningStage(agents=options.agents),

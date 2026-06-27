@@ -2110,7 +2110,7 @@ def v2_run_cmd(
 
     click.secho(f"Obify complete: {episode.name}", fg="green")
     click.echo(
-        "pipeline: research -> production_brief -> editorial -> script -> scene -> voiceover -> timing -> clip_planning -> template_direction -> visual -> character_reference -> continuity -> sound "
+        "pipeline: research -> production_brief -> editorial -> script -> scene -> voiceover_direction -> voiceover -> timing -> clip_planning -> template_direction -> visual -> character_reference -> continuity -> sound "
         "-> asset_decisions -> assets -> visual_quality -> template -> template_readiness -> render -> assembly -> audio_mix"
     )
     click.echo(f"production mode: {production_mode}")
@@ -2203,7 +2203,7 @@ def _create_episode_workspace(
         episode / "cache",
         episode / "dist",
     )
-    _write_yaml_if_missing(
+    _write_episode_yaml_if_missing(
         episode / "obify.yaml",
         _episode_config(
             channel_id=channel_id,
@@ -2243,25 +2243,315 @@ def _write_channel_yaml_if_missing(path: Path, data: dict, *, force: bool) -> No
     if path.exists() and not force:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
-    text = _annotate_channel_yaml(text)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(_channel_yaml_template(data).rstrip() + "\n", encoding="utf-8")
 
 
-def _annotate_channel_yaml(text: str) -> str:
-    replacements = {
-        "  engine: gpt_researcher\n": "  engine: gpt_researcher  # production research workflow\n",
-        "  profile: standard\n": "  profile: standard  # options: draft, standard, deep, investigative\n",
-        "  freshness: none\n": "  freshness: none  # options: none, daily, weekly, monthly\n",
-        "  missing_policy: placeholder\n": "  missing_policy: placeholder  # options: placeholder, skip\n",
-        "    complement_seed_urls: true\n": "    complement_seed_urls: true  # true = search beyond seed_urls; false = only seed_urls/documents\n",
-        "    timeout_sec: 600\n": "    timeout_sec: 600  # seconds; deep research can take several minutes\n",
-        "  default_provider: openai\n": "  default_provider: openai  # used when a model name has no provider prefix\n",
-        "production_mode: ffmpeg\n": "production_mode: ffmpeg  # options: ffmpeg, after_effects, hybrid\n",
-    }
-    for old, new in replacements.items():
-        text = text.replace(old, new, 1)
-    return text
+def _write_episode_yaml_if_missing(path: Path, data: dict, *, force: bool) -> None:
+    if path.exists() and not force:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_episode_yaml_template(data).rstrip() + "\n", encoding="utf-8")
+
+
+def _channel_yaml_template(data: dict) -> str:
+    models = data.get("models") if isinstance(data.get("models"), dict) else {}
+    creative = models.get("creative") if isinstance(models.get("creative"), dict) else {}
+    research_models = models.get("research") if isinstance(models.get("research"), dict) else {}
+    discovery = data.get("discovery") if isinstance(data.get("discovery"), dict) else {}
+    research = data.get("research") if isinstance(data.get("research"), dict) else {}
+    research_sources = research.get("sources") if isinstance(research.get("sources"), dict) else {}
+    research_limits = research.get("limits") if isinstance(research.get("limits"), dict) else {}
+    inputs = data.get("inputs") if isinstance(data.get("inputs"), dict) else {}
+    media_library = data.get("media_library") if isinstance(data.get("media_library"), dict) else {}
+    clip_planning = data.get("clip_planning") if isinstance(data.get("clip_planning"), dict) else {}
+    voiceover = data.get("voiceover") if isinstance(data.get("voiceover"), dict) else {}
+    voiceover_chunking = voiceover.get("chunking") if isinstance(voiceover.get("chunking"), dict) else {}
+    voiceover_performance = voiceover.get("performance") if isinstance(voiceover.get("performance"), dict) else {}
+    voiceover_assembly = voiceover.get("assembly") if isinstance(voiceover.get("assembly"), dict) else {}
+    agents = data.get("agents") if isinstance(data.get("agents"), dict) else {}
+    roles = agents.get("roles") if isinstance(agents.get("roles"), dict) else {}
+    generation = data.get("generation") if isinstance(data.get("generation"), dict) else {}
+    image = generation.get("image") if isinstance(generation.get("image"), dict) else {}
+    voice = generation.get("voice") if isinstance(generation.get("voice"), dict) else {}
+    music = generation.get("music") if isinstance(generation.get("music"), dict) else {}
+    sfx = generation.get("sfx") if isinstance(generation.get("sfx"), dict) else {}
+    quality = data.get("quality") if isinstance(data.get("quality"), dict) else {}
+    visual_quality = quality.get("visual") if isinstance(quality.get("visual"), dict) else {}
+    readiness = data.get("readiness") if isinstance(data.get("readiness"), dict) else {}
+    stage_cache = data.get("stage_cache") if isinstance(data.get("stage_cache"), dict) else {}
+    return f"""# ============================================================
+# Channel Identity
+# ============================================================
+
+channel_id: {_yaml_value(data.get("channel_id"))}
+name: {_yaml_value(data.get("name"))}
+language: {_yaml_value(data.get("language", "en"))}
+audience: {_yaml_value(data.get("audience"))}
+tone: {_yaml_value(data.get("tone"))}
+format: {_yaml_value(data.get("format"))} # documentary explainer | news explainer | history documentary | story documentary
+visual_style: {_yaml_value(data.get("visual_style"))}
+
+# ============================================================
+# Production
+# ============================================================
+
+production_mode: {_yaml_value(data.get("production_mode"))} # ffmpeg | after_effects | hybrid
+template_strategy: {_yaml_value(data.get("template_strategy"))}
+
+# ============================================================
+# Creative Models
+# ============================================================
+
+models:
+  default_provider: {_yaml_value(models.get("default_provider"))} # openai | anthropic
+  creative:
+    model: {_yaml_value(creative.get("model"))}
+    temperature: {_yaml_value(creative.get("temperature"))}
+  research:
+    scanner: {_yaml_value(research_models.get("scanner"))}
+    reasoning: {_yaml_value(research_models.get("reasoning"))}
+    synthesis: {_yaml_value(research_models.get("synthesis"))}
+    embedding: {_yaml_value(research_models.get("embedding"))}
+
+# ============================================================
+# Discovery And Research
+# ============================================================
+
+discovery:
+  provider: {_yaml_value(discovery.get("provider"))} # tavily | none
+  max_results: {_yaml_value(discovery.get("max_results"))}
+  search_depth: {_yaml_value(discovery.get("search_depth"))} # basic | advanced
+  idea_prompt_template: {_yaml_value(discovery.get("idea_prompt_template"))}
+
+research:
+  engine: {_yaml_value(research.get("engine"))} # gpt_researcher | none
+  missing_policy: {_yaml_value(research.get("missing_policy"))} # placeholder | block
+  profile: {_yaml_value(research.get("profile"))} # quick | standard | deep
+  report_type: {_yaml_value(research.get("report_type"))} # research_report | deep | outline_report
+  freshness: {_yaml_value(research.get("freshness"))} # none | recent | breaking
+  tone: {_yaml_value(research.get("tone"))} # objective | investigative | explanatory
+  custom_prompt: {_yaml_value(research.get("custom_prompt"))}
+  sources:
+    trusted_domains: {_yaml_value(research_sources.get("trusted_domains", []))}
+    seed_urls: {_yaml_value(research_sources.get("seed_urls", []))}
+    documents: {_yaml_value(research_sources.get("documents", []))}
+    complement_seed_urls: {_yaml_value(research_sources.get("complement_seed_urls"))}
+  limits:
+    timeout_sec: {_yaml_value(research_limits.get("timeout_sec"))}
+    max_iterations: {_yaml_value(research_limits.get("max_iterations"))}
+    max_results_per_query: {_yaml_value(research_limits.get("max_results_per_query"))}
+
+# ============================================================
+# Agents
+# ============================================================
+
+agents:
+  enabled: {_yaml_value(agents.get("enabled"))}
+  roles:
+    producer: {_yaml_value(roles.get("producer"))}
+    story_editor: {_yaml_value(roles.get("story_editor"))}
+    scene_writer: {_yaml_value(roles.get("scene_writer"))}
+    creative_director: {_yaml_value(roles.get("creative_director"))}
+    visual_director: {_yaml_value(roles.get("visual_director"))}
+    sound_director: {_yaml_value(roles.get("sound_director"))}
+    copy_director: {_yaml_value(roles.get("copy_director"))}
+    quality_reviewer: {_yaml_value(roles.get("quality_reviewer"))}
+
+# ============================================================
+# Visuals And Media
+# ============================================================
+
+inputs:
+  inherit_channel_existing_assets: {_yaml_value(inputs.get("inherit_channel_existing_assets"))}
+
+media_library:
+  scan: {_yaml_value(media_library.get("scan"))}
+
+clip_planning:
+  max_clip_duration_sec: {_yaml_value(clip_planning.get("max_clip_duration_sec"))}
+  min_clip_duration_sec: {_yaml_value(clip_planning.get("min_clip_duration_sec"))}
+
+# ============================================================
+# Voiceover
+# ============================================================
+
+voiceover:
+  mode: {_yaml_value(voiceover.get("mode"))} # chunked | single
+  chunking:
+    min_duration_sec: {_yaml_value(voiceover_chunking.get("min_duration_sec"))}
+    target_duration_sec: {_yaml_value(voiceover_chunking.get("target_duration_sec"))}
+    max_duration_sec: {_yaml_value(voiceover_chunking.get("max_duration_sec"))}
+    split_on: {_yaml_value(voiceover_chunking.get("split_on"))} # sequence | scene | beat
+    merge_short_scenes: {_yaml_value(voiceover_chunking.get("merge_short_scenes"))}
+  performance:
+    style: {_yaml_value(voiceover_performance.get("style"))} # cinematic_documentary | news | intimate_story | dramatic_history
+    pace: {_yaml_value(voiceover_performance.get("pace"))} # slow | measured | conversational | urgent
+    emotion_level: {_yaml_value(voiceover_performance.get("emotion_level"))} # restrained | natural | expressive
+    tag_density: {_yaml_value(voiceover_performance.get("tag_density"))} # none | low | medium
+  assembly:
+    stitch_master: {_yaml_value(voiceover_assembly.get("stitch_master"))}
+    pause_between_chunks_sec: {_yaml_value(voiceover_assembly.get("pause_between_chunks_sec"))}
+    loudness_lufs: {_yaml_value(voiceover_assembly.get("loudness_lufs"))}
+
+# ============================================================
+# Generation Providers
+# ============================================================
+
+generation:
+  image:
+    enabled: {_yaml_value(image.get("enabled"))}
+    provider: {_yaml_value(image.get("provider"))} # fal | none
+    model: {_yaml_value(image.get("model"))}
+    reference_model: {_yaml_value(image.get("reference_model"))}
+    reference_argument: {_yaml_value(image.get("reference_argument"))} # image_urls | image_url
+    reference_mode: {_yaml_value(image.get("reference_mode"))} # list | single
+  voice:
+    enabled: {_yaml_value(voice.get("enabled"))}
+    provider: {_yaml_value(voice.get("provider"))} # elevenlabs | none
+    voice_id: {_yaml_value(voice.get("voice_id"))}
+    model: {_yaml_value(voice.get("model"))}
+  music:
+    enabled: {_yaml_value(music.get("enabled"))}
+    provider: {_yaml_value(music.get("provider"))} # elevenlabs | none
+  sfx:
+    enabled: {_yaml_value(sfx.get("enabled"))}
+    provider: {_yaml_value(sfx.get("provider"))} # elevenlabs | none
+
+# ============================================================
+# Quality And Cache
+# ============================================================
+
+quality:
+  visual:
+    enabled: {_yaml_value(visual_quality.get("enabled"))}
+    provider: {_yaml_value(visual_quality.get("provider"))} # openai | none
+    model: {_yaml_value(visual_quality.get("model"))}
+    enforce: {_yaml_value(visual_quality.get("enforce"))}
+    max_repair_attempts: {_yaml_value(visual_quality.get("max_repair_attempts"))}
+
+readiness:
+  profile: {_yaml_value(readiness.get("profile"))} # draft | pilot | publish
+
+stage_cache:
+  enabled: {_yaml_value(stage_cache.get("enabled"))}
+"""
+
+
+def _episode_yaml_template(data: dict) -> str:
+    research = data.get("research") if isinstance(data.get("research"), dict) else {}
+    inputs = data.get("inputs") if isinstance(data.get("inputs"), dict) else {}
+    media_library = data.get("media_library") if isinstance(data.get("media_library"), dict) else {}
+    clip_planning = data.get("clip_planning") if isinstance(data.get("clip_planning"), dict) else {}
+    characters = data.get("characters") if isinstance(data.get("characters"), dict) else {}
+    generation = data.get("generation") if isinstance(data.get("generation"), dict) else {}
+    image = generation.get("image") if isinstance(generation.get("image"), dict) else {}
+    voice = generation.get("voice") if isinstance(generation.get("voice"), dict) else {}
+    music = generation.get("music") if isinstance(generation.get("music"), dict) else {}
+    sfx = generation.get("sfx") if isinstance(generation.get("sfx"), dict) else {}
+    quality = data.get("quality") if isinstance(data.get("quality"), dict) else {}
+    visual_quality = quality.get("visual") if isinstance(quality.get("visual"), dict) else {}
+    readiness = data.get("readiness") if isinstance(data.get("readiness"), dict) else {}
+    stage_cache = data.get("stage_cache") if isinstance(data.get("stage_cache"), dict) else {}
+    return f"""# ============================================================
+# Episode Identity
+# ============================================================
+
+channel_id: {_yaml_value(data.get("channel_id"))}
+episode_id: {_yaml_value(data.get("episode_id"))}
+title: {_yaml_value(data.get("title"))}
+source_file: {_yaml_value(data.get("source_file"))}
+
+# ============================================================
+# Production
+# ============================================================
+
+production_mode: {_yaml_value(data.get("production_mode"))} # ffmpeg | after_effects | hybrid
+target_duration_sec: {_yaml_value(data.get("target_duration_sec"))}
+research_need: {_yaml_value(data.get("research_need"))} # auto | always | never
+format: {_yaml_value(data.get("format"))} # documentary explainer | news explainer | history documentary | story documentary
+visual_style: {_yaml_value(data.get("visual_style"))}
+template_strategy: {_yaml_value(data.get("template_strategy"))}
+
+# ============================================================
+# Research Overrides
+# ============================================================
+
+research:
+  query: {_yaml_value(research.get("query"))}
+  missing_policy: {_yaml_value(research.get("missing_policy"))} # inherit | placeholder | block
+
+# ============================================================
+# Visuals And Media
+# ============================================================
+
+inputs:
+  inherit_channel_existing_assets: {_yaml_value(inputs.get("inherit_channel_existing_assets"))}
+
+media_library:
+  scan: {_yaml_value(media_library.get("scan"))}
+
+clip_planning:
+  max_clip_duration_sec: {_yaml_value(clip_planning.get("max_clip_duration_sec"))}
+  min_clip_duration_sec: {_yaml_value(clip_planning.get("min_clip_duration_sec"))}
+
+characters:
+  characters: {_yaml_value(characters.get("characters", []))}
+
+# ============================================================
+# Generation Overrides
+# ============================================================
+
+generation:
+  image:
+    enabled: {_yaml_value(image.get("enabled"))}
+    provider: {_yaml_value(image.get("provider"))} # fal | none
+    model: {_yaml_value(image.get("model"))}
+    reference_model: {_yaml_value(image.get("reference_model"))}
+    reference_argument: {_yaml_value(image.get("reference_argument"))} # image_urls | image_url
+    reference_mode: {_yaml_value(image.get("reference_mode"))} # list | single
+  voice:
+    enabled: {_yaml_value(voice.get("enabled"))}
+    provider: {_yaml_value(voice.get("provider"))} # elevenlabs | none
+    voice_id: {_yaml_value(voice.get("voice_id"))}
+    model: {_yaml_value(voice.get("model"))}
+  music:
+    enabled: {_yaml_value(music.get("enabled"))}
+    provider: {_yaml_value(music.get("provider"))} # elevenlabs | none
+  sfx:
+    enabled: {_yaml_value(sfx.get("enabled"))}
+    provider: {_yaml_value(sfx.get("provider"))} # elevenlabs | none
+
+# ============================================================
+# Quality And Cache
+# ============================================================
+
+quality:
+  visual:
+    enabled: {_yaml_value(visual_quality.get("enabled"))}
+    enforce: {_yaml_value(visual_quality.get("enforce"))}
+    max_repair_attempts: {_yaml_value(visual_quality.get("max_repair_attempts"))}
+
+readiness:
+  profile: {_yaml_value(readiness.get("profile"))} # draft | pilot | publish
+
+stage_cache:
+  enabled: {_yaml_value(stage_cache.get("enabled"))}
+"""
+
+
+def _yaml_value(value: object) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    if isinstance(value, (list, tuple, dict)):
+        return yaml.safe_dump(value, default_flow_style=True, allow_unicode=True).strip()
+    text = str(value)
+    if re.fullmatch(r"[A-Za-z0-9_./-]+", text):
+        return text
+    return json.dumps(text, ensure_ascii=False)
 
 
 def _write_text_if_missing(path: Path, text: str, *, force: bool) -> None:
@@ -2399,6 +2689,27 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
         "clip_planning": {
             "max_clip_duration_sec": 7.0,
             "min_clip_duration_sec": 2.0,
+        },
+        "voiceover": {
+            "mode": "chunked",
+            "chunking": {
+                "min_duration_sec": 25,
+                "target_duration_sec": 60,
+                "max_duration_sec": 90,
+                "split_on": "sequence",
+                "merge_short_scenes": True,
+            },
+            "performance": {
+                "style": "cinematic_documentary",
+                "pace": "measured",
+                "emotion_level": "restrained",
+                "tag_density": "low",
+            },
+            "assembly": {
+                "stitch_master": True,
+                "pause_between_chunks_sec": 0.35,
+                "loudness_lufs": -16,
+            },
         },
         "readiness": {
             "profile": "draft",
@@ -3272,6 +3583,7 @@ def _v2_project_settings(
         "research_dossier",
         "agents",
         "clip_planning",
+        "voiceover",
     ):
         value = v2_config.get(key) if key in v2_config else config.get(key)
         if value is not None:
@@ -3711,6 +4023,7 @@ def _stop_after_reaches_stage(stop_after: str | None, stage_name: str) -> bool:
         "script",
         "scene",
         "plan_quality",
+        "voiceover_direction",
         "voiceover",
         "timing",
         "clip_planning",
@@ -5900,9 +6213,11 @@ def _print_audio_mix_summary(context: PipelineContext) -> None:
     data = _read_json(path)
     inputs = [item for item in data.get("inputs", []) if isinstance(item, dict)]
     kinds = _counts(item.get("kind", "unknown") for item in inputs)
+    layers = _counts(item.get("sound_layer", "unknown") for item in inputs if item.get("sound_layer"))
     click.echo(
         "audio mix: "
         f"status={data.get('status', 'unknown')} inputs={len(inputs)} kinds={_format_counts(kinds)} "
+        f"layers={_format_counts(layers) if layers else '-'} "
         f"output={context.project.relative_path(Path(str(data.get('output_path')))) if data.get('output_path') else '-'}"
     )
 

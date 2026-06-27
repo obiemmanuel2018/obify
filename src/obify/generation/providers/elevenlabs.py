@@ -115,7 +115,7 @@ class ElevenLabsVoiceoverProvider:
 
     def synthesize(self, script: ScriptPlan, output_path: Path) -> VoiceoverPlan:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        text = "\n\n".join(segment.text for segment in script.segments)
+        text = _voiceover_text(script)
         direct_alignment = self.client.synthesize(text=text, voice_id=self.voice_id, model=self.model, output_path=output_path)
         duration_sec = _probe_duration(output_path, self.ffprobe_exe)
         forced_alignment = None if direct_alignment is not None else self.client.align(text=text, audio_path=output_path)
@@ -140,7 +140,7 @@ class ElevenLabsVoiceoverProvider:
 
     def align_existing(self, script: ScriptPlan, output_path: Path) -> VoiceoverPlan:
         """Recover mandatory word timing for a cached narration without re-synthesizing it."""
-        text = "\n\n".join(segment.text for segment in script.segments)
+        text = _voiceover_text(script)
         forced_alignment = self.client.align(text=text, audio_path=output_path)
         if not forced_alignment:
             raise ElevenLabsProviderError("ElevenLabs forced alignment returned no usable word timing")
@@ -219,6 +219,17 @@ def _write_alignment_sidecar(
         json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False),
         encoding="utf-8",
     )
+
+
+def _voiceover_text(script: ScriptPlan) -> str:
+    return "\n\n".join(_segment_voiceover_text(segment) for segment in script.segments)
+
+
+def _segment_voiceover_text(segment) -> str:
+    value = segment.metadata.get("tts_text") if isinstance(segment.metadata, dict) else None
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return segment.text
 
 
 def _multipart_form_data(

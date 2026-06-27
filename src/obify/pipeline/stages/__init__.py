@@ -37,6 +37,7 @@ from obify.pipeline.stages.visual_stage import VisualStage
 from obify.pipeline.stages.visual_quality_stage import VisualQualityError, VisualQualityStage
 from obify.pipeline.stages.visual_repair_stage import VisualRepairError, VisualRepairStage
 from obify.pipeline.stages.voiceover_stage import FakeVoiceoverProvider, VoiceoverProvider, VoiceoverStage
+from obify.pipeline.stages.voiceover_direction_stage import VoiceoverDirectionStage
 
 __all__ = [
     "AssetProvider",
@@ -82,6 +83,7 @@ __all__ = [
     "VisualRepairError",
     "VisualRepairStage",
     "VoiceoverProvider",
+    "VoiceoverDirectionStage",
     "VoiceoverStage",
     "VideoAssetProvider",
 ]

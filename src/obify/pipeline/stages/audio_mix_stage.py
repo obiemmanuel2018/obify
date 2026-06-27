@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -21,6 +22,17 @@ class _AudioInput:
     kind: str
     path: Path
     start_sec: float = 0.0
+    end_sec: float | None = None
+    sound_layer: str | None = None
+    target_lufs: float | None = None
+    duck_under_voiceover: bool = False
+    volume: float = 1.0
+
+    @property
+    def duration_sec(self) -> float | None:
+        if self.end_sec is None:
+            return None
+        return max(0.0, self.end_sec - self.start_sec)
 
 
 @dataclass(frozen=True)
@@ -101,14 +113,36 @@ def _assembly_with_audio_mix_status(
 def _audio_inputs(context: PipelineContext, state: PipelineState) -> list[_AudioInput]:
     candidates: list[_AudioInput] = []
     if state.timing is not None and state.timing.voiceover is not None:
-        candidates.append(_AudioInput("voiceover", context.project.resolve(state.timing.voiceover.path)))
+        candidates.append(
+            _AudioInput(
+                "voiceover",
+                context.project.resolve(state.timing.voiceover.path),
+                target_lufs=TARGET_INTEGRATED_LUFS,
+                sound_layer="voiceover",
+                volume=1.0,
+            )
+        )
     if state.assets is not None:
         requests = {request.request_id: request for request in state.assets.requests}
         for asset in state.assets.assets:
             if asset.kind in {"music", "sfx"}:
                 request = requests.get(asset.asset_id)
-                start_sec = _cue_start_sec(request.metadata if request is not None else {})
-                candidates.append(_AudioInput(asset.kind, context.project.resolve(asset.path), start_sec))
+                metadata = request.metadata if request is not None else {}
+                layer = _sound_layer(asset.kind, metadata)
+                target_lufs = _target_lufs(asset.kind, layer, metadata)
+                duck = metadata.get("duck_under_voiceover") is True
+                candidates.append(
+                    _AudioInput(
+                        asset.kind,
+                        context.project.resolve(asset.path),
+                        _cue_start_sec(metadata),
+                        _cue_end_sec(metadata),
+                        sound_layer=layer,
+                        target_lufs=target_lufs,
+                        duck_under_voiceover=duck,
+                        volume=_volume_for_audio_input(asset.kind, layer=layer, target_lufs=target_lufs, duck=duck),
+                    )
+                )
     return [candidate for candidate in candidates if candidate.path.exists() and _has_audio_stream(candidate.path)]
 
 
@@ -117,6 +151,64 @@ def _cue_start_sec(metadata: dict[str, object]) -> float:
         return max(0.0, float(metadata.get("start_sec", 0.0)))
     except (TypeError, ValueError):
         return 0.0
+
+
+def _cue_end_sec(metadata: dict[str, object]) -> float | None:
+    try:
+        value = metadata.get("end_sec")
+        return max(0.0, float(value)) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _sound_layer(kind: str, metadata: dict[str, object]) -> str:
+    raw = metadata.get("sound_layer")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    if kind == "music":
+        return "music"
+    return "sfx"
+
+
+def _target_lufs(kind: str, layer: str, metadata: dict[str, object]) -> float:
+    raw = metadata.get("target_lufs")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return float(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            return float(raw)
+        except ValueError:
+            pass
+    if kind == "music":
+        return -24.0
+    if layer == "ambience":
+        return -30.0
+    if layer == "sfx_moment":
+        return -22.0
+    return -26.0
+
+
+def _volume_for_audio_input(kind: str, *, layer: str, target_lufs: float, duck: bool) -> float:
+    if kind == "voiceover":
+        return 1.0
+    layer_caps = {
+        "music": 0.25,
+        "ambience": 0.12,
+        "sfx_moment": 0.35,
+        "sfx": 0.20,
+    }
+    layer_floors = {
+        "music": 0.06,
+        "ambience": 0.025,
+        "sfx_moment": 0.05,
+        "sfx": 0.04,
+    }
+    relative = math.pow(10.0, (target_lufs - TARGET_INTEGRATED_LUFS) / 20.0)
+    if duck:
+        relative *= 0.82
+    floor = layer_floors.get(layer, layer_floors.get(kind, 0.04))
+    cap = layer_caps.get(layer, layer_caps.get(kind, 0.2))
+    return round(min(cap, max(floor, relative)), 4)
 
 
 def _has_audio_stream(path: Path) -> bool:
@@ -162,10 +254,12 @@ def _mix_command(
     labels = ["[bed]"]
     for index, audio in enumerate(inputs, start=2):
         args.extend(["-i", str(audio.path)])
-        volume = "1.0" if audio.kind == "voiceover" else "0.18" if audio.kind == "music" else "0.12"
         delay_ms = int(round(audio.start_sec * 1000))
         delay = f",adelay={delay_ms}:all=1" if delay_ms else ""
-        filters.append(f"[{index}:a]aresample=48000,volume={volume}{delay}[a{index}]")
+        trim = ""
+        if audio.duration_sec is not None and audio.duration_sec > 0:
+            trim = f",atrim=0:{audio.duration_sec:.6f},asetpts=PTS-STARTPTS"
+        filters.append(f"[{index}:a]aresample=48000{trim},volume={audio.volume:.4f}{delay}[a{index}]")
         labels.append(f"[a{index}]")
     filters.append(
         f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:dropout_transition=0:normalize=0,"
@@ -266,13 +360,24 @@ def _write_report(
             "target_true_peak_db": TARGET_TRUE_PEAK_DB,
             "target_lra": TARGET_LRA,
             "voiceover_volume": 1.0,
-            "music_volume": 0.18,
-            "sfx_volume": 0.12,
+            "music_default_target_lufs": -24.0,
+            "ambience_default_target_lufs": -30.0,
+            "sfx_default_target_lufs": -22.0,
         },
         "source_path": str(source_path),
         "output_path": str(output_path),
         "inputs": [
-            {"kind": audio.kind, "path": str(audio.path), "start_sec": audio.start_sec}
+            {
+                "kind": audio.kind,
+                "sound_layer": audio.sound_layer,
+                "path": str(audio.path),
+                "start_sec": audio.start_sec,
+                "end_sec": audio.end_sec,
+                "duration_sec": audio.duration_sec,
+                "target_lufs": audio.target_lufs,
+                "duck_under_voiceover": audio.duck_under_voiceover,
+                "volume": audio.volume,
+            }
             for audio in inputs
         ],
     }

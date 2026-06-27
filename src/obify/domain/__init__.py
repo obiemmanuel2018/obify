@@ -33,6 +33,7 @@ from obify.domain.templates import (
 )
 from obify.domain.template_direction import TemplateDirection, TemplateDirectionPlan
 from obify.domain.timing import TimingCue, TimingPlan, VoiceoverPlan
+from obify.domain.voiceover import VoiceoverChunk, VoiceoverChunkPlan
 from obify.domain.visual_quality import VisualQualityDecision, VisualQualityPlan
 
 __all__ = [
@@ -85,6 +86,8 @@ __all__ = [
     "TimingPlan",
     "VoiceoverAlignment",
     "VoiceoverAlignmentSegment",
+    "VoiceoverChunk",
+    "VoiceoverChunkPlan",
     "VoiceoverPlan",
     "VisualQualityDecision",
     "VisualQualityPlan",

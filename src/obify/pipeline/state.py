@@ -25,6 +25,7 @@ from obify.domain import (
     TemplateUsagePlan,
     TimingPlan,
     VoiceoverAlignment,
+    VoiceoverChunkPlan,
     VisualQualityPlan,
 )
 from obify.storage import ArtifactRef, ArtifactRegistry
@@ -41,6 +42,7 @@ class PipelineState:
     script: ScriptPlan | None = None
     scenes: tuple[ScenePlan, ...] = ()
     timing: TimingPlan | None = None
+    voiceover_chunks: VoiceoverChunkPlan | None = None
     voiceover_alignment: VoiceoverAlignment | None = None
     clips: ClipPlan | None = None
     asset_decisions: AssetDecisionPlan | None = None
@@ -84,6 +86,9 @@ class PipelineState:
 
     def with_timing(self, timing: TimingPlan) -> "PipelineState":
         return replace(self, timing=timing)
+
+    def with_voiceover_chunks(self, voiceover_chunks: VoiceoverChunkPlan) -> "PipelineState":
+        return replace(self, voiceover_chunks=voiceover_chunks)
 
     def with_voiceover_alignment(self, voiceover_alignment: VoiceoverAlignment) -> "PipelineState":
         return replace(self, voiceover_alignment=voiceover_alignment)

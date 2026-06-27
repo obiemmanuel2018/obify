@@ -178,7 +178,20 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "decision_rule": "reuse/import only when a concrete source_path is already available; otherwise choose generate",
         }
     if role == "sound_director":
-        return {"required_intent_fields": ("prompt",)}
+        return {
+            "required_intent_fields": ("music_beds or ambience_beds or sfx_moments",),
+            "music_beds": "array of {id, start_sec, end_sec, prompt, mood, duck_under_voiceover, target_lufs, required}",
+            "ambience_beds": "array of {scene_id, start_sec, end_sec, prompt, mood, duck_under_voiceover, target_lufs, required}",
+            "sfx_moments": "array of {scene_id, time_hint, anchor_text, start_sec, duration_sec, prompt, mood, duck_under_voiceover, target_lufs, required}",
+            "mix_notes": {
+                "voice_priority": "string",
+                "music_lufs": "number",
+                "ambience_lufs": "number",
+                "sfx_lufs": "number",
+                "avoid": "array of distracting sound choices to avoid",
+            },
+            "rule": "voiceover clarity is always highest priority; use silence when sound would distract.",
+        }
     if role == "copy_director":
         return {
             "required_intent_fields": ("text",),

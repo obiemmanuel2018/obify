@@ -7,7 +7,9 @@ from typing import Any, Literal, Protocol
 AgentRole = Literal[
     "producer",
     "story_editor",
+    "retention_director",
     "scene_writer",
+    "voice_director",
     "creative_director",
     "visual_director",
     "sound_director",

@@ -6,7 +6,7 @@ from typing import Any, Literal
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 from obify.quality.source_grounding import build_source_grounding_report
-from obify.research import research_validation_issues
+from obify.research.briefing import research_validation_issues
 
 
 PlanQualityStatus = Literal["approved", "revise", "blocked"]
@@ -34,6 +34,8 @@ def build_plan_quality_report(context: PipelineContext, state: PipelineState) ->
     target_duration = _target_duration(context, state)
     script_duration = _script_duration_sec(state)
     source_grounding_report = build_source_grounding_report(state)
+    script_quality_report = state.artifacts.get("script_quality") if isinstance(state.artifacts.get("script_quality"), dict) else {}
+    evidence_binder_report = state.artifacts.get("evidence_binder") if isinstance(state.artifacts.get("evidence_binder"), dict) else {}
 
     if brief is None:
         _finding(findings, "error", "producer", "Production brief is missing.", "Rerun `obify plan`.")
@@ -92,6 +94,7 @@ def build_plan_quality_report(context: PipelineContext, state: PipelineState) ->
                 f"Script has {len(script.segments)} segment(s), which is thin for the target duration.",
                 "Ask Scene Writer for more scene-level segments or longer narration.",
             )
+        _script_quality_findings(findings, script_quality_report)
 
     if not scenes:
         _finding(findings, "error", "scene", "Scene plan is missing.", "Rerun `obify plan`.")
@@ -116,6 +119,7 @@ def build_plan_quality_report(context: PipelineContext, state: PipelineState) ->
             )
 
     _source_grounding_findings(findings, source_grounding_report)
+    _evidence_binder_findings(findings, evidence_binder_report)
 
     status: PlanQualityStatus = "approved"
     if any(item["severity"] == "error" for item in findings):
@@ -138,9 +142,60 @@ def build_plan_quality_report(context: PipelineContext, state: PipelineState) ->
         "source_grounding_status": source_grounding_report.get("status"),
         "source_grounding_ready": source_grounding_report.get("ready"),
         "source_grounding_issue_count": source_grounding_report.get("issue_count"),
+        "script_quality_status": script_quality_report.get("status"),
+        "script_quality_score": script_quality_report.get("script_score"),
+        "evidence_binder_status": evidence_binder_report.get("status"),
+        "evidence_binder_ready": evidence_binder_report.get("ready"),
+        "evidence_bound_segments": evidence_binder_report.get("bound_segment_count"),
+        "evidence_unbound_factual_segments": evidence_binder_report.get("unbound_factual_count"),
         "findings": findings,
         "next_action": _next_action(status),
     }
+
+
+def _evidence_binder_findings(findings: list[dict[str, Any]], report: dict[str, Any]) -> None:
+    status = str(report.get("status") or "").strip().lower()
+    if status not in {"advisory", "blocked"}:
+        return
+    report_issues = report.get("issues") if isinstance(report.get("issues"), (list, tuple)) else []
+    for item in report_issues[:5]:
+        if not isinstance(item, dict):
+            continue
+        severity = "error" if str(item.get("severity") or "").strip().lower() == "error" else "warning"
+        _finding(
+            findings,
+            severity,
+            "evidence_binder",
+            str(item.get("message") or "Evidence binder issue.").strip(),
+            str(item.get("fix_hint") or "Inspect evidence-binder.json.").strip(),
+        )
+
+
+def _script_quality_findings(findings: list[dict[str, Any]], report: dict[str, Any]) -> None:
+    status = str(report.get("status") or "").strip().lower()
+    if status not in {"revise", "blocked"}:
+        return
+    severity = "error" if status == "blocked" else "warning"
+    report_findings = report.get("findings") if isinstance(report.get("findings"), list) else []
+    if report_findings:
+        for item in report_findings[:5]:
+            if not isinstance(item, dict):
+                continue
+            _finding(
+                findings,
+                severity,
+                "script_quality",
+                str(item.get("message") or "Script quality issue.").strip(),
+                str(item.get("fix_hint") or "Rerun planning after improving the script.").strip(),
+            )
+        return
+    _finding(
+        findings,
+        severity,
+        "script_quality",
+        f"Script quality gate returned {status}.",
+        "Inspect script-quality.json and rerun planning after the script is improved.",
+    )
 
 
 def _source_grounding_findings(findings: list[dict[str, Any]], report: dict[str, Any]) -> None:
@@ -152,12 +207,13 @@ def _source_grounding_findings(findings: list[dict[str, Any]], report: dict[str,
         message = str(issue.get("message") or "Source-grounding handoff issue.").strip()
         if not message:
             continue
+        severity = "warning" if str(issue.get("severity") or "").strip().lower() == "warning" else "error"
         _finding(
             findings,
-            "error",
+            severity,
             "source_grounding",
             message,
-            str(issue.get("fix_hint") or "Rerun planning with normalized research evidence."),
+            str(issue.get("fix_hint") or "Obify will repair or soften unsupported factual language during planning."),
         )
 
 
@@ -268,5 +324,5 @@ def _next_action(status: PlanQualityStatus) -> str:
     if status == "approved":
         return "Run `obify prepare <episode>`."
     if status == "revise":
-        return "Review cache/plans/plan-quality.json, adjust input/settings/prompts, then rerun `obify plan <episode>`."
+        return "You can run `obify prepare <episode>` now, or rerun `obify plan <episode>` if you want to improve the warnings first."
     return "Fix blocking plan findings before running `obify prepare <episode>`."

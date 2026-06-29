@@ -48,6 +48,8 @@ def _read_yaml_mapping(path: Path) -> dict[str, Any]:
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged = dict(base)
     for key, override_value in override.items():
+        if override_value is None:
+            continue
         base_value = merged.get(key)
         merged[key] = (
             _deep_merge(base_value, override_value)

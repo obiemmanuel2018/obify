@@ -42,21 +42,13 @@ def _scene_from_segment(
 ) -> ScenePlan:
     role = "intro" if index == 0 else "outro" if index == total - 1 and total > 1 else "body"
     beat_metadata = {**_script_direction_metadata(segment), **dict(visual_source or {})}
-    beat = SceneBeat(
-        beat_id=f"beat-{index + 1:03d}-001",
-        purpose="establish" if role == "intro" else "support narration",
-        description=str(segment.metadata.get("visual_anchor") or segment.text),
-        kind=_beat_kind_from_visual_source(beat_metadata),
-        script_segment_id=segment.segment_id,
-        metadata=beat_metadata,
-    )
     title = _title_from_text(segment.text, fallback=f"Scene {index + 1}")
     return ScenePlan(
         scene_id=segment.scene_id,
         title=title,
         narration=segment.text,
         role=role,
-        beats=(beat,),
+        beats=_beats_from_segment(segment, scene_index=index, role=role, metadata=beat_metadata),
         estimated_duration_sec=segment.estimated_duration_sec,
         script_segment_ids=(segment.segment_id,),
         desired_template_tags=_template_tags_for_segment(segment, role=role),
@@ -73,10 +65,95 @@ def _scene_from_segment(
                 "sfx_note",
                 "timing_risk",
                 "template_tags",
+                "retention_role",
+                "viewer_question",
+                "tension",
+                "transition_hook",
+                "retention_devices",
             )
             if key in segment.metadata
         },
     )
+
+
+def _beats_from_segment(
+    segment: ScriptSegment,
+    *,
+    scene_index: int,
+    role: str,
+    metadata: dict[str, Any],
+) -> tuple[SceneBeat, ...]:
+    beat_count = _target_scene_beat_count(segment)
+    descriptions = _beat_descriptions(segment, beat_count=beat_count)
+    return tuple(
+        SceneBeat(
+            beat_id=f"beat-{scene_index + 1:03d}-{index:03d}",
+            purpose=_beat_purpose(index=index, total=beat_count, role=role),
+            description=description,
+            kind=_beat_kind_from_visual_source(metadata),
+            script_segment_id=segment.segment_id,
+            metadata={
+                **metadata,
+                "scene_beat_index": index,
+                "scene_beat_count": beat_count,
+                "scene_beat_source": "script_sentence_rhythm",
+            },
+        )
+        for index, description in enumerate(descriptions, start=1)
+    )
+
+
+def _target_scene_beat_count(segment: ScriptSegment) -> int:
+    duration = float(segment.estimated_duration_sec or 0.0)
+    if duration >= 42:
+        return 4
+    if duration >= 26:
+        return 3
+    if duration >= 14:
+        return 2
+    return 1
+
+
+def _beat_descriptions(segment: ScriptSegment, *, beat_count: int) -> tuple[str, ...]:
+    visual_anchor = str(segment.metadata.get("visual_anchor") or "").strip()
+    sentences = _sentences(segment.text)
+    if beat_count <= 1:
+        return (visual_anchor or segment.text,)
+    chunks = _sentence_chunks(sentences, count=beat_count)
+    descriptions: list[str] = []
+    for index, chunk in enumerate(chunks, start=1):
+        focus = " ".join(chunk).strip()
+        if visual_anchor and index == 1:
+            descriptions.append(f"{visual_anchor} Narration focus: {focus}")
+        elif focus:
+            descriptions.append(focus)
+        else:
+            descriptions.append(visual_anchor or segment.text)
+    while len(descriptions) < beat_count:
+        descriptions.append(visual_anchor or segment.text)
+    return tuple(descriptions[:beat_count])
+
+
+def _sentence_chunks(sentences: tuple[str, ...], *, count: int) -> tuple[tuple[str, ...], ...]:
+    if not sentences:
+        return tuple(((),) for _ in range(count))
+    chunks: list[list[str]] = [[] for _ in range(count)]
+    for index, sentence in enumerate(sentences):
+        bucket = min(count - 1, int(index * count / max(1, len(sentences))))
+        chunks[bucket].append(sentence)
+    return tuple(tuple(chunk) for chunk in chunks)
+
+
+def _sentences(text: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part.strip())
+
+
+def _beat_purpose(*, index: int, total: int, role: str) -> str:
+    if index == 1:
+        return "establish" if role == "intro" else "setup"
+    if index == total:
+        return "payoff" if role == "outro" else "transition"
+    return "develop evidence"
 
 
 def _script_direction_metadata(segment: ScriptSegment) -> dict[str, Any]:
@@ -94,6 +171,11 @@ def _script_direction_metadata(segment: ScriptSegment) -> dict[str, Any]:
             "sfx_note",
             "timing_risk",
             "template_tags",
+            "retention_role",
+            "viewer_question",
+            "tension",
+            "transition_hook",
+            "retention_devices",
         )
         if key in segment.metadata
     }

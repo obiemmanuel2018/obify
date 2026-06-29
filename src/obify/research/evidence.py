@@ -75,6 +75,7 @@ def evidence_packets_for_agents(
         role: packet
         for role in (
             "producer",
+            "retention_director",
             "story_editor",
             "scene_writer",
             "creative_director",
@@ -203,6 +204,10 @@ def _instructions_for_role(role: str) -> tuple[str, ...]:
         "story_editor": (
             "Build the narrative structure from verified claims, timeline, tension, and uncertainties.",
             "Attach claim_ids/source_ids to factual beats.",
+        ),
+        "retention_director": (
+            "Turn evidence, uncertainty, and consequence into honest viewer questions and reveal escalation.",
+            "Do not create hooks that exaggerate or outrun the evidence packet.",
         ),
         "scene_writer": (
             "Write scene narration with claim_ids/source_ids on every factual segment.",

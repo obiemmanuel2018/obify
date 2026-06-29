@@ -32,7 +32,7 @@ RESEARCH_PROFILE_PRESETS: dict[str, dict[str, int]] = {
         "max_results_per_query": 3,
     },
     "standard": {
-        "deep_research_breadth": 4,
+        "deep_research_breadth": 2,
         "deep_research_depth": 2,
         "deep_research_concurrency": 2,
         "total_words": 2500,
@@ -41,16 +41,16 @@ RESEARCH_PROFILE_PRESETS: dict[str, dict[str, int]] = {
         "max_results_per_query": 6,
     },
     "deep": {
-        "deep_research_breadth": 5,
+        "deep_research_breadth": 4,
         "deep_research_depth": 2,
-        "deep_research_concurrency": 3,
+        "deep_research_concurrency": 2,
         "total_words": 3500,
         "timeout_sec": 1200,
         "max_iterations": 4,
         "max_results_per_query": 8,
     },
     "investigative": {
-        "deep_research_breadth": 6,
+        "deep_research_breadth": 5,
         "deep_research_depth": 3,
         "deep_research_concurrency": 3,
         "total_words": 5000,
@@ -222,11 +222,13 @@ class GPTResearcherProvider:
                 "artifact": artifact,
             },
         )
+        raw_report_path = _write_raw_report(context, artifact)
         return gpt_researcher_output_to_dossier(
             artifact,
             topic=str(context.settings.get("title") or query),
             query=query,
             artifact_path=context.project.relative_path(artifact_path),
+            raw_report_path=context.project.relative_path(raw_report_path) if raw_report_path else None,
         )
 
 
@@ -236,6 +238,7 @@ def gpt_researcher_output_to_dossier(
     topic: str,
     query: str,
     artifact_path: str | None = None,
+    raw_report_path: str | None = None,
 ) -> ResearchDossier:
     """Normalize GPT Researcher output into a deep-research intermediate dossier."""
 
@@ -253,6 +256,8 @@ def gpt_researcher_output_to_dossier(
     }
     if artifact_path:
         metadata["artifact_path"] = artifact_path
+    if raw_report_path:
+        metadata["raw_report_path"] = raw_report_path
     if "costs" in artifact:
         metadata["costs"] = artifact["costs"]
     image_count = (
@@ -271,6 +276,16 @@ def gpt_researcher_output_to_dossier(
         ),
         metadata=metadata,
     )
+
+
+def _write_raw_report(context: PipelineContext, artifact: dict[str, Any]) -> Path | None:
+    report = _string_or_none(artifact.get("report"))
+    if not report:
+        return None
+    path = context.project.cache_path("research", "raw-report.md")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(report.rstrip() + "\n", encoding="utf-8")
+    return path
 
 
 async def _run_researcher(

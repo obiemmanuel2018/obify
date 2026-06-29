@@ -29,6 +29,7 @@ def load_character_registry(project_root: Path, configured: object = None) -> Ch
     if not isinstance(raw, dict):
         raise CharacterRegistryError("characters must be a mapping")
     entries = raw.get("characters", raw)
+    entries = _normalize_character_entries(entries)
     if not isinstance(entries, dict):
         raise CharacterRegistryError("characters must be a mapping of character ids")
 
@@ -40,6 +41,26 @@ def load_character_registry(project_root: Path, configured: object = None) -> Ch
     if len(ids) != len(set(ids)):
         raise CharacterRegistryError("character ids must be unique")
     return CharacterRegistry(characters=profiles)
+
+
+def _normalize_character_entries(raw: object) -> object:
+    if not isinstance(raw, list):
+        return raw
+    if not raw:
+        return {}
+    entries: dict[str, dict[str, Any]] = {}
+    for index, item in enumerate(raw, start=1):
+        if not isinstance(item, dict):
+            raise CharacterRegistryError("characters list items must be mappings")
+        character_id = item.get("id") or item.get("character_id")
+        if not isinstance(character_id, str) or not character_id.strip():
+            raise CharacterRegistryError(f"characters list item {index} must include id")
+        entries[character_id.strip()] = {
+            str(key): value
+            for key, value in item.items()
+            if key not in {"id", "character_id"}
+        }
+    return entries
 
 
 def _profile(project_root: Path, character_id: object, raw: object) -> CharacterProfile:

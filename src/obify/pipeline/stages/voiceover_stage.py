@@ -272,6 +272,7 @@ def _script_for_chunk(
             "voiceover_chunk_id": chunk.chunk_id,
             "voiceover_chunk_scene_ids": chunk.scene_ids,
             "voiceover_chunk_target_duration_sec": chunk.target_duration_sec,
+            "voiceover_chunk_tts_text": chunk.tts_text,
         },
     )
 
@@ -661,6 +662,9 @@ def _cached_alignment_metadata(path: Path) -> dict:
 
 
 def _voiceover_text(script: ScriptPlan) -> str:
+    chunk_tts = script.metadata.get("voiceover_chunk_tts_text") if isinstance(script.metadata, dict) else None
+    if isinstance(chunk_tts, str) and chunk_tts.strip():
+        return chunk_tts.strip()
     return "\n\n".join(_segment_voiceover_text(segment) for segment in script.segments)
 
 

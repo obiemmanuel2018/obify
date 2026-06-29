@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import MISSING, dataclass, fields, is_dataclass
 from pathlib import Path
 from types import UnionType
@@ -18,6 +19,7 @@ from obify.domain import (
     EpisodePlan,
     ProductionBrief,
     ResearchDossier,
+    RetentionPlan,
     RenderPlan,
     ReviewReport,
     ScenePlan,
@@ -41,6 +43,7 @@ PLAN_ATTRS: tuple[tuple[str, str], ...] = (
     ("episode", "episode-plan"),
     ("production_brief", "production-brief"),
     ("research", "research-dossier"),
+    ("retention", "retention-plan"),
     ("editorial", "editorial-plan"),
     ("script", "script-plan"),
     ("voiceover_chunks", "voiceover-chunk-plan"),
@@ -67,6 +70,7 @@ PLAN_LOADERS: tuple[tuple[str, str, type[Any]], ...] = (
     ("episode", "episode-plan", EpisodePlan),
     ("production_brief", "production-brief", ProductionBrief),
     ("research", "research-dossier", ResearchDossier),
+    ("retention", "retention-plan", RetentionPlan),
     ("editorial", "editorial-plan", EditorialPlan),
     ("script", "script-plan", ScriptPlan),
     ("voiceover_chunks", "voiceover-chunk-plan", VoiceoverChunkPlan),
@@ -213,15 +217,24 @@ def _write_plan_snapshots(context: PipelineContext, state: PipelineState, *, pru
             context.manifests.write_json(path, value)
             if attr == "script":
                 _write_script_markdown(context, value)
+            if attr == "research":
+                _write_research_sources_markdown(context, value)
         elif prune_missing and path.exists():
             path.unlink()
             if attr == "script":
                 script_md = context.project.root / "script.md"
                 if script_md.exists():
                     script_md.unlink()
+                production_notes = context.project.root / "production-notes.md"
+                if production_notes.exists():
+                    production_notes.unlink()
                 stale_cache_script = context.project.plans_dir / "script.md"
                 if stale_cache_script.exists():
                     stale_cache_script.unlink()
+            if attr == "research":
+                research_sources = context.project.root / "research-sources.md"
+                if research_sources.exists():
+                    research_sources.unlink()
 
 
 def _write_pipeline_state(context: PipelineContext, state: PipelineState, *, stage_name: str) -> None:
@@ -238,20 +251,91 @@ def _write_script_markdown(context: PipelineContext, script: ScriptPlan) -> None
     path = context.project.root / "script.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(_script_markdown(script), encoding="utf-8")
+    notes_path = context.project.root / "production-notes.md"
+    notes_path.write_text(_production_notes_markdown(script), encoding="utf-8")
     stale_cache_script = context.project.plans_dir / "script.md"
     if stale_cache_script.exists():
         stale_cache_script.unlink()
 
 
+def _write_research_sources_markdown(context: PipelineContext, research: ResearchDossier) -> None:
+    path = context.project.root / "research-sources.md"
+    lines: list[str] = [
+        f"# {_clean_export_text(research.topic or 'Research Sources')}",
+        "",
+        "## Claims",
+        "",
+    ]
+    if research.claims:
+        for claim in research.claims:
+            lines.append(f"### {_clean_export_text(claim.claim_id)}")
+            lines.append("")
+            lines.append(_clean_export_text(claim.text))
+            if claim.source_ids:
+                lines.append("")
+                lines.append(f"Sources: {_inline_value(claim.source_ids)}")
+            lines.append("")
+    else:
+        lines.extend(("No normalized claims were available.", ""))
+    lines.extend(("## Sources", ""))
+    if research.sources:
+        for source in research.sources:
+            title = _clean_export_text(source.title or source.source_id)
+            lines.append(f"### {_clean_export_text(source.source_id)} - {title}")
+            if source.url:
+                lines.append("")
+                lines.append(_clean_export_text(source.url))
+            if source.publisher:
+                lines.append("")
+                lines.append(f"Publisher: {_clean_export_text(source.publisher)}")
+            lines.append("")
+    else:
+        lines.extend(("No normalized sources were available.", ""))
+    path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+
+
 def _script_markdown(script: ScriptPlan) -> str:
     lines: list[str] = [
-        f"# {script.title}",
+        f"# {_clean_export_text(script.title)}",
         "",
     ]
     if script.synopsis:
-        lines.extend(("## Synopsis", "", str(script.synopsis).strip(), ""))
+        lines.extend(("## Synopsis", "", _creator_text(script.synopsis), ""))
+    lines.extend(("## Script", ""))
+    for index, segment in enumerate(script.segments, start=1):
+        title = _creator_scene_title(segment, index)
+        lines.extend((f"### Scene {index}: {title}", ""))
+        if segment.estimated_duration_sec:
+            lines.append(f"Duration: {segment.estimated_duration_sec:.1f}s")
+        if segment.speaker:
+            lines.append(f"Voice: {_clean_export_text(segment.speaker)}")
+        if segment.estimated_duration_sec or segment.speaker:
+            lines.append("")
+        lines.extend(("Narration:", "", _creator_text(segment.text), ""))
+        visual = _creator_text(segment.metadata.get("visual_anchor") if segment.metadata else "")
+        if visual:
+            lines.extend(("Visual Direction:", "", visual, ""))
+        on_screen = _on_screen_text(segment)
+        if on_screen:
+            lines.extend(("On-Screen Text:", "", on_screen, ""))
+        sound = _sound_text(segment)
+        if sound:
+            lines.extend(("Sound:", "", sound, ""))
+        notes = _creator_notes(segment)
+        if notes:
+            lines.extend(("Notes:", ""))
+            lines.extend(f"- {note}" for note in notes)
+            lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _production_notes_markdown(script: ScriptPlan) -> str:
+    lines: list[str] = [
+        f"# {_clean_export_text(script.title)} - Production Notes",
+        "",
+    ]
     if script.metadata:
-        lines.extend(("## Script Summary", ""))
+        lines.extend(("## Plan Summary", ""))
         for key in (
             "source",
             "research_status",
@@ -263,20 +347,20 @@ def _script_markdown(script: ScriptPlan) -> str:
             if key in script.metadata and script.metadata[key] not in (None, "", (), []):
                 lines.append(f"- **{_human_label(key)}:** {_inline_value(script.metadata[key])}")
         lines.append("")
-    lines.extend(("## Narration", ""))
+    lines.extend(("## Scene Notes", ""))
     for index, segment in enumerate(script.segments, start=1):
-        heading = segment.scene_id or segment.segment_id or f"segment-{index:03d}"
-        duration = f" - {segment.estimated_duration_sec:.1f}s" if segment.estimated_duration_sec else ""
-        speaker = f" - {segment.speaker}" if segment.speaker else ""
-        lines.extend((f"### {index}. {heading}{duration}{speaker}", "", segment.text.strip(), ""))
-        metadata_lines = _segment_metadata_lines(segment)
-        if metadata_lines:
-            lines.extend(metadata_lines)
-            lines.append("")
+        lines.extend((f"### Scene {index}: {_creator_scene_title(segment, index)}", ""))
+        if segment.segment_id:
+            lines.append(f"- **Segment ID:** {_clean_export_text(segment.segment_id)}")
+        if segment.scene_id:
+            lines.append(f"- **Scene ID:** {_clean_export_text(segment.scene_id)}")
+        metadata_lines = _technical_segment_metadata_lines(segment)
+        lines.extend(metadata_lines)
+        lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
 
-def _segment_metadata_lines(segment: ScriptSegment) -> list[str]:
+def _technical_segment_metadata_lines(segment: ScriptSegment) -> list[str]:
     metadata = segment.metadata or {}
     fields = (
         ("visual_anchor", "Visual"),
@@ -301,16 +385,118 @@ def _segment_metadata_lines(segment: ScriptSegment) -> list[str]:
     return lines
 
 
+def _creator_scene_title(segment: ScriptSegment, index: int) -> str:
+    metadata = segment.metadata or {}
+    for key in ("lower_third", "scene_title", "title_card"):
+        value = _clean_export_text(metadata.get(key))
+        if value and len(value) <= 72 and ":" not in value:
+            return value
+    if index == 1 and _clean_export_text(metadata.get("title_card")):
+        return "Opening"
+    for key in ("viewer_question", "tension", "visual_anchor"):
+        value = _short_scene_title(metadata.get(key))
+        if value:
+            return value
+    value = _short_scene_title(segment.text)
+    if value:
+        return value
+    return f"Scene {index}"
+
+
+def _short_scene_title(value: Any) -> str:
+    text = _clean_export_text(value)
+    if not text:
+        return ""
+    text = re.sub(r"\[[^\]]+\]", " ", text)
+    text = re.sub(r"\bclaim-\d+\b", " ", text)
+    sentences = [item.strip(" .?!:;,-") for item in re.split(r"(?<=[.!?])\s+|[.;:]", text) if item.strip(" .?!:;,-")]
+    for sentence in sentences:
+        words = sentence.split()
+        if len(words) < 4:
+            continue
+        if len(words) > 8:
+            sentence = " ".join(words[:8]).rstrip(",.;:") + "..."
+        return sentence[0].upper() + sentence[1:]
+    return ""
+
+
+def _on_screen_text(segment: ScriptSegment) -> str:
+    metadata = segment.metadata or {}
+    items: list[str] = []
+    title_card = _creator_text(metadata.get("title_card"))
+    lower_third = _creator_text(metadata.get("lower_third"))
+    if title_card:
+        items.append(f"Title card: {title_card}")
+    if lower_third:
+        items.append(f"Lower third: {lower_third}")
+    return "\n".join(items)
+
+
+def _sound_text(segment: ScriptSegment) -> str:
+    metadata = segment.metadata or {}
+    items: list[str] = []
+    music = _creator_text(metadata.get("music_note"))
+    sfx = _creator_text(metadata.get("sfx_note"))
+    if music:
+        items.append(f"Music: {music}")
+    if sfx:
+        items.append(f"SFX: {sfx}")
+    return "\n".join(items)
+
+
+def _creator_notes(segment: ScriptSegment) -> list[str]:
+    metadata = segment.metadata or {}
+    notes: list[str] = []
+    timing_risk = _creator_text(metadata.get("timing_risk"))
+    if timing_risk:
+        notes.append(timing_risk)
+    return notes
+
+
 def _inline_value(value: Any) -> str:
     if isinstance(value, (list, tuple)):
-        return ", ".join(str(item) for item in value if str(item).strip())
+        return ", ".join(_clean_export_text(item) for item in value if str(item).strip())
     if isinstance(value, dict):
-        return ", ".join(f"{key}={item}" for key, item in value.items() if item not in (None, "", (), []))
-    return str(value)
+        return ", ".join(
+            f"{key}={_clean_export_text(item)}" for key, item in value.items() if item not in (None, "", (), [])
+        )
+    return _clean_export_text(value)
 
 
 def _human_label(value: str) -> str:
     return value.replace("_", " ").title()
+
+
+def _clean_export_text(value: Any) -> str:
+    text = str(value or "").strip()
+    replacements = {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2014": " - ",
+        "\u2013": "-",
+        "\u2011": "-",
+        "\u2026": "...",
+        "â€™": "'",
+        "â€˜": "'",
+        "â€œ": '"',
+        "â€": '"',
+        "â€”": "-",
+        "â€“": "-",
+        "â€¦": "...",
+        "Â ": " ",
+        "Â": "",
+    }
+    for bad, good in replacements.items():
+        text = text.replace(bad, good)
+    return text
+
+
+def _creator_text(value: Any) -> str:
+    text = _clean_export_text(value)
+    text = re.sub(r"\s*\[claim-\d+\]", "", text)
+    return " ".join(text.splitlines()).strip() if "\n" not in text.strip("\n") else text.strip()
 
 
 def _state_index(state: PipelineState) -> dict[str, Any]:
@@ -318,6 +504,7 @@ def _state_index(state: PipelineState) -> dict[str, Any]:
         "episode": state.episode is not None,
         "production_brief": state.production_brief is not None,
         "research": state.research is not None,
+        "retention": state.retention is not None,
         "editorial": state.editorial is not None,
         "script": state.script is not None,
         "scene_count": len(state.scenes),
@@ -371,6 +558,8 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_production_brief(value)
     if attr == "research":
         return state.with_research(value)
+    if attr == "retention":
+        return state.with_retention(value)
     if attr == "editorial":
         return state.with_editorial(value)
     if attr == "script":

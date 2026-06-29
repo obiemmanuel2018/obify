@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import zipfile
 from dataclasses import replace
 from pathlib import Path
@@ -25,10 +26,13 @@ from obify.agents.structured_outputs import (
     CopyDirectorAgentOutput,
     ProducerAgentOutput,
     QualityReviewerAgentOutput,
+    RetentionDirectorAgentOutput,
+    VoiceDirectorAgentOutput,
     output_model_for_role,
     output_schema_for_role,
 )
 from obify.app.production import GenerationPolicyError, load_generation_policy, load_readiness_policy
+from obify.app.projects import load_project_config
 from obify.app.creator_review import build_creator_review_actions
 from obify.app.release_candidate import (
     ReleaseCandidateOptions,
@@ -69,6 +73,8 @@ from obify.domain import (
     ResearchSource,
     RenderJob,
     RenderPlan,
+    RetentionPlan,
+    RetentionSceneBeat,
     ReviewFinding,
     ReviewReport,
     SceneBeat,
@@ -127,11 +133,13 @@ from obify.pipeline.stages import (
     DeterministicImageProvider,
     ImportedImageProvider,
     ImportedVideoProvider,
+    EvidenceBinderStage,
     PlaceholderAssetProvider,
     PlanQualityStage,
     ProductionBriefStage,
     ResearchRequiredError,
     ResearchStage,
+    RetentionStage,
     RoutedAssetProvider,
     ContinuityError,
     ContinuityStage,
@@ -139,6 +147,8 @@ from obify.pipeline.stages import (
     ReviewStage,
     SceneStage,
     ScriptStage,
+    ScriptQualityStage,
+    SourceGroundingRepairStage,
     SoundStage,
     EditorialStage,
     TemplateStage,
@@ -201,6 +211,7 @@ from obify.renderers.after_effects.nexrender import (
 from obify.renderers.ffmpeg import FFmpegV2Renderer
 from obify.generation.providers.elevenlabs import ElevenLabsProviderError, ElevenLabsVoiceoverProvider
 from obify.generation.providers.elevenlabs_audio import ElevenLabsAudioProvider
+from obify.generation.elevenlabs_tags import elevenlabs_v3_tag_guide_for_agent
 from obify.generation.providers.fal import FalImageProvider, FalSdkImageClient
 from obify.generation.providers.openai_vision import OpenAIVisionQualityReviewer
 from obify.app.cli.main import cli as public_cli
@@ -311,6 +322,36 @@ class _FakeSoundAgent:
         )
 
 
+class _FakeVoiceDirectorAgent:
+    name = "fake_voice_director"
+    role = "voice_director"
+
+    def run(self, inputs: AgentInput) -> AgentResult:
+        chunks = inputs.context.get("chunks") or ()
+        def performed_text(chunk: dict) -> str:
+            spoken = str(chunk["spoken_text"])
+            directed = spoken.replace(" But ", "...\n\n[exhales] But ")
+            return f"[curious] {directed}"
+
+        return AgentResult(
+            intent={
+                "overall_direction": "quiet mystery with deliberate pauses",
+                "chunks": [
+                    {
+                        "chunk_id": chunk["chunk_id"],
+                        "performed_text": performed_text(chunk),
+                        "delivery_intent": "curious, restrained documentary narration",
+                        "tags_used": ["[curious]", "[exhales]"],
+                        "pacing_note": "give the opening question space",
+                        "pronunciation_notes": ["Keep dates natural."],
+                    }
+                    for chunk in chunks
+                ],
+            },
+            confidence=0.91,
+        ).with_message("Voice performance created.", code="voice.intent")
+
+
 class _FakeCreativeAgent:
     name = "fake_creative_director"
     role = "creative_director"
@@ -374,6 +415,46 @@ class _FakeStoryEditorAgent:
                 ],
             },
             confidence=0.9,
+        )
+
+
+class _FakeRetentionDirectorAgent:
+    name = "fake_retention_director"
+    role = "retention_director"
+
+    def run(self, inputs: AgentInput) -> AgentResult:
+        return AgentResult(
+            intent={
+                "core_question": "What does the dry brook reveal about trust under pressure?",
+                "opening_hook": "You think the miracle is the food. But first, watch the water disappear.",
+                "viewer_implication": "Use direct address to make waiting feel personal, then widen into shared reflection.",
+                "reveal_ladder": [
+                    "Start with the ordinary sound of water fading.",
+                    "Reveal that obedience led into scarcity.",
+                    "Turn the story toward the widow before the viewer expects it.",
+                ],
+                "scene_beats": [
+                    {
+                        "beat_id": "retention-001",
+                        "role": "hook",
+                        "viewer_question": "Why would obedience lead to a drying brook?",
+                        "tension": "The place that protected Elijah is now failing.",
+                        "transition_hook": "But the dry brook is only the first test.",
+                        "devices": ["open_loop", "direct_address"],
+                    },
+                    {
+                        "beat_id": "retention-002",
+                        "role": "turn",
+                        "viewer_question": "Where does he go when the provision stops?",
+                        "tension": "The next instruction sends him toward someone with almost nothing.",
+                        "transition_hook": "And that is where the story becomes harder.",
+                        "devices": ["reversal", "viewer_implication"],
+                    },
+                ],
+                "closing_payoff": "Return to the dry brook as the image that forced the journey forward.",
+                "direct_address_guidance": "Use you in the hook and final reframe; use we for the moral question.",
+            },
+            confidence=0.93,
         )
 
 
@@ -991,7 +1072,7 @@ def test_v2_resume_executes_exactly_one_next_stage(tmp_path: Path) -> None:
     assert result.executed is True
     assert result.stage_name == "production_brief"
     assert result.state.production_brief is not None
-    assert plan_resume_dry_run(result.state).next_stage == "voiceover_direction"
+    assert plan_resume_dry_run(result.state).next_stage == "retention"
     latest = context.manifests.read_json(context.cache.pipeline_artifact("latest"))
     assert latest["stage"] == "production_brief"
     assert context.cache.plan_artifact("production-brief").exists()
@@ -1040,11 +1121,11 @@ def test_v2_resume_until_stop_respects_max_steps(tmp_path: Path) -> None:
         max_steps=2,
     )
 
-    assert result.executed_stages == ("production_brief", "voiceover_direction")
+    assert result.executed_stages == ("production_brief", "retention")
     assert result.stop_reason == "max_steps"
-    assert result.dry_run.next_stage == "voiceover"
+    assert result.dry_run.next_stage == "evidence_binder"
     latest = context.manifests.read_json(context.cache.pipeline_artifact("latest"))
-    assert latest["stage"] == "voiceover_direction"
+    assert latest["stage"] == "retention"
 
 
 def test_v2_resume_until_stop_finishes_when_complete(tmp_path: Path) -> None:
@@ -1372,13 +1453,24 @@ def test_v2_provider_backed_creative_agent_maps_pydantic_structured_result() -> 
 
 def test_v2_agent_structured_output_models_are_role_specific() -> None:
     assert output_model_for_role("producer") is ProducerAgentOutput
+    assert output_model_for_role("retention_director") is RetentionDirectorAgentOutput
+    retention_schema = output_schema_for_role("retention_director")
+    assert retention_schema["properties"]["intent"]["$ref"].endswith("RetentionDirectorIntentOutput")
+    assert "RetentionSceneBeatOutput" in retention_schema["$defs"]
+    assert "transition_hook" in retention_schema["$defs"]["RetentionSceneBeatOutput"]["required"]
     scene_schema = output_schema_for_role("scene_writer")
     assert scene_schema["properties"]["intent"]["$ref"].endswith("SceneWriterIntentOutput")
     assert "SceneWriterSegmentOutput" in scene_schema["$defs"]
     assert "visual_anchor" in scene_schema["$defs"]["SceneWriterSegmentOutput"]["required"]
+    assert "retention_role" in scene_schema["$defs"]["SceneWriterSegmentOutput"]["properties"]
+    assert output_model_for_role("voice_director") is VoiceDirectorAgentOutput
+    voice_schema = output_schema_for_role("voice_director")
+    assert voice_schema["properties"]["intent"]["$ref"].endswith("VoiceDirectorIntentOutput")
+    assert "VoiceDirectorChunkOutput" in voice_schema["$defs"]
     visual_schema = output_schema_for_role("visual_director")
     assert visual_schema["properties"]["intent"]["$ref"].endswith("VisualDirectorIntentOutput")
     assert "asset_action" in visual_schema["$defs"]["VisualDirectorIntentOutput"]["properties"]
+    assert "VisualDirectorClipDirectionOutput" in visual_schema["$defs"]
     assert output_model_for_role("copy_director") is CopyDirectorAgentOutput
     copy_schema = output_schema_for_role("copy_director")
     assert copy_schema["properties"]["intent"]["$ref"].endswith("CopyDirectorIntentOutput")
@@ -1388,6 +1480,18 @@ def test_v2_agent_structured_output_models_are_role_specific() -> None:
     assert quality_schema["properties"]["intent"]["$ref"].endswith("QualityReviewerIntentOutput")
     assert "QualityReviewerFindingOutput" in quality_schema["$defs"]
     assert "status" in quality_schema["$defs"]["QualityReviewerIntentOutput"]["required"]
+
+
+def test_v2_elevenlabs_tag_guide_is_not_a_small_whitelist() -> None:
+    guide = elevenlabs_v3_tag_guide_for_agent()
+    known_tags = guide["known_tags"]
+
+    assert known_tags["not_a_whitelist"] is True
+    assert "[laughing hysterically]" in known_tags["documented_example_tags"]
+    assert "[professional]" in known_tags["documented_example_tags"]
+    assert "[long pause]" in known_tags["enhance_prompt_examples"]["non_verbal"]
+    assert "[delivery direction]" in known_tags["open_ended_patterns"]
+    assert "not an exhaustive whitelist" in guide["flexibility"]
 
 
 def test_v2_production_brief_stage_rejects_invalid_producer_agent_intent(tmp_path: Path) -> None:
@@ -1674,7 +1778,7 @@ def test_v2_brief_research_stage_refreshes_old_normalized_research(tmp_path: Pat
 
     assert provider.calls == 1
     assert result.research is not None
-    assert result.research.metadata["normalizer_version"] == 4
+    assert result.research.metadata["normalizer_version"] == 5
     assert result.research.claims[0].source_ids == ("archive",)
 
 
@@ -1810,6 +1914,80 @@ def test_v2_story_editor_agent_can_shape_editorial_beats(tmp_path: Path) -> None
     assert result.require_editorial().metadata["source"] == "story_editor_agent"
     assert result.require_editorial().beats[0].metadata["visual_anchor"] == "Elijah beside the shrinking brook"
     assert result.require_editorial().beats[1].metadata["source_notes"] == ("1 Kings 17",)
+
+
+def test_v2_retention_director_creates_spine_before_editorial(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Dry Brook"),
+        production_brief=ProductionBrief(
+            title="The Dry Brook",
+            premise="A source-grounded story about Elijah.",
+            research_need="quick",
+        ),
+    )
+    agents = AgentRegistry(agents={"retention_director": _FakeRetentionDirectorAgent()})
+
+    result = PipelineOrchestrator([RetentionStage(agents=agents)]).run(context, state)
+
+    retention = result.retention
+    assert retention is not None
+    assert retention.metadata["source"] == "retention_director_agent"
+    assert retention.core_question == "What does the dry brook reveal about trust under pressure?"
+    assert retention.scene_beats[0].viewer_question == "Why would obedience lead to a drying brook?"
+    assert retention.scene_beats[0].transition_hook == "But the dry brook is only the first test."
+
+
+def test_v2_retention_metadata_flows_to_editorial_script_scene_and_clips(tmp_path: Path) -> None:
+    retention = RetentionPlan(
+        core_question="Why does the familiar place fail?",
+        opening_hook="You think the story begins with a miracle. It begins with water disappearing.",
+        viewer_implication="Use you in the hook, then we for reflection.",
+        reveal_ladder=("ordinary image", "hidden pressure", "reframe"),
+        scene_beats=(
+            RetentionSceneBeat(
+                beat_id="retention-001",
+                role="hook",
+                viewer_question="Why is the brook drying?",
+                tension="The safe place is becoming unsafe.",
+                transition_hook="But the dry brook is only the beginning.",
+                devices=("open_loop", "direct_address"),
+            ),
+        ),
+        closing_payoff="The dry brook becomes the moment that forced movement.",
+    )
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Dry Brook", target_duration_sec=45.0),
+        retention=retention,
+        editorial=EditorialPlan(
+            title="The Dry Brook",
+            premise="Elijah waits beside a brook that stops flowing.",
+            beats=(
+                EditorialBeat(
+                    beat_id="editorial-001",
+                    summary="Elijah waits beside a brook that stops flowing.",
+                    purpose="intro",
+                    metadata={"visual_anchor": "Elijah beside a shrinking brook"},
+                ),
+            ),
+        ),
+    )
+
+    result = PipelineOrchestrator([EditorialStage(), ScriptStage(), SceneStage(), VoiceoverStage(), TimingStage(), ClipPlanningStage()]).run(
+        context,
+        state,
+    )
+
+    beat = result.require_editorial().beats[0]
+    segment = result.require_script().segments[0]
+    scene = result.scenes[0]
+    clip = result.clips.clips[0]  # type: ignore[union-attr]
+    assert beat.metadata["retention_role"] == "hook"
+    assert segment.metadata["viewer_question"] == "Why is the brook drying?"
+    assert scene.metadata["transition_hook"] == "But the dry brook is only the beginning."
+    assert clip.metadata["retention_devices"] == ("open_loop", "direct_address")
+    assert "Why is the brook drying?" in clip.visual_brief
 
 
 def test_v2_story_editor_agent_requires_visual_anchors_for_beats(tmp_path: Path) -> None:
@@ -1985,6 +2163,81 @@ def test_v2_script_stage_adds_production_notes_from_editorial(tmp_path: Path) ->
     assert scene.metadata["music_note"] == "quiet desert tension"
 
 
+def test_v2_script_stage_expands_source_grounded_editorial_fallback(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    editorial = EditorialPlan(
+        title="The Vanishing Village",
+        premise="A researched documentary mystery.",
+        beats=(
+            EditorialBeat(
+                beat_id="editorial-001",
+                summary="The village appears in old letters, but the present landscape is empty.",
+                purpose="Create the mystery before explaining it.",
+                metadata={
+                    "visual_anchor": "Handwritten letters over an empty valley",
+                    "viewer_question": "How can a place appear in writing and disappear from the land?",
+                    "lower_third": "The paper trail begins",
+                },
+            ),
+            EditorialBeat(
+                beat_id="editorial-002",
+                summary="Documented deserted villages prove that settlements can disappear from daily life.",
+                purpose="Ground the mystery in a real historical pattern.",
+                metadata={
+                    "visual_anchor": "Old map dots marking deserted villages",
+                    "claim_ids": ("claim-002",),
+                    "template_tags": ("map",),
+                },
+            ),
+        ),
+        metadata={"source": "story_editor_agent", "research_status": "ready"},
+    )
+    state = PipelineState(
+        episode=EpisodePlan(
+            episode_id="ep-001",
+            title="The Vanishing Village",
+            target_duration_sec=180.0,
+        ),
+        production_brief=ProductionBrief(
+            title="The Vanishing Village",
+            premise="A researched documentary mystery.",
+            research_need="standard",
+        ),
+        editorial=editorial,
+        research=ResearchDossier(
+            topic="The Vanishing Village",
+            claims=(
+                ResearchClaim(
+                    claim_id="claim-001",
+                    text="A narrative source describes the village in old correspondence.",
+                    source_ids=("src-001",),
+                ),
+                ResearchClaim(
+                    claim_id="claim-002",
+                    text="Beresford and Hurst documented deserted medieval villages in published scholarship.",
+                    source_ids=("src-002",),
+                ),
+            ),
+            sources=(
+                ResearchSource(source_id="src-001", title="Narrative Source"),
+                ResearchSource(source_id="src-002", title="Beresford and Hurst"),
+            ),
+            metadata={"status": "ready"},
+        ),
+    )
+
+    result = PipelineOrchestrator([ScriptStage(), SceneStage(), PlanQualityStage()]).run(context, state)
+
+    script = result.require_script()
+    assert script.metadata["source"] == "editorial"
+    assert len(script.segments) > len(editorial.beats)
+    assert any(segment.metadata.get("claim_ids") for segment in script.segments)
+    assert any(segment.metadata.get("source_ids") for segment in script.segments)
+    assert script.segments[0].metadata["template_tags"] == ("lower-third", "archival", "documentary")
+    assert result.artifacts["plan_quality"]["source_grounding_ready"] is True
+    assert not any(finding["category"] == "source_grounding" for finding in result.artifacts["plan_quality"]["findings"])
+
+
 def test_v2_scene_writer_agent_can_create_rich_script_segments(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     agents = AgentRegistry(agents={"scene_writer": _FakeSceneWriterAgent()})
@@ -2065,6 +2318,534 @@ def test_v2_scene_writer_agent_normalizes_research_evidence_into_scenes(tmp_path
     assert scene.metadata["claim_ids"] == ("claim-001",)
     assert scene.beats[0].metadata["source_ids"] == ("src-001",)
     assert scene.beats[0].metadata["template_tags"] == ["documentary", "timeline"]
+
+
+def test_v2_script_stage_repairs_semantically_misaligned_claim_ids(tmp_path: Path) -> None:
+    class _MisalignedSceneWriterAgent:
+        name = "misaligned_scene_writer"
+        role = "scene_writer"
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            return AgentResult(
+                intent={
+                    "title": "Convenience Script",
+                    "segments": [
+                        {
+                            "text": "Free trials quietly become monthly fees, and small subscriptions pile up in the bank statement.",
+                            "visual_anchor": "Phone showing recurring subscription charges",
+                            "claim_ids": ["claim-traffic"],
+                            "source_ids": ["src-traffic"],
+                        }
+                    ],
+                },
+                confidence=0.8,
+            )
+
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    agents = AgentRegistry(agents={"scene_writer": _MisalignedSceneWriterAgent()})
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost"),
+        production_brief=ProductionBrief(title="The Hidden Cost", premise="A sourced explainer.", research_need="standard"),
+        editorial=EditorialPlan(
+            title="The Hidden Cost",
+            premise="A sourced explainer.",
+            beats=(
+                EditorialBeat(
+                    beat_id="editorial-001",
+                    summary="Subscription charges quietly accumulate.",
+                    purpose="body",
+                    metadata={"visual_anchor": "Phone showing recurring subscription charges"},
+                ),
+                EditorialBeat(
+                    beat_id="editorial-002",
+                    summary="The viewer realizes the cost was hidden in tiny payments.",
+                    purpose="outro",
+                    metadata={"visual_anchor": "Bank statement with small repeated charges"},
+                ),
+            ),
+        ),
+        research=ResearchDossier(
+            topic="The Hidden Cost",
+            sources=(
+                ResearchSource(source_id="src-traffic", title="Traffic Source"),
+                ResearchSource(source_id="src-subscriptions", title="Subscription Source"),
+            ),
+            claims=(
+                ResearchClaim(
+                    claim_id="claim-traffic",
+                    text="Delivery vehicle traffic can increase congestion and air pollution in dense urban cores.",
+                    source_ids=("src-traffic",),
+                ),
+                ResearchClaim(
+                    claim_id="claim-subscriptions",
+                    text="Free trials and auto-renew subscriptions can become recurring monthly charges that consumers overlook.",
+                    source_ids=("src-subscriptions",),
+                ),
+            ),
+            metadata={"status": "ready"},
+        ),
+    )
+
+    result = PipelineOrchestrator([ScriptStage(agents=agents), SceneStage()]).run(context, state)
+
+    segment = result.require_script().segments[0]
+    assert segment.metadata["claim_ids"] == ("claim-subscriptions",)
+    assert segment.metadata["source_ids"] == ("src-subscriptions",)
+    assert segment.metadata["source_alignment"]["status"] == "repaired"
+    assert segment.metadata["source_alignment"]["dropped_claim_ids"] == ("claim-traffic",)
+
+
+def test_v2_plan_quality_blocks_semantically_misaligned_claim_ids(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", target_duration_sec=90.0),
+        production_brief=ProductionBrief(title="The Hidden Cost", premise="A sourced explainer.", research_need="standard"),
+        editorial=EditorialPlan(
+            title="The Hidden Cost",
+            premise="A sourced explainer.",
+            beats=(
+                EditorialBeat(
+                    beat_id="editorial-001",
+                    summary="Small subscription charges pile up quietly.",
+                    purpose="body",
+                    metadata={"visual_anchor": "Recurring charges on a bank statement", "claim_ids": ("claim-subscriptions",)},
+                ),
+            ),
+        ),
+        script=ScriptPlan(
+            title="The Hidden Cost",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="Free trials quietly become monthly fees, and small subscriptions pile up in the bank statement.",
+                    estimated_duration_sec=20.0,
+                    metadata={
+                        "visual_anchor": "Phone showing recurring subscription charges",
+                        "claim_ids": ("claim-traffic",),
+                        "source_ids": ("src-traffic",),
+                        "template_tags": ("documentary",),
+                    },
+                ),
+            ),
+            metadata={"source": "scene_writer_agent"},
+        ),
+        scenes=(
+            ScenePlan(
+                scene_id="scene-001",
+                title="Subscription Creep",
+                narration="Free trials quietly become monthly fees, and small subscriptions pile up in the bank statement.",
+                desired_template_tags=("documentary",),
+                metadata={"claim_ids": ("claim-traffic",), "source_ids": ("src-traffic",)},
+                beats=(SceneBeat(beat_id="beat-001", purpose="setup", description="Phone showing recurring subscription charges"),),
+            ),
+        ),
+        research=ResearchDossier(
+            topic="The Hidden Cost",
+            sources=(
+                ResearchSource(source_id="src-traffic", title="Traffic Source"),
+                ResearchSource(source_id="src-subscriptions", title="Subscription Source"),
+            ),
+            claims=(
+                ResearchClaim(
+                    claim_id="claim-traffic",
+                    text="Delivery vehicle traffic can increase congestion and air pollution in dense urban cores.",
+                    source_ids=("src-traffic",),
+                ),
+                ResearchClaim(
+                    claim_id="claim-subscriptions",
+                    text="Free trials and auto-renew subscriptions can become recurring monthly charges that consumers overlook.",
+                    source_ids=("src-subscriptions",),
+                ),
+            ),
+            metadata={"status": "ready"},
+        ),
+    )
+
+    result = PlanQualityStage().run(context, state)
+
+    report = result.artifacts["plan_quality"]
+    assert report["status"] == "blocked"
+    assert any(
+        finding["category"] == "source_grounding" and "claim-traffic" in finding["message"]
+        for finding in report["findings"]
+    )
+
+
+def test_v2_source_grounding_repair_prevents_creator_blockage_for_repairable_claims(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", target_duration_sec=90.0),
+        production_brief=ProductionBrief(title="The Hidden Cost", premise="A sourced explainer.", research_need="standard"),
+        editorial=EditorialPlan(
+            title="The Hidden Cost",
+            premise="A sourced explainer.",
+            beats=(
+                EditorialBeat(
+                    beat_id="editorial-001",
+                    summary="Small subscription charges pile up quietly.",
+                    purpose="body",
+                    metadata={"visual_anchor": "Recurring charges on a bank statement", "claim_ids": ("claim-subscriptions",)},
+                ),
+            ),
+        ),
+        script=ScriptPlan(
+            title="The Hidden Cost",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="Free trials quietly become monthly fees, and small subscriptions pile up in the bank statement.",
+                    estimated_duration_sec=20.0,
+                    metadata={
+                        "visual_anchor": "Phone showing recurring subscription charges",
+                        "claim_ids": ("claim-traffic",),
+                        "source_ids": ("src-traffic",),
+                        "template_tags": ("documentary",),
+                    },
+                ),
+            ),
+            metadata={"source": "scene_writer_agent"},
+        ),
+        scenes=(
+            ScenePlan(
+                scene_id="scene-001",
+                title="Subscription Creep",
+                narration="Free trials quietly become monthly fees, and small subscriptions pile up in the bank statement.",
+                desired_template_tags=("documentary",),
+                metadata={"claim_ids": ("claim-traffic",), "source_ids": ("src-traffic")},
+                beats=(SceneBeat(beat_id="beat-001", purpose="setup", description="Phone showing recurring subscription charges"),),
+            ),
+        ),
+        research=ResearchDossier(
+            topic="The Hidden Cost",
+            sources=(
+                ResearchSource(source_id="src-traffic", title="Traffic Source"),
+                ResearchSource(source_id="src-subscriptions", title="Subscription Source"),
+            ),
+            claims=(
+                ResearchClaim(
+                    claim_id="claim-traffic",
+                    text="Delivery vehicle traffic can increase congestion and air pollution in dense urban cores.",
+                    source_ids=("src-traffic",),
+                ),
+                ResearchClaim(
+                    claim_id="claim-subscriptions",
+                    text="Free trials and auto-renew subscriptions can become recurring monthly charges that consumers overlook.",
+                    source_ids=("src-subscriptions",),
+                ),
+            ),
+            metadata={"status": "ready"},
+        ),
+    )
+
+    result = PipelineOrchestrator([SourceGroundingRepairStage(), PlanQualityStage()]).run(context, state)
+
+    segment = result.require_script().segments[0]
+    assert segment.metadata["claim_ids"] == ("claim-subscriptions",)
+    assert segment.metadata["source_ids"] == ("src-subscriptions",)
+    assert result.scenes[0].metadata["claim_ids"] == ("claim-subscriptions",)
+    assert result.artifacts["source_grounding_repair"]["repaired"] >= 1
+    report = result.artifacts["plan_quality"]
+    assert report["source_grounding_ready"] is True
+    assert not any(finding["category"] == "source_grounding" for finding in report["findings"])
+
+
+def test_v2_plan_quality_treats_repaired_weak_alignment_as_advisory(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Silent Signal", target_duration_sec=60.0),
+        production_brief=ProductionBrief(title="The Silent Signal", premise="A sourced explainer.", research_need="standard"),
+        editorial=EditorialPlan(
+            title="The Silent Signal",
+            premise="A sourced explainer.",
+            beats=(
+                EditorialBeat(
+                    beat_id="editorial-001",
+                    summary="The viewer notices the automatic pull of a phone notification.",
+                    purpose="hook",
+                    metadata={
+                        "visual_anchor": "Phone glowing on a nightstand.",
+                        "claim_ids": ("claim-001",),
+                        "source_ids": ("src-001",),
+                        "source_alignment": {
+                            "status": "repaired",
+                            "score": 3,
+                            "claim_ids": ("claim-001",),
+                            "source_ids": ("src-001",),
+                        },
+                    },
+                ),
+                EditorialBeat(
+                    beat_id="editorial-002",
+                    summary="Removing the phone from the room can improve concentration.",
+                    purpose="body",
+                    metadata={
+                        "visual_anchor": "Phone placed outside a work room.",
+                        "claim_ids": ("claim-001",),
+                        "source_ids": ("src-001",),
+                    },
+                ),
+                EditorialBeat(
+                    beat_id="editorial-003",
+                    summary="The episode closes on awareness instead of panic.",
+                    purpose="outro",
+                    metadata={
+                        "visual_anchor": "A quiet desk with no phone nearby.",
+                    },
+                ),
+            ),
+        ),
+        script=ScriptPlan(
+            title="The Silent Signal",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="Research suggests notifications can act as cues that pull attention back to the phone.",
+                    estimated_duration_sec=20.0,
+                    metadata={
+                        "visual_anchor": "Phone glowing on a nightstand.",
+                        "claim_ids": ("claim-001",),
+                        "source_ids": ("src-001",),
+                        "template_tags": ("documentary",),
+                        "source_alignment": {
+                            "status": "repaired",
+                            "score": 3,
+                            "claim_ids": ("claim-001",),
+                            "source_ids": ("src-001",),
+                        },
+                    },
+                ),
+                ScriptSegment(
+                    segment_id="seg-002",
+                    scene_id="scene-002",
+                    text="Removing a phone from the immediate environment can improve cognitive performance.",
+                    estimated_duration_sec=20.0,
+                    metadata={
+                        "visual_anchor": "Phone placed outside a work room.",
+                        "claim_ids": ("claim-001",),
+                        "source_ids": ("src-001",),
+                        "template_tags": ("documentary",),
+                    },
+                ),
+                ScriptSegment(
+                    segment_id="seg-003",
+                    scene_id="scene-003",
+                    text="The practical lesson is not panic; it is noticing which signals deserve attention.",
+                    estimated_duration_sec=20.0,
+                    metadata={
+                        "visual_anchor": "A quiet desk with no phone nearby.",
+                        "template_tags": ("documentary",),
+                    },
+                ),
+            ),
+            metadata={"source": "scene_writer_agent"},
+        ),
+        scenes=(
+            ScenePlan(
+                scene_id="scene-001",
+                title="Notification Cue",
+                narration="Research suggests notifications can act as cues that pull attention back to the phone.",
+                desired_template_tags=("documentary",),
+                metadata={"claim_ids": ("claim-001",), "source_ids": ("src-001",)},
+                beats=(SceneBeat(beat_id="beat-001", purpose="setup", description="Phone glowing on a nightstand."),),
+            ),
+            ScenePlan(
+                scene_id="scene-002",
+                title="Phone Out Of Room",
+                narration="Removing a phone from the immediate environment can improve cognitive performance.",
+                desired_template_tags=("documentary",),
+                metadata={"claim_ids": ("claim-001",), "source_ids": ("src-001")},
+                beats=(SceneBeat(beat_id="beat-002", purpose="evidence", description="Phone placed outside a work room."),),
+            ),
+            ScenePlan(
+                scene_id="scene-003",
+                title="Awareness",
+                narration="The practical lesson is not panic; it is noticing which signals deserve attention.",
+                desired_template_tags=("documentary",),
+                metadata={},
+                beats=(SceneBeat(beat_id="beat-003", purpose="payoff", description="A quiet desk with no phone nearby."),),
+            ),
+        ),
+        research=ResearchDossier(
+            topic="The Silent Signal",
+            sources=(ResearchSource(source_id="src-001", title="Notification Research"),),
+            claims=(
+                ResearchClaim(
+                    claim_id="claim-001",
+                    text="Removing a phone from the immediate environment can improve cognitive performance.",
+                    source_ids=("src-001",),
+                ),
+            ),
+            metadata={"status": "ready"},
+        ),
+    )
+
+    result = PipelineOrchestrator([EvidenceBinderStage(), PlanQualityStage()]).run(context, state)
+
+    source_grounding = build_source_grounding_report(result)
+    assert source_grounding["status"] == "ready"
+    assert source_grounding["ready"] is True
+    assert source_grounding["blocking_issue_count"] == 0
+    assert source_grounding["advisory_issue_count"] >= 1
+    report = result.artifacts["plan_quality"]
+    assert report["status"] == "revise"
+    assert report["source_grounding_ready"] is True
+    assert any(
+        finding["category"] == "source_grounding" and finding["severity"] == "warning"
+        for finding in report["findings"]
+    )
+    assert not any(
+        finding["category"] == "source_grounding" and finding["severity"] == "error"
+        for finding in report["findings"]
+    )
+
+
+def test_v2_evidence_binder_is_advisory_when_research_is_disabled(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="Original Opinion", target_duration_sec=90.0),
+        production_brief=ProductionBrief(title="Original Opinion", premise="A source-free opinion.", research_need="none"),
+        script=ScriptPlan(
+            title="Original Opinion",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="A small study of everyday habits can reveal how attention quietly slips away.",
+                    estimated_duration_sec=8.0,
+                    metadata={"visual_anchor": "Person checking a phone at night"},
+                ),
+            ),
+            metadata={"source": "scene_writer_agent"},
+        ),
+        scenes=(
+            ScenePlan(
+                scene_id="scene-001",
+                title="Attention Slip",
+                narration="A small study of everyday habits can reveal how attention quietly slips away.",
+                beats=(SceneBeat(beat_id="beat-001", purpose="setup", description="Person checking a phone at night"),),
+            ),
+        ),
+    )
+
+    result = PipelineOrchestrator([EvidenceBinderStage(), PlanQualityStage()]).run(context, state)
+
+    binder = result.artifacts["evidence_binder"]
+    assert binder["required"] is False
+    assert binder["status"] == "advisory"
+    assert binder["ready"] is True
+    assert binder["unbound_factual_count"] == 1
+    plan_quality = result.artifacts["plan_quality"]
+    assert not any(finding["severity"] == "error" and finding["category"] == "evidence_binder" for finding in plan_quality["findings"])
+    assert context.cache.plan_artifact("evidence-binder").exists()
+
+
+def test_v2_evidence_binder_blocks_researched_script_without_bindings(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", target_duration_sec=90.0),
+        production_brief=ProductionBrief(title="The Hidden Cost", premise="A sourced explainer.", research_need="standard"),
+        research=ResearchDossier(
+            topic="The Hidden Cost",
+            sources=(ResearchSource(source_id="src-001", title="Subscription Report"),),
+            claims=(
+                ResearchClaim(
+                    claim_id="claim-001",
+                    text="Auto-renew subscriptions can become recurring charges consumers overlook.",
+                    source_ids=("src-001",),
+                ),
+            ),
+            metadata={"status": "ready"},
+        ),
+        script=ScriptPlan(
+            title="The Hidden Cost",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="A subscription trial can quietly become a monthly fee.",
+                    estimated_duration_sec=8.0,
+                    metadata={"visual_anchor": "Phone showing subscription charge"},
+                ),
+            ),
+            metadata={"source": "scene_writer_agent"},
+        ),
+        scenes=(
+            ScenePlan(
+                scene_id="scene-001",
+                title="Subscription Creep",
+                narration="A subscription trial can quietly become a monthly fee.",
+                beats=(SceneBeat(beat_id="beat-001", purpose="setup", description="Phone showing subscription charge"),),
+            ),
+        ),
+    )
+
+    result = PipelineOrchestrator([EvidenceBinderStage(), PlanQualityStage()]).run(context, state)
+
+    binder = result.artifacts["evidence_binder"]
+    assert binder["required"] is True
+    assert binder["status"] == "blocked"
+    assert binder["bound_segment_count"] == 0
+    assert any(issue["code"] == "no_script_evidence_bindings" for issue in binder["issues"])
+    assert any(
+        finding["category"] == "evidence_binder" and finding["severity"] == "error"
+        for finding in result.artifacts["plan_quality"]["findings"]
+    )
+
+
+def test_v2_evidence_binder_maps_researched_script_to_claims_and_sources(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", target_duration_sec=90.0),
+        production_brief=ProductionBrief(title="The Hidden Cost", premise="A sourced explainer.", research_need="standard"),
+        research=ResearchDossier(
+            topic="The Hidden Cost",
+            sources=(ResearchSource(source_id="src-001", title="Subscription Report"),),
+            claims=(
+                ResearchClaim(
+                    claim_id="claim-001",
+                    text="Auto-renew subscriptions can become recurring charges consumers overlook.",
+                    source_ids=("src-001",),
+                ),
+            ),
+            metadata={"status": "ready"},
+        ),
+        script=ScriptPlan(
+            title="The Hidden Cost",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="A subscription trial can quietly become a monthly fee.",
+                    estimated_duration_sec=8.0,
+                    metadata={
+                        "visual_anchor": "Phone showing subscription charge",
+                        "claim_ids": ("claim-001",),
+                    },
+                ),
+            ),
+            metadata={"source": "scene_writer_agent"},
+        ),
+        scenes=(
+            ScenePlan(
+                scene_id="scene-001",
+                title="Subscription Creep",
+                narration="A subscription trial can quietly become a monthly fee.",
+                beats=(SceneBeat(beat_id="beat-001", purpose="setup", description="Phone showing subscription charge"),),
+            ),
+        ),
+    )
+
+    result = PipelineOrchestrator([EvidenceBinderStage(), PlanQualityStage()]).run(context, state)
+
+    binder = result.artifacts["evidence_binder"]
+    assert binder["status"] == "ready"
+    assert binder["bound_segment_count"] == 1
+    assert binder["bindings"][0]["claim_ids"] == ("claim-001",)
+    assert binder["bindings"][0]["source_ids"] == ("src-001",)
+    assert result.artifacts["plan_quality"]["evidence_binder_ready"] is True
 
 
 def test_v2_plan_quality_stage_blocks_thin_unsourced_plans(tmp_path: Path) -> None:
@@ -2235,6 +3016,215 @@ def test_v2_script_stage_rejects_invalid_scene_writer_agent_output(tmp_path: Pat
     assert result.require_script().segments[0].text == "Fallback narration."
 
 
+def test_v2_script_stage_rejects_evidence_ids_inside_spoken_text(tmp_path: Path) -> None:
+    class _LeakyEvidenceSceneWriterAgent:
+        name = "leaky_evidence_scene_writer"
+        role = "scene_writer"
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            return AgentResult(
+                intent={
+                    "title": "Leaky Evidence Script",
+                    "segments": [
+                        {
+                            "text": "The brook dried up, forcing Elijah to move. [claim-001]",
+                            "visual_anchor": "Elijah beside a cracked dry brook",
+                            "claim_ids": ["claim-001"],
+                            "source_ids": ["src-001"],
+                        }
+                    ],
+                },
+                confidence=0.8,
+            )
+
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    agents = AgentRegistry(agents={"scene_writer": _LeakyEvidenceSceneWriterAgent()})
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Dry Brook"),
+        editorial=EditorialPlan(title="The Dry Brook", premise="Fallback narration."),
+        research=ResearchDossier(
+            topic="The Dry Brook",
+            sources=(ResearchSource(source_id="src-001", title="1 Kings 17"),),
+            claims=(ResearchClaim(claim_id="claim-001", text="The brook dried up.", source_ids=("src-001",)),),
+        ),
+    )
+
+    result = PipelineOrchestrator([ScriptStage(agents=agents)]).run(context, state)
+
+    script = result.require_script()
+    assert script.metadata["source"] == "editorial"
+    diagnostic = script.metadata["agent_diagnostics"][0]
+    assert diagnostic["role"] == "scene_writer"
+    assert "must not include claim/source IDs" in diagnostic["reason"]
+
+
+def test_v2_scene_writer_prompt_contract_keeps_script_role_focused() -> None:
+    from obify.agents.providers.base import prompt_for_input
+
+    prompt = prompt_for_input(
+        AgentInput(
+            role="scene_writer",
+            task="Write the script.",
+            context={"title": "The Hidden Cost"},
+        )
+    )
+    contract = json.loads(prompt)["response_contract"]["role_contract"]
+
+    assert "spoken script" in contract["quality_bar"]
+    assert "production metadata" in contract["quality_bar"]
+    assert "music_note" not in contract["segment_optional_fields"]
+    assert "sfx_note" not in contract["segment_optional_fields"]
+    assert "timing_risk" not in contract["segment_optional_fields"]
+    assert "template_tags" not in contract["segment_optional_fields"]
+
+
+def test_v2_visual_director_prompt_contract_includes_clip_rhythm_context() -> None:
+    from obify.agents.providers.base import prompt_for_input
+
+    prompt = prompt_for_input(
+        AgentInput(
+            role="visual_director",
+            task="Direct clip visuals.",
+            context={
+                "clips": (
+                    {
+                        "clip_id": "clip-001",
+                        "visual_beat_role": "evidence",
+                        "visual_beat_reason": "narration introduces proof",
+                    },
+                )
+            },
+        )
+    )
+    contract = json.loads(prompt)["response_contract"]["role_contract"]
+
+    assert "visual_beat_role" in contract["clip_rhythm_rule"]
+    assert "visually distinct" in contract["clip_rhythm_rule"]
+    assert "clip_directions" in contract["batch_rule"]
+
+
+def test_v2_script_quality_stage_flags_generic_opening_before_scene_planning(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", target_duration_sec=60.0),
+        retention=RetentionPlan(
+            core_question="What does convenience quietly cost you?",
+            opening_hook="A single tap starts a cost chain the viewer never sees.",
+            viewer_implication="The viewer may be paying without noticing.",
+            reveal_ladder=("tap", "fee", "payoff"),
+            closing_payoff="Convenience is never free; it moves the cost out of sight.",
+        ),
+        script=ScriptPlan(
+            title="The Hidden Cost",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="In this video, we explore the hidden cost of convenience.",
+                    estimated_duration_sec=8.0,
+                    metadata={"visual_anchor": "Phone app checkout"},
+                ),
+                ScriptSegment(
+                    segment_id="seg-002",
+                    scene_id="scene-002",
+                    text="Small charges begin to pile up behind a smooth checkout screen.",
+                    estimated_duration_sec=8.0,
+                    metadata={"visual_anchor": "Bank statement with small fees"},
+                ),
+            ),
+            metadata={"source": "scene_writer_agent"},
+        ),
+    )
+
+    result = ScriptQualityStage().run(context, state)
+
+    report = result.artifacts["script_quality"]
+    assert report["status"] == "revise"
+    assert any(item["code"] == "generic_opening" for item in report["findings"])
+    assert any(item["code"] == "retention_hook_mismatch" for item in report["findings"])
+    assert result.require_script().metadata["script_quality_status"] == "revise"
+    assert context.cache.plan_artifact("script-quality").exists()
+
+
+def test_v2_script_quality_stage_accepts_improving_scene_writer_rewrite(tmp_path: Path) -> None:
+    class _RewriteSceneWriterAgent:
+        name = "rewrite_scene_writer"
+        role = "scene_writer"
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            return AgentResult(
+                intent={
+                    "title": "The Hidden Cost",
+                    "segments": [
+                        {
+                            "segment_id": "seg-001",
+                            "scene_id": "scene-001",
+                            "text": "A single tap starts a cost chain you never see until the bill arrives.",
+                            "visual_anchor": "Finger tapping buy-now on a dark phone screen",
+                            "estimated_duration_sec": 12.0,
+                        },
+                        {
+                            "segment_id": "seg-002",
+                            "scene_id": "scene-002",
+                            "text": "The service feels instant, but each shortcut moves labor, fees, and attention somewhere else.",
+                            "visual_anchor": "Delivery route lines over a city map",
+                            "estimated_duration_sec": 14.0,
+                        },
+                        {
+                            "segment_id": "seg-003",
+                            "scene_id": "scene-003",
+                            "text": "Convenience is not free; it hides the cost until the habit feels normal.",
+                            "visual_anchor": "Monthly statement with repeated convenience charges",
+                            "estimated_duration_sec": 12.0,
+                        },
+                    ],
+                },
+                confidence=0.86,
+            )
+
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", target_duration_sec=40.0),
+        retention=RetentionPlan(
+            core_question="What does convenience quietly cost you?",
+            opening_hook="A single tap starts a cost chain you never see.",
+            viewer_implication="The viewer may be paying without noticing.",
+            reveal_ladder=("tap", "fee", "habit"),
+            closing_payoff="Convenience is not free; it hides the cost until the habit feels normal.",
+        ),
+        script=ScriptPlan(
+            title="The Hidden Cost",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="In this video, we explore the hidden cost of convenience.",
+                    estimated_duration_sec=8.0,
+                    metadata={"visual_anchor": "Phone app checkout"},
+                ),
+                ScriptSegment(
+                    segment_id="seg-002",
+                    scene_id="scene-002",
+                    text="Small charges pile up.",
+                    estimated_duration_sec=4.0,
+                    metadata={"visual_anchor": "Bank statement"},
+                ),
+            ),
+            metadata={"source": "scene_writer_agent"},
+        ),
+    )
+    agents = AgentRegistry(agents={"scene_writer": _RewriteSceneWriterAgent()})
+
+    result = ScriptQualityStage(agents=agents).run(context, state)
+
+    script = result.require_script()
+    report = result.artifacts["script_quality"]
+    assert report["status"] == "approved"
+    assert report["rewrite"]["accepted"] is True
+    assert script.segments[0].text.startswith("A single tap starts")
+    assert script.metadata["script_quality_status"] == "approved"
+
+
 def test_v2_script_and_editorial_stages_create_typed_plans(tmp_path: Path) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
@@ -2293,7 +3283,6 @@ def test_v2_voiceover_direction_stage_prepares_elevenlabs_ready_chunks(tmp_path:
             "prompt": "In 1945, the village vanished.\nBut $1,200 remained in the town fund.",
             "voiceover": {
                 "chunking": {"max_duration_sec": 8, "target_duration_sec": 6},
-                "performance": {"style": "cinematic_documentary", "tag_density": "low"},
             },
         },
     )
@@ -2311,7 +3300,65 @@ def test_v2_voiceover_direction_stage_prepares_elevenlabs_ready_chunks(tmp_path:
     joined_chunks = "\n\n".join(chunk.tts_text for chunk in result.voiceover_chunks.chunks)
     assert "nineteen forty-five" in joined_chunks
     assert "one thousand two hundred dollars" in joined_chunks
-    assert tts_text.startswith("[")
+    assert not tts_text.startswith("[")
+
+
+def test_v2_voiceover_direction_stage_can_use_voice_director_agent(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="ep-001",
+        settings={
+            "title": "The Vanishing Village",
+            "prompt": "In 1945, the village vanished. But the records said nothing.",
+            "voiceover": {
+                "chunking": {"max_duration_sec": 30, "target_duration_sec": 20},
+            },
+        },
+    )
+    agents = AgentRegistry(agents={}).with_agent(_FakeVoiceDirectorAgent())
+
+    result = PipelineOrchestrator(
+        [EditorialStage(), ScriptStage(), SceneStage(), VoiceoverDirectionStage(agents=agents)]
+    ).run(context)
+
+    assert result.voiceover_chunks is not None
+    chunk = result.voiceover_chunks.chunks[0]
+    assert chunk.tts_text.startswith("[curious]")
+    assert "[exhales]" in chunk.tts_text
+    assert chunk.metadata["voice_director"]["source"] == "voice_director_agent"
+    assert chunk.metadata["voice_director"]["tags_used"] == ("[curious]", "[exhales]")
+    assert result.voiceover_chunks.metadata["voice_director_used"] is True
+    assert result.script is not None
+    assert result.script.metadata["voiceover_direction"]["source"] == "voice_director_agent"
+
+
+def test_v2_voiceover_direction_stage_blocks_voice_director_fallback_when_policy_requires_it(tmp_path: Path) -> None:
+    class _SlowVoiceDirectorAgent:
+        name = "slow_voice_director"
+        role = "voice_director"
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            time.sleep(0.2)
+            return AgentResult(intent={"chunks": []}, confidence=0.1)
+
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="ep-001",
+        settings={
+            "title": "The Vanishing Village",
+            "prompt": "In 1945, the village vanished. But the records said nothing.",
+            "agents": {"fallback_policy": "block", "timeouts": {"voice_director_sec": 0.01}},
+            "voiceover": {
+                "chunking": {"max_duration_sec": 30, "target_duration_sec": 20},
+            },
+        },
+    )
+    agents = AgentRegistry(agents={}).with_agent(_SlowVoiceDirectorAgent())
+
+    with pytest.raises(Exception, match="Voice Director failed"):
+        PipelineOrchestrator(
+            [EditorialStage(), ScriptStage(), SceneStage(), VoiceoverDirectionStage(agents=agents)]
+        ).run(context)
 
 
 def test_v2_voiceover_stage_uses_tts_text_when_direction_exists(tmp_path: Path) -> None:
@@ -2392,6 +3439,40 @@ def test_v2_voiceover_stage_executes_chunk_plan_and_stitches_master(tmp_path: Pa
     assert "[curious] First scene." in transcript
     assert "[pause 0.50s]" in transcript
     assert "[thoughtful] Second scene." in transcript
+
+
+def test_v2_voiceover_stage_uses_voice_directed_chunk_text(tmp_path: Path) -> None:
+    script = ScriptPlan(
+        title="Directed Chunk Voiceover",
+        segments=(
+            ScriptSegment(
+                segment_id="seg-001",
+                scene_id="scene-001",
+                text="In 1945, the village vanished.",
+                metadata={"tts_text": "In nineteen forty-five, the village vanished."},
+            ),
+        ),
+    )
+    chunks = VoiceoverChunkPlan(
+        chunks=(
+            VoiceoverChunk(
+                chunk_id="vo-001",
+                script_segment_ids=("seg-001",),
+                scene_ids=("scene-001",),
+                spoken_text="In nineteen forty-five, the village vanished.",
+                tts_text="[curious] In nineteen forty-five, the village vanished...",
+            ),
+        )
+    )
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+
+    result = VoiceoverStage().run(context, PipelineState(script=script, voiceover_chunks=chunks))
+
+    voiceover = result.require_timing().voiceover
+    assert voiceover is not None
+    transcript = context.project.resolve(voiceover.path).read_text(encoding="utf-8")
+    assert "[curious] In nineteen forty-five" in transcript
+    assert "In nineteen forty-five, the village vanished.\n" not in transcript
 
 
 def test_v2_voiceover_stage_reuses_unchanged_chunks_and_regenerates_changed_chunk(tmp_path: Path) -> None:
@@ -2739,9 +3820,65 @@ def test_v2_clip_planning_stage_splits_voiceover_timed_scene_into_clips(tmp_path
     assert planned.clips.clips[0].character_ids == ("elijah",)
     assert planned.clips.clips[0].template_role == "opener"
     assert planned.clips.clips[0].motion_style == "slow_push"
+    assert planned.clips.clips[0].metadata["clip_purpose"] == "hook"
+    assert planned.clips.clips[0].metadata["narration_anchor"]
+    assert planned.clips.clips[0].metadata["visual_moment"]
+    assert planned.clips.clips[-1].template_role == "lower-third"
     assert planned.clips.clips[0].metadata["asset_decision_requirements"]["generate_only_if_no_suitable_asset"] is True
     assert planned.clips.metadata["draft_asset_decision_plan"] is True
     assert planned.clips.metadata["draft_template_usage_plan"] is True
+
+
+def test_v2_clip_planning_uses_max_duration_as_ceiling(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    text = "The letter appears. The valley is empty."
+    state = PipelineState(
+        script=ScriptPlan(
+            title="The Vanishing Village",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text=text,
+                    metadata={
+                        "visual_anchor": "old letter; empty valley; historical map",
+                        "lower_third": "The village is missing",
+                    },
+                ),
+            ),
+        ),
+        scenes=(
+            ScenePlan(
+                scene_id="scene-001",
+                title="The Vanishing Village",
+                narration=text,
+                role="intro",
+                desired_template_tags=("lower-third", "archival"),
+            ),
+        ),
+        timing=TimingPlan(
+            duration_sec=19.6,
+            cues=(
+                TimingCue(
+                    cue_id="cue-001",
+                    scene_id="scene-001",
+                    script_segment_id="seg-001",
+                    start_sec=0.0,
+                    end_sec=19.6,
+                    text=text,
+                ),
+            ),
+        ),
+    )
+
+    planned = ClipPlanningStage().run(context, state)
+
+    assert planned.clips is not None
+    assert len(planned.clips.clips) == 3
+    assert all(clip.duration_sec <= 7.0 for clip in planned.clips.clips)
+    assert planned.clips.clips[0].metadata["visual_moment"].startswith("old letter")
+    assert "empty valley" in planned.clips.clips[1].metadata["visual_moment"]
+    assert "historical map" in planned.clips.clips[2].metadata["visual_moment"]
 
 
 def test_v2_clip_planning_can_reduce_visual_density_for_long_proof_runs(tmp_path: Path) -> None:
@@ -2785,6 +3922,89 @@ def test_v2_clip_planning_can_reduce_visual_density_for_long_proof_runs(tmp_path
     assert planned.clips.clips[-1].end_sec == 42.0
 
 
+def test_v2_clip_planning_labels_semantic_visual_beats_from_word_timing(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    text = (
+        "A single tap starts a cost chain you never see. "
+        "But the first fee is only the visible part. "
+        "According to the report, the habit grows when payment feels invisible."
+    )
+    words = text.replace(".", "").replace(",", "").split()
+    word_timings = tuple(
+        {"word": word, "start_sec": round(index * 0.55, 2), "end_sec": round(index * 0.55 + 0.45, 2)}
+        for index, word in enumerate(words)
+    )
+    state = PipelineState(
+        script=ScriptPlan(
+            title="The Hidden Cost",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text=text,
+                    metadata={"visual_anchor": "phone tap; hidden fee; report page"},
+                ),
+            ),
+        ),
+        scenes=(ScenePlan(scene_id="scene-001", title="The Hidden Cost", narration=text, role="intro"),),
+        timing=TimingPlan(
+            duration_sec=18.0,
+            cues=(
+                TimingCue(
+                    cue_id="cue-001",
+                    scene_id="scene-001",
+                    script_segment_id="seg-001",
+                    start_sec=0.0,
+                    end_sec=18.0,
+                    text=text,
+                    metadata={"word_timings": word_timings},
+                ),
+            ),
+        ),
+    )
+
+    planned = ClipPlanningStage().run(context, state)
+
+    clips = planned.clips.clips  # type: ignore[union-attr]
+    assert [clip.metadata["visual_beat_role"] for clip in clips] == [
+        "opening_hook",
+        "contrast_turn",
+        "evidence",
+    ]
+    assert all(clip.metadata["anchor_source"] == "elevenlabs_word_alignment" for clip in clips)
+    assert clips[1].metadata["clip_purpose"] == "turn"
+    assert clips[2].motion_style == "documentary_scan"
+    assert "proof, document, map, record" in clips[2].metadata["visual_moment"]
+
+
+def test_v2_clip_planning_uses_semantic_beats_with_estimated_timing(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    text = (
+        "Why does a village disappear from the map? "
+        "Because the records stop where the money begins. "
+        "So the final clue is not a ruin, but a missing signature."
+    )
+    state = PipelineState(
+        script=ScriptPlan(
+            title="The Vanishing Village",
+            segments=(ScriptSegment(segment_id="seg-001", scene_id="scene-001", text=text),),
+        ),
+        scenes=(ScenePlan(scene_id="scene-001", title="The Vanishing Village", narration=text),),
+        timing=TimingPlan(duration_sec=21.0),
+    )
+
+    timed = TimingStage().run(context, state)
+    planned = ClipPlanningStage().run(context, timed)
+
+    clips = planned.clips.clips  # type: ignore[union-attr]
+    assert len(clips) == 3
+    assert timed.timing.metadata["allocation"] == "estimated-proportional"  # type: ignore[union-attr]
+    assert all(clip.metadata["anchor_source"] == "proportional_text_allocation" for clip in clips)
+    assert clips[0].metadata["visual_beat_role"] == "opening_hook"
+    assert clips[1].metadata["visual_beat_role"] == "consequence"
+    assert clips[2].metadata["clip_purpose"] == "turn"
+
+
 def test_v2_visual_stage_prefers_clip_plan_over_scene_beats(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     scene = ScenePlan(
@@ -2809,6 +4029,10 @@ def test_v2_visual_stage_prefers_clip_plan_over_scene_beats(tmp_path: Path) -> N
                     character_ids=("elijah",),
                     template_role="narration-visual",
                     motion_style="slow_push",
+                    metadata={
+                        "visual_beat_role": "opening_hook",
+                        "visual_beat_reason": "first visual beat should earn attention quickly",
+                    },
                 ),
                 Clip(
                     clip_id="scene-001-clip-02",
@@ -2820,6 +4044,10 @@ def test_v2_visual_stage_prefers_clip_plan_over_scene_beats(tmp_path: Path) -> N
                     character_ids=("elijah",),
                     template_role="lower-third",
                     motion_style="slow_drift",
+                    metadata={
+                        "visual_beat_role": "absence",
+                        "visual_beat_reason": "narration emphasizes what is missing",
+                    },
                 ),
             )
         ),
@@ -2834,7 +4062,193 @@ def test_v2_visual_stage_prefers_clip_plan_over_scene_beats(tmp_path: Path) -> N
     assert result.assets.requests[0].beat_id == "scene-001-clip-01"
     assert result.assets.requests[0].metadata["clip_id"] == "scene-001-clip-01"
     assert result.assets.requests[0].metadata["visible_characters"] == ("elijah",)
+    assert "arresting opening image" in result.assets.requests[0].prompt
+    assert "visual beat role: opening_hook" in result.assets.requests[0].prompt
+    assert "negative space" in result.assets.requests[1].prompt
     assert result.assets.requests[1].metadata["template_role"] == "lower-third"
+
+
+def test_v2_visual_stage_batches_visual_director_by_scene_for_clip_plan(tmp_path: Path) -> None:
+    class _BatchVisualAgent:
+        name = "batch_visual_director"
+        role = "visual_director"
+
+        def __init__(self) -> None:
+            self.calls: list[AgentInput] = []
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            self.calls.append(inputs)
+            clips = inputs.context["clips"]
+            return AgentResult(
+                intent={
+                    "scene_visual_style": "cold blue documentary interiors",
+                    "clip_directions": [
+                        {
+                            "clip_id": clip["clip_id"],
+                            "prompt": (
+                                f"Directed prompt for {clip['clip_id']} "
+                                f"({clip['visual_beat_role']}): {clip['visual_brief']}"
+                            ),
+                            "asset_action": "generate",
+                            "composition_notes": ["leave safe lower third"],
+                        }
+                        for clip in clips
+                    ],
+                },
+                confidence=0.88,
+            )
+
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    scene = ScenePlan(
+        scene_id="scene-001",
+        title="The Hidden Cost",
+        narration="A couch tap starts a hidden chain.",
+    )
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", tone="cinematic documentary"),
+        scenes=(scene,),
+        timing=TimingPlan(duration_sec=12.0),
+        clips=ClipPlan(
+            clips=(
+                Clip(
+                    clip_id="scene-001-clip-01",
+                    scene_id="scene-001",
+                    start_sec=0.0,
+                    end_sec=4.0,
+                    narration="A thumb taps order now.",
+                    visual_brief="Close-up of a hand tapping a generic app.",
+                    metadata={
+                        "visual_beat_role": "opening_hook",
+                        "visual_beat_reason": "first visual beat should earn attention quickly",
+                        "visual_moment": "thumb tap begins the chain",
+                    },
+                ),
+                Clip(
+                    clip_id="scene-001-clip-02",
+                    scene_id="scene-001",
+                    start_sec=4.0,
+                    end_sec=8.0,
+                    narration="A rider receives the order.",
+                    visual_brief="Delivery rider phone glowing at night.",
+                    metadata={
+                        "visual_beat_role": "consequence",
+                        "visual_beat_reason": "narration explains cause or consequence",
+                        "visual_moment": "the request reaches a rider",
+                    },
+                ),
+                Clip(
+                    clip_id="scene-001-clip-03",
+                    scene_id="scene-001",
+                    start_sec=8.0,
+                    end_sec=12.0,
+                    narration="A conveyor belt starts moving.",
+                    visual_brief="Warehouse conveyor belt in cold light.",
+                    metadata={
+                        "visual_beat_role": "evidence",
+                        "visual_beat_reason": "narration introduces proof or source material",
+                        "visual_moment": "warehouse system reveals hidden labor",
+                    },
+                ),
+            )
+        ),
+    )
+    agent = _BatchVisualAgent()
+
+    result = VisualStage(agents=AgentRegistry(agents={}).with_agent(agent)).run(context, state)
+
+    assert len(agent.calls) == 1
+    assert len(agent.calls[0].context["clips"]) == 3
+    assert agent.calls[0].context["clips"][0]["visual_beat_role"] == "opening_hook"
+    assert agent.calls[0].context["clips"][1]["visual_beat_reason"] == "narration explains cause or consequence"
+    assert agent.calls[0].context["clips"][2]["visual_moment"] == "warehouse system reveals hidden labor"
+    assert result.assets is not None
+    assert result.assets.metadata["visual_agent_call_count"] == 1
+    assert [request.prompt for request in result.assets.requests] == [
+        "Directed prompt for scene-001-clip-01 (opening_hook): Close-up of a hand tapping a generic app.",
+        "Directed prompt for scene-001-clip-02 (consequence): Delivery rider phone glowing at night.",
+        "Directed prompt for scene-001-clip-03 (evidence): Warehouse conveyor belt in cold light.",
+    ]
+    assert result.assets.requests[0].metadata["visual_director_composition_notes"] == ("leave safe lower third",)
+    assert result.assets.requests[0].metadata["visual_director_scene_visual_style"] == "cold blue documentary interiors"
+
+
+def test_v2_visual_stage_times_out_slow_visual_director_for_clip_plan(tmp_path: Path) -> None:
+    class _SlowVisualAgent:
+        name = "slow_visual_director"
+        role = "visual_director"
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            time.sleep(0.2)
+            return AgentResult(intent={"prompt": "This should not be used."}, confidence=0.2)
+
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="ep-001",
+        settings={"agents": {"fallback_policy": "warn", "timeouts": {"visual_director_sec": 0.01}}},
+    )
+    scene = ScenePlan(scene_id="scene-001", title="The Hidden Cost", narration="A hidden chain begins.")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost"),
+        scenes=(scene,),
+        timing=TimingPlan(duration_sec=4.0),
+        clips=ClipPlan(
+            clips=(
+                Clip(
+                    clip_id="scene-001-clip-01",
+                    scene_id="scene-001",
+                    start_sec=0.0,
+                    end_sec=4.0,
+                    narration="A hidden chain begins.",
+                    visual_brief="Phone tap at night.",
+                ),
+            )
+        ),
+    )
+
+    result = VisualStage(agents=AgentRegistry(agents={}).with_agent(_SlowVisualAgent())).run(context, state)
+
+    request = result.assets.requests[0]  # type: ignore[union-attr]
+    assert request.prompt != "This should not be used."
+    assert "Phone tap at night" in request.prompt
+    assert request.metadata["agent_diagnostics"][0]["reason"] == "visual_director agent timed out after 0.01s"
+    assert result.assets.metadata["agent_diagnostics"][0]["scene_id"] == "scene-001"  # type: ignore[union-attr]
+
+
+def test_v2_visual_stage_blocks_visual_director_fallback_when_policy_requires_it(tmp_path: Path) -> None:
+    class _SlowVisualAgent:
+        name = "slow_visual_director"
+        role = "visual_director"
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            time.sleep(0.2)
+            return AgentResult(intent={"prompt": "Too late."}, confidence=0.2)
+
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="ep-001",
+        settings={"agents": {"fallback_policy": "block", "timeouts": {"visual_director_sec": 0.01}}},
+    )
+    scene = ScenePlan(scene_id="scene-001", title="The Hidden Cost", narration="A hidden chain begins.")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost"),
+        scenes=(scene,),
+        timing=TimingPlan(duration_sec=4.0),
+        clips=ClipPlan(
+            clips=(
+                Clip(
+                    clip_id="scene-001-clip-01",
+                    scene_id="scene-001",
+                    start_sec=0.0,
+                    end_sec=4.0,
+                    narration="A hidden chain begins.",
+                    visual_brief="Phone tap at night.",
+                ),
+            )
+        ),
+    )
+
+    with pytest.raises(Exception, match="Visual Director failed"):
+        VisualStage(agents=AgentRegistry(agents={}).with_agent(_SlowVisualAgent())).run(context, state)
 
 
 def test_v2_visual_stage_can_use_visual_director_agent(tmp_path: Path) -> None:
@@ -3072,7 +4486,11 @@ def test_v2_visual_stage_rejects_invalid_visual_director_prompt(tmp_path: Path) 
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="ep-001",
-        settings={"title": "Elijah And The Dry Brook", "prompt": "Elijah waits by a dry brook."},
+        settings={
+            "title": "Elijah And The Dry Brook",
+            "prompt": "Elijah waits by a dry brook.",
+            "agents": {"fallback_policy": "warn"},
+        },
     )
     agents = AgentRegistry(agents={}).with_agent(_InvalidVisualAgent())
 
@@ -3106,7 +4524,11 @@ def test_v2_visual_stage_rejects_import_without_source_path(tmp_path: Path) -> N
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="ep-001",
-        settings={"title": "Elijah And The Dry Brook", "prompt": "Elijah waits by a dry brook."},
+        settings={
+            "title": "Elijah And The Dry Brook",
+            "prompt": "Elijah waits by a dry brook.",
+            "agents": {"fallback_policy": "warn"},
+        },
     )
     agents = AgentRegistry(agents={}).with_agent(_UnsafeVisualAgent())
 
@@ -3566,6 +4988,97 @@ def test_v2_asset_decision_stage_scores_approved_media_before_generation(tmp_pat
     assert decided.assets.requests[0].metadata["source_path"] == brook.as_posix()  # type: ignore[union-attr]
 
 
+def test_v2_asset_decision_stage_rejects_wrong_character_approved_media(tmp_path: Path) -> None:
+    episode = tmp_path / "episode-001"
+    widow = episode / "media" / "dry-brook-widow.png"
+    elijah = episode / "media" / "dry-brook-elijah.png"
+    widow.parent.mkdir(parents=True)
+    widow.write_bytes(b"widow")
+    elijah.write_bytes(b"elijah")
+    context = PipelineContext(
+        project_root=episode,
+        episode_id="episode-001",
+        settings={
+            "approved_media": [
+                {
+                    "kind": "image",
+                    "source_path": "media/dry-brook-widow.png",
+                    "tags": ["dry", "brook"],
+                    "character_ids": ["widow"],
+                },
+                {
+                    "kind": "image",
+                    "source_path": "media/dry-brook-elijah.png",
+                    "tags": ["dry", "brook"],
+                    "character_ids": ["elijah"],
+                },
+            ],
+            "estimated_asset_costs": {"image": 0.04},
+        },
+    )
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    scene_id="scene-001",
+                    prompt="Elijah waits beside the dry brook.",
+                    metadata={"character_ids": ("elijah",), "visual_brief": "dry brook"},
+                ),
+            )
+        )
+    )
+
+    decided = AssetDecisionStage().run(context, state)
+
+    decision = decided.asset_decisions.decisions[0]  # type: ignore[union-attr]
+    assert decision.kind == "import"
+    assert decision.source_path == elijah.as_posix()
+
+
+def test_v2_asset_decision_stage_generates_when_only_wrong_character_media_matches(tmp_path: Path) -> None:
+    episode = tmp_path / "episode-001"
+    widow = episode / "media" / "dry-brook-widow.png"
+    widow.parent.mkdir(parents=True)
+    widow.write_bytes(b"widow")
+    context = PipelineContext(
+        project_root=episode,
+        episode_id="episode-001",
+        settings={
+            "approved_media": [
+                {
+                    "kind": "image",
+                    "source_path": "media/dry-brook-widow.png",
+                    "tags": ["dry", "brook", "elijah"],
+                    "character_ids": ["widow"],
+                }
+            ],
+            "estimated_asset_costs": {"image": 0.04},
+        },
+    )
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    scene_id="scene-001",
+                    prompt="Elijah waits beside the dry brook.",
+                    metadata={"character_ids": ("elijah",), "visual_brief": "dry brook"},
+                ),
+            )
+        )
+    )
+
+    decided = AssetDecisionStage().run(context, state)
+
+    decision = decided.asset_decisions.decisions[0]  # type: ignore[union-attr]
+    assert decision.kind == "generate"
+    assert decision.source_path is None
+    assert decision.estimated_cost == 0.04
+
+
 def test_v2_asset_decision_stage_prefers_episode_media_on_tie(tmp_path: Path) -> None:
     episode = tmp_path / "episode-001"
     episode_media = episode / "media" / "dry-brook.png"
@@ -3694,6 +5207,47 @@ def test_v2_asset_decision_stage_scans_template_media_before_generation(tmp_path
     assert decision.source_path == source.as_posix()
     assert decision.metadata["media_library_scope"] == "template"
     assert decision.metadata["media_library_root"] == "templates"
+
+
+def test_v2_asset_decision_stage_uses_media_sidecar_template_role_when_scanning(tmp_path: Path) -> None:
+    episode = tmp_path / "channels" / "history" / "videos" / "episode-001"
+    lower_third = episode / "assets" / "stills" / "dry-brook-lower-third.png"
+    photo_card = episode / "assets" / "stills" / "dry-brook-photo-card.png"
+    lower_third.parent.mkdir(parents=True)
+    lower_third.write_bytes(b"lower-third")
+    photo_card.write_bytes(b"photo-card")
+    lower_third.with_suffix(".json").write_text(
+        json.dumps({"template_role": "lower-third", "tags": ["dry", "brook"]}),
+        encoding="utf-8",
+    )
+    photo_card.with_suffix(".json").write_text(
+        json.dumps({"template_role": "photo-card", "tags": ["dry", "brook"]}),
+        encoding="utf-8",
+    )
+    context = PipelineContext(
+        project_root=episode,
+        episode_id="episode-001",
+        settings={"inputs": {"inherit_channel_existing_assets": True}},
+    )
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    prompt="Dry brook visual for a photo card.",
+                    metadata={"template_role": "photo-card", "visual_brief": "dry brook"},
+                ),
+            )
+        )
+    )
+
+    decided = AssetDecisionStage().run(context, state)
+
+    decision = decided.asset_decisions.decisions[0]  # type: ignore[union-attr]
+    assert decision.kind == "import"
+    assert decision.source_path == photo_card.as_posix()
+    assert decision.metadata["media_library_match_reason"] == "metadata_and_filename_text_overlap"
 
 
 def test_v2_asset_decision_stage_scans_existing_music_before_generation(tmp_path: Path) -> None:
@@ -5102,18 +6656,19 @@ def test_v2_standard_production_pipeline_starts_with_production_brief() -> None:
     stages = build_production_stages(ProductionPipelineOptions(include_review=False))
     names = tuple(stage.name for stage in stages)
 
-    assert tuple(stage.name for stage in stages[:5]) == (
+    assert tuple(stage.name for stage in stages[:6]) == (
         "research",
         "production_brief",
         "brief_research",
+        "retention",
         "editorial",
         "script",
     )
-    assert names[5:7] == ("scene", "plan_quality")
+    assert names[6:11] == ("script_quality", "scene", "source_grounding_repair", "evidence_binder", "plan_quality")
     assert "clip_planning" in names
-    assert names[7:11] == ("voiceover_direction", "voiceover", "timing", "clip_planning")
-    assert names[11:15] == ("template_direction", "copy", "visual", "character_reference")
-    assert names[15:18] == ("continuity", "sound", "asset_decisions")
+    assert names[11:15] == ("voiceover_direction", "voiceover", "timing", "clip_planning")
+    assert names[15:19] == ("template_direction", "copy", "visual", "character_reference")
+    assert names[19:22] == ("continuity", "sound", "asset_decisions")
     assert names.index("template_timing") == names.index("render") - 1
 
 
@@ -8469,9 +10024,19 @@ def test_v2_production_pipeline_preset_runs_planning_mode(tmp_path: Path) -> Non
     assert not (context.project.root / "cache" / "plans" / "script.md").exists()
     script_text = script_markdown.read_text(encoding="utf-8")
     assert script_text.startswith("# Elijah And The Dry Brook")
-    assert "## Narration" in script_text
+    assert "## Script" in script_text
+    assert "### Scene 1:" in script_text
+    assert "Narration:" in script_text
+    assert "Visual Direction:" in script_text
     assert "Elijah is sent to a dry brook." in script_text
-    assert "**Visual:**" in script_text
+    assert "**Visual:**" not in script_text
+    assert "Template Tags" not in script_text
+    production_notes = context.project.root / "production-notes.md"
+    assert production_notes.exists()
+    production_notes_text = production_notes.read_text(encoding="utf-8")
+    assert "## Scene Notes" in production_notes_text
+    assert "**Visual:**" in production_notes_text
+    assert "**Template Tags:**" in production_notes_text
     assert (context.project.root / "cache" / "plans" / "scene-plan.json").exists()
     assert (context.project.root / "cache" / "plans" / "template-plan.json").exists()
     latest = context.manifests.read_json(context.cache.pipeline_artifact("latest"))
@@ -8577,6 +10142,7 @@ def test_v2_skeleton_modules_import_cleanly() -> None:
         "obify.app.mcp",
         "obify.agents.roles.producer",
         "obify.agents.roles.story_editor",
+        "obify.agents.roles.retention_director",
         "obify.agents.roles.scene_writer",
         "obify.agents.roles.creative_director",
         "obify.agents.roles.visual_director",
@@ -8684,9 +10250,9 @@ def test_init_channel_creates_a_professional_creator_workspace(tmp_path: Path) -
     assert config["models"]["default_provider"] == "openai"
     assert config["models"]["creative"]["model"] == "gpt-4.1"
     assert config["models"]["creative"]["temperature"] == 0.3
-    assert config["models"]["research"]["scanner"] == "gpt-5.4-mini"
-    assert config["models"]["research"]["reasoning"] == "gpt-5.4"
-    assert config["models"]["research"]["synthesis"] == "gpt-5.4"
+    assert config["models"]["research"]["scanner"] == "gpt-4.1-mini"
+    assert config["models"]["research"]["reasoning"] == "gpt-4.1"
+    assert config["models"]["research"]["synthesis"] == "gpt-4.1"
     assert config["models"]["research"]["embedding"] == "text-embedding-3-small"
     assert config["research"]["engine"] == "gpt_researcher"
     assert config["research"]["missing_policy"] == "placeholder"
@@ -8707,14 +10273,17 @@ def test_init_channel_creates_a_professional_creator_workspace(tmp_path: Path) -
     assert config["voiceover"]["mode"] == "chunked"
     assert config["voiceover"]["chunking"]["target_duration_sec"] == 60
     assert config["voiceover"]["chunking"]["max_duration_sec"] == 90
-    assert config["voiceover"]["performance"]["style"] == "cinematic_documentary"
-    assert config["voiceover"]["performance"]["tag_density"] == "low"
+    assert "performance" not in config["voiceover"]
     assert config["voiceover"]["assembly"]["stitch_master"] is True
     assert config["voiceover"]["assembly"]["loudness_lufs"] == -16
     assert config["agents"]["enabled"] is True
+    assert config["agents"]["fallback_policy"] == "block"
+    assert "timeouts" not in config["agents"]
     assert config["agents"]["roles"]["producer"] is True
     assert config["agents"]["roles"]["story_editor"] is True
+    assert config["agents"]["roles"]["retention_director"] is True
     assert config["agents"]["roles"]["scene_writer"] is True
+    assert config["agents"]["roles"]["voice_director"] is True
     assert config["agents"]["roles"]["creative_director"] is True
     assert config["agents"]["roles"]["visual_director"] is True
     assert config["agents"]["roles"]["sound_director"] is True
@@ -8739,7 +10308,11 @@ def test_init_channel_creates_a_professional_creator_workspace(tmp_path: Path) -
     assert "profile: standard # quick | standard | deep" in channel_yaml
     assert "freshness: none # none | recent | breaking" in channel_yaml
     assert "split_on: sequence # sequence | scene | beat" in channel_yaml
-    assert "tag_density: low # none | low | medium" in channel_yaml
+    assert "fallback_policy: block # block | warn" in channel_yaml
+    assert "voice_director_sec:" not in channel_yaml
+    assert "retention_director: true" in channel_yaml
+    assert "voice_director: true" in channel_yaml
+    assert "tag_density" not in channel_yaml
     assert "production_mode: ffmpeg # ffmpeg | after_effects | hybrid" in channel_yaml
     assert "obify init episode the-footnoted the-hidden-cost" in readme
     assert "obify plan videos/the-hidden-cost" in readme
@@ -8750,20 +10323,13 @@ def test_init_channel_creates_a_professional_creator_workspace(tmp_path: Path) -
     assert "Autopilot shortcut" in readme
     assert "obify produce videos/the-hidden-cost" in readme
     assert "research_need" in readme
+    assert "For allowed setting values, read the comments inside `channel.yaml` and each episode's `obify.yaml`." in readme
     assert "obify discover ideas the-footnoted" in readme
     assert "engine: gpt_researcher" in readme
-    assert "provider: tavily" in readme
-    assert "quick     Light source support." in readme
-    assert "standard  Normal source-backed production." in readme
-    assert "deep      Complex or investigative production." in readme
-    assert "clip_planning:" in readme
-    assert "max_clip_duration_sec" in readme
-    assert "format:" in readme
-    assert "visual_style:" in readme
-    assert "template_strategy:" in readme
-    assert "agents:" in readme
-    assert "quality_reviewer is false by default" in readme
-    assert "quality.visual:" in readme
+    assert "Common values:" not in readme
+    assert "quick     Light source support." not in readme
+    assert "clip_planning:" not in readme
+    assert "quality.visual:" not in readme
     assert "Advanced: Run One Step At A Time" in readme
     assert "obify run videos/the-hidden-cost --stop-after script" in readme
     assert "obify resume videos/the-hidden-cost --execute-next-stage" in readme
@@ -9285,13 +10851,11 @@ def test_init_episode_creates_a_ready_to_produce_episode_workspace(tmp_path: Pat
     assert config["quality"]["visual"]["enforce"] is False
     assert config["quality"]["visual"]["max_repair_attempts"] == 1
     assert "input.md" in readme
-    assert "research_need:" in readme
-    assert "production_mode:" in readme
-    assert "readiness.profile:" in readme
-    assert "clip_planning:" in readme
-    assert "max_clip_duration_sec" in readme
-    assert "characters:" in readme
-    assert "quality.visual:" in readme
+    assert "For setting explanations and allowed values, open the channel-level `README.md`." in readme
+    assert "Most episodes only need you to edit `input.md`, `title`, `target_duration_sec`, `production_mode`, and `research_need`." in readme
+    assert "Common `obify.yaml` values" not in readme
+    assert "readiness.profile:" not in readme
+    assert "quality.visual:" not in readme
     assert "obify produce ." in readme
     assert "obify proof video ." in readme
     assert "Advanced: Run One Step At A Time" in readme
@@ -10001,6 +11565,37 @@ def test_v2_research_normalizer_extracts_cited_report_claims() -> None:
             notes="Extracted from cited deep-research report text.",
         ),
     )
+    assert research_validation_issues(normalized, required=True) == ()
+
+
+def test_v2_research_normalizer_extracts_sources_from_markdown_only_gpt_report() -> None:
+    intermediate = gpt_researcher_output_to_dossier(
+        {
+            "report": (
+                "# Evidence Dossier\n\n"
+                "Last-mile delivery is frequently described as one of the most expensive logistics stages "
+                "([Capgemini last-mile report](https://example.test/capgemini-last-mile)).\n\n"
+                "Frictionless payments can make spending feel less salient "
+                "([Payment psychology study](https://example.test/payment-psychology)).\n\n"
+                "## References\n\n"
+                "- Capgemini last-mile report. [capgemini.com](https://example.test/capgemini-last-mile)\n"
+                "- Payment psychology study. [journal.example](https://example.test/payment-psychology)\n"
+            ),
+            "sources": [],
+        },
+        topic="The Hidden Cost",
+        query="hidden cost of convenience",
+    )
+
+    normalized = normalize_research_dossier(intermediate)
+
+    assert normalized.metadata["status"] == "ready"
+    assert len(normalized.sources) == 2
+    assert normalized.sources[0].url == "https://example.test/capgemini-last-mile"
+    assert normalized.sources[1].url == "https://example.test/payment-psychology"
+    assert len(normalized.claims) == 2
+    assert normalized.claims[0].source_ids == ("src-001",)
+    assert normalized.claims[1].source_ids == ("src-002",)
     assert research_validation_issues(normalized, required=True) == ()
 
 
@@ -11242,6 +12837,35 @@ def test_v2_continuity_stage_blocks_high_lock_without_approved_references(tmp_pa
         ContinuityStage().run(context, state)
 
 
+def test_v2_character_registry_accepts_empty_scaffolded_character_list(tmp_path: Path) -> None:
+    from obify.characters.registry import load_character_registry
+
+    registry = load_character_registry(tmp_path, {"characters": []})
+
+    assert registry.characters == ()
+
+
+def test_v2_character_registry_accepts_character_list_items_with_ids(tmp_path: Path) -> None:
+    from obify.characters.registry import load_character_registry
+
+    registry = load_character_registry(
+        tmp_path,
+        {
+            "characters": [
+                {
+                    "id": "elijah",
+                    "lock": "soft",
+                    "description": "Ancient prophet in a rough mantle.",
+                    "traits": ["weathered face"],
+                }
+            ]
+        },
+    )
+
+    assert registry.characters[0].character_id == "elijah"
+    assert registry.characters[0].traits == ("weathered face",)
+
+
 def test_v2_continuity_stage_infers_character_plan_from_clips_and_binds_requests(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
     state = PipelineState(
@@ -11307,6 +12931,36 @@ def test_v2_continuity_stage_infers_character_plan_from_clips_and_binds_requests
     request = guarded.assets.requests[0]  # type: ignore[union-attr]
     assert request.metadata["continuity_lock"] == "soft"
     assert request.metadata["continuity_profile_sources"] == ("inferred",)
+    proof = guarded.artifacts["continuity_proof"]
+    assert proof["status"] == "advisory"
+    assert proof["ready"] is True
+    assert proof["inferred_character_ids"] == ("elijah",)
+    assert any(issue["code"] == "soft_lock_without_reference" for issue in proof["issues"])
+    assert (context.project.root / "cache" / "plans" / "continuity-proof.json").exists()
+
+
+def test_v2_continuity_proof_is_ready_when_no_characters_are_present(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    prompt="Empty desert road at dusk.",
+                    metadata={"stage": "visual"},
+                ),
+            )
+        )
+    )
+
+    guarded = ContinuityStage().run(context, state)
+
+    proof = guarded.artifacts["continuity_proof"]
+    assert proof["status"] == "ready"
+    assert proof["required"] is False
+    assert proof["character_request_count"] == 0
+    assert proof["issues"] == ()
 
 
 def test_v2_visual_stage_tags_configured_characters_from_narration(tmp_path: Path) -> None:
@@ -11390,6 +13044,11 @@ def test_v2_character_reference_stage_generates_reference_before_continuity(tmp_
     assert guarded.continuity.bindings[0].lock == "high"
     assert len(guarded.continuity.bindings[0].reference_images) == 3
     assert guarded.assets.requests[0].metadata["reference_images"]
+    proof = guarded.artifacts["continuity_proof"]
+    assert proof["status"] == "ready"
+    assert proof["required"] is True
+    assert proof["approved_reference_character_ids"] == ("elijah",)
+    assert proof["requests"][0]["reference_count"] == 3
 
 
 def test_v2_continuity_binds_multiple_characters_and_reference_images(tmp_path: Path) -> None:
@@ -11436,6 +13095,7 @@ def test_v2_continuity_binds_multiple_characters_and_reference_images(tmp_path: 
     assert binding.reference_set_ids == ("elijah-v1", "widow-v1")
     assert binding.reference_images == (*elijah_refs, *widow_refs)
     assert guarded.assets.requests[0].metadata["reference_images"] == (*elijah_refs, *widow_refs)
+    assert guarded.artifacts["continuity_proof"]["status"] == "ready"
 
 
 def test_v2_continuity_stage_binds_references_and_fal_uses_reference_model(tmp_path: Path) -> None:
@@ -11468,6 +13128,8 @@ def test_v2_continuity_stage_binds_references_and_fal_uses_reference_model(tmp_p
     assert guarded.continuity.characters[0].approved is True
     assert guarded.continuity.bindings[0].lock == "high"
     assert guarded.continuity.metadata["approved_reference_character_ids"] == ("elijah",)
+    assert guarded.artifacts["continuity_proof"]["high_lock_character_ids"] == ("elijah",)
+    assert guarded.artifacts["continuity_proof"]["status"] == "ready"
     bound_request = guarded.assets.requests[0]  # type: ignore[union-attr]
     client = _RecordingFalImageClient()
     asset = FalImageProvider(
@@ -11732,6 +13394,43 @@ def test_v2_project_settings_expose_raw_generation_for_asset_decisions(tmp_path:
     assert settings["generation_policy"].voice.voice_id == "voice-123"
 
 
+def test_v2_project_config_null_episode_values_inherit_channel_defaults(tmp_path: Path) -> None:
+    channel = tmp_path / "channels" / "ghost"
+    episode = channel / "videos" / "episode-001"
+    episode.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "\n".join(
+            (
+                "generation:",
+                "  voice:",
+                "    enabled: true",
+                "    voice_id: voice-channel",
+                "    model: eleven_v3",
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (episode / "obify.yaml").write_text(
+        "\n".join(
+            (
+                "title: Proof",
+                "generation:",
+                "  voice:",
+                "    enabled: true",
+                "    voice_id: null",
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    project = load_project_config(episode)
+
+    assert project.effective_config["generation"]["voice"]["voice_id"] == "voice-channel"
+    assert project.effective_config["generation"]["voice"]["model"] == "eleven_v3"
+
+
 def test_v2_project_settings_expose_agent_config(tmp_path: Path) -> None:
     from obify.app.cli import commands as commands_module
 
@@ -11901,12 +13600,12 @@ def test_v2_agent_acceptance_probe_rejects_unknown_research_ids(tmp_path: Path) 
                 intent={
                     "title": "Bad Source Script",
                     "segments": [
-                        {
-                            "text": "The brook dried up because there had been no rain.",
-                            "visual_anchor": "Elijah beside the dry brook",
-                            "source_ids": ["fake-source"],
-                            "claim_ids": ["fake-claim"],
-                        }
+                            {
+                                "text": "Free trials quietly become recurring monthly charges.",
+                                "visual_anchor": "Phone showing subscription charges",
+                                "source_ids": ["fake-source"],
+                                "claim_ids": ["fake-claim"],
+                            }
                     ],
                 },
                 confidence=0.8,
@@ -11920,7 +13619,7 @@ def test_v2_agent_acceptance_probe_rejects_unknown_research_ids(tmp_path: Path) 
         .with_agent(_FakeVisualAgent())
     )
 
-    with pytest.raises(click.ClickException, match="source-grounding proof failed"):
+    with pytest.raises(click.ClickException, match="scene writer segments did not normalize to research evidence IDs"):
         commands_module._run_agent_acceptance_probe(
             registry=registry,
             topic="A historical documentary opening about Elijah.",

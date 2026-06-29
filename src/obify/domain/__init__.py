@@ -16,6 +16,7 @@ from obify.domain.editorial import EditorialBeat, EditorialPlan
 from obify.domain.episode import EpisodePlan
 from obify.domain.production import ProductionBrief
 from obify.domain.research import ResearchClaim, ResearchDossier, ResearchEvidencePacket, ResearchSource
+from obify.domain.retention import RetentionPlan, RetentionSceneBeat
 from obify.domain.render import AssemblyPlan, RenderJob, RenderPlan
 from obify.domain.review import ReviewFinding, ReviewReport
 from obify.domain.scene import SceneBeat, ScenePlan
@@ -60,6 +61,8 @@ __all__ = [
     "ResearchDossier",
     "ResearchEvidencePacket",
     "ResearchSource",
+    "RetentionPlan",
+    "RetentionSceneBeat",
     "RenderJob",
     "RenderPlan",
     "ReviewFinding",

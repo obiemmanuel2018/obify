@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -325,6 +326,8 @@ def _matching_approved_media(
     for item in approved_media:
         if item.get("kind") not in {None, request.kind}:
             continue
+        if not _asset_metadata_compatible(item, request):
+            continue
         source = _resolve_project_path(context, str(item["source_path"]))
         if not source.exists():
             continue
@@ -357,6 +360,12 @@ def _approved_media_match_score(item: dict[str, Any], *, source: Path, request: 
                 item.get("description"),
                 item.get("tags"),
                 item.get("character_ids"),
+                item.get("visible_characters"),
+                item.get("template_role"),
+                item.get("visual_beat_role"),
+                item.get("clip_purpose"),
+                item.get("reference_set_id"),
+                item.get("reference_set_ids"),
             )
             if value
         )
@@ -371,15 +380,103 @@ def _approved_media_match_score(item: dict[str, Any], *, source: Path, request: 
                 request.metadata.get("narration"),
                 request.metadata.get("visual_brief"),
                 request.metadata.get("visual_anchor"),
+                request.metadata.get("visual_beat_role"),
+                request.metadata.get("clip_purpose"),
                 request.metadata.get("character_ids"),
                 request.metadata.get("visible_characters"),
                 request.metadata.get("template_role"),
+                request.metadata.get("reference_set_id"),
+                request.metadata.get("reference_set_ids"),
             )
             if value
         )
     )
-    character_overlap = len(_string_set(item.get("character_ids")) & _string_set(request.metadata.get("character_ids")))
-    return len(media_words & request_words) + (character_overlap * 4)
+    score = len(media_words & request_words)
+    character_overlap = len(_metadata_character_ids(item) & _request_character_ids(request))
+    if character_overlap:
+        score += character_overlap * 8
+    if _metadata_template_role(item) and _metadata_template_role(item) == _request_template_role(request):
+        score += 6
+    if _metadata_visual_beat_role(item) and _metadata_visual_beat_role(item) == _request_visual_beat_role(request):
+        score += 4
+    if _metadata_clip_purpose(item) and _metadata_clip_purpose(item) == _request_clip_purpose(request):
+        score += 3
+    if _metadata_reference_set_ids(item) & _request_reference_set_ids(request):
+        score += 5
+    return score
+
+
+def _asset_metadata_compatible(item: dict[str, Any], request: AssetRequest) -> bool:
+    item_characters = _metadata_character_ids(item)
+    request_characters = _request_character_ids(request)
+    if item_characters:
+        if not request_characters:
+            return False
+        if not request_characters.issubset(item_characters):
+            return False
+
+    item_template_role = _metadata_template_role(item)
+    request_template_role = _request_template_role(request)
+    if item_template_role and request_template_role and item_template_role != request_template_role:
+        return False
+
+    item_beat_role = _metadata_visual_beat_role(item)
+    request_beat_role = _request_visual_beat_role(request)
+    if item_beat_role and request_beat_role and item_beat_role != request_beat_role:
+        return False
+
+    item_reference_sets = _metadata_reference_set_ids(item)
+    request_reference_sets = _request_reference_set_ids(request)
+    if item_reference_sets and request_reference_sets and not item_reference_sets.intersection(request_reference_sets):
+        return False
+    return True
+
+
+def _metadata_character_ids(item: dict[str, Any]) -> set[str]:
+    return _string_set(item.get("character_ids")) | _string_set(item.get("visible_characters"))
+
+
+def _request_character_ids(request: AssetRequest) -> set[str]:
+    return _string_set(request.metadata.get("character_ids")) | _string_set(request.metadata.get("visible_characters"))
+
+
+def _metadata_template_role(item: dict[str, Any]) -> str | None:
+    return _normalized_string(_first_present(item, "template_role", "template_usage", "role"))
+
+
+def _request_template_role(request: AssetRequest) -> str | None:
+    return _normalized_string(request.metadata.get("template_role"))
+
+
+def _metadata_visual_beat_role(item: dict[str, Any]) -> str | None:
+    return _normalized_string(_first_present(item, "visual_beat_role", "beat_role"))
+
+
+def _request_visual_beat_role(request: AssetRequest) -> str | None:
+    return _normalized_string(request.metadata.get("visual_beat_role"))
+
+
+def _metadata_clip_purpose(item: dict[str, Any]) -> str | None:
+    return _normalized_string(_first_present(item, "clip_purpose", "purpose"))
+
+
+def _request_clip_purpose(request: AssetRequest) -> str | None:
+    return _normalized_string(request.metadata.get("clip_purpose"))
+
+
+def _metadata_reference_set_ids(item: dict[str, Any]) -> set[str]:
+    return _string_set(_first_present(item, "reference_set_ids", "reference_set_id"))
+
+
+def _request_reference_set_ids(request: AssetRequest) -> set[str]:
+    return _string_set(_first_present(request.metadata, "reference_set_ids", "reference_set_id"))
+
+
+def _normalized_string(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().lower()
+    return normalized or None
 
 
 def _approved_media_priority(item: dict[str, Any]) -> int:
@@ -430,12 +527,17 @@ def _matching_media_library_item(context: PipelineContext, request: AssetRequest
     for candidate in candidates:
         if candidate["kind"] != request.kind:
             continue
+        item_metadata = candidate.get("metadata") if isinstance(candidate.get("metadata"), dict) else {}
+        item = {
+            "source_path": candidate["path"].as_posix(),
+            "source": candidate["scope"],
+            "title": candidate["path"].stem,
+            **item_metadata,
+        }
+        if not _asset_metadata_compatible(item, request):
+            continue
         score = _approved_media_match_score(
-            {
-                "source_path": candidate["path"].as_posix(),
-                "source": candidate["scope"],
-                "title": candidate["path"].stem,
-            },
+            item,
             source=candidate["path"],
             request=request,
         )
@@ -449,7 +551,7 @@ def _matching_media_library_item(context: PipelineContext, request: AssetRequest
         "source_path": candidate["path"].as_posix(),
         "scope": candidate["scope"],
         "score": score,
-        "reason": "filename_text_overlap",
+        "reason": "metadata_and_filename_text_overlap" if candidate.get("metadata") else "filename_text_overlap",
         "root": candidate.get("root"),
     }
 
@@ -504,8 +606,32 @@ def _media_library_candidates(project_root: Path) -> tuple[dict[str, Any], ...]:
             kind = kind_hint or _media_kind_from_path(path)
             if kind is None:
                 continue
-            candidates.append({"path": path, "kind": kind, "scope": scope, "root": root.name})
+            candidates.append(
+                {
+                    "path": path,
+                    "kind": kind,
+                    "scope": scope,
+                    "root": root.name,
+                    "metadata": _media_library_sidecar_metadata(path),
+                }
+            )
     return tuple(candidates)
+
+
+def _media_library_sidecar_metadata(path: Path) -> dict[str, Any]:
+    candidates = (path.with_suffix(path.suffix + ".json"), path.with_suffix(".json"))
+    for sidecar in candidates:
+        if not sidecar.exists() or not sidecar.is_file():
+            continue
+        try:
+            raw = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        metadata = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else raw
+        return {str(key): value for key, value in metadata.items()}
+    return {}
 
 
 def _channel_root_for_project(project_root: Path) -> Path | None:

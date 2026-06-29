@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 from obify.domain import ResearchClaim, ResearchDossier, ResearchSource
 from obify.research.briefing import research_validation_issues
 
 
-NORMALIZER_VERSION = 4
+NORMALIZER_VERSION = 5
 
 
 @dataclass(frozen=True)
@@ -25,7 +26,11 @@ def normalize_research_dossier(
     """Convert discovery/deep research material into Obify's final dossier contract."""
 
     options = options or ResearchNormalizerOptions()
-    sources, source_id_map = _normalize_sources(dossier.sources)
+    source_candidates = _merge_source_candidates(
+        dossier.sources,
+        _sources_from_report(dossier.summary, start_index=len(dossier.sources) + 1),
+    )
+    sources, source_id_map = _normalize_sources(source_candidates)
     claims = _normalize_claims(dossier.claims, source_id_map, max_claims=options.max_claims)
     if len(_source_backed_claims(claims)) < options.max_claims:
         claims = _append_report_claims(
@@ -104,6 +109,120 @@ def _normalize_sources(sources: tuple[ResearchSource, ...]) -> tuple[tuple[Resea
     return tuple(normalized), source_id_map
 
 
+def _merge_source_candidates(
+    primary: tuple[ResearchSource, ...],
+    discovered: tuple[ResearchSource, ...],
+) -> tuple[ResearchSource, ...]:
+    if not discovered:
+        return primary
+    return (*primary, *discovered)
+
+
+def _sources_from_report(report: str | None, *, start_index: int = 1, max_sources: int = 48) -> tuple[ResearchSource, ...]:
+    if not report:
+        return ()
+    sources: list[ResearchSource] = []
+    seen_urls: set[str] = set()
+    in_reference_section = False
+    for line in report.splitlines():
+        if re.match(r"^#{1,6}\s+(references|source notes|source urls|bibliography)\b", line.strip(), flags=re.IGNORECASE):
+            in_reference_section = True
+            continue
+        for label, url in _markdown_links(line):
+            clean_url = _clean_url(url)
+            if not clean_url or clean_url in seen_urls:
+                continue
+            seen_urls.add(clean_url)
+            sources.append(
+                ResearchSource(
+                    source_id=f"src-{start_index + len(sources):03d}",
+                    title=_source_title_from_line(line, fallback=label or clean_url),
+                    url=clean_url,
+                    publisher=_publisher_from_url(clean_url),
+                    source_type=_source_type_for_url(clean_url),
+                    notes=_source_notes_from_line(line) if in_reference_section else None,
+                )
+            )
+            if len(sources) >= max_sources:
+                return tuple(sources)
+        for url in _bare_urls(line):
+            clean_url = _clean_url(url)
+            if not clean_url or clean_url in seen_urls:
+                continue
+            seen_urls.add(clean_url)
+            sources.append(
+                ResearchSource(
+                    source_id=f"src-{start_index + len(sources):03d}",
+                    title=_source_title_from_line(line, fallback=clean_url),
+                    url=clean_url,
+                    publisher=_publisher_from_url(clean_url),
+                    source_type=_source_type_for_url(clean_url),
+                    notes=_source_notes_from_line(line) if in_reference_section else None,
+                )
+            )
+            if len(sources) >= max_sources:
+                return tuple(sources)
+    return tuple(sources)
+
+
+def _markdown_links(line: str) -> tuple[tuple[str, str], ...]:
+    return tuple((label.strip(), url.strip()) for label, url in re.findall(r"\[([^\]]+)\]\((https?://[^)]+)\)", line))
+
+
+def _bare_urls(line: str) -> tuple[str, ...]:
+    without_markdown_urls = re.sub(r"\[[^\]]+\]\(https?://[^)]+\)", "", line)
+    return tuple(match.group(0) for match in re.finditer(r"https?://[^\s)<>\]]+", without_markdown_urls))
+
+
+def _clean_url(value: str | None) -> str | None:
+    if not value:
+        return None
+    cleaned = value.strip().rstrip(").,;]'\"")
+    return cleaned if cleaned.startswith(("http://", "https://")) else None
+
+
+def _source_title_from_line(line: str, *, fallback: str) -> str:
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1", line)
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"^\s*(?:[-*]|\d+\.)\s*", "", text)
+    text = re.sub(r"^Retrieved from\s+", "", text, flags=re.IGNORECASE)
+    text = text.replace("**", "").replace("__", "").replace("`", "")
+    text = _clean_claim_text(text).strip(" -:;,")
+    if len(text.split()) >= 2:
+        return text[:180]
+    fallback = fallback.strip()
+    return fallback[:180] if fallback else "Source"
+
+
+def _source_notes_from_line(line: str) -> str | None:
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1", line)
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"^\s*(?:[-*]|\d+\.)\s*", "", text)
+    text = _clean_claim_text(text)
+    return text[:500] if len(text.split()) >= 4 else None
+
+
+def _publisher_from_url(url: str | None) -> str | None:
+    if not url:
+        return None
+    host = urlparse(url).netloc.lower()
+    if host.startswith("www."):
+        host = host[4:]
+    return host or None
+
+
+def _source_type_for_url(url: str | None) -> str:
+    if not url:
+        return "web"
+    lowered = url.lower()
+    if lowered.endswith(".pdf") or ".pdf" in lowered:
+        return "pdf"
+    host = urlparse(url).netloc.lower()
+    if any(value in host for value in ("gov", "edu", "who.int", "oecd.org", "ilo.org")):
+        return "official"
+    return "web"
+
+
 def _normalize_claims(
     claims: tuple[ResearchClaim, ...],
     source_id_map: dict[str, str],
@@ -156,7 +275,7 @@ def _append_source_note_claims(
         if not text:
             continue
         key = _normalize_text(text)
-        if key in seen_text:
+        if key in seen_text or any(_same_claim_meaning(key, existing) for existing in seen_text):
             continue
         normalized.append(
             ResearchClaim(
@@ -169,6 +288,16 @@ def _append_source_note_claims(
         )
         seen_text.add(key)
     return tuple(normalized)
+
+
+def _same_claim_meaning(left: str, right: str) -> bool:
+    if not left or not right:
+        return False
+    if left in right or right in left:
+        return True
+    left_words = {word for word in left.split() if len(word) > 4}
+    right_words = {word for word in right.split() if len(word) > 4}
+    return len(left_words & right_words) >= 4
 
 
 def _append_report_claims(

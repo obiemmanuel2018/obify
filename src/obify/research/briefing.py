@@ -5,6 +5,16 @@ from typing import Any
 from obify.domain import ResearchDossier
 
 
+SUMMARY_LIMIT = 1800
+SOURCE_LIMIT = 8
+CLAIM_LIMIT = 12
+UNCERTAINTY_LIMIT = 8
+VISUAL_OPPORTUNITY_LIMIT = 8
+SOURCE_NOTE_LIMIT = 280
+CLAIM_TEXT_LIMIT = 420
+CLAIM_NOTE_LIMIT = 240
+
+
 def research_briefing(dossier: ResearchDossier | None) -> dict[str, Any] | None:
     """Compact, JSON-safe research packet for agents and diagnostics."""
 
@@ -17,11 +27,16 @@ def research_briefing(dossier: ResearchDossier | None) -> dict[str, Any] | None:
     }
     return {
         "topic": dossier.topic,
-        "summary": dossier.summary,
+        "summary": _trim(dossier.summary, SUMMARY_LIMIT),
         "status": dossier.metadata.get("status") or dossier.metadata.get("source") or "supplied",
         "source_count": len(dossier.sources),
         "claim_count": len(dossier.claims),
         "claim_counts": claim_counts,
+        "preview_limits": {
+            "sources": min(len(dossier.sources), SOURCE_LIMIT),
+            "claims": min(len(dossier.claims), CLAIM_LIMIT),
+            "note_chars": SOURCE_NOTE_LIMIT,
+        },
         "sources": tuple(
             {
                 "source_id": source.source_id,
@@ -29,22 +44,24 @@ def research_briefing(dossier: ResearchDossier | None) -> dict[str, Any] | None:
                 "publisher": source.publisher,
                 "published_at": source.published_at,
                 "source_type": source.source_type,
-                "notes": source.notes,
+                "notes": _trim(source.notes, SOURCE_NOTE_LIMIT),
             }
-            for source in dossier.sources
+            for source in dossier.sources[:SOURCE_LIMIT]
         ),
         "claims": tuple(
             {
                 "claim_id": claim.claim_id,
-                "text": claim.text,
+                "text": _trim(claim.text, CLAIM_TEXT_LIMIT),
                 "status": claim.status,
                 "source_ids": claim.source_ids,
-                "notes": claim.notes,
+                "notes": _trim(claim.notes, CLAIM_NOTE_LIMIT),
             }
-            for claim in dossier.claims
+            for claim in dossier.claims[:CLAIM_LIMIT]
         ),
-        "uncertainties": dossier.uncertainties,
-        "visual_opportunities": dossier.visual_opportunities,
+        "uncertainties": tuple(_trim(item, 360) for item in dossier.uncertainties[:UNCERTAINTY_LIMIT]),
+        "visual_opportunities": tuple(
+            _trim(item, 320) for item in dossier.visual_opportunities[:VISUAL_OPPORTUNITY_LIMIT]
+        ),
         "requirement": dossier.metadata.get("requirement"),
     }
 
@@ -109,6 +126,17 @@ def _string_tuple(value: object) -> tuple[str, ...]:
 
 def _normalize_text(value: str | None) -> str:
     return " ".join(str(value or "").lower().replace(":", " ").replace("-", " ").split())
+
+
+def _trim(value: object, limit: int) -> str | None:
+    if value is None:
+        return None
+    text = " ".join(str(value).replace("\ufeff", "").split())
+    if not text:
+        return None
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3].rstrip() + "..."
 
 
 def _overlaps_meaningfully(left: str, right: str) -> bool:

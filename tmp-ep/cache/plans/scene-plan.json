@@ -1,0 +1,73 @@
+{
+  "scenes": [
+    {
+      "actual_duration_sec": null,
+      "beats": [
+        {
+          "asset_ids": [],
+          "beat_id": "beat-001",
+          "description": "Phone showing recurring subscription charges",
+          "end_sec": null,
+          "kind": "image",
+          "metadata": {
+            "claim_ids": [
+              "claim-subscriptions"
+            ],
+            "source_alignment": {
+              "claim_ids": [
+                "claim-subscriptions"
+              ],
+              "source_ids": [
+                "src-subscriptions"
+              ],
+              "status": "inherited_from_scene"
+            },
+            "source_ids": [
+              "src-subscriptions"
+            ]
+          },
+          "purpose": "setup",
+          "script_segment_id": null,
+          "start_sec": null
+        }
+      ],
+      "desired_template_tags": [
+        "documentary"
+      ],
+      "estimated_duration_sec": null,
+      "metadata": {
+        "claim_ids": [
+          "claim-subscriptions"
+        ],
+        "source_alignment": {
+          "candidate_claim_ids": [
+            "claim-subscriptions",
+            "claim-traffic"
+          ],
+          "claim_ids": [
+            "claim-subscriptions"
+          ],
+          "dropped_claim_ids": [
+            "claim-traffic"
+          ],
+          "score": 16,
+          "source_ids": [
+            "src-subscriptions"
+          ],
+          "status": "repaired"
+        },
+        "source_ids": [
+          "src-subscriptions"
+        ],
+        "source_notes": [
+          "Free trials and auto-renew subscriptions can become recurring monthly charges that consumers overlook."
+        ]
+      },
+      "narration": "Free trials quietly become monthly fees, and small subscriptions pile up in the bank statement.",
+      "role": "body",
+      "scene_id": "scene-001",
+      "script_segment_ids": [],
+      "title": "Subscription Creep"
+    }
+  ]
+}

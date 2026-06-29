@@ -10,9 +10,12 @@ from obify.pipeline.state import PipelineState
 
 STANDARD_PRODUCTION_STAGE_ORDER: tuple[str, ...] = (
     "production_brief",
+    "retention",
     "editorial",
     "script",
+    "script_quality",
     "scene",
+    "evidence_binder",
     "voiceover_direction",
     "voiceover",
     "timing",
@@ -206,9 +209,12 @@ def execute_resume_until_stop(
 def _stage_is_complete(state: PipelineState, stage_name: str) -> bool:
     checks: dict[str, Callable[[PipelineState], bool]] = {
         "production_brief": lambda item: item.production_brief is not None,
+        "retention": lambda item: item.retention is not None,
         "editorial": lambda item: item.episode is not None and item.editorial is not None,
         "script": lambda item: item.script is not None,
+        "script_quality": _script_quality_is_complete,
         "scene": lambda item: bool(item.scenes),
+        "evidence_binder": _evidence_binder_is_complete,
         "voiceover_direction": lambda item: item.voiceover_chunks is not None,
         "voiceover": lambda item: item.timing is not None and item.timing.voiceover is not None,
         "timing": lambda item: item.timing is not None and bool(item.timing.cues),
@@ -238,6 +244,24 @@ def _has_visual_requests(state: PipelineState) -> bool:
     return state.assets is not None and any(
         request.metadata.get("stage") == "visual" for request in state.assets.requests
     )
+
+
+def _script_quality_is_complete(state: PipelineState) -> bool:
+    if state.script is None:
+        return False
+    if "script_quality" in state.artifacts:
+        return True
+    if state.script.metadata.get("script_quality_status"):
+        return True
+    return bool(state.scenes)
+
+
+def _evidence_binder_is_complete(state: PipelineState) -> bool:
+    if not state.scenes:
+        return False
+    if "evidence_binder" in state.artifacts:
+        return True
+    return state.voiceover_chunks is not None or state.timing is not None
 
 
 def _has_sound_requests(state: PipelineState) -> bool:

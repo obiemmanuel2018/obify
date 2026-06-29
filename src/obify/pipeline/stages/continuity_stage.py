@@ -10,6 +10,7 @@ from obify.characters import load_character_registry
 from obify.domain import AssetPlan, CharacterProfile, CharacterRegistry, ContinuityBinding, ContinuityPlan
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
+from obify.quality.continuity_proof import build_continuity_proof_report
 
 
 class ContinuityError(ValueError):
@@ -31,7 +32,7 @@ class ContinuityStage:
         )
         registry = _production_character_registry(state, configured_registry)
         if state.assets is None:
-            return state.with_continuity(
+            updated = state.with_continuity(
                 ContinuityPlan(
                     characters=registry.characters,
                     metadata={
@@ -40,6 +41,9 @@ class ContinuityStage:
                     },
                 )
             )
+            proof = build_continuity_proof_report(updated)
+            _write_continuity_proof(context, proof)
+            return updated.with_artifact("continuity_proof", proof)
 
         bindings: list[ContinuityBinding] = []
         requests = []
@@ -105,7 +109,10 @@ class ContinuityStage:
                 "review": _continuity_review(bindings, registry),
             },
         )
-        return state.with_assets(plan).with_continuity(continuity)
+        updated = state.with_assets(plan).with_continuity(continuity)
+        proof = build_continuity_proof_report(updated)
+        _write_continuity_proof(context, proof)
+        return updated.with_artifact("continuity_proof", proof)
 
 
 def _character_ids(metadata: dict) -> tuple[str, ...]:
@@ -313,3 +320,8 @@ def _continuity_review(bindings: list[ContinuityBinding], registry: CharacterReg
         "soft_lock_without_reference_ids": unreferenced_soft_ids,
         "binding_count": len(bindings),
     }
+
+
+def _write_continuity_proof(context: PipelineContext, proof: dict[str, Any]) -> None:
+    context.ensure_layout()
+    context.manifests.write_json(context.cache.plan_artifact("continuity-proof"), proof)

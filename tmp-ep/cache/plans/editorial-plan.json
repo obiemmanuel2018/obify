@@ -1,0 +1,29 @@
+{
+  "beats": [
+    {
+      "beat_id": "editorial-001",
+      "metadata": {
+        "source_alignment": {
+          "candidate_claim_ids": [
+            "claim-subscriptions"
+          ],
+          "claim_ids": [
+            "claim-subscriptions"
+          ],
+          "dropped_claim_ids": [],
+          "score": 6,
+          "source_ids": [
+            "src-subscriptions"
+          ],
+          "status": "removed_low_confidence_repair"
+        },
+        "visual_anchor": "Recurring charges on a bank statement"
+      },
+      "purpose": "body",
+      "summary": "Small subscription charges pile up quietly."
+    }
+  ],
+  "metadata": {},
+  "premise": "A sourced explainer.",
+  "title": "The Hidden Cost"
+}

@@ -69,6 +69,29 @@ class StoryEditorIntentOutput(BaseModel):
     beats: list[StoryBeatOutput] = Field(min_length=1)
 
 
+class RetentionSceneBeatOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    beat_id: str
+    role: str
+    viewer_question: str
+    tension: str
+    transition_hook: str
+    devices: list[str] = Field(default_factory=list)
+
+
+class RetentionDirectorIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    core_question: str
+    opening_hook: str
+    viewer_implication: str
+    reveal_ladder: list[str] = Field(min_length=1)
+    scene_beats: list[RetentionSceneBeatOutput] = Field(min_length=1)
+    closing_payoff: str
+    direct_address_guidance: str | None = None
+
+
 class SceneWriterSegmentOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -88,6 +111,11 @@ class SceneWriterSegmentOutput(BaseModel):
     sfx_note: str | None = None
     timing_risk: str | None = None
     template_tags: list[str] = Field(default_factory=list)
+    retention_role: str | None = None
+    viewer_question: str | None = None
+    tension: str | None = None
+    transition_hook: str | None = None
+    retention_devices: list[str] = Field(default_factory=list)
 
 
 class SceneWriterIntentOutput(BaseModel):
@@ -98,9 +126,28 @@ class SceneWriterIntentOutput(BaseModel):
     segments: list[SceneWriterSegmentOutput] = Field(min_length=1)
 
 
-class VisualDirectorIntentOutput(BaseModel):
+class VoiceDirectorChunkOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    chunk_id: str
+    performed_text: str
+    delivery_intent: str
+    tags_used: list[str] = Field(default_factory=list)
+    pacing_note: str | None = None
+    pronunciation_notes: list[str] = Field(default_factory=list)
+
+
+class VoiceDirectorIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    chunks: list[VoiceDirectorChunkOutput] = Field(min_length=1)
+    overall_direction: str | None = None
+
+
+class VisualDirectorClipDirectionOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clip_id: str
     prompt: str
     asset_action: Literal["reuse_existing", "import", "generate"] = "generate"
     source_path: str | None = None
@@ -110,6 +157,24 @@ class VisualDirectorIntentOutput(BaseModel):
     template_fit_notes: list[str] = Field(default_factory=list)
     generation_priority: Literal["low", "normal", "high"] = "normal"
     provider_model: str | None = None
+
+
+class VisualDirectorIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str | None = None
+    asset_action: Literal["reuse_existing", "import", "generate"] = "generate"
+    source_path: str | None = None
+    negative_prompt: str | None = None
+    composition_notes: list[str] = Field(default_factory=list)
+    continuity_notes: list[str] = Field(default_factory=list)
+    template_fit_notes: list[str] = Field(default_factory=list)
+    generation_priority: Literal["low", "normal", "high"] = "normal"
+    provider_model: str | None = None
+    scene_visual_style: str | None = None
+    scene_continuity_notes: list[str] = Field(default_factory=list)
+    scene_template_fit_notes: list[str] = Field(default_factory=list)
+    clip_directions: list[VisualDirectorClipDirectionOutput] = Field(default_factory=list)
 
 
 class CopyDirectorIntentOutput(BaseModel):
@@ -158,8 +223,16 @@ class StoryEditorAgentOutput(AgentOutputBase):
     intent: StoryEditorIntentOutput
 
 
+class RetentionDirectorAgentOutput(AgentOutputBase):
+    intent: RetentionDirectorIntentOutput
+
+
 class SceneWriterAgentOutput(AgentOutputBase):
     intent: SceneWriterIntentOutput
+
+
+class VoiceDirectorAgentOutput(AgentOutputBase):
+    intent: VoiceDirectorIntentOutput
 
 
 class VisualDirectorAgentOutput(AgentOutputBase):
@@ -185,8 +258,12 @@ def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
         return ProducerAgentOutput
     if role == "story_editor":
         return StoryEditorAgentOutput
+    if role == "retention_director":
+        return RetentionDirectorAgentOutput
     if role == "scene_writer":
         return SceneWriterAgentOutput
+    if role == "voice_director":
+        return VoiceDirectorAgentOutput
     if role == "visual_director":
         return VisualDirectorAgentOutput
     if role == "copy_director":

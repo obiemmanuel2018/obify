@@ -124,14 +124,30 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "turn",
                 "lower_third",
                 "title_card",
-                "music_note",
-                "sfx_note",
-                "timing_risk",
             ),
             "quality_bar": (
-                "Build a real retention structure. For an 8 minute episode, use roughly 6 to 10 beats: cold open, setup, "
+                "Build a real reveal ladder. For an 8 minute episode, use roughly 6 to 10 beats: hook, setup, "
                 "evidence, contradiction, escalation, truth boundary, payoff. Every beat needs a visual anchor and a viewer question, "
-                "tension, or turn."
+                "tension, or turn. Do not plan music, SFX, detailed templates, or render mechanics."
+            ),
+        }
+    if role == "retention_director":
+        return {
+            "required_intent_fields": (
+                "core_question",
+                "opening_hook",
+                "viewer_implication",
+                "reveal_ladder",
+                "scene_beats",
+                "closing_payoff",
+            ),
+            "scene_beats": (
+                "non-empty array of {beat_id, role, viewer_question, tension, transition_hook, devices}"
+            ),
+            "quality_bar": (
+                "Create a retention spine with direct viewer address where useful, reveal escalation, "
+                "sticky scene transitions, a clear YouTube opening hook, must-avoid patterns in notes, "
+                "and a satisfying closing reframe. Do not write the final script or production metadata."
             ),
         }
     if role == "scene_writer":
@@ -150,22 +166,42 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "claim_ids",
                 "lower_third",
                 "title_card",
-                "music_note",
-                "sfx_note",
-                "timing_risk",
-                "template_tags",
+                "retention_role",
+                "viewer_question",
+                "tension",
+                "transition_hook",
+                "retention_devices",
             ),
             "research_rule": "when research is supplied, include source_notes, source_ids, or claim_ids for factual segments",
             "duration_rule": "write enough narration and scene turns to fit target_duration_sec within about 15 percent",
             "quality_bar": (
-                "Write voiceover-ready narration with specific visual anchors, not an outline. Keep uncertainty honest when sources "
-                "are missing. Create a strong opening, varied scene rhythm, and enough substance for the requested runtime."
+                "Write a clean YouTube-first spoken script with simple visual ideas, not production metadata. "
+                "Start with narration quickly unless explicitly asked otherwise. Keep uncertainty honest when sources are missing. "
+                "Create a strong opening, varied scene rhythm, and enough substance for the requested runtime."
+            ),
+        }
+    if role == "voice_director":
+        return {
+            "required_intent_fields": ("chunks",),
+            "chunks": "non-empty array of {chunk_id, performed_text, delivery_intent, tags_used, pacing_note, pronunciation_notes}",
+            "rule": (
+                "Rewrite each supplied chunk into ElevenLabs-ready performed narration. Keep the meaning intact. "
+                "Use valid ElevenLabs audio tags freely when they improve delivery, but do not stuff every sentence with tags."
+            ),
+            "quality_bar": (
+                "The narration should feel intentionally performed for the episode, not mechanically tagged. "
+                "Use punctuation, pauses, and selective tags to create retention, clarity, and emotional shape."
             ),
         }
     if role == "visual_director":
         return {
-            "required_intent_fields": ("prompt",),
+            "required_intent_fields": ("prompt or clip_directions",),
             "asset_action": {"type": "string", "enum": ("reuse_existing", "import", "generate")},
+            "clip_directions": (
+                "optional array for batched scene direction; each item is "
+                "{clip_id, prompt, asset_action, source_path, negative_prompt, composition_notes, "
+                "continuity_notes, template_fit_notes, generation_priority, provider_model}"
+            ),
             "optional_fields": (
                 "source_path",
                 "negative_prompt",
@@ -174,6 +210,14 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "template_fit_notes",
                 "generation_priority",
                 "provider_model",
+                "scene_visual_style",
+                "scene_continuity_notes",
+                "scene_template_fit_notes",
+            ),
+            "batch_rule": "when context.clips is supplied, return clip_directions with one item for each supplied clip_id",
+            "clip_rhythm_rule": (
+                "Use visual_beat_role, visual_beat_reason, clip_purpose, visual_moment, and narration_anchor "
+                "to make every clip visually distinct while preserving scene continuity."
             ),
             "decision_rule": "reuse/import only when a concrete source_path is already available; otherwise choose generate",
         }

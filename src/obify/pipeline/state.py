@@ -15,6 +15,7 @@ from obify.domain import (
     EpisodePlan,
     ProductionBrief,
     ResearchDossier,
+    RetentionPlan,
     RenderPlan,
     ReviewReport,
     ScenePlan,
@@ -38,6 +39,7 @@ class PipelineState:
     episode: EpisodePlan | None = None
     production_brief: ProductionBrief | None = None
     research: ResearchDossier | None = None
+    retention: RetentionPlan | None = None
     editorial: EditorialPlan | None = None
     script: ScriptPlan | None = None
     scenes: tuple[ScenePlan, ...] = ()
@@ -74,6 +76,9 @@ class PipelineState:
 
     def with_research(self, research: ResearchDossier) -> "PipelineState":
         return replace(self, research=research)
+
+    def with_retention(self, retention: RetentionPlan) -> "PipelineState":
+        return replace(self, retention=retention)
 
     def with_editorial(self, editorial: EditorialPlan) -> "PipelineState":
         return replace(self, editorial=editorial)

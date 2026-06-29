@@ -44,7 +44,7 @@ class AnthropicAgentProviderClient:
             options_kwargs: dict[str, Any] = {
                 "system_prompt": instructions,
                 "model": model,
-                "max_turns": 1,
+                "max_turns": 2 if output_schema is not None else 1,
             }
             if output_schema is not None:
                 options_kwargs["output_format"] = {

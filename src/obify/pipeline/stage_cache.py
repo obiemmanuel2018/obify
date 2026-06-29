@@ -15,6 +15,7 @@ STAGE_CACHE_SCHEMA_VERSION = 1
 
 STAGE_OUTPUT_ATTRS: dict[str, tuple[str, ...]] = {
     "production_brief": ("production_brief", "research"),
+    "retention": ("retention",),
     "editorial": ("episode", "editorial"),
     "script": ("episode", "script"),
     "voiceover_direction": ("script", "voiceover_chunks"),
@@ -26,6 +27,7 @@ STAGE_OUTPUT_ATTRS: dict[str, tuple[str, ...]] = {
 
 STAGE_PRIMARY_ATTR: dict[str, str] = {
     "production_brief": "production_brief",
+    "retention": "retention",
     "editorial": "editorial",
     "script": "script",
     "voiceover_direction": "voiceover_chunks",
@@ -37,8 +39,9 @@ STAGE_PRIMARY_ATTR: dict[str, str] = {
 
 STAGE_INPUT_ATTRS: dict[str, tuple[str, ...]] = {
     "production_brief": ("research",),
-    "editorial": ("production_brief", "research"),
-    "script": ("episode", "production_brief", "research", "editorial"),
+    "retention": ("episode", "production_brief", "research"),
+    "editorial": ("production_brief", "research", "retention"),
+    "script": ("episode", "production_brief", "research", "retention", "editorial"),
     "voiceover_direction": ("script",),
     "template_direction": ("scenes",),
     "copy": ("episode", "scenes", "template_direction"),
@@ -313,6 +316,8 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_production_brief(value)
     if attr == "research":
         return state.with_research(value)
+    if attr == "retention":
+        return state.with_retention(value)
     if attr == "editorial":
         return state.with_editorial(value)
     if attr == "script":

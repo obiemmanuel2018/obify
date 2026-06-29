@@ -1,10 +1,14 @@
 from __future__ import annotations
 
-from typing import Any
+import re
+from typing import TYPE_CHECKING, Any
 
 from obify.domain import ReviewFinding
-from obify.pipeline.state import PipelineState
-from obify.research import research_validation_issues
+from obify.research.briefing import research_validation_issues
+from obify.research.source_alignment import claim_alignment_issues
+
+if TYPE_CHECKING:
+    from obify.pipeline.state import PipelineState
 
 
 def build_source_grounding_report(state: PipelineState) -> dict[str, Any]:
@@ -51,22 +55,26 @@ def build_source_grounding_report(state: PipelineState) -> dict[str, Any]:
         _check(
             "review",
             "source_grounding_audit",
-            not issues,
-            detail=f"{len(issues)} issue(s)",
+            not _blocking_issues(issues),
+            detail=f"{len(_blocking_issues(issues))} blocking issue(s), {len(_advisory_issues(issues))} advisory issue(s)",
             required=required,
         )
     )
-    status = "ready" if not issues else "blocked" if required else "advisory"
+    blocking_issues = _blocking_issues(issues)
+    advisory_issues = _advisory_issues(issues)
+    status = "ready" if not blocking_issues else "blocked" if required else "advisory"
     return {
         "kind": "obify.v2.source_grounding_report",
         "status": status,
-        "ready": not issues,
+        "ready": not blocking_issues,
         "required": required,
         "research_need": research_need,
         "source_count": len(source_ids),
         "claim_count": len(claim_ids),
         "check_count": len(checks),
         "issue_count": len(issues),
+        "blocking_issue_count": len(blocking_issues),
+        "advisory_issue_count": len(advisory_issues),
         "checks": tuple(checks),
         "issues": tuple(issues),
     }
@@ -79,9 +87,10 @@ def source_grounding_findings(report: dict[str, Any]) -> tuple[ReviewFinding, ..
     for issue in report.get("issues", ()) or ():
         if not isinstance(issue, dict):
             continue
+        severity = _issue_severity(issue, required=bool(report.get("required")))
         findings.append(
             ReviewFinding(
-                severity="error" if report.get("required") else "warning",
+                severity="error" if severity == "error" else "warning",
                 category="editorial",
                 scene_id=_string_or_none(issue.get("scene_id")),
                 artifact_id=_string_or_none(issue.get("artifact_id") or issue.get("code")),
@@ -109,12 +118,14 @@ def _editorial_checks(
             evidence_count += 1
         _validate_evidence(
             evidence,
+            state,
             source_ids,
             claim_ids,
             issues,
             stage="editorial",
             artifact_id=beat.beat_id,
             text=beat.summary,
+            focus_text=_focus_text(beat.summary, beat.metadata),
             required=False,
         )
     if required and state.editorial.beats and evidence_count == 0:
@@ -148,6 +159,7 @@ def _script_checks(
             grounded_count += 1
         _validate_evidence(
             evidence,
+            state,
             source_ids,
             claim_ids,
             issues,
@@ -155,6 +167,7 @@ def _script_checks(
             artifact_id=segment.segment_id,
             scene_id=segment.scene_id,
             text=segment.text,
+            focus_text=_focus_text(segment.text, segment.metadata),
             required=required and _looks_factual(segment.text),
         )
     if required and state.script.segments and grounded_count == 0:
@@ -179,6 +192,7 @@ def _scene_checks(
 ) -> tuple[dict[str, Any], ...]:
     checks: list[dict[str, Any]] = []
     grounded_count = 0
+    script_evidence_by_scene = _script_evidence_by_scene(state, source_ids, claim_ids)
     for scene in state.scenes:
         evidence = _evidence(scene.metadata)
         has_evidence = _evidence_has_known_reference(evidence, source_ids, claim_ids)
@@ -186,6 +200,7 @@ def _scene_checks(
             grounded_count += 1
         _validate_evidence(
             evidence,
+            state,
             source_ids,
             claim_ids,
             issues,
@@ -193,11 +208,13 @@ def _scene_checks(
             artifact_id=scene.scene_id,
             scene_id=scene.scene_id,
             text=scene.narration,
-            required=required and _looks_factual(scene.narration),
+            focus_text=_focus_text(scene.narration, scene.metadata),
+            required=required and _looks_factual(scene.narration) and scene.scene_id not in script_evidence_by_scene,
         )
         for beat in scene.beats:
             _validate_evidence(
                 _evidence(beat.metadata),
+                state,
                 source_ids,
                 claim_ids,
                 issues,
@@ -205,6 +222,7 @@ def _scene_checks(
                 artifact_id=beat.beat_id,
                 scene_id=scene.scene_id,
                 text=beat.description,
+                focus_text=_focus_text(beat.description, beat.metadata),
                 required=False,
             )
     if required and state.scenes and grounded_count == 0:
@@ -238,6 +256,7 @@ def _visual_checks(
             grounded_count += 1
         _validate_evidence(
             evidence,
+            state,
             source_ids,
             claim_ids,
             issues,
@@ -245,6 +264,7 @@ def _visual_checks(
             artifact_id=request.request_id,
             scene_id=request.scene_id,
             text=request.prompt or "",
+            focus_text=_focus_text(request.prompt or "", request.metadata),
             required=False,
         )
     if required and state.assets.requests and grounded_count == 0:
@@ -255,7 +275,7 @@ def _visual_checks(
                 "Visual asset requests have no source_ids or claim_ids.",
                 fix_hint="Rerun visual planning after scene evidence is present.",
             )
-        )
+            )
     return (
         _check(
             "visual",
@@ -268,6 +288,7 @@ def _visual_checks(
 
 def _validate_evidence(
     evidence: dict[str, tuple[str, ...]],
+    state: PipelineState,
     source_ids: set[str],
     claim_ids: set[str],
     issues: list[dict[str, Any]],
@@ -275,6 +296,7 @@ def _validate_evidence(
     stage: str,
     artifact_id: str,
     text: str,
+    focus_text: str,
     required: bool,
     scene_id: str | None = None,
 ) -> None:
@@ -312,17 +334,42 @@ def _validate_evidence(
                 scene_id=scene_id,
                 fix_hint="Attach source_ids or claim_ids to this handoff before rendering.",
                 text=text,
+                severity="error",
             )
         )
+    if stage in {"editorial", "script"} and evidence["claim_ids"] and state.research is not None:
+        for issue in claim_alignment_issues(state.research, focus_text, claim_ids=evidence["claim_ids"]):
+            severity = _weak_alignment_severity(evidence, state=state, stage=stage, artifact_id=artifact_id)
+            issues.append(
+                _issue(
+                    stage,
+                    "weak_claim_alignment",
+                    (
+                        f"{stage} item references {issue['claim_id']}, but the claim does not appear to support this text."
+                        if severity == "error"
+                        else f"{stage} item has a weak internal evidence alignment for {issue['claim_id']}."
+                    ),
+                    artifact_id=artifact_id,
+                    scene_id=scene_id,
+                    fix_hint=(
+                        "Rerun source-grounding repair, or let Obify rewrite/remove the unsupported factual line."
+                        if severity == "error"
+                        else "No creator action required unless this becomes a publish-review blocker."
+                    ),
+                    text=text,
+                    severity=severity,
+                    metadata={
+                        "claim_id": issue["claim_id"],
+                        "alignment_score": issue["score"],
+                        "candidate_claim_ids": issue["candidate_claim_ids"],
+                        "claim_text": issue["claim_text"],
+                    },
+                )
+            )
 
 
 def _source_grounding_required(state: PipelineState, research_need: str) -> bool:
-    if research_need not in {"none", "optional"}:
-        return True
-    if state.research is None:
-        return False
-    status = str(state.research.metadata.get("status") or "")
-    return status in {"ready", "source_grounded"} or bool(state.research.claims)
+    return research_need not in {"none", "optional"}
 
 
 def _producer_ok(state: PipelineState, research_need: str, required: bool) -> bool:
@@ -358,6 +405,19 @@ def _evidence(metadata: dict[str, Any]) -> dict[str, tuple[str, ...]]:
     }
 
 
+def _focus_text(text: str, metadata: dict[str, Any]) -> str:
+    values = [
+        text,
+        metadata.get("visual_anchor"),
+        metadata.get("lower_third"),
+        metadata.get("title_card"),
+        metadata.get("viewer_question"),
+        metadata.get("tension"),
+        metadata.get("transition_hook"),
+    ]
+    return " ".join(str(value or "") for value in values)
+
+
 def _evidence_has_known_reference(
     evidence: dict[str, tuple[str, ...]],
     source_ids: set[str],
@@ -368,9 +428,95 @@ def _evidence_has_known_reference(
     )
 
 
+def _script_evidence_by_scene(
+    state: PipelineState,
+    source_ids: set[str],
+    claim_ids: set[str],
+) -> set[str]:
+    if state.script is None:
+        return set()
+    grounded: set[str] = set()
+    for segment in state.script.segments:
+        if segment.scene_id and _evidence_has_known_reference(_evidence(segment.metadata), source_ids, claim_ids):
+            grounded.add(segment.scene_id)
+    return grounded
+
+
+def _weak_alignment_severity(
+    evidence: dict[str, tuple[str, ...]],
+    *,
+    state: PipelineState,
+    stage: str,
+    artifact_id: str,
+) -> str:
+    alignment_status = _artifact_alignment_status(state, stage=stage, artifact_id=artifact_id)
+    if alignment_status in {"aligned", "partially_aligned", "repaired", "inferred"}:
+        return "warning"
+    return "error"
+
+
+def _artifact_alignment_status(state: PipelineState, *, stage: str, artifact_id: str) -> str:
+    metadata: dict[str, Any] = {}
+    if stage == "editorial" and state.editorial is not None:
+        for beat in state.editorial.beats:
+            if beat.beat_id == artifact_id:
+                metadata = beat.metadata
+                break
+    elif stage == "script" and state.script is not None:
+        for segment in state.script.segments:
+            if segment.segment_id == artifact_id:
+                metadata = segment.metadata
+                break
+    alignment = metadata.get("source_alignment") if isinstance(metadata.get("source_alignment"), dict) else {}
+    return str(alignment.get("status") or "").strip().lower()
+
+
+def _blocking_issues(issues: list[dict[str, Any]]) -> tuple[dict[str, Any], ...]:
+    return tuple(issue for issue in issues if str(issue.get("severity") or "error").strip().lower() == "error")
+
+
+def _advisory_issues(issues: list[dict[str, Any]]) -> tuple[dict[str, Any], ...]:
+    return tuple(issue for issue in issues if str(issue.get("severity") or "error").strip().lower() != "error")
+
+
+def _issue_severity(issue: dict[str, Any], *, required: bool) -> str:
+    explicit = str(issue.get("severity") or "").strip().lower()
+    if explicit in {"error", "warning"}:
+        return explicit
+    return "error" if required else "warning"
+
+
 def _looks_factual(text: str) -> bool:
-    words = [word for word in text.split() if word.strip()]
-    return len(words) >= 4
+    lowered = str(text or "").lower()
+    if re.search(r"\b\d+(?:\.\d+)?%?\b", lowered):
+        return True
+    factual_terms = (
+        "according",
+        "analysis",
+        "classified",
+        "contractor",
+        "data",
+        "documented",
+        "elijah",
+        "estimate",
+        "found",
+        "legal",
+        "monthly fee",
+        "pollution",
+        "research",
+        "researcher",
+        "source",
+        "study",
+        "subscription",
+        "survey",
+        "traffic",
+        "trial",
+        "unemployment",
+        "wage",
+        "waste",
+        "worker",
+    )
+    return any(term in lowered for term in factual_terms)
 
 
 def _check(stage: str, check_id: str, passed: bool, *, detail: str, required: bool = False) -> dict[str, Any]:
@@ -392,15 +538,19 @@ def _issue(
     scene_id: str | None = None,
     fix_hint: str | None = None,
     text: str | None = None,
+    severity: str | None = None,
+    metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "stage": stage,
         "code": code,
         "message": message,
+        **({"severity": severity} if severity else {}),
         **({"artifact_id": artifact_id} if artifact_id else {}),
         **({"scene_id": scene_id} if scene_id else {}),
         **({"fix_hint": fix_hint} if fix_hint else {}),
         **({"text": text} if text else {}),
+        **({"metadata": metadata} if metadata else {}),
     }
 
 

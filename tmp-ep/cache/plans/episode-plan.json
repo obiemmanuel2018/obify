@@ -1,0 +1,14 @@
+{
+  "audience": null,
+  "channel_id": null,
+  "constraints": [],
+  "episode_id": "ep-001",
+  "format": "standard",
+  "language": "en",
+  "metadata": {},
+  "production_mode": "ffmpeg",
+  "source_prompt": null,
+  "target_duration_sec": 90.0,
+  "title": "The Hidden Cost",
+  "tone": null
+}

@@ -1,0 +1,44 @@
+{
+  "duration_ratio": 0.222,
+  "editorial_beats": 1,
+  "episode_id": "ep-001",
+  "findings": [
+    {
+      "category": "editorial",
+      "fix_hint": "Strengthen the Story Editor output before preparing media.",
+      "message": "Editorial plan has 1 beat(s); expected at least 3 for this duration.",
+      "severity": "error"
+    },
+    {
+      "category": "duration",
+      "fix_hint": "Ask Scene Writer to expand narration and scene beats before voiceover.",
+      "message": "Script is short for the requested duration (20.0s planned vs 90.0s target).",
+      "severity": "warning"
+    },
+    {
+      "category": "script",
+      "fix_hint": "Ask Scene Writer for more scene-level segments or longer narration.",
+      "message": "Script has 1 segment(s), which is thin for the target duration.",
+      "severity": "warning"
+    },
+    {
+      "category": "source_grounding",
+      "fix_hint": "Rerun story editor with the normalized ResearchDossier.",
+      "message": "Editorial plan has no beats linked to source_ids or claim_ids.",
+      "severity": "error"
+    }
+  ],
+  "next_action": "Fix blocking plan findings before running `obify prepare <episode>`.",
+  "research_required": true,
+  "research_sources": 2,
+  "scenes": 1,
+  "script_duration_sec": 20.0,
+  "script_segments": 1,
+  "source_grounding_issue_count": 1,
+  "source_grounding_ready": false,
+  "source_grounding_status": "blocked",
+  "status": "blocked",
+  "summary": "Plan has blocking issues; fix these before prepare.",
+  "target_duration_sec": 90.0,
+  "title": "The Hidden Cost"
+}

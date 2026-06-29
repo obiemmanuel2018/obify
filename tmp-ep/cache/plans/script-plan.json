@@ -1,0 +1,49 @@
+{
+  "metadata": {
+    "source": "scene_writer_agent"
+  },
+  "segments": [
+    {
+      "estimated_duration_sec": 20.0,
+      "kind": "narration",
+      "metadata": {
+        "claim_ids": [
+          "claim-subscriptions"
+        ],
+        "source_alignment": {
+          "candidate_claim_ids": [
+            "claim-subscriptions",
+            "claim-traffic"
+          ],
+          "claim_ids": [
+            "claim-subscriptions"
+          ],
+          "dropped_claim_ids": [
+            "claim-traffic"
+          ],
+          "score": 20,
+          "source_ids": [
+            "src-subscriptions"
+          ],
+          "status": "repaired"
+        },
+        "source_ids": [
+          "src-subscriptions"
+        ],
+        "source_notes": [
+          "Free trials and auto-renew subscriptions can become recurring monthly charges that consumers overlook."
+        ],
+        "template_tags": [
+          "documentary"
+        ],
+        "visual_anchor": "Phone showing recurring subscription charges"
+      },
+      "scene_id": "scene-001",
+      "segment_id": "seg-001",
+      "speaker": null,
+      "text": "Free trials quietly become monthly fees, and small subscriptions pile up in the bank statement."
+    }
+  ],
+  "synopsis": null,
+  "title": "The Hidden Cost"
+}

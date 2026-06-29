@@ -1989,6 +1989,7 @@ def v2_media_inspect_cmd(project: Path, strict: bool) -> None:
     type=click.Choice(
         (
             "production_brief",
+            "retention",
             "editorial",
             "script",
             "scene",
@@ -2110,7 +2111,7 @@ def v2_run_cmd(
 
     click.secho(f"Obify complete: {episode.name}", fg="green")
     click.echo(
-        "pipeline: research -> production_brief -> editorial -> script -> scene -> voiceover_direction -> voiceover -> timing -> clip_planning -> template_direction -> visual -> character_reference -> continuity -> sound "
+        "pipeline: research -> production_brief -> retention -> editorial -> script -> scene -> voiceover_direction -> voiceover -> timing -> clip_planning -> template_direction -> visual -> character_reference -> continuity -> sound "
         "-> asset_decisions -> assets -> visual_quality -> template -> template_readiness -> render -> assembly -> audio_mix"
     )
     click.echo(f"production mode: {production_mode}")
@@ -2266,7 +2267,6 @@ def _channel_yaml_template(data: dict) -> str:
     clip_planning = data.get("clip_planning") if isinstance(data.get("clip_planning"), dict) else {}
     voiceover = data.get("voiceover") if isinstance(data.get("voiceover"), dict) else {}
     voiceover_chunking = voiceover.get("chunking") if isinstance(voiceover.get("chunking"), dict) else {}
-    voiceover_performance = voiceover.get("performance") if isinstance(voiceover.get("performance"), dict) else {}
     voiceover_assembly = voiceover.get("assembly") if isinstance(voiceover.get("assembly"), dict) else {}
     agents = data.get("agents") if isinstance(data.get("agents"), dict) else {}
     roles = agents.get("roles") if isinstance(agents.get("roles"), dict) else {}
@@ -2347,10 +2347,13 @@ research:
 
 agents:
   enabled: {_yaml_value(agents.get("enabled"))}
+  fallback_policy: {_yaml_value(agents.get("fallback_policy"))} # block | warn
   roles:
     producer: {_yaml_value(roles.get("producer"))}
     story_editor: {_yaml_value(roles.get("story_editor"))}
+    retention_director: {_yaml_value(roles.get("retention_director"))}
     scene_writer: {_yaml_value(roles.get("scene_writer"))}
+    voice_director: {_yaml_value(roles.get("voice_director"))}
     creative_director: {_yaml_value(roles.get("creative_director"))}
     visual_director: {_yaml_value(roles.get("visual_director"))}
     sound_director: {_yaml_value(roles.get("sound_director"))}
@@ -2383,11 +2386,6 @@ voiceover:
     max_duration_sec: {_yaml_value(voiceover_chunking.get("max_duration_sec"))}
     split_on: {_yaml_value(voiceover_chunking.get("split_on"))} # sequence | scene | beat
     merge_short_scenes: {_yaml_value(voiceover_chunking.get("merge_short_scenes"))}
-  performance:
-    style: {_yaml_value(voiceover_performance.get("style"))} # cinematic_documentary | news | intimate_story | dramatic_history
-    pace: {_yaml_value(voiceover_performance.get("pace"))} # slow | measured | conversational | urgent
-    emotion_level: {_yaml_value(voiceover_performance.get("emotion_level"))} # restrained | natural | expressive
-    tag_density: {_yaml_value(voiceover_performance.get("tag_density"))} # none | low | medium
   assembly:
     stitch_master: {_yaml_value(voiceover_assembly.get("stitch_master"))}
     pause_between_chunks_sec: {_yaml_value(voiceover_assembly.get("pause_between_chunks_sec"))}
@@ -2648,9 +2646,9 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                 "temperature": 0.3,
             },
             "research": {
-                "scanner": "gpt-4.0-mini",
-                "reasoning": "gpt-4.0",
-                "synthesis": "gpt-4.0",
+                "scanner": "gpt-4.1-mini",
+                "reasoning": "gpt-4.1",
+                "synthesis": "gpt-4.1",
                 "embedding": "text-embedding-3-small",
             },
         },
@@ -2699,12 +2697,6 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                 "split_on": "sequence",
                 "merge_short_scenes": True,
             },
-            "performance": {
-                "style": "cinematic_documentary",
-                "pace": "measured",
-                "emotion_level": "restrained",
-                "tag_density": "low",
-            },
             "assembly": {
                 "stitch_master": True,
                 "pause_between_chunks_sec": 0.35,
@@ -2716,10 +2708,13 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
         },
         "agents": {
             "enabled": True,
+            "fallback_policy": "block",
             "roles": {
                 "producer": True,
                 "story_editor": True,
+                "retention_director": True,
                 "scene_writer": True,
+                "voice_director": True,
                 "creative_director": True,
                 "visual_director": True,
                 "sound_director": True,
@@ -2922,75 +2917,7 @@ production_mode: ffmpeg
 research_need: standard
 ```
 
-Common values:
-
-```text
-research_need:
-  auto      Default. Let Obify infer research need from the idea, format, and Producer plan.
-  none      Use for fiction, opinion, simple announcements, or videos that do not need source checking.
-  quick     Use when the video needs light fact checking or a few supporting sources.
-  standard  Use for documentary, news, history, explainer, biography, or factual analysis.
-  deep      Use for investigative, complex, high-stakes, or heavily sourced videos.
-
-production_mode:
-  ffmpeg         Use for the normal reliable video pipeline.
-  hybrid         Use when Obify can mix normal rendering with After Effects templates.
-  after_effects  Use only when the episode must render through mapped and trusted After Effects templates.
-
-readiness.profile:
-  draft    Use while developing and testing.
-  pilot    Use when testing a real channel workflow.
-  publish  Use when preparing work for final approval.
-
-clip_planning:
-  max_clip_duration_sec  Longest preferred visual clip before Obify splits a scene into more visual beats.
-  min_clip_duration_sec  Shortest preferred visual clip when Obify plans visual pacing.
-
-format:
-  Use plain words for the video shape, such as documentary explainer, news brief, cinematic story, or listicle.
-
-visual_style:
-  Describe the look Obify should maintain across the channel or episode.
-
-template_strategy:
-  Tell Obify how strongly to use templates versus the normal FFmpeg path.
-
-characters:
-  Add recurring character ids here when a video needs visual continuity.
-
-agents:
-  enabled: true lets Obify use the channel's creative agents for planning.
-  provider and model choose the model-backed agent runtime.
-  roles controls which creative jobs use agents.
-  quality_reviewer is false by default so drafts stay faster; turn it on for stricter publish checks.
-
-generation.image:
-  enabled: true lets Obify generate missing images through Fal.
-  enabled: false makes Obify reuse available media or create placeholder draft images.
-  model is the normal image model. reference_model is used when character-reference images are attached.
-
-generation.voice:
-  enabled: true lets Obify generate narration through ElevenLabs and use exact voice timing.
-  enabled: false uses placeholder timing for draft planning.
-  voice_id must be set before enabling real ElevenLabs narration.
-
-discovery:
-  This is for finding video ideas before an episode exists.
-  provider: tavily uses web search to suggest possible topics.
-  idea_prompt_template can customize how Obify turns your channel style and prompt into a search query.
-  Discovery does not replace production research.
-
-research:
-  This is for source-grounded production research after an idea is chosen.
-  engine: gpt_researcher is the default research workflow for factual videos.
-  GPT Researcher may use Tavily internally for web search, then Obify normalizes the report into claims and sources.
-  Do not use Tavily alone as the final research workflow for publishable scripts.
-
-quality.visual:
-  enabled: true turns on visual review and the automatic repair loop.
-  enabled: false skips visual review, useful for placeholder smoke tests.
-  enforce: true makes unresolved visual quality block final production.
-```
+For allowed setting values, read the comments inside `channel.yaml` and each episode's `obify.yaml`.
 
 ## Step 3: Add Any Media You Already Have
 
@@ -3100,18 +3027,10 @@ obify review request-revision videos/the-hidden-cost --note "Intro voice is too 
 For factual videos, Obify should research before final script, voiceover, and rendering.
 
 1. Set `research_need` in `obify.yaml`.
-2. Use `quick`, `standard`, or `deep`.
+2. Check the comments in `obify.yaml` for the available values.
 3. Make sure the channel uses `research.engine: gpt_researcher`.
 4. Run `obify plan`.
 5. Inspect `cache/plans/plan-quality.json` if Obify blocks the plan.
-
-Choose:
-
-```text
-quick     Light source support.
-standard  Normal source-backed production.
-deep      Complex or investigative production.
-```
 
 `obify plan` runs the configured production research engine when the Producer decides source-grounding is needed.
 
@@ -3233,7 +3152,7 @@ This folder is one video episode.
 
 Start here when you want to make, inspect, or approve this video.
 
-## Step 1: Edit The Idea
+## Step 1: Add The Source Material
 
 Open:
 
@@ -3246,67 +3165,9 @@ Use `input.md` for the actual idea, story, article, notes, script, or research m
 
 Use `obify.yaml` for production settings. Keep `source_file: input.md` in `obify.yaml`.
 
-Common `obify.yaml` values:
+For setting explanations and allowed values, open the channel-level `README.md`.
 
-```text
-research_need:
-  auto      Default. Let Obify infer research need from the idea, format, and Producer plan.
-  none      Use for fiction, opinion, simple announcements, or videos that do not need source checking.
-  quick     Use when the video needs light fact checking or a few supporting sources.
-  standard  Use for documentary, news, history, explainer, biography, or factual analysis.
-  deep      Use for investigative, complex, high-stakes, or heavily sourced videos.
-
-production_mode:
-  ffmpeg         Use for the normal reliable video pipeline.
-  hybrid         Use when Obify can mix normal rendering with After Effects templates.
-  after_effects  Use only when the episode must render through mapped and trusted After Effects templates.
-
-readiness.profile:
-  draft    Use while developing and testing.
-  pilot    Use when testing a real channel workflow.
-  publish  Use when preparing work for final approval.
-
-clip_planning:
-  max_clip_duration_sec  Longest preferred visual clip before Obify splits a scene into more visual beats.
-  min_clip_duration_sec  Shortest preferred visual clip when Obify plans visual pacing.
-
-format:
-  Use plain words for the video shape, such as documentary explainer, news brief, cinematic story, or listicle.
-
-visual_style:
-  Use inherit for the channel style, or describe a special look for this episode.
-
-template_strategy:
-  Use inherit for the channel strategy, or describe how templates should be used for this episode.
-
-characters:
-  Add recurring character ids here when this video needs visual continuity.
-
-generation.image:
-  enabled: true lets Obify generate missing images through Fal.
-  enabled: false makes Obify reuse available media or create placeholder draft images.
-  model is the normal image model. reference_model is used when character-reference images are attached.
-
-generation.voice:
-  enabled: true lets Obify generate narration through ElevenLabs and use exact voice timing.
-  enabled: false uses placeholder timing for draft planning.
-  voice_id must be set before enabling real ElevenLabs narration.
-
-quality.visual:
-  enabled: true turns on visual review and the automatic repair loop.
-  enabled: false skips visual review, useful for placeholder smoke tests.
-  enforce: true makes unresolved visual quality block final production.
-
-research:
-  Episode files usually only override query, profile, freshness, sources, or limits.
-  The channel should define engine: gpt_researcher.
-  GPT Researcher is the production research engine for factual scripts.
-  Tavily is for idea discovery, not final source-grounded scripts.
-  profile controls research intensity: draft, standard, deep, or investigative.
-  freshness controls whether Obify prefers recent sources: none, daily, weekly, or monthly.
-  sources.seed_urls and sources.documents give Obify starting material.
-  sources.trusted_domains narrows research toward trusted publishers or archives.
-```
+Most episodes only need you to edit `input.md`, `title`, `target_duration_sec`, `production_mode`, and `research_need`.
 
 ## Step 2: Add Optional Media
 
@@ -4019,9 +3880,12 @@ def _stop_after_reaches_stage(stop_after: str | None, stage_name: str) -> bool:
         "research",
         "production_brief",
         "brief_research",
+        "retention",
         "editorial",
         "script",
+        "script_quality",
         "scene",
+        "evidence_binder",
         "plan_quality",
         "voiceover_direction",
         "voiceover",
@@ -4594,7 +4458,9 @@ def _agent_role_or_none(value) -> str | None:
     if role in {
         "producer",
         "story_editor",
+        "retention_director",
         "scene_writer",
+        "voice_director",
         "creative_director",
         "visual_director",
         "sound_director",
@@ -6478,10 +6344,13 @@ def _missing_expected_plan_names(snapshot) -> tuple[str, ...]:
     expected = {
         "production_brief": "production-brief.json",
         "brief_research": "research-dossier.json",
+        "retention": "retention-plan.json",
         "episode": "episode-plan.json",
         "editorial": "editorial-plan.json",
         "script": "script-plan.json",
+        "script_quality": "script-quality.json",
         "scene": "scene-plan.json",
+        "evidence_binder": "evidence-binder.json",
         "plan_quality": "plan-quality.json",
         "voiceover": "timing-plan.json",
         "timing": "timing-plan.json",
@@ -6535,6 +6404,7 @@ def _typed_state_summary(state) -> str:
     names = []
     for name in (
         "episode",
+        "retention",
         "editorial",
         "script",
         "timing",

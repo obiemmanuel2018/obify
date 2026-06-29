@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from typing import Any
 
 from obify.agents import (
@@ -11,10 +12,11 @@ from obify.agents import (
     agent_trace_metadata,
     validated_intent,
 )
-from obify.domain import EditorialBeat, EditorialPlan, EpisodePlan
+from obify.domain import EditorialBeat, EditorialPlan, EpisodePlan, RetentionPlan
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
-from obify.research import evidence_packet_for_role, normalize_source_notes, research_briefing
+from obify.research.briefing import normalize_source_notes, research_briefing
+from obify.research.evidence import evidence_packet_for_role
 
 
 @dataclass(frozen=True)
@@ -27,12 +29,12 @@ class EditorialStage:
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         episode = state.episode or _episode_from_context(context)
         if state.editorial is not None:
-            return state.with_episode(episode)
+            return state.with_episode(episode).with_editorial(_with_retention_metadata(state.editorial, state.retention))
 
         brief = state.production_brief
         agent_editorial, diagnostic = self._agent_editorial(context, state, episode)
         if agent_editorial is not None:
-            return state.with_episode(episode).with_editorial(agent_editorial)
+            return state.with_episode(episode).with_editorial(_with_retention_metadata(agent_editorial, state.retention))
 
         source_text = str(
             (brief.premise if brief is not None else None)
@@ -57,7 +59,7 @@ class EditorialStage:
                 **({"agent_diagnostics": (diagnostic,)} if diagnostic else {}),
             },
         )
-        return state.with_episode(episode).with_editorial(editorial)
+        return state.with_episode(episode).with_editorial(_with_retention_metadata(editorial, state.retention))
 
     def _agent_editorial(
         self,
@@ -74,6 +76,7 @@ class EditorialStage:
                 context={
                     "episode": episode,
                     "production_brief": state.production_brief,
+                    "retention": state.retention,
                     "research": research_briefing(state.research),
                     "research_packet": evidence_packet_for_role(
                         state.research,
@@ -83,11 +86,14 @@ class EditorialStage:
                     "settings": context.settings,
                 },
                 constraints=(
-                    "return structured editorial beats only",
+                    "return structured reveal-ladder editorial beats only",
                     "do not invent unsupported factual claims",
                     "preserve the production brief",
+                    "follow the RetentionPlan when supplied; carry its viewer questions, tension, and transition hooks into beats",
                     "create enough beats for the target duration; an 8 minute episode needs roughly 6 to 10 beats",
                     "each beat needs a concrete visual_anchor and a clear audience question, tension, or turn",
+                    "do not plan music, SFX, detailed templates, shot prompts, or render mechanics",
+                    "the first beat should support a clear narrated hook unless the user explicitly asked for a silent teaser",
                     "when research is required but not collected, mark beats with source_notes placeholders instead of inventing sources",
                     "when research sources are supplied, attach source_notes, source_ids, or claim_ids to factual beats",
                 ),
@@ -188,6 +194,47 @@ def _editorial_from_intent(
     )
 
 
+def _with_retention_metadata(editorial: EditorialPlan, retention: RetentionPlan | None) -> EditorialPlan:
+    if retention is None:
+        return editorial
+    retention_beats = retention.scene_beats
+    if not retention_beats:
+        return EditorialPlan(
+            title=editorial.title,
+            premise=editorial.premise,
+            beats=editorial.beats,
+            metadata={**editorial.metadata, "retention": _retention_summary(retention)},
+        )
+    beats: list[EditorialBeat] = []
+    for index, beat in enumerate(editorial.beats):
+        retention_beat = retention_beats[min(index, len(retention_beats) - 1)]
+        metadata = dict(beat.metadata)
+        metadata.setdefault("retention_role", retention_beat.role)
+        metadata.setdefault("viewer_question", retention_beat.viewer_question)
+        metadata.setdefault("tension", retention_beat.tension)
+        metadata.setdefault("transition_hook", retention_beat.transition_hook)
+        metadata.setdefault("retention_devices", retention_beat.devices)
+        beats.append(replace(beat, metadata=metadata))
+    return EditorialPlan(
+        title=editorial.title,
+        premise=editorial.premise,
+        beats=tuple(beats),
+        metadata={**editorial.metadata, "retention": _retention_summary(retention)},
+    )
+
+
+def _retention_summary(retention: RetentionPlan) -> dict[str, Any]:
+    return {
+        "core_question": retention.core_question,
+        "opening_hook": retention.opening_hook,
+        "viewer_implication": retention.viewer_implication,
+        "reveal_ladder": retention.reveal_ladder,
+        "closing_payoff": retention.closing_payoff,
+        "direct_address_guidance": retention.direct_address_guidance,
+        "source": retention.metadata.get("source"),
+    }
+
+
 def _validate_story_editor_intent(intent: dict[str, Any], *, research_supplied: bool = False) -> None:
     beats = intent.get("beats")
     if not isinstance(beats, list) or not beats:
@@ -247,6 +294,11 @@ def _beats_from_intent(value: Any, *, research=None) -> tuple[EditorialBeat, ...
                     if value
                 }
             )
+            metadata = _with_research_fallback_metadata(
+                metadata,
+                focus=" ".join(str(item.get(key) or "") for key in ("summary", "text", "purpose", "visual_anchor", "tension", "turn")),
+                research=research,
+            )
         else:
             continue
         if not summary:
@@ -260,6 +312,38 @@ def _beats_from_intent(value: Any, *, research=None) -> tuple[EditorialBeat, ...
             )
         )
     return tuple(beats)
+
+
+def _with_research_fallback_metadata(metadata: dict[str, Any], *, focus: str, research) -> dict[str, Any]:
+    if research is None:
+        return metadata
+    if _string_tuple(metadata.get("source_ids")) or _string_tuple(metadata.get("claim_ids")):
+        return metadata
+    claim = _best_claim_for_focus(focus, getattr(research, "claims", ()))
+    if claim is None:
+        return metadata
+    updated = dict(metadata)
+    updated["claim_ids"] = (claim.claim_id,)
+    updated["source_ids"] = claim.source_ids
+    if not _string_tuple(updated.get("source_notes")):
+        updated["source_notes"] = (claim.text,)
+    return updated
+
+
+def _best_claim_for_focus(focus: str, claims) -> Any | None:
+    focus_tokens = _tokens(focus)
+    if not focus_tokens:
+        return None
+    candidates = []
+    for claim in claims:
+        if getattr(claim, "status", "verified") == "unsupported" or not getattr(claim, "source_ids", ()):
+            continue
+        overlap = len(focus_tokens & _tokens(getattr(claim, "text", "")))
+        if overlap >= 2:
+            candidates.append((overlap, getattr(claim, "claim_id", ""), claim))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: (item[0], item[1]))[2]
 
 
 def _string_or_none(value: Any) -> str | None:
@@ -282,6 +366,14 @@ def _string_tuple(value: Any) -> tuple[str, ...]:
     if isinstance(value, (list, tuple)):
         return tuple(str(item).strip() for item in value if str(item).strip())
     return ()
+
+
+def _tokens(value: object) -> set[str]:
+    return {
+        token
+        for token in re.findall(r"[a-z0-9]+", str(value or "").lower())
+        if len(token) > 3
+    }
 
 
 def _has_evidence_fields(value: dict[str, Any]) -> bool:

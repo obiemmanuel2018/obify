@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from obify.agents.base import AgentRole
 
@@ -21,6 +21,7 @@ class AgentOutputBase(BaseModel):
     notes: list[str] = Field(default_factory=list)
     messages: list[AgentMessageOutput] = Field(default_factory=list)
     confidence: float | None = Field(default=None, ge=0, le=1)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class ProducerIntentOutput(BaseModel):
@@ -36,8 +37,7 @@ class ProducerIntentOutput(BaseModel):
     format: str | None = None
     tone: str | None = None
     target_duration_sec: float | None = None
-    visual_style: str | None = None
-    template_strategy: str | None = None
+    visual_identity: dict[str, Any] = Field(default_factory=dict)
     risks: list[str] = Field(default_factory=list)
 
 
@@ -110,7 +110,6 @@ class SceneWriterSegmentOutput(BaseModel):
     music_note: str | None = None
     sfx_note: str | None = None
     timing_risk: str | None = None
-    template_tags: list[str] = Field(default_factory=list)
     retention_role: str | None = None
     viewer_question: str | None = None
     tension: str | None = None
@@ -154,7 +153,6 @@ class VisualDirectorClipDirectionOutput(BaseModel):
     negative_prompt: str | None = None
     composition_notes: list[str] = Field(default_factory=list)
     continuity_notes: list[str] = Field(default_factory=list)
-    template_fit_notes: list[str] = Field(default_factory=list)
     generation_priority: Literal["low", "normal", "high"] = "normal"
     provider_model: str | None = None
 
@@ -168,28 +166,18 @@ class VisualDirectorIntentOutput(BaseModel):
     negative_prompt: str | None = None
     composition_notes: list[str] = Field(default_factory=list)
     continuity_notes: list[str] = Field(default_factory=list)
-    template_fit_notes: list[str] = Field(default_factory=list)
     generation_priority: Literal["low", "normal", "high"] = "normal"
     provider_model: str | None = None
-    scene_visual_style: str | None = None
+    scene_visual_identity: dict[str, Any] = Field(default_factory=dict)
     scene_continuity_notes: list[str] = Field(default_factory=list)
-    scene_template_fit_notes: list[str] = Field(default_factory=list)
     clip_directions: list[VisualDirectorClipDirectionOutput] = Field(default_factory=list)
-
-
-class CopyDirectorIntentOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    text: str
-    role: Literal["title", "lower_third", "caption", "quote", "chapter", "timeline", "date", "cta", "generic"] = "generic"
-    rationale: str | None = None
 
 
 class QualityReviewerFindingOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     severity: Literal["info", "warning", "error"]
-    category: Literal["editorial", "timing", "visual", "audio", "template", "render", "publishability"]
+    category: Literal["editorial", "timing", "visual", "audio", "render", "publishability"]
     message: str
     fix_hint: str | None = None
     scene_id: str | None = None
@@ -204,7 +192,6 @@ class QualityReviewerIntentOutput(BaseModel):
     story_score: float | None = Field(default=None, ge=0, le=1)
     visual_score: float | None = Field(default=None, ge=0, le=1)
     audio_score: float | None = Field(default=None, ge=0, le=1)
-    template_score: float | None = Field(default=None, ge=0, le=1)
     publishability_score: float | None = Field(default=None, ge=0, le=1)
     strengths: list[str] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
@@ -217,6 +204,34 @@ class GenericIntentOutput(BaseModel):
 
 class ProducerAgentOutput(AgentOutputBase):
     intent: ProducerIntentOutput
+
+
+class PlanDirectorIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    production_brief: ProducerIntentOutput
+    retention: RetentionDirectorIntentOutput
+    editorial: StoryEditorIntentOutput
+
+
+class PlanDirectorAgentOutput(AgentOutputBase):
+    intent: PlanDirectorIntentOutput
+
+    @model_validator(mode="before")
+    @classmethod
+    def _wrap_top_level_bundle(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or "intent" in value:
+            return value
+        bundle_keys = ("production_brief", "retention", "editorial")
+        if not all(key in value for key in bundle_keys):
+            return value
+        return {
+            "intent": {key: value[key] for key in bundle_keys},
+            "notes": value.get("notes", []),
+            "messages": value.get("messages", []),
+            "confidence": value.get("confidence"),
+            "metadata": value.get("metadata", {}),
+        }
 
 
 class StoryEditorAgentOutput(AgentOutputBase):
@@ -239,10 +254,6 @@ class VisualDirectorAgentOutput(AgentOutputBase):
     intent: VisualDirectorIntentOutput
 
 
-class CopyDirectorAgentOutput(AgentOutputBase):
-    intent: CopyDirectorIntentOutput
-
-
 class QualityReviewerAgentOutput(AgentOutputBase):
     intent: QualityReviewerIntentOutput
 
@@ -254,6 +265,8 @@ class GenericAgentOutput(AgentOutputBase):
 def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
     """Return the native provider structured-output model for an Obify agent role."""
 
+    if role == "plan_director":
+        return PlanDirectorAgentOutput
     if role == "producer":
         return ProducerAgentOutput
     if role == "story_editor":
@@ -266,8 +279,6 @@ def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
         return VoiceDirectorAgentOutput
     if role == "visual_director":
         return VisualDirectorAgentOutput
-    if role == "copy_director":
-        return CopyDirectorAgentOutput
     if role == "quality_reviewer":
         return QualityReviewerAgentOutput
     return None

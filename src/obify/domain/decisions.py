@@ -30,26 +30,3 @@ class AssetDecisionPlan:
 
     decisions: tuple[AssetDecision, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class TemplateUsage:
-    """Template use at scene or clip level, independent of renderer execution."""
-
-    usage_id: str
-    template_id: str
-    renderer: str
-    scene_id: str | None = None
-    clip_id: str | None = None
-    role: str | None = None
-    slot_ids: tuple[str, ...] = ()
-    reason: str | None = None
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class TemplateUsagePlan:
-    """Renderer-neutral template usage plan for the episode."""
-
-    usages: tuple[TemplateUsage, ...] = ()
-    metadata: dict[str, Any] = field(default_factory=dict)

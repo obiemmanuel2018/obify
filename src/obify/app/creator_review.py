@@ -42,7 +42,7 @@ def build_creator_review_actions(episode: Path, summary: dict[str, Any] | None =
     audio_mix_status = str(auto_repair.get("audio_mix_status") or "unknown")
     needs_visual = "visual" in categories
     needs_audio = "audio" in categories or audio_mix_status in {"failed", "skipped", "unknown"}
-    needs_rerender = bool(categories.intersection({"render", "template", "timing"})) or status in {
+    needs_rerender = bool(categories.intersection({"render", "timing"})) or status in {
         "incomplete",
         "needs_revision",
     }
@@ -88,7 +88,7 @@ def build_creator_review_actions(episode: Path, summary: dict[str, Any] | None =
             "Rerender draft",
             needs_rerender,
             f"obify produce {episode_arg}",
-            "Render, template, timing, or incomplete-output findings were found."
+            "Render, timing, or incomplete-output findings were found."
             if needs_rerender
             else "Rerender is not the recommended next action for this summary.",
         ),

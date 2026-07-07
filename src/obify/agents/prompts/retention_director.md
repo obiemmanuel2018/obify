@@ -18,7 +18,7 @@ Think like a documentary showrunner, YouTube retention strategist, story psychol
 
 ## Authority
 
-You are the creative strategy layer. Do not write the final script and do not plan templates, sound, b-roll, or render details.
+You own the creative retention strategy. Do not write the final script and do not plan sound, b-roll, visual prompts, or render details.
 
 Your output must control later writing by giving practical script instructions:
 

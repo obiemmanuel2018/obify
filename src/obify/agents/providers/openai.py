@@ -33,7 +33,7 @@ class OpenAIAgentProviderClient:
         if not self.api_key:
             raise OpenAIAgentProviderError("missing OpenAI API key in settings.yaml")
         try:
-            from agents import Agent, ModelSettings, Runner
+            from agents import Agent, AgentOutputSchema, ModelSettings, Runner
         except ImportError as exc:
             raise OpenAIAgentProviderError(
                 "OpenAI Agents SDK is not installed. Install the 'agents' optional dependencies."
@@ -49,7 +49,7 @@ class OpenAIAgentProviderClient:
                 "model_settings": ModelSettings(temperature=temperature),
             }
             if output_model is not None:
-                agent_kwargs["output_type"] = output_model
+                agent_kwargs["output_type"] = AgentOutputSchema(output_model, strict_json_schema=False)
             agent = Agent(**agent_kwargs)
             result = Runner.run_sync(agent, prompt)
         except Exception as exc:  # pragma: no cover - exercised by provider integration tests.

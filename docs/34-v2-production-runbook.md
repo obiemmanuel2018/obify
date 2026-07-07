@@ -1,21 +1,17 @@
 # Obify Production Runbook
 
 This is the supported operator path for producing a finished Obify episode.
-Obify keeps the creative work, template routing, rendering, assembly, review, and
-human sign-off in one persisted pipeline. FFmpeg remains the dependable default;
-After Effects is optional and uses Nexrender when a scene needs a mapped AE
-template.
+Obify keeps the creative work, layout planning, rendering, assembly, review, and
+human sign-off in one persisted pipeline. FFmpeg is the supported renderer;
+scene layouts are native Obify structures rendered into the final MP4.
 
-## Choose A Mode
+## Supported Mode
 
-Use `ffmpeg` for a dependable fully local episode. Use `hybrid` when AE scenes
-can add polish but FFmpeg should still complete the rest of the episode. Use
-`after_effects` only when every selected scene must be rendered through AE.
+Obify currently supports one production mode: `ffmpeg`. Layouts are planned as
+part of prepare and rendered with the FFmpeg pipeline.
 
 ```text
-ffmpeg          FFmpeg/static templates only; safest default.
-hybrid          Prefer AE where suitable, with FFmpeg fallback.
-after_effects   Require AE; block clearly if it cannot render.
+ffmpeg          Native Obify layouts rendered by FFmpeg; safest supported path.
 ```
 
 ## FFmpeg-Only Episode
@@ -103,43 +99,24 @@ before bulk production. After the pilot is healthy, use the
 [real channel release candidate runbook](39-real-channel-release-candidate-runbook.md)
 to prove one publish-profile episode end to end before creator review.
 
-## Add An After Effects Template
+## Layout Rendering
 
-Install the vendor project as an Obify template package, inspect its actual
-composition and layers, and validate its mapping before asking a scene to use
-it:
+Obify uses built-in layouts such as photo cards, lower thirds, quote cards,
+chapter cards, timelines, document cards, and cinematic openers. Layout planning
+happens during `obify prepare`, after timing, visuals, copy, sound, and asset
+decisions are available.
 
-```powershell
-obify ae template install C:\path\to\template-folder --name documentary-lower-thirds
-obify ae template preflight documentary-lower-thirds --probe-project
-obify ae template inspect documentary-lower-thirds
-obify ae template map validate documentary-lower-thirds
-obify ae template trust documentary-lower-thirds --confirm-license
-```
-
-The final command confirms that you reviewed the vendor licence and package.
-Obify intentionally does not make that decision for you. Use `obify templates
-install` to add a renderer-neutral library record that makes the template
-available to Creative Director routing for a channel or episode.
-
-## Hybrid Or AE Episode
-
-Run hybrid first for a vendor template unless the project has already been
-validated as a complete episode system:
+Use this path for production work:
 
 ```powershell
-obify run <episode> --production-mode hybrid --execute-render --execute-nexrender --require-rendered-assembly
-obify inspect <episode>
+obify plan <episode>
+obify prepare <episode>
+obify render <episode>
+obify review <episode>
 ```
 
-`--execute-nexrender` uses the configured local Nexrender CLI and `aerender`.
-It requires a mapped and trust-approved template. When the runner, mapping, or
-environment is not ready, Obify writes a handoff JSON with the exact cause
-instead of reporting a false render success.
-
-Final assembly handles different renderer outputs: compatible streams are
-concatenated directly; incompatible dimensions, frame rates, codecs, or audio
-layouts are normalized to a 1920x1080, 25fps H.264/AAC final timeline.
+If a rendered scene looks weak, improve the upstream script, visual direction,
+copy, media, or layout selection rather than adding a separate renderer.
 
 ## Recovery And Approval
 
@@ -158,6 +135,3 @@ obify approve <episode> --decision approve
 obify approve <episode> --decision approve_with_notes --note "Approved after caption check."
 obify approve <episode> --decision revision_requested --note "Replace scene 4 image and rebalance music."
 ```
-
-The deprecated direct `after-effects-automation` renderer is not supported.
-All After Effects execution goes through the Nexrender path above.

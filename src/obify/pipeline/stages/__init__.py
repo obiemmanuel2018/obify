@@ -1,6 +1,10 @@
-"""Pipeline stages convert agent intent and generated media into renderable plans."""
+"""Pipeline stages grouped by the creator workflow.
 
-from obify.pipeline.stages.asset_stage import (
+The public package exports stay flat so callers can import stages by capability
+without caring which workflow folder owns the implementation.
+"""
+
+from obify.pipeline.stages.prepare.asset_stage import (
     AssetProvider,
     AssetStage,
     DeterministicImageProvider,
@@ -12,36 +16,32 @@ from obify.pipeline.stages.asset_stage import (
     RoutedAssetProvider,
     VideoAssetProvider,
 )
-from obify.pipeline.stages.asset_decision_stage import AssetDecisionError, AssetDecisionStage
-from obify.pipeline.stages.assembly_stage import AssemblyStage
-from obify.pipeline.stages.audio_mix_stage import AudioMixStage
-from obify.pipeline.stages.character_reference_stage import CharacterReferenceStage
-from obify.pipeline.stages.clip_planning_stage import ClipPlanningStage
-from obify.pipeline.stages.continuity_stage import ContinuityError, ContinuityStage
-from obify.pipeline.stages.copy_stage import CopyStage
-from obify.pipeline.stages.editorial_stage import EditorialStage
-from obify.pipeline.stages.evidence_binder_stage import EvidenceBinderStage
-from obify.pipeline.stages.plan_quality_stage import PlanQualityStage
-from obify.pipeline.stages.production_brief_stage import ProductionBriefStage
-from obify.pipeline.stages.research_stage import BriefResearchStage, ResearchRequiredError, ResearchStage
-from obify.pipeline.stages.retention_stage import RetentionStage, RetentionStageError
-from obify.pipeline.stages.render_stage import RenderStage
-from obify.pipeline.stages.review_stage import ReviewStage
-from obify.pipeline.stages.scene_stage import SceneStage
-from obify.pipeline.stages.script_stage import ScriptStage
-from obify.pipeline.stages.script_quality_stage import ScriptQualityStage
-from obify.pipeline.stages.source_grounding_repair_stage import SourceGroundingRepairStage
-from obify.pipeline.stages.sound_stage import SoundStage
-from obify.pipeline.stages.template_readiness_stage import TemplateReadinessError, TemplateReadinessStage
-from obify.pipeline.stages.template_stage import TemplateStage
-from obify.pipeline.stages.template_direction_stage import TemplateDirectionStage
-from obify.pipeline.stages.template_timing_stage import TemplateTimingStage
-from obify.pipeline.stages.timing_stage import TimingAlignmentError, TimingStage
-from obify.pipeline.stages.visual_stage import VisualStage, VisualStageError
-from obify.pipeline.stages.visual_quality_stage import VisualQualityError, VisualQualityStage
-from obify.pipeline.stages.visual_repair_stage import VisualRepairError, VisualRepairStage
-from obify.pipeline.stages.voiceover_stage import FakeVoiceoverProvider, VoiceoverProvider, VoiceoverStage
-from obify.pipeline.stages.voiceover_direction_stage import VoiceoverDirectionError, VoiceoverDirectionStage
+from obify.pipeline.stages.prepare.asset_decision_stage import AssetDecisionError, AssetDecisionStage
+from obify.pipeline.stages.prepare.character_reference_stage import CharacterReferenceStage
+from obify.pipeline.stages.prepare.clip_planning_stage import ClipPlanningStage
+from obify.pipeline.stages.prepare.continuity_stage import ContinuityError, ContinuityStage
+from obify.pipeline.stages.prepare.sound_stage import SoundStage
+from obify.pipeline.stages.prepare.timing_stage import TimingAlignmentError, TimingStage
+from obify.pipeline.stages.prepare.visual_stage import VisualStage, VisualStageError
+from obify.pipeline.stages.prepare.visual_quality_stage import VisualQualityError, VisualQualityStage
+from obify.pipeline.stages.prepare.visual_repair_stage import VisualRepairError, VisualRepairStage
+from obify.pipeline.stages.prepare.voiceover_direction_stage import VoiceoverDirectionError, VoiceoverDirectionStage
+from obify.pipeline.stages.prepare.voiceover_stage import FakeVoiceoverProvider, VoiceoverProvider, VoiceoverStage
+from obify.pipeline.stages.plan.editorial_stage import EditorialStage
+from obify.pipeline.stages.plan.evidence_binder_stage import EvidenceBinderStage
+from obify.pipeline.stages.plan.plan_quality_stage import PlanQualityStage
+from obify.pipeline.stages.plan.planning_bundle_stage import PlanningBundleStage, PlanningBundleStageError
+from obify.pipeline.stages.plan.production_brief_stage import ProductionBriefStage
+from obify.pipeline.stages.plan.research_stage import BriefResearchStage, ResearchRequiredError, ResearchStage
+from obify.pipeline.stages.plan.retention_stage import RetentionStage, RetentionStageError
+from obify.pipeline.stages.plan.scene_stage import SceneStage
+from obify.pipeline.stages.plan.script_quality_stage import ScriptQualityStage
+from obify.pipeline.stages.plan.script_stage import ScriptStage
+from obify.pipeline.stages.plan.source_grounding_repair_stage import SourceGroundingRepairStage
+from obify.pipeline.stages.render.assembly_stage import AssemblyStage
+from obify.pipeline.stages.render.audio_mix_stage import AudioMixStage
+from obify.pipeline.stages.render.render_stage import RenderStage
+from obify.pipeline.stages.review.review_stage import ReviewStage
 
 __all__ = [
     "AssetProvider",
@@ -55,7 +55,6 @@ __all__ = [
     "ClipPlanningStage",
     "ContinuityError",
     "ContinuityStage",
-    "CopyStage",
     "DeterministicImageProvider",
     "EditorialStage",
     "EvidenceBinderStage",
@@ -66,6 +65,8 @@ __all__ = [
     "PlaceholderAssetProvider",
     "PlaceholderVideoProvider",
     "PlanQualityStage",
+    "PlanningBundleStage",
+    "PlanningBundleStageError",
     "ProductionBriefStage",
     "ResearchRequiredError",
     "ResearchStage",
@@ -79,11 +80,6 @@ __all__ = [
     "ScriptQualityStage",
     "SourceGroundingRepairStage",
     "SoundStage",
-    "TemplateStage",
-    "TemplateDirectionStage",
-    "TemplateTimingStage",
-    "TemplateReadinessError",
-    "TemplateReadinessStage",
     "TimingAlignmentError",
     "TimingStage",
     "VisualStage",

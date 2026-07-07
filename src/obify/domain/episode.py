@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 
 EpisodeFormat = Literal["short", "standard", "longform"]
-ProductionMode = Literal["ffmpeg", "template", "after_effects", "hybrid"]
+ProductionMode = Literal["ffmpeg"]
 
 
 @dataclass(frozen=True)

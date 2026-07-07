@@ -26,7 +26,7 @@ class AssetRequest:
 
 @dataclass(frozen=True)
 class AssetRef:
-    """Resolved media or data artifact that can be consumed by templates/renderers."""
+    """Resolved media or data artifact that can be consumed by renderers."""
 
     asset_id: str
     kind: AssetKind

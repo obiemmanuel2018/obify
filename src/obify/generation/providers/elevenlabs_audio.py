@@ -71,9 +71,10 @@ class ElevenLabsAudioProvider:
         if request.kind != self.kind:
             raise ElevenLabsAudioProviderError(f"{self.kind} provider cannot generate {request.kind!r}")
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        prompt = _instrumental_music_prompt(request.prompt or "") if self.kind == "music" else request.prompt or ""
         self.client.generate(
             kind=self.kind,
-            prompt=request.prompt or "",
+            prompt=prompt,
             duration_sec=request.duration_sec,
             output_path=output_path,
         )
@@ -97,7 +98,7 @@ class ElevenLabsAudioProvider:
 
 def _request_for(kind: AudioKind, prompt: str, duration_sec: float | None) -> tuple[str, dict[str, object]]:
     if kind == "music":
-        payload: dict[str, object] = {"prompt": prompt}
+        payload: dict[str, object] = {"prompt": _instrumental_music_prompt(prompt)}
         if duration_sec is not None:
             payload["music_length_ms"] = max(1_000, round(duration_sec * 1_000))
         return "/music", payload
@@ -105,6 +106,15 @@ def _request_for(kind: AudioKind, prompt: str, duration_sec: float | None) -> tu
     if duration_sec is not None:
         payload["duration_seconds"] = min(30.0, max(0.5, duration_sec))
     return "/sound-generation", payload
+
+
+def _instrumental_music_prompt(prompt: str) -> str:
+    policy = "Instrumental score only. No vocals, no singing, no lyrics, no spoken words, no choir, no humming."
+    clean = " ".join(str(prompt or "").split()).strip()
+    lower = clean.lower()
+    if "instrumental" in lower and "no vocals" in lower and "no lyrics" in lower:
+        return clean
+    return f"{clean}. {policy}" if clean else policy
 
 
 def _http_error_detail(exc: HTTPError) -> str:

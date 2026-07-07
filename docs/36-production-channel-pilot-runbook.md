@@ -11,7 +11,7 @@ Prove that a real channel can run through the clean V2 contract:
 - configured providers load from Obify settings
 - image, voiceover, music, and SFX assets are generated or imported
 - visual quality review and repair are enforced when configured
-- templates are directed and checked for readiness
+- FFmpeg-native layouts are planned and checked through render/review
 - FFmpeg or the selected renderer creates scene segments
 - final assembly and audio mix are produced
 - automated review passes with zero warnings
@@ -58,19 +58,6 @@ obify pilot run <episode> --require-media-ready
 
 Use this when the episode depends on local creator-supplied media and missing
 files should block the pilot.
-
-```powershell
-obify pilot run <episode> --require-template-ready
-```
-
-Use this when template assignment and slot coverage must be ready before render.
-
-```powershell
-obify pilot run <episode> --production-mode hybrid
-```
-
-Use this when the episode may route some scenes through After Effects or other
-template renderers while still allowing FFmpeg/static scenes.
 
 ```powershell
 obify pilot run <episode> --research-backed

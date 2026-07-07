@@ -43,7 +43,7 @@ Use optional fields when useful:
 - `character_ids`
 - `lower_third`, `title_card`
 
-Do not plan music, SFX, detailed template tags, shot prompts, or render mechanics. Later production stages own those details.
+Do not plan music, SFX, detailed shot prompts, or render mechanics. Later production stages own those details.
 
 ## Editorial Rules
 

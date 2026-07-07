@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 
-ClipKind = Literal["image", "video", "template", "broll", "graphic"]
+ClipKind = Literal["image", "video", "broll", "graphic"]
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,6 @@ class Clip:
     narration: str | None = None
     visual_brief: str | None = None
     character_ids: tuple[str, ...] = ()
-    template_role: str | None = None
     motion_style: str | None = None
     asset_request_ids: tuple[str, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)

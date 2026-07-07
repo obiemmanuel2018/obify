@@ -21,7 +21,6 @@ class ProductionBrief:
     research_need: ResearchNeed = "none"
     story_arc: tuple[str, ...] = ()
     source_constraints: tuple[str, ...] = ()
-    visual_style: str | None = None
-    template_strategy: str | None = None
+    visual_identity: dict[str, Any] = field(default_factory=dict)
     risks: tuple[str, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)

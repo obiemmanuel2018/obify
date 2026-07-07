@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Iterable
+from dataclasses import replace
 from typing import Protocol, runtime_checkable
 
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.persistence import PipelineStatePersistence
+from obify.pipeline.progress import NullProgressReporter, ProgressReporter
 from obify.pipeline.stage_cache import (
     stage_cache_fingerprint,
     stamp_stage_cache_metadata,
@@ -33,28 +36,63 @@ class CacheAwarePipelineStage(PipelineStage, Protocol):
 class PipelineOrchestrator:
     """Small stage runner; real creative logic belongs inside stages."""
 
-    def __init__(self, stages: Iterable[PipelineStage], *, persist_state: bool = True):
+    def __init__(
+        self,
+        stages: Iterable[PipelineStage],
+        *,
+        persist_state: bool = True,
+        progress: ProgressReporter | None = None,
+        progress_label: str = "run",
+        prune_missing_plans: bool = True,
+    ):
         self.stages = tuple(stages)
         self.persistence = PipelineStatePersistence(enabled=persist_state)
+        self.progress = progress or NullProgressReporter()
+        self.progress_label = progress_label
+        self.prune_missing_plans = prune_missing_plans
 
     def run(self, context: PipelineContext, state: PipelineState | None = None) -> PipelineState:
+        if context.progress is not self.progress:
+            context = replace(context, progress=self.progress)
         current = state or PipelineState()
-        for stage in self.stages:
+        self.progress.run_started(context, tuple(stage.name for stage in self.stages), label=self.progress_label)
+        for index, stage in enumerate(self.stages, start=1):
+            stage_started = time.perf_counter()
+            self.progress.stage_started(stage.name, index=index, total=len(self.stages))
             input_fingerprint = _stage_cache_fingerprint(stage, context, current)
-            current, reused = try_reuse_cached_stage(
-                context,
-                current,
-                stage_name=stage.name,
-                input_fingerprint=input_fingerprint,
-            )
-            if not reused:
-                current = stage.run(context, current)
-                current = stamp_stage_cache_metadata(
+            try:
+                current, reused = try_reuse_cached_stage(
+                    context,
                     current,
                     stage_name=stage.name,
                     input_fingerprint=input_fingerprint,
                 )
-            self.persistence.persist(context, current, stage_name=stage.name, prune_missing_plans=not reused)
+                if not reused:
+                    current = stage.run(context, current)
+                    current = stamp_stage_cache_metadata(
+                        current,
+                        stage_name=stage.name,
+                        input_fingerprint=input_fingerprint,
+                    )
+                self.persistence.persist(
+                    context,
+                    current,
+                    stage_name=stage.name,
+                    prune_missing_plans=self.prune_missing_plans and not reused,
+                )
+            except Exception as exc:
+                self.progress.stage_failed(
+                    stage.name,
+                    duration_sec=time.perf_counter() - stage_started,
+                    error=exc,
+                )
+                raise
+            self.progress.stage_finished(
+                stage.name,
+                duration_sec=time.perf_counter() - stage_started,
+                cached=reused,
+            )
+        self.progress.run_finished(context)
         return current
 
 

@@ -47,6 +47,8 @@ def evidence_packet_for_role(
         claims=tuple(_claim_payload(claim) for claim in selected_claims),
         sources=tuple(_source_payload(source, include_notes=_include_source_notes(role)) for source in selected_sources),
         uncertainties=tuple(_trim(item, 400) for item in dossier.uncertainties[: _uncertainty_limit(role)]),
+        timeline=tuple(_timeline_payload(item) for item in dossier.timeline[: _timeline_limit(role)]),
+        quotes=tuple(_quote_payload(item) for item in dossier.quotes[: _quote_limit(role)]),
         visual_opportunities=tuple(_trim(item, 280) for item in dossier.visual_opportunities[:6]),
         instructions=_instructions_for_role(role),
         metadata={
@@ -81,7 +83,6 @@ def evidence_packets_for_agents(
             "creative_director",
             "visual_director",
             "sound_director",
-            "copy_director",
             "quality_reviewer",
         )
         if (packet := evidence_packet_for_role(dossier, role, focus_text=focus_text)) is not None
@@ -99,7 +100,7 @@ def persist_evidence_packets(
     packets = evidence_packets_for_agents(dossier, focus_text=focus_text)
     if not packets:
         return packets
-    context.ensure_layout()
+    context.ensure_structure()
     context.manifests.write_json(context.cache.plan_artifact("research-evidence-packets"), packets)
     return packets
 
@@ -190,6 +191,32 @@ def _source_payload(source: ResearchSource, *, include_notes: bool) -> dict[str,
     }
 
 
+def _timeline_payload(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in {
+            "date": _trim(item.get("date") or item.get("year") or item.get("time"), 80),
+            "event": _trim(item.get("event") or item.get("title") or item.get("description"), 320),
+            "source_ids": _string_tuple(item.get("source_ids")),
+            "claim_ids": _string_tuple(item.get("claim_ids")),
+        }.items()
+        if value not in (None, "", ())
+    }
+
+
+def _quote_payload(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in {
+            "text": _trim(item.get("text") or item.get("quote"), 360),
+            "speaker": _trim(item.get("speaker") or item.get("source"), 120),
+            "source_ids": _string_tuple(item.get("source_ids")),
+            "claim_ids": _string_tuple(item.get("claim_ids")),
+        }.items()
+        if value not in (None, "", ())
+    }
+
+
 def _instructions_for_role(role: str) -> tuple[str, ...]:
     common = (
         "Use only packet claim_ids/source_ids for factual claims.",
@@ -218,14 +245,14 @@ def _instructions_for_role(role: str) -> tuple[str, ...]:
             "Do not put readable factual text inside generated images.",
         ),
         "quality_reviewer": (
-            "Check whether script, visuals, and copy stayed inside the evidence packet.",
+            "Check whether script, visuals, and sound stayed inside the evidence packet.",
         ),
     }
     return (*common, *role_specific.get(role, ()))
 
 
 def _default_claim_limit(role: str) -> int:
-    if role in {"visual_director", "sound_director", "copy_director"}:
+    if role in {"visual_director", "sound_director"}:
         return 5
     if role == "quality_reviewer":
         return 16
@@ -233,7 +260,7 @@ def _default_claim_limit(role: str) -> int:
 
 
 def _default_source_limit(role: str) -> int:
-    if role in {"visual_director", "sound_director", "copy_director"}:
+    if role in {"visual_director", "sound_director"}:
         return 4
     if role == "quality_reviewer":
         return 10
@@ -246,6 +273,14 @@ def _summary_limit(role: str) -> int:
 
 def _uncertainty_limit(role: str) -> int:
     return 8 if role in {"producer", "story_editor", "scene_writer", "quality_reviewer"} else 4
+
+
+def _timeline_limit(role: str) -> int:
+    return 8 if role in {"producer", "story_editor", "scene_writer", "visual_director", "quality_reviewer"} else 4
+
+
+def _quote_limit(role: str) -> int:
+    return 6 if role in {"story_editor", "scene_writer", "quality_reviewer"} else 3
 
 
 def _include_source_notes(role: str) -> bool:

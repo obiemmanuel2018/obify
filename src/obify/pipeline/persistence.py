@@ -14,9 +14,9 @@ from obify.domain import (
     AssetPlan,
     ClipPlan,
     ContinuityPlan,
-    CopyPlan,
     EditorialPlan,
     EpisodePlan,
+    MotionPlan,
     ProductionBrief,
     ResearchDossier,
     RetentionPlan,
@@ -25,10 +25,6 @@ from obify.domain import (
     ScenePlan,
     ScriptPlan,
     ScriptSegment,
-    TemplatePlan,
-    TemplateDirectionPlan,
-    TemplateTimingPlan,
-    TemplateUsagePlan,
     TimingPlan,
     VoiceoverAlignment,
     VoiceoverChunkPlan,
@@ -53,12 +49,8 @@ PLAN_ATTRS: tuple[tuple[str, str], ...] = (
     ("asset_decisions", "asset-decision-plan"),
     ("assets", "asset-plan"),
     ("continuity", "continuity-plan"),
-    ("copy", "copy-plan"),
+    ("motion", "motion-plan"),
     ("visual_quality", "visual-quality-plan"),
-    ("template_direction", "template-direction-plan"),
-    ("template_usage", "template-usage-plan"),
-    ("templates", "template-plan"),
-    ("template_timing", "template-timing-plan"),
     ("render", "render-plan"),
     ("assembly", "assembly-plan"),
     ("review", "review-report"),
@@ -80,12 +72,8 @@ PLAN_LOADERS: tuple[tuple[str, str, type[Any]], ...] = (
     ("asset_decisions", "asset-decision-plan", AssetDecisionPlan),
     ("assets", "asset-plan", AssetPlan),
     ("continuity", "continuity-plan", ContinuityPlan),
-    ("copy", "copy-plan", CopyPlan),
+    ("motion", "motion-plan", MotionPlan),
     ("visual_quality", "visual-quality-plan", VisualQualityPlan),
-    ("template_direction", "template-direction-plan", TemplateDirectionPlan),
-    ("template_usage", "template-usage-plan", TemplateUsagePlan),
-    ("templates", "template-plan", TemplatePlan),
-    ("template_timing", "template-timing-plan", TemplateTimingPlan),
     ("render", "render-plan", RenderPlan),
     ("assembly", "assembly-plan", AssemblyPlan),
     ("review", "review-report", ReviewReport),
@@ -113,7 +101,7 @@ class PipelineStatePersistence:
     ) -> None:
         if not self.enabled:
             return
-        context.ensure_layout()
+        context.ensure_structure()
         _write_stage_snapshot(context, state, stage_name=stage_name)
         _write_plan_snapshots(context, state, prune_missing=prune_missing_plans)
         _write_pipeline_state(context, state, stage_name=stage_name)
@@ -171,18 +159,6 @@ def load_state_from_plans(context: PipelineContext) -> PipelineState:
             continue
         value = _dataclass_from_dict(model, _read_json(path))
         state = _state_with_attr(state, attr, value)
-    readiness_path = context.cache.plan_artifact("template-readiness")
-    if readiness_path.exists():
-        readiness_report = _read_json(readiness_path)
-        readiness = readiness_report.get("readiness") if isinstance(readiness_report.get("readiness"), dict) else {}
-        state = state.with_artifact(
-            "template_readiness",
-            {
-                "path": context.project.relative_path(readiness_path),
-                "status": str(readiness.get("status") or "unknown"),
-                "action_count": int(readiness.get("action_count") or 0),
-            },
-        )
     character_reference_path = context.cache.plan_artifact("character-reference-plan")
     if character_reference_path.exists():
         character_reference = _read_json(character_reference_path)
@@ -301,6 +277,16 @@ def _script_markdown(script: ScriptPlan) -> str:
     ]
     if script.synopsis:
         lines.extend(("## Synopsis", "", _creator_text(script.synopsis), ""))
+    retention_lines = _retention_markdown_lines(script)
+    if retention_lines:
+        lines.extend(("## Retention Spine", ""))
+        lines.extend(retention_lines)
+        lines.append("")
+    quality_lines = _script_quality_markdown_lines(script)
+    if quality_lines:
+        lines.extend(("## Quality Snapshot", ""))
+        lines.extend(quality_lines)
+        lines.append("")
     lines.extend(("## Script", ""))
     for index, segment in enumerate(script.segments, start=1):
         title = _creator_scene_title(segment, index)
@@ -360,6 +346,44 @@ def _production_notes_markdown(script: ScriptPlan) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _retention_markdown_lines(script: ScriptPlan) -> list[str]:
+    retention = script.metadata.get("retention") if isinstance(script.metadata, dict) else None
+    if not isinstance(retention, dict):
+        return []
+    fields = (
+        ("core_question", "Core Question"),
+        ("opening_hook", "Opening Hook"),
+        ("viewer_implication", "Viewer Implication"),
+        ("closing_payoff", "Closing Payoff"),
+        ("direct_address_guidance", "Direct Address"),
+    )
+    lines: list[str] = []
+    for key, label in fields:
+        value = _creator_text(retention.get(key))
+        if value:
+            lines.append(f"- **{label}:** {value}")
+    ladder = retention.get("reveal_ladder")
+    if isinstance(ladder, (list, tuple)) and ladder:
+        lines.append("- **Reveal Ladder:**")
+        lines.extend(f"  - {_creator_text(item)}" for item in ladder if str(item).strip())
+    return lines
+
+
+def _script_quality_markdown_lines(script: ScriptPlan) -> list[str]:
+    metadata = script.metadata or {}
+    status = metadata.get("script_quality_status")
+    score = metadata.get("script_quality_score")
+    findings = metadata.get("script_quality_findings")
+    lines: list[str] = []
+    if status not in (None, "", (), []):
+        lines.append(f"- **Status:** {_inline_value(status)}")
+    if score not in (None, "", (), []):
+        lines.append(f"- **Score:** {_inline_value(score)}")
+    if isinstance(findings, (list, tuple)) and findings:
+        lines.append(f"- **Findings:** {_inline_value(findings)}")
+    return lines
+
+
 def _technical_segment_metadata_lines(segment: ScriptSegment) -> list[str]:
     metadata = segment.metadata or {}
     fields = (
@@ -367,7 +391,6 @@ def _technical_segment_metadata_lines(segment: ScriptSegment) -> list[str]:
         ("source_ids", "Sources"),
         ("claim_ids", "Claims"),
         ("character_ids", "Characters"),
-        ("template_tags", "Template Tags"),
         ("lower_third", "Lower Third"),
         ("title_card", "Title Card"),
         ("music_note", "Music"),
@@ -514,11 +537,9 @@ def _state_index(state: PipelineState) -> dict[str, Any]:
         "asset_decisions": state.asset_decisions is not None,
         "assets": state.assets is not None,
         "continuity": state.continuity is not None,
-        "copy": state.copy is not None,
+        "motion": state.motion is not None,
+        "motion_clip_count": len(state.motion.clips) if state.motion is not None else 0,
         "visual_quality": state.visual_quality is not None,
-        "template_direction": state.template_direction is not None,
-        "template_usage": state.template_usage is not None,
-        "templates": state.templates is not None,
         "render": state.render is not None,
         "assembly": state.assembly is not None,
         "review": state.review is not None,
@@ -572,24 +593,16 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_voiceover_alignment(value)
     if attr == "clips":
         return state.with_clips(value)
-    if attr == "template_timing":
-        return state.with_template_timing(value)
     if attr == "asset_decisions":
         return state.with_asset_decisions(value)
     if attr == "assets":
         return state.with_assets(value)
     if attr == "continuity":
         return state.with_continuity(value)
-    if attr == "copy":
-        return state.with_copy(value)
+    if attr == "motion":
+        return state.with_motion(value)
     if attr == "visual_quality":
         return state.with_visual_quality(value)
-    if attr == "template_direction":
-        return state.with_template_direction(value)
-    if attr == "template_usage":
-        return state.with_template_usage(value)
-    if attr == "templates":
-        return state.with_templates(value)
     if attr == "render":
         return state.with_render(value)
     if attr == "assembly":
@@ -654,7 +667,6 @@ def _rehydrate_artifact_registry(context: PipelineContext, state: PipelineState)
                         "renderer": job.renderer,
                         "scene_id": job.scene_id,
                         "status": job.status,
-                        "template_assignment_id": job.template_assignment_id,
                         "rehydrated": True,
                     },
                 )

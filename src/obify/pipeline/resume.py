@@ -20,7 +20,6 @@ STANDARD_PRODUCTION_STAGE_ORDER: tuple[str, ...] = (
     "voiceover",
     "timing",
     "clip_planning",
-    "template_direction",
     "visual",
     "character_reference",
     "continuity",
@@ -29,8 +28,6 @@ STANDARD_PRODUCTION_STAGE_ORDER: tuple[str, ...] = (
     "assets",
     "visual_quality",
     "visual_repair",
-    "template",
-    "template_readiness",
     "render",
     "assembly",
     "audio_mix",
@@ -38,7 +35,6 @@ STANDARD_PRODUCTION_STAGE_ORDER: tuple[str, ...] = (
 )
 
 RESUME_STAGE_OPTION_FLAGS: dict[str, tuple[str, ...]] = {
-    "template_readiness": ("--require-template-ready",),
     "render": ("--execute-render",),
     "assembly": ("--require-rendered-assembly",),
 }
@@ -219,7 +215,6 @@ def _stage_is_complete(state: PipelineState, stage_name: str) -> bool:
         "voiceover": lambda item: item.timing is not None and item.timing.voiceover is not None,
         "timing": lambda item: item.timing is not None and bool(item.timing.cues),
         "clip_planning": lambda item: item.clips is not None and bool(item.clips.clips),
-        "template_direction": lambda item: item.template_direction is not None,
         "visual": _has_visual_requests,
         "character_reference": lambda item: "character_reference" in item.artifacts,
         "continuity": lambda item: item.continuity is not None,
@@ -228,8 +223,6 @@ def _stage_is_complete(state: PipelineState, stage_name: str) -> bool:
         "assets": _has_resolved_assets,
         "visual_quality": lambda item: item.visual_quality is not None,
         "visual_repair": lambda item: _visual_repair_is_complete(item),
-        "template": lambda item: item.templates is not None and bool(item.templates.assignments),
-        "template_readiness": lambda item: "template_readiness" in item.artifacts,
         "render": lambda item: item.render is not None and bool(item.render.jobs),
         "assembly": lambda item: item.assembly is not None,
         "audio_mix": lambda item: item.assembly is not None and "audio_mix_status" in item.assembly.metadata,

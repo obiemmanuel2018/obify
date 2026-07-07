@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 
 SceneRole = Literal["intro", "body", "timeline", "evidence", "transition", "outro"]
-BeatKind = Literal["image", "video", "text", "broll", "graphic", "template", "audio"]
+BeatKind = Literal["image", "video", "text", "broll", "graphic", "audio"]
 
 
 @dataclass(frozen=True)
@@ -35,5 +35,4 @@ class ScenePlan:
     estimated_duration_sec: float | None = None
     actual_duration_sec: float | None = None
     script_segment_ids: tuple[str, ...] = ()
-    desired_template_tags: tuple[str, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)

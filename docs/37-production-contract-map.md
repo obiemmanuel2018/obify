@@ -1,6 +1,6 @@
 # Production Contract Map
 
-This map supports `CREATIVE_ENGINE_PLAN.md` Gate 1.
+This map supports the current FFmpeg-layout production architecture.
 
 Each creative-engine feature must attach to one of these contracts.
 
@@ -13,7 +13,7 @@ Each creative-engine feature must attach to one of these contracts.
 | ClipPlan | `obify.domain.ClipPlan` | Clip planning stage, pending | Gate 5 |
 | CharacterPlan | `obify.domain.ContinuityPlan` and character registry | Continuity stage | Gate 6 |
 | AssetDecisionPlan | `obify.domain.AssetDecisionPlan` | Asset decision stage, pending | Gate 7 |
-| TemplateUsagePlan | `obify.domain.TemplateUsagePlan` | Template usage stage, pending | Gate 8 |
+| LayoutPlan | `obify.domain.LayoutPlan` | Layout stage | Gate 8 |
 | RenderPlan | `obify.domain.RenderPlan` | Render stage | Gate 8 |
 | ReviewReport | `obify.domain.ReviewReport` | Review stage | Gate 9 |
 | ApprovalRecord | `obify.domain.ApprovalRecord` | Approval command/stage, pending | Gate 9 |
@@ -27,7 +27,7 @@ ScriptPlan
 TimingPlan
 AssetPlan
 ContinuityPlan
-TemplatePlan
+LayoutPlan
 RenderPlan
 ReviewReport
 ```
@@ -40,7 +40,6 @@ ResearchDossier
 VoiceoverAlignment
 ClipPlan
 AssetDecisionPlan
-TemplateUsagePlan
 ApprovalRecord
 ```
 

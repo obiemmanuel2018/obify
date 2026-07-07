@@ -45,7 +45,6 @@ def build_publish_package(context: PipelineContext, state: PipelineState) -> dic
             "duration_sec": state.timing.duration_sec if state.timing is not None else None,
             "scene_count": len(state.scenes),
             "script_segment_count": len(script.segments) if script is not None else 0,
-            "template_assignment_count": len(state.templates.assignments) if state.templates is not None else 0,
             "audio_mix_status": state.assembly.metadata.get("audio_mix_status") if state.assembly is not None else None,
             "audio_mean_volume_db": state.assembly.metadata.get("audio_mean_volume_db") if state.assembly is not None else None,
             "audio_max_volume_db": state.assembly.metadata.get("audio_max_volume_db") if state.assembly is not None else None,
@@ -109,7 +108,6 @@ def _tags_for_state(state: PipelineState) -> tuple[str, ...]:
     raw.extend(_words(episode.title))
     for scene in state.scenes:
         raw.append(scene.role)
-        raw.extend(scene.desired_template_tags)
     if state.production_brief is not None:
         raw.extend(_words(state.production_brief.tone or ""))
         raw.extend(_words(state.production_brief.format or ""))

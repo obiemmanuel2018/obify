@@ -32,8 +32,8 @@ def run_agent_with_timeout(agent: CreativeAgent, inputs: AgentInput, *, timeout_
     return result
 
 
-DEFAULT_AGENT_TIMEOUT_SEC = 600.0
-MAX_AGENT_TIMEOUT_SEC = 3600.0
+DEFAULT_AGENT_TIMEOUT_SEC = 1800.0
+MAX_AGENT_TIMEOUT_SEC = 7200.0
 
 
 def agent_timeout_sec(settings: dict[str, Any], role: AgentRole, *, default: float = DEFAULT_AGENT_TIMEOUT_SEC) -> float:

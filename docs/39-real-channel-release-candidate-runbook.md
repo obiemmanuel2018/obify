@@ -38,8 +38,8 @@ Prove that one real channel episode can become a publishable release candidate:
 - character references and visual continuity are used where needed
 - existing suitable media is reused before generation
 - missing assets are generated only when needed
-- selected templates are ready
-- FFmpeg, hybrid, or AE rendering produces scene outputs
+- scene layouts are planned
+- FFmpeg layout rendering produces scene outputs
 - assembly and audio mix produce a final MP4
 - automated review has no blocking findings
 - creator review happens before approval
@@ -56,10 +56,10 @@ obify pilot select-candidate C:\Users\Emmanuel Obi\Desktop\Automation\content\ch
 Use strict mode when the selection is part of a release checklist:
 
 ```powershell
-obify pilot select-candidate <episode> --target-release-bar publish --production-mode hybrid --strict
+obify pilot select-candidate <episode> --target-release-bar publish --production-mode ffmpeg --strict
 ```
 
-This checks the episode config, readiness profile, prompt/story, template
+This checks the episode config, readiness profile, prompt/story, layout
 strategy, media strategy, and generation settings. If it is selected, stop and
 get creator approval before running live providers.
 
@@ -84,17 +84,6 @@ Use the planner first:
 obify pilot release-candidate C:\Users\Emmanuel Obi\Desktop\Automation\content\channels\the-footnoted\videos\episode-001
 ```
 
-For a hybrid candidate:
-
-```powershell
-obify pilot release-candidate <episode> --production-mode hybrid --target-release-bar publish
-```
-
-For a candidate where direct After Effects must be part of the release proof:
-
-```powershell
-obify pilot release-candidate <episode> --production-mode hybrid --target-release-bar publish --use-ae-renderer-shell
-```
 
 The planner does not call paid providers or render anything. It prints the exact
 commands, stop conditions, and success condition for the selected episode.
@@ -117,7 +106,7 @@ whether the result is ready for real channel publishing review.
 Run the real episode:
 
 ```powershell
-obify pilot run <episode> --production-mode hybrid --require-media-ready --require-template-ready
+obify pilot run <episode> --production-mode ffmpeg --require-media-ready
 ```
 
 Inspect the persisted state:
@@ -139,7 +128,7 @@ Stop here for creator review. Watch the final MP4 and check:
 - music and SFX support the story
 - visuals match the exact narration moments
 - recurring characters remain recognizable
-- template text is readable and professional
+- layout text is readable and professional
 - pacing feels publishable
 - there are no obvious visual or audio defects
 
@@ -155,12 +144,6 @@ Run the release bar:
 obify acceptance matrix <episode> --target-release-bar publish
 ```
 
-If direct After Effects must be proven too:
-
-```powershell
-obify acceptance matrix <episode> --target-release-bar publish --use-ae-renderer-shell
-```
-
 ## Stop Conditions
 
 Stop and fix before continuing when:
@@ -170,7 +153,7 @@ Stop and fix before continuing when:
 - voiceover alignment is missing
 - clip timing does not cover the narration
 - visual quality review has unresolved retry or review items
-- template readiness is not ready
+- layout or render planning is incomplete
 - audio mix is too quiet, clipped, or doubled
 - proof video validation fails
 - creator review requests changes

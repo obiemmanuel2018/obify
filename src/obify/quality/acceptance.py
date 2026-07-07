@@ -13,7 +13,7 @@ from obify.quality.approval import (
 
 
 DEFAULT_ACCEPTANCE_PROFILES: tuple[ReadinessProfileName, ...] = ("draft", "pilot", "publish")
-DEFAULT_ACCEPTANCE_PRODUCTION_MODES: tuple[str, ...] = ("ffmpeg", "after_effects", "hybrid")
+DEFAULT_ACCEPTANCE_PRODUCTION_MODES: tuple[str, ...] = ("ffmpeg",)
 AcceptanceReleaseLevel = Literal["draft", "pilot", "publish"]
 DEFAULT_ACCEPTANCE_RELEASE_LEVELS: tuple[AcceptanceReleaseLevel, ...] = ("draft", "pilot", "publish")
 
@@ -24,7 +24,6 @@ def build_production_acceptance_matrix(
     *,
     profiles: tuple[ReadinessProfileName, ...] = DEFAULT_ACCEPTANCE_PROFILES,
     production_modes: tuple[str, ...] = DEFAULT_ACCEPTANCE_PRODUCTION_MODES,
-    use_after_effects_renderer_shell: bool = False,
 ) -> dict[str, Any]:
     """Build the repeatable production acceptance matrix for one persisted episode."""
 
@@ -34,7 +33,6 @@ def build_production_acceptance_matrix(
             state,
             profile=profile,
             production_mode=production_mode,
-            use_after_effects_renderer_shell=use_after_effects_renderer_shell,
         )
         for profile in profiles
         for production_mode in production_modes
@@ -47,7 +45,6 @@ def build_production_acceptance_matrix(
         "failed_count": len(failed_cases),
         "profiles": profiles,
         "production_modes": production_modes,
-        "use_after_effects_renderer_shell": use_after_effects_renderer_shell,
         "status": "passed" if not failed_cases else "failed",
         "cases": cases,
         "failed_cases": failed_cases,
@@ -72,7 +69,6 @@ def evaluate_acceptance_release_bar(
         raise ValueError(f"unsupported acceptance release target: {target}")
     required_case_ids = _release_required_case_ids(
         target,
-        use_after_effects_renderer_shell=bool(matrix.get("use_after_effects_renderer_shell")),
     )
     case_by_id = {
         _case_id(case.get("profile", ""), case.get("production_mode", "")): case
@@ -113,17 +109,13 @@ def evaluate_acceptance_release_bar(
 
 def _release_required_case_ids(
     target: AcceptanceReleaseLevel,
-    *,
-    use_after_effects_renderer_shell: bool,
 ) -> tuple[str, ...]:
     profile_order: dict[AcceptanceReleaseLevel, tuple[ReadinessProfileName, ...]] = {
         "draft": ("draft",),
         "pilot": ("draft", "pilot"),
         "publish": ("draft", "pilot", "publish"),
     }
-    production_modes = ["ffmpeg", "hybrid"]
-    if use_after_effects_renderer_shell:
-        production_modes.append("after_effects")
+    production_modes = ["ffmpeg"]
     return tuple(_case_id(profile, mode) for profile in profile_order[target] for mode in production_modes)
 
 
@@ -191,17 +183,14 @@ def _acceptance_case(
     *,
     profile: ReadinessProfileName,
     production_mode: str,
-    use_after_effects_renderer_shell: bool,
 ) -> dict[str, Any]:
     readiness_policy = readiness_policy_for_profile(profile)
     options = ProductionPipelineOptions(
         production_mode=production_mode,  # type: ignore[arg-type]
         readiness_policy=readiness_policy,
-        use_after_effects_renderer_shell=use_after_effects_renderer_shell,
     )
     stages = production_stage_by_name(options)
     render_stage = stages["render"]
-    template_direction_stage = stages["template_direction"]
     readiness = build_publish_readiness_report(
         context,
         state,
@@ -210,12 +199,6 @@ def _acceptance_case(
     )
     checks = (
         _renderer_check(production_mode, render_stage.available_renderers),
-        _stage_flag_check(
-            "template_readiness_enforced",
-            "Template readiness stage follows readiness policy",
-            expected=readiness_policy.require_template_ready,
-            actual=stages["template_readiness"].enforce,
-        ),
         _stage_flag_check(
             "visual_quality_enforced",
             "Visual repair stage follows readiness policy",
@@ -246,14 +229,13 @@ def _acceptance_case(
         "failed_checks": failed_checks,
         "readiness_status": readiness["status"],
         "readiness_failed_required_check_count": readiness["failed_required_check_count"],
-        "renderer_preference": tuple(template_direction_stage.renderer_preference),
         "available_renderers": tuple(render_stage.available_renderers),
         "unavailable_renderer_policy": render_stage.unavailable_renderer_policy,
     }
 
 
 def _renderer_check(production_mode: str, available_renderers: tuple[str, ...]) -> dict[str, Any]:
-    required_renderer = "after_effects" if production_mode == "after_effects" else "ffmpeg"
+    required_renderer = "ffmpeg"
     passed = required_renderer in available_renderers
     return {
         "id": "renderer_available",

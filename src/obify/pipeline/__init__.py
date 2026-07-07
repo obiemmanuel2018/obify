@@ -18,6 +18,12 @@ from obify.pipeline.presets import (
     production_stage_by_name,
     run_production_pipeline,
 )
+from obify.pipeline.progress import (
+    CliProgressReporter,
+    NullProgressReporter,
+    PipelineProgressJournal,
+    create_cli_progress_reporter,
+)
 from obify.pipeline.resume import (
     PipelineResumeDryRun,
     PipelineResumeRunResult,
@@ -48,6 +54,10 @@ __all__ = [
     "PipelineState",
     "ProductionModePolicy",
     "ProductionPipelineOptions",
+    "CliProgressReporter",
+    "NullProgressReporter",
+    "PipelineProgressJournal",
+    "create_cli_progress_reporter",
     "build_production_orchestrator",
     "build_production_stages",
     "execute_resume_next_stage",

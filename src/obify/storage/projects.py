@@ -6,7 +6,7 @@ from pathlib import Path
 
 @dataclass(frozen=True)
 class ProjectRef:
-    """Filesystem reference to an Obify project or episode workspace."""
+    """Filesystem reference to an Obify project or episode folder."""
 
     root: Path
     episode_id: str
@@ -26,10 +26,6 @@ class ProjectRef:
     @property
     def reviews_dir(self) -> Path:
         return self.cache_dir / "reviews"
-
-    @property
-    def templates_dir(self) -> Path:
-        return self.cache_dir / "templates"
 
     @property
     def renders_dir(self) -> Path:
@@ -52,6 +48,10 @@ class ProjectRef:
         return self.dist_dir / "final.mp4"
 
     def resolve(self, *parts: str) -> Path:
+        if len(parts) == 1:
+            candidate = Path(parts[0])
+            if candidate.is_absolute():
+                return candidate
         return self.root.joinpath(*parts)
 
     def cache_path(self, *parts: str) -> Path:
@@ -67,13 +67,12 @@ class ProjectRef:
         except ValueError:
             return path.as_posix()
 
-    def ensure_layout(self) -> None:
+    def ensure_structure(self) -> None:
         for directory in (
             self.cache_dir,
             self.pipeline_dir,
             self.plans_dir,
             self.reviews_dir,
-            self.templates_dir,
             self.renders_dir,
             self.assets_dir,
             self.manifests_dir,

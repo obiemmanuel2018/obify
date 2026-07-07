@@ -42,6 +42,7 @@ def build_script_quality_report(context: PipelineContext, state: PipelineState) 
     _duration_findings(findings, target_duration=target_duration, script_duration=script_duration)
     _opening_findings(findings, state)
     _closing_findings(findings, state)
+    _retention_shape_findings(findings, state)
     _segment_findings(findings, state)
     _research_findings(findings, state)
 
@@ -135,9 +136,18 @@ def _opening_findings(findings: list[dict[str, Any]], state: PipelineState) -> N
 
 def _closing_findings(findings: list[dict[str, Any]], state: PipelineState) -> None:
     assert state.script is not None
+    last = state.script.segments[-1]
+    if _word_count(_clean(last.text)) < 8:
+        _finding(
+            findings,
+            "warning",
+            "thin_payoff",
+            "Final narration is too thin to create a satisfying ending.",
+            "End with a clear consequence, reframe, callback, or emotional answer.",
+            segment_id=last.segment_id,
+        )
     if state.retention is None or not state.retention.closing_payoff:
         return
-    last = state.script.segments[-1]
     if _token_overlap(last.text, state.retention.closing_payoff) < 2:
         _finding(
             findings,
@@ -146,6 +156,44 @@ def _closing_findings(findings: list[dict[str, Any]], state: PipelineState) -> N
             "Final narration does not clearly land the Retention Director payoff.",
             "End with the promised reframe, consequence, or emotional answer.",
             segment_id=last.segment_id,
+        )
+
+
+def _retention_shape_findings(findings: list[dict[str, Any]], state: PipelineState) -> None:
+    assert state.script is not None
+    if state.retention is None:
+        return
+    script_retention = state.script.metadata.get("retention") if isinstance(state.script.metadata, dict) else None
+    if not isinstance(script_retention, dict):
+        return
+    segments = state.script.segments
+    first_metadata = segments[0].metadata or {}
+    first_role = str(first_metadata.get("retention_role") or "").strip().lower()
+    if first_role and first_role not in {"hook", "cold_open", "opening", "opening_hook"}:
+        _finding(
+            findings,
+            "warning",
+            "opening_role_mismatch",
+            f"Opening segment is marked as '{first_role}' instead of a hook/opening role.",
+            "Make the first spoken segment carry the planned hook before exposition begins.",
+            segment_id=segments[0].segment_id,
+        )
+    if len(segments) >= 3 and not any(_clean(segment.metadata.get("transition_hook")) for segment in segments[:-1]):
+        _finding(
+            findings,
+            "warning",
+            "missing_transition_hooks",
+            "Script segments do not carry transition hooks.",
+            "Give each middle segment a forward pull so the viewer has a reason to stay into the next beat.",
+        )
+    if not any(_clean(segment.metadata.get("viewer_question")) for segment in segments[: min(3, len(segments))]):
+        _finding(
+            findings,
+            "warning",
+            "missing_viewer_question",
+            "The opening stretch does not carry a viewer question.",
+            "Attach the central curiosity question to the first scene or first few segments.",
+            segment_id=segments[0].segment_id,
         )
 
 

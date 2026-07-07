@@ -7,16 +7,20 @@ from pathlib import Path
 from typing import Protocol
 
 from obify.domain import RenderJob
+from obify.progress import EventProgressReporter
 
 
 @dataclass(frozen=True)
 class RendererContext:
     project_root: Path
     artifacts: dict[str, Path]
+    progress: EventProgressReporter | None = None
 
     def resolve(self, path: str) -> Path:
         candidate = Path(path)
-        return candidate if candidate.is_absolute() else self.project_root / candidate
+        if candidate.is_absolute():
+            return candidate
+        return self.project_root / candidate
 
 
 @dataclass(frozen=True)
@@ -44,7 +48,6 @@ class V2Renderer(Protocol):
     def render_job(self, request: RenderJobRequest) -> RenderJobResult:
         """Render one planned V2 scene job."""
 
-
 class FakeV2Renderer:
     """Deterministic renderer used for V2 tests and local development."""
 
@@ -61,7 +64,6 @@ class FakeV2Renderer:
                     f"renderer={request.job.renderer}",
                     f"scene_id={request.job.scene_id or ''}",
                     f"duration_sec={request.job.duration_sec}",
-                    f"template_assignment_id={request.job.template_assignment_id or ''}",
                     f"input_asset_ids={','.join(request.job.input_asset_ids)}",
                 )
             )

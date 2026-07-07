@@ -11,7 +11,6 @@ import yaml
 
 from obify.agents import (
     AgentRegistry,
-    ConfiguredCreativeDirectorAgent,
 )
 from obify.agents.providers import (
     AnthropicAgentProviderClient,
@@ -47,7 +46,6 @@ from obify.domain import (
     ReviewFinding,
     SceneBeat,
     ScenePlan,
-    TemplateSlot,
     TimingCue,
     TimingPlan,
     VoiceoverPlan,
@@ -70,6 +68,7 @@ from obify.pipeline import (
     resume_option_flags_for_stage,
     run_production_pipeline,
 )
+from obify.pipeline.progress import create_cli_progress_reporter
 from obify.pipeline.stages import (
     AssetDecisionStage,
     EditorialStage,
@@ -82,9 +81,7 @@ from obify.pipeline.stages import (
     RoutedAssetProvider,
     SceneStage,
     ScriptStage,
-    TemplateStage,
     TimingAlignmentError,
-    TemplateReadinessError,
     VisualRepairError,
     VisualQualityError,
     ClipPlanningStage,
@@ -105,35 +102,13 @@ from obify.generation.providers.elevenlabs import ElevenLabsHttpVoiceClient
 from obify.generation.providers.elevenlabs_audio import ElevenLabsAudioProviderError
 from obify.generation.providers.fal import FalImageProviderError
 from obify.generation.providers.openai_vision import OpenAIVisionReviewError
-from obify.quality.template_readiness import (
-    assignment_readiness as build_template_assignment_readiness,
-    build_template_readiness_report,
-    recommendation_warnings as build_template_recommendation_warnings,
-    slot_coverage_kind_order,
-    slot_fill_source,
-)
 from obify.quality.acceptance import build_production_acceptance_matrix
 from obify.quality.approval import build_publish_readiness_report, write_human_approval
 from obify.quality.fixtures import create_publish_profile_fixtures
+from obify.quality.plan_cost import build_plan_cost_report_from_artifacts, write_plan_cost_report
 from obify.quality.proof import evaluate_proof_video_gate
 from obify.quality.source_grounding import build_source_grounding_report
 from obify.research import GPTResearcherError, GPTResearcherProvider, TavilyResearchError, TavilyResearchProvider
-from obify.renderers.after_effects import AfterEffectsV2Renderer
-from obify.templates.abstraction import TemplateSpec
-from obify.templates.library_v2 import (
-    TemplateLibraryLoadError,
-    default_template_library_path,
-    discover_template_library_paths,
-    load_template_registry,
-    register_template_spec,
-)
-from obify.templates.ae_import import (
-    AEImportError,
-    AEImportOptions,
-    approve_imported_after_effects_template,
-    import_after_effects_template,
-)
-from obify.templates.ae_v2 import AETemplateError, approve_trust, assess_security, load_package, validate_mapping
 
 
 v2_group = cli
@@ -179,7 +154,7 @@ def v2_init_channel_cmd(ctx: click.Context, channel_id: str, name: str | None, f
 @click.option("--prompt", default=None, help="Optional starting idea, story, or brief.")
 @click.option(
     "--production-mode",
-    type=click.Choice(("ffmpeg", "after_effects", "hybrid")),
+    type=click.Choice(("ffmpeg",)),
     default="ffmpeg",
     show_default=True,
     help="Default renderer policy for this episode.",
@@ -224,153 +199,9 @@ def v2_init_episode_cmd(
     click.echo(f"  2. Run: obify plan {episode}")
 
 
-@v2_group.group(name="templates")
-def v2_templates_group() -> None:
-    """Inspect template libraries."""
-
-
 @v2_group.group(name="discover")
 def v2_discover_group() -> None:
     """Find topic ideas before creating an episode."""
-
-
-@v2_templates_group.group(name="ae")
-def v2_ae_templates_group() -> None:
-    """Validate and trust mapped After Effects template packages."""
-
-
-@v2_ae_templates_group.command(name="validate")
-@click.argument("package", type=click.Path(exists=True, file_okay=False, path_type=Path))
-def v2_ae_template_validate_cmd(package: Path) -> None:
-    """Validate an AE package manifest and Nexrender mapping."""
-    try:
-        loaded = load_package(package)
-        mapping = validate_mapping(loaded)
-    except AETemplateError as exc:
-        raise click.ClickException(str(exc)) from exc
-    if not mapping.ok:
-        raise click.ClickException("; ".join(mapping.errors))
-    security = assess_security(loaded)
-    click.secho(f"AE package valid: {loaded.id}", fg="green")
-    click.echo(f"mapping: {mapping.mapping_path}")
-    click.echo(f"trust warnings: {len(security.warnings)}")
-
-
-@v2_ae_templates_group.command(name="trust")
-@click.argument("package", type=click.Path(exists=True, file_okay=False, path_type=Path))
-@click.option("--confirm-license", is_flag=True, help="Confirm you reviewed the template licence.")
-def v2_ae_template_trust_cmd(package: Path, confirm_license: bool) -> None:
-    """Record explicit operator trust for a downloaded AE package."""
-    if not confirm_license:
-        raise click.UsageError("--confirm-license is required to approve a template")
-    try:
-        loaded = approve_trust(package)
-    except AETemplateError as exc:
-        raise click.ClickException(str(exc)) from exc
-    click.secho(f"AE package trusted: {loaded.id}", fg="green")
-
-
-@v2_templates_group.command(name="import-ae")
-@click.argument("source", type=click.Path(exists=True, path_type=Path))
-@click.option("--channel", "channel_id", required=True, help="Channel id to import into.")
-@click.option("--id", "template_id", default=None, help="Override the inferred template id.")
-@click.option("--name", default=None, help="Override the inferred template display name.")
-@click.option("--tag", "tags", multiple=True, help="Routing tag such as opener, timeline, lower-third, or documentary.")
-@click.option("--force", is_flag=True, help="Replace an existing imported template package.")
-@click.option("--dry-run", is_flag=True, help="Inspect the template without writing files.")
-@click.option("--confirm-use", is_flag=True, help="Confirm you have rights to use this template.")
-@click.option(
-    "--ae-app",
-    type=click.Path(exists=True, path_type=Path),
-    default=None,
-    help="After Effects install directory or AfterFX executable for binary .aep inspection.",
-)
-@click.option(
-    "--ae-inspect-timeout",
-    type=int,
-    default=180,
-    show_default=True,
-    help="Seconds to wait for After Effects template inspection.",
-)
-@click.option("--skip-ae-inspect", is_flag=True, help="Do not launch After Effects for binary .aep inspection.")
-@click.pass_context
-def v2_templates_import_ae_cmd(
-    ctx: click.Context,
-    source: Path,
-    channel_id: str,
-    template_id: str | None,
-    name: str | None,
-    tags: tuple[str, ...],
-    force: bool,
-    dry_run: bool,
-    confirm_use: bool,
-    ae_app: Path | None,
-    ae_inspect_timeout: int,
-    skip_ae_inspect: bool,
-) -> None:
-    """Import a downloaded After Effects template zip or folder into a channel."""
-
-    channel_slug = _clean_workspace_slug(channel_id, label="channel id")
-    settings = project_settings(ctx)
-    channel = settings.content_root / "channels" / channel_slug
-    configured_ae_app = Path(settings.after_effects.app_exe) if settings.after_effects.app_exe else None
-    ae_app_path = None if skip_ae_inspect else ae_app or configured_ae_app
-    try:
-        result = import_after_effects_template(
-            AEImportOptions(
-                source=source,
-                channel_dir=channel,
-                template_id=template_id,
-                name=name,
-                tags=tuple(tags),
-                force=force,
-                dry_run=dry_run,
-                confirm_use=confirm_use,
-                ae_app_path=ae_app_path,
-                ae_inspect_timeout_sec=ae_inspect_timeout,
-            )
-        )
-    except AEImportError as exc:
-        raise click.ClickException(str(exc)) from exc
-
-    status_color = "green" if result.status == "ready" else "yellow" if result.status == "needs_permission" else "red"
-    click.secho(f"AE template import: {result.status}", fg=status_color)
-    click.echo(f"template: {result.template_id}")
-    click.echo(f"name: {result.name}")
-    click.echo(f"package: {result.package_dir}")
-    click.echo(f"library: {result.library_path}")
-    click.echo(f"ae project: {result.ae_project or '-'}")
-    click.echo(f"render comp: {result.entry_comp or '-'}")
-    click.echo(f"inspection: {result.inspection_source}")
-    click.echo(f"slots: total={result.slot_count} text={result.text_layer_count} media={result.media_layer_count}")
-    click.echo(f"written: {'no' if dry_run else 'yes'}")
-    for warning in result.warnings:
-        click.echo(f"warning: {warning}")
-    click.echo(f"next: {result.next_action}")
-
-
-@v2_templates_group.command(name="approve")
-@click.argument("template_id")
-@click.option("--channel", "channel_id", required=True, help="Channel id that owns the imported template.")
-@click.option("--confirm-use", is_flag=True, help="Confirm you have rights to use this template.")
-@click.pass_context
-def v2_templates_approve_cmd(ctx: click.Context, template_id: str, channel_id: str, confirm_use: bool) -> None:
-    """Approve a previously imported template for production routing."""
-
-    if not confirm_use:
-        raise click.UsageError("--confirm-use is required to approve a downloaded template")
-    channel_slug = _clean_workspace_slug(channel_id, label="channel id")
-    channel = project_settings(ctx).content_root / "channels" / channel_slug
-    try:
-        result = approve_imported_after_effects_template(channel_dir=channel, template_id=template_id)
-    except AEImportError as exc:
-        raise click.ClickException(str(exc)) from exc
-    click.secho("AE template approved: ready", fg="green")
-    click.echo(f"template: {result.template_id}")
-    click.echo(f"package: {result.package_dir}")
-    click.echo(f"library: {result.library_path}")
-    click.echo(f"slots: total={result.slot_count} text={result.text_layer_count} media={result.media_layer_count}")
-    click.echo("next: obify templates list <episode-or-channel>")
 
 
 @v2_group.group(name="media")
@@ -533,19 +364,14 @@ def v2_acceptance_agents_cmd(
 @v2_acceptance_group.command(name="matrix")
 @click.argument("episode", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option(
-    "--use-ae-renderer-shell",
-    is_flag=True,
-    help="Include the After Effects renderer shell when evaluating after_effects and hybrid acceptance.",
-)
-@click.option(
     "--target-release-bar",
     type=click.Choice(("draft", "pilot", "publish")),
     default="publish",
     show_default=True,
     help="Release bar verdict to print after the matrix.",
 )
-def v2_acceptance_matrix_cmd(episode: Path, use_ae_renderer_shell: bool, target_release_bar: str) -> None:
-    """Evaluate draft/pilot/publish acceptance across FFmpeg, AE, and hybrid modes."""
+def v2_acceptance_matrix_cmd(episode: Path, target_release_bar: str) -> None:
+    """Evaluate draft/pilot/publish acceptance for the FFmpeg production path."""
 
     if not episode.exists():
         raise click.ClickException(f"acceptance episode is missing: {episode}")
@@ -557,7 +383,6 @@ def v2_acceptance_matrix_cmd(episode: Path, use_ae_renderer_shell: bool, target_
     matrix = build_production_acceptance_matrix(
         context,
         state,
-        use_after_effects_renderer_shell=use_ae_renderer_shell,
     )
     path = context.cache.review_artifact("production-acceptance-matrix")
     context.manifests.write_json(path, matrix)
@@ -621,8 +446,8 @@ def v2_acceptance_fixtures_cmd(output_dir: Path) -> None:
 )
 @click.option(
     "--production-mode",
-    type=click.Choice(("ffmpeg", "after_effects", "hybrid")),
-    default="hybrid",
+    type=click.Choice(("ffmpeg",)),
+    default="ffmpeg",
     show_default=True,
     help="Renderer policy mode to include in the planned release-candidate path.",
 )
@@ -633,17 +458,11 @@ def v2_acceptance_fixtures_cmd(output_dir: Path) -> None:
     show_default=True,
     help="Release bar the dry run must satisfy.",
 )
-@click.option(
-    "--use-ae-renderer-shell",
-    is_flag=True,
-    help="Make direct After Effects matrix cases required in the dry-run release bar.",
-)
 def v2_acceptance_release_candidate_dry_run_cmd(
     output_dir: Path,
     fixture_name: str,
     production_mode: str,
     target_release_bar: str,
-    use_ae_renderer_shell: bool,
 ) -> None:
     """Rehearse the release-candidate path on a deterministic fixture."""
 
@@ -653,7 +472,6 @@ def v2_acceptance_release_candidate_dry_run_cmd(
         options=ReleaseCandidateOptions(
             production_mode=production_mode,  # type: ignore[arg-type]
             target_release_bar=target_release_bar,  # type: ignore[arg-type]
-            use_after_effects_renderer_shell=use_ae_renderer_shell,
             min_duration_sec=1.0,
             max_duration_sec=30.0,
         ),
@@ -685,7 +503,7 @@ def v2_acceptance_release_candidate_dry_run_cmd(
 @click.argument("episode", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option(
     "--production-mode",
-    type=click.Choice(("ffmpeg", "after_effects", "hybrid")),
+    type=click.Choice(("ffmpeg",)),
     default="ffmpeg",
     show_default=True,
     help="Renderer policy mode for the pilot run.",
@@ -694,11 +512,6 @@ def v2_acceptance_release_candidate_dry_run_cmd(
     "--require-media-ready",
     is_flag=True,
     help="Run media preflight and stop if configured media sources are missing or unsupported.",
-)
-@click.option(
-    "--require-template-ready",
-    is_flag=True,
-    help="Stop before render when template readiness is not ready.",
 )
 @click.option(
     "--allow-warnings",
@@ -721,7 +534,6 @@ def v2_pilot_run_cmd(
     episode: Path,
     production_mode: str,
     require_media_ready: bool,
-    require_template_ready: bool,
     allow_warnings: bool,
     approve: bool,
     research_backed: bool,
@@ -740,7 +552,6 @@ def v2_pilot_run_cmd(
         failure_label="pilot",
         production_mode=production_mode,
         require_media_ready=require_media_ready,
-        require_template_ready=require_template_ready,
         require_source_grounding=research_backed,
     )
     _print_acceptance_inspect_summary(episode, include_publish_gate=not approve)
@@ -769,8 +580,8 @@ def v2_pilot_run_cmd(
 @click.argument("episode", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option(
     "--production-mode",
-    type=click.Choice(("ffmpeg", "after_effects", "hybrid")),
-    default="hybrid",
+    type=click.Choice(("ffmpeg",)),
+    default="ffmpeg",
     show_default=True,
     help="Renderer policy mode to use for the real release candidate.",
 )
@@ -780,11 +591,6 @@ def v2_pilot_run_cmd(
     default="publish",
     show_default=True,
     help="Release bar the candidate must satisfy after creator approval.",
-)
-@click.option(
-    "--use-ae-renderer-shell",
-    is_flag=True,
-    help="Make direct After Effects matrix cases required in the final release bar.",
 )
 @click.option(
     "--min-duration-sec",
@@ -804,7 +610,6 @@ def v2_pilot_release_candidate_cmd(
     episode: Path,
     production_mode: str,
     target_release_bar: str,
-    use_ae_renderer_shell: bool,
     min_duration_sec: float,
     max_duration_sec: float,
 ) -> None:
@@ -817,7 +622,6 @@ def v2_pilot_release_candidate_cmd(
         options=ReleaseCandidateOptions(
             production_mode=production_mode,  # type: ignore[arg-type]
             target_release_bar=target_release_bar,  # type: ignore[arg-type]
-            use_after_effects_renderer_shell=use_ae_renderer_shell,
             min_duration_sec=min_duration_sec,
             max_duration_sec=max_duration_sec,
         ),
@@ -825,8 +629,7 @@ def v2_pilot_release_candidate_cmd(
     click.secho(f"release candidate: {episode}", fg="green")
     click.echo(
         "settings: "
-        f"mode={runbook['production_mode']} target={runbook['target_release_bar']} "
-        f"ae_required={str(bool(runbook['use_after_effects_renderer_shell'])).lower()}"
+        f"mode={runbook['production_mode']} target={runbook['target_release_bar']}"
     )
     readiness = runbook["recommended_readiness"]
     click.echo(f"recommended readiness: profile={readiness['profile']} - {readiness['reason']}")
@@ -844,8 +647,8 @@ def v2_pilot_release_candidate_cmd(
 @click.argument("episode", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option(
     "--production-mode",
-    type=click.Choice(("ffmpeg", "after_effects", "hybrid")),
-    default="hybrid",
+    type=click.Choice(("ffmpeg",)),
+    default="ffmpeg",
     show_default=True,
     help="Renderer policy mode planned for the real release candidate.",
 )
@@ -856,17 +659,11 @@ def v2_pilot_release_candidate_cmd(
     show_default=True,
     help="Release bar the candidate should satisfy.",
 )
-@click.option(
-    "--use-ae-renderer-shell",
-    is_flag=True,
-    help="Make direct After Effects matrix cases required in the planned release bar.",
-)
 @click.option("--strict", is_flag=True, help="Exit non-zero if required candidate-selection checks fail.")
 def v2_pilot_select_candidate_cmd(
     episode: Path,
     production_mode: str,
     target_release_bar: str,
-    use_ae_renderer_shell: bool,
     strict: bool,
 ) -> None:
     """Inspect a real episode before approving a live-provider release-candidate run."""
@@ -876,7 +673,6 @@ def v2_pilot_select_candidate_cmd(
         options=ReleaseCandidateOptions(
             production_mode=production_mode,  # type: ignore[arg-type]
             target_release_bar=target_release_bar,  # type: ignore[arg-type]
-            use_after_effects_renderer_shell=use_ae_renderer_shell,
         ),
     )
     click.secho(
@@ -889,7 +685,6 @@ def v2_pilot_select_candidate_cmd(
         click.echo(f"channel: {report['channel']}")
     click.echo(f"title: {report['title']}")
     click.echo(f"readiness: profile={report['readiness'].get('profile', 'unknown')}")
-    click.echo(f"templates: {report['templates']['summary']}")
     click.echo(f"media: {report['media']['summary']}")
     click.echo(f"generation image: {report['generation']['image']['summary']}")
     click.echo(f"generation voice: {report['generation']['voice']['summary']}")
@@ -912,8 +707,8 @@ def v2_pilot_select_candidate_cmd(
 @click.argument("episode", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option(
     "--production-mode",
-    type=click.Choice(("ffmpeg", "after_effects", "hybrid")),
-    default="hybrid",
+    type=click.Choice(("ffmpeg",)),
+    default="ffmpeg",
     show_default=True,
     help="Renderer policy mode approved for the live run.",
 )
@@ -923,11 +718,6 @@ def v2_pilot_select_candidate_cmd(
     default="publish",
     show_default=True,
     help="Release bar approved for the live run.",
-)
-@click.option(
-    "--use-ae-renderer-shell",
-    is_flag=True,
-    help="Approve direct After Effects matrix cases as part of the release proof.",
 )
 @click.option("--approved-by", default="creator", show_default=True, help="Who approved the live provider run.")
 @click.option("--note", required=True, help="Required approval note explaining the live-provider run.")
@@ -940,7 +730,6 @@ def v2_pilot_approve_live_cmd(
     episode: Path,
     production_mode: str,
     target_release_bar: str,
-    use_ae_renderer_shell: bool,
     approved_by: str,
     note: str,
     confirm_spend: bool,
@@ -955,7 +744,6 @@ def v2_pilot_approve_live_cmd(
             options=ReleaseCandidateOptions(
                 production_mode=production_mode,  # type: ignore[arg-type]
                 target_release_bar=target_release_bar,  # type: ignore[arg-type]
-                use_after_effects_renderer_shell=use_ae_renderer_shell,
             ),
             note=note,
             approved_by=approved_by,
@@ -1038,7 +826,7 @@ def v2_proof_video_cmd(
 @click.argument("episode", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option(
     "--production-mode",
-    type=click.Choice(("ffmpeg", "after_effects", "hybrid")),
+    type=click.Choice(("ffmpeg",)),
     default="ffmpeg",
     show_default=True,
     help="Renderer policy mode planned for the real proof run.",
@@ -1082,7 +870,7 @@ def v2_proof_assembly_dry_run_cmd(
     )
     try:
         state = _run_production_until(context, options=options, stop_after=stop_after)
-    except (TimingAlignmentError, TemplateReadinessError, VisualQualityError, VisualRepairError) as exc:
+    except (TimingAlignmentError, VisualQualityError, VisualRepairError) as exc:
         raise click.ClickException(str(exc)) from exc
 
     report = _proof_assembly_dry_run_payload(
@@ -1267,7 +1055,7 @@ def _dry_run_blocking_issues(media: dict, decisions: dict) -> tuple[str, ...]:
 )
 @click.option(
     "--production-mode",
-    type=click.Choice(("ffmpeg", "after_effects", "hybrid")),
+    type=click.Choice(("ffmpeg",)),
     default=None,
     help="Renderer policy mode. Defaults to episode/channel config, then ffmpeg.",
 )
@@ -1293,33 +1081,39 @@ def v2_plan_cmd(
         require_rendered_assembly=False,
         include_review=False,
         stop_after="plan_quality",
-        execute_nexrender=False,
     )
-    click.secho(f"Planning: {episode.name}", fg="green")
-    click.echo(f"production mode: {context.settings['production_mode']}")
-    result = _run_guided_until(context, options=options, stop_after="plan_quality", label="plan")
+    _print_command_start("plan", episode, production_mode=str(context.settings["production_mode"]))
+    try:
+        result = _run_guided_until(context, options=options, stop_after="plan_quality", label="plan")
+    except Exception:
+        _write_partial_plan_cost_report(context)
+        _print_plan_cost_command_summary(context)
+        raise
     plan_quality = result.artifacts.get("plan_quality", {})
-    click.echo(f"status: planned")
-    click.echo(f"script segments: {len(result.script.segments) if result.script else 0}")
+    plan_cost = result.artifacts.get("plan_cost", {})
+    _print_command_result_header("planned")
+    click.echo(f"script: {len(result.script.segments) if result.script else 0} segment(s)")
     click.echo(f"scenes: {len(result.scenes)}")
     _print_plan_quality_command_summary(plan_quality)
+    _print_plan_cost_command_summary(context, plan_cost if isinstance(plan_cost, dict) else None)
+    _print_agent_latency_command_summary(context)
     if plan_quality.get("status") == "approved":
-        click.echo(f"next: obify prepare {episode}")
+        _print_command_next("prepare", episode)
     else:
-        click.echo(f"next: review {context.cache.plan_artifact('plan-quality')}")
+        click.echo(f"next: inspect {context.cache.plan_artifact('plan-quality')}, then rerun obify plan {episode}")
 
 
 @v2_group.command(name="prepare")
 @click.argument("episode", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option(
     "--production-mode",
-    type=click.Choice(("ffmpeg", "after_effects", "hybrid")),
+    type=click.Choice(("ffmpeg",)),
     default=None,
     help="Renderer policy mode. Defaults to episode/channel config, then ffmpeg.",
 )
 @click.pass_context
 def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | None) -> None:
-    """Prepare production: voice timing, visuals, sound, assets, and templates."""
+    """Prepare production: voice timing, visuals, sound, and assets."""
 
     context, options = _guided_pipeline_context_and_options(
         ctx,
@@ -1328,37 +1122,36 @@ def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | Non
         execute_render=False,
         require_rendered_assembly=False,
         include_review=False,
-        stop_after="template_timing",
-        execute_nexrender=False,
+        stop_after="visual_repair",
     )
-    click.secho(f"Preparing: {episode.name}", fg="green")
-    click.echo(f"production mode: {context.settings['production_mode']}")
-    result = _run_guided_until(context, options=options, stop_after="template_timing", label="prepare")
+    _print_command_start("prepare", episode, production_mode=str(context.settings["production_mode"]))
+    initial_state = _load_required_pipeline_state(context, command="prepare", episode=episode)
+    result = _run_guided_until(
+        context,
+        options=options,
+        stop_after="visual_repair",
+        label="prepare",
+        initial_state=initial_state,
+        start_after="plan_quality",
+    )
     asset_count = len(result.assets.assets) if result.assets else 0
-    assignment_count = len(result.templates.assignments) if result.templates else 0
-    click.echo("status: prepared")
+    _print_command_result_header("prepared")
     click.echo(f"voiceover: {result.timing.voiceover.provider if result.timing and result.timing.voiceover else '-'}")
-    click.echo(f"timed duration: {result.timing.duration_sec:.1f}s" if result.timing else "timed duration: -")
+    click.echo(f"duration: {result.timing.duration_sec:.1f}s" if result.timing else "duration: -")
     click.echo(f"assets: {asset_count}")
-    click.echo(f"template assignments: {assignment_count}")
-    click.echo(f"next: obify render {episode}")
+    _print_command_next("render", episode)
 
 
 @v2_group.command(name="render")
 @click.argument("episode", type=click.Path(exists=False, file_okay=False, path_type=Path))
 @click.option(
     "--production-mode",
-    type=click.Choice(("ffmpeg", "after_effects", "hybrid")),
+    type=click.Choice(("ffmpeg",)),
     default=None,
     help="Renderer policy mode. Defaults to episode/channel config, then ffmpeg.",
 )
-@click.option(
-    "--execute-nexrender",
-    is_flag=True,
-    help="Allow After Effects scenes to execute through the local Nexrender CLI.",
-)
 @click.pass_context
-def v2_render_cmd(ctx: click.Context, episode: Path, production_mode: str | None, execute_nexrender: bool) -> None:
+def v2_render_cmd(ctx: click.Context, episode: Path, production_mode: str | None) -> None:
     """Render the video: render jobs, assembly, and audio mix."""
 
     context, options = _guided_pipeline_context_and_options(
@@ -1369,17 +1162,75 @@ def v2_render_cmd(ctx: click.Context, episode: Path, production_mode: str | None
         require_rendered_assembly=True,
         include_review=False,
         stop_after="audio_mix",
-        execute_nexrender=execute_nexrender,
     )
-    click.secho(f"Rendering: {episode.name}", fg="green")
-    click.echo(f"production mode: {context.settings['production_mode']}")
-    result = _run_guided_until(context, options=options, stop_after="audio_mix", label="render")
+    _print_command_start("render", episode, production_mode=str(context.settings["production_mode"]))
+    initial_state = _load_required_pipeline_state(context, command="render", episode=episode)
+    result = _run_guided_until(
+        context,
+        options=options,
+        stop_after="audio_mix",
+        label="render",
+        initial_state=initial_state,
+        start_after="visual_repair",
+    )
     final_output = result.assembly.output_path if result.assembly else None
-    click.echo("status: rendered")
-    click.echo(f"final video: {final_output or '-'}")
+    failed_render_jobs = tuple(job for job in (result.render.jobs if result.render else ()) if job.status == "failed")
+    final_status = result.assembly.metadata.get("final_output_status") if result.assembly else None
+    render_status = "rendered" if not failed_render_jobs and final_status in {None, "assembled"} else "failed"
+    final_output_path = context.project.resolve(str(final_output)) if final_output else None
+    _print_command_result_header(render_status)
+    click.echo(f"final: {final_output or '-'}")
+    if final_output_path is not None:
+        click.echo(f"path: {final_output_path}")
     click.echo(f"segments: {len(result.assembly.segment_paths) if result.assembly else 0}")
     click.echo(f"audio mix: {result.assembly.metadata.get('audio_mix_status', '-') if result.assembly else '-'}")
-    click.echo(f"next: obify review {episode}")
+    if failed_render_jobs:
+        click.echo(f"failed render jobs: {len(failed_render_jobs)}")
+        for job in failed_render_jobs[:3]:
+            click.echo(f"  - {job.job_id}: {job.metadata.get('error') or job.metadata.get('renderer_message') or 'render failed'}")
+    if final_status and final_status != "assembled":
+        click.echo(f"final output status: {final_status}")
+        error = result.assembly.metadata.get("final_output_error") if result.assembly else None
+        if error:
+            click.echo(f"final output error: {error}")
+    if render_status == "rendered":
+        _print_command_next("review", episode)
+    else:
+        click.echo("next: inspect cache/plans/render-plan.json and cache/renders")
+    if render_status != "rendered":
+        raise SystemExit(1)
+
+
+def _print_command_start(command: str, episode: Path, *, production_mode: str | None = None) -> None:
+    click.secho(f"{_command_present_participle(command)}: {episode.name}", fg="green")
+    if production_mode:
+        click.echo(f"mode: {production_mode}")
+
+
+def _print_command_result_header(status: str) -> None:
+    click.secho(f"done: {status}", fg="green" if status in {"planned", "prepared", "rendered", "passed"} else "yellow")
+
+
+def _print_command_next(command: str, episode: Path) -> None:
+    click.echo(f"next: obify {command} {episode}")
+
+
+def _command_present_participle(command: str) -> str:
+    labels = {
+        "plan": "Planning",
+        "prepare": "Preparing",
+        "render": "Rendering",
+        "review": "Reviewing",
+        "produce": "Producing",
+    }
+    return labels.get(command, "Running")
+
+
+def _float_or_none(value: object) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 @v2_group.command(name="produce")
@@ -1394,14 +1245,9 @@ def v2_render_cmd(ctx: click.Context, episode: Path, production_mode: str | None
 )
 @click.option(
     "--production-mode",
-    type=click.Choice(("ffmpeg", "after_effects", "hybrid")),
+    type=click.Choice(("ffmpeg",)),
     default=None,
     help="Renderer policy mode. Defaults to episode/channel config, then ffmpeg.",
-)
-@click.option(
-    "--execute-nexrender",
-    is_flag=True,
-    help="Allow After Effects scenes to execute through the local Nexrender CLI.",
 )
 @click.option(
     "--repair-attempts",
@@ -1417,7 +1263,6 @@ def v2_produce_cmd(
     prompt: str | None,
     prompt_file: Path | None,
     production_mode: str | None,
-    execute_nexrender: bool,
     repair_attempts: int | None,
 ) -> None:
     """Produce a creator-review draft from an idea, story, script, or episode config."""
@@ -1448,8 +1293,6 @@ def v2_produce_cmd(
         production_mode=selected_mode,
         execute_render=True,
         require_rendered_assembly=True,
-        require_template_ready=_requires_template_ready(settings, cli_required=False)
-        or readiness_policy.require_template_ready,
         include_review=True,
         research_provider=_v2_research_provider_for_settings(settings, system_settings),
         asset_provider=_v2_asset_provider_for_settings(settings, system_settings),
@@ -1462,17 +1305,12 @@ def v2_produce_cmd(
         readiness_policy=readiness_policy,
         visual_repair_max_attempts=repair_attempts or max(2, _v2_visual_repair_max_attempts(settings)),
         agents=_v2_agent_registry_for_settings(settings, system_settings),
-        renderers=_v2_renderers_for_cli(ctx, execute_nexrender=execute_nexrender),
-        use_after_effects_renderer_shell=execute_nexrender,
-        execute_after_effects_renderer=execute_nexrender,
+        renderers=_v2_renderers_for_cli(ctx),
+        progress=create_cli_progress_reporter(label="produce", settings=settings),
+        progress_label="produce",
     )
     try:
         result = run_production_pipeline(context, options=options)
-    except TemplateReadinessError as exc:
-        click.secho(f"produce failed: {exc}", fg="red")
-        _print_template_readiness_summary(context)
-        _print_template_readiness_failure_fixes(exc.report)
-        raise SystemExit(1) from exc
     except (VisualQualityError, VisualRepairError) as exc:
         click.secho(f"produce blocked by visual quality: {exc}", fg="red")
         click.echo("Obify could not complete the automatic visual repair loop. Inspect visual-quality-plan.json.")
@@ -1501,7 +1339,6 @@ def v2_produce_cmd(
         "auto repairs: "
         f"visual_attempts={repairs['visual_attempt_count']} "
         f"selected_visual_repairs={repairs['selected_visual_repair_count']} "
-        f"copy_repairs={repairs['copy_repair_count']} "
         f"audio_mix={repairs['audio_mix_status']}"
     )
     click.echo(f"unresolved issues: {summary['unresolved_issue_count']}")
@@ -1519,7 +1356,7 @@ def v2_review_summary_cmd(ctx: click.Context, episode: Path) -> None:
 
     settings = _v2_project_settings(episode)
     context = PipelineContext(project_root=episode, episode_id=episode.name, settings=settings)
-    click.secho(f"Reviewing: {episode.name}", fg="green")
+    _print_command_start("review", episode)
     try:
         state = load_state_from_plans(context)
     except PipelineRehydrationError as exc:
@@ -1531,13 +1368,15 @@ def v2_review_summary_cmd(ctx: click.Context, episode: Path) -> None:
                 agents=_v2_agent_registry_for_settings(settings, project_settings(ctx)),
                 enforce_quality_reviewer=readiness_policy.enforce_quality_reviewer,
             )
-        ]
+        ],
+        progress=create_cli_progress_reporter(label="review", settings=settings),
+        progress_label="review",
     ).run(context, state)
     review = result.review
-    click.echo(f"status: {('passed' if review and review.passed else 'needs_attention')}")
+    _print_command_result_header("passed" if review and review.passed else "needs_attention")
     click.echo(f"review: {review.summary if review else '-'}")
     actions_payload = build_creator_review_actions(episode)
-    click.echo(f"final video: {actions_payload.get('final_output_path') or '-'}")
+    click.echo(f"final: {actions_payload.get('final_output_path') or '-'}")
     click.echo(f"unresolved issues: {actions_payload['unresolved_issue_count']}")
     click.echo("actions:")
     for action in actions_payload["actions"]:
@@ -1947,30 +1786,15 @@ def v2_media_inspect_cmd(project: Path, strict: bool) -> None:
 @click.option("--execute-render", is_flag=True, help="Execute render jobs using the default FFmpeg renderer.")
 @click.option(
     "--production-mode",
-    type=click.Choice(("ffmpeg", "after_effects", "hybrid")),
+    type=click.Choice(("ffmpeg",)),
     default="ffmpeg",
     show_default=True,
-    help="Renderer policy mode for template routing and render planning.",
+    help="Renderer policy mode for render planning.",
 )
 @click.option(
     "--require-rendered-assembly",
     is_flag=True,
     help="Only include rendered segment jobs in the assembly plan.",
-)
-@click.option(
-    "--require-template-ready",
-    is_flag=True,
-    help="Stop before render when the template readiness contract is not ready.",
-)
-@click.option(
-    "--use-ae-renderer-shell",
-    is_flag=True,
-    help="Register the After Effects renderer shell for explicit AE handoff testing.",
-)
-@click.option(
-    "--execute-nexrender",
-    is_flag=True,
-    help="Allow the After Effects renderer shell to execute the local Nexrender CLI.",
 )
 @click.option("--skip-review", is_flag=True, help="Skip the review stage.")
 @click.option(
@@ -1996,7 +1820,6 @@ def v2_media_inspect_cmd(project: Path, strict: bool) -> None:
             "voiceover",
             "timing",
             "clip_planning",
-            "template_direction",
             "visual",
             "character_reference",
             "continuity",
@@ -2005,8 +1828,6 @@ def v2_media_inspect_cmd(project: Path, strict: bool) -> None:
             "assets",
             "visual_quality",
             "visual_repair",
-            "template",
-            "template_readiness",
             "render",
             "assembly",
             "audio_mix",
@@ -2026,9 +1847,6 @@ def v2_run_cmd(
     execute_render: bool,
     production_mode: str,
     require_rendered_assembly: bool,
-    require_template_ready: bool,
-    use_ae_renderer_shell: bool,
-    execute_nexrender: bool,
     skip_review: bool,
     require_media_ready: bool,
     media_policy: str | None,
@@ -2064,7 +1882,6 @@ def v2_run_cmd(
         production_mode=production_mode,
         execute_render=execute_render,
         require_rendered_assembly=require_rendered_assembly,
-        require_template_ready=_requires_template_ready(settings, cli_required=require_template_ready),
         include_review=not skip_review,
         asset_provider=_v2_asset_provider_for_settings(settings, system_settings),
         voiceover_provider=_v2_voiceover_provider_for_settings(
@@ -2077,20 +1894,13 @@ def v2_run_cmd(
         require_visual_quality_review=_v2_visual_quality_enforced(settings),
         visual_repair_max_attempts=_v2_visual_repair_max_attempts(settings),
         agents=_v2_agent_registry_for_settings(settings, system_settings),
-        renderers=_v2_renderers_for_cli(ctx, execute_nexrender=execute_nexrender),
-        use_after_effects_renderer_shell=use_ae_renderer_shell or execute_nexrender,
-        execute_after_effects_renderer=execute_nexrender,
+        renderers=_v2_renderers_for_cli(ctx),
     )
     try:
         if stop_after is None:
             result = run_production_pipeline(context, options=options)
         else:
             result = _run_production_until(context, options=options, stop_after=stop_after)
-    except TemplateReadinessError as exc:
-        click.secho(f"run failed: {exc}", fg="red")
-        _print_template_readiness_summary(context)
-        _print_template_readiness_failure_fixes(exc.report)
-        raise SystemExit(1) from exc
     except (VisualQualityError, VisualRepairError) as exc:
         click.secho(f"run blocked by visual quality: {exc}", fg="red")
         click.echo("resume after the reviewer is available, or inspect cache/plans/visual-quality-plan.json.")
@@ -2111,12 +1921,10 @@ def v2_run_cmd(
 
     click.secho(f"Obify complete: {episode.name}", fg="green")
     click.echo(
-        "pipeline: research -> production_brief -> retention -> editorial -> script -> scene -> voiceover_direction -> voiceover -> timing -> clip_planning -> template_direction -> visual -> character_reference -> continuity -> sound "
-        "-> asset_decisions -> assets -> visual_quality -> template -> template_readiness -> render -> assembly -> audio_mix"
+        "pipeline: research -> production_brief -> retention -> editorial -> script -> scene -> voiceover_direction -> voiceover -> timing -> clip_planning -> visual -> character_reference -> continuity -> sound "
+        "-> asset_decisions -> assets -> visual_quality -> visual_repair -> render -> assembly -> audio_mix"
     )
     click.echo(f"production mode: {production_mode}")
-    if use_ae_renderer_shell or execute_nexrender:
-        click.echo(f"nexrender execution: {'enabled' if execute_nexrender else 'handoff'}")
     if stop_after is not None:
         click.echo(f"stopped after: {stop_after}")
     if result.assembly is not None:
@@ -2165,7 +1973,6 @@ def _create_channel_workspace(channel: Path, *, channel_id: str, name: str, forc
         channel / "assets" / "video",
         channel / "assets" / "music",
         channel / "assets" / "sfx",
-        channel / "templates",
         channel / "videos",
     )
     _write_channel_yaml_if_missing(
@@ -2173,14 +1980,8 @@ def _create_channel_workspace(channel: Path, *, channel_id: str, name: str, forc
         _channel_config(channel_id=channel_id, name=name),
         force=force,
     )
-    _write_yaml_if_missing(
-        channel / "templates" / "template.library.yaml",
-        {"templates": []},
-        force=force,
-    )
     _write_text_if_missing(channel / "README.md", _channel_readme(channel_id=channel_id, name=name), force=force)
     _write_text_if_missing(channel / "assets" / "README.md", _assets_readme(scope="channel"), force=force)
-    _write_text_if_missing(channel / "templates" / "README.md", _templates_readme(), force=force)
     _write_text_if_missing(channel / "videos" / "README.md", _videos_readme(channel_id=channel_id), force=force)
 
 
@@ -2200,7 +2001,6 @@ def _create_episode_workspace(
         episode / "assets" / "video",
         episode / "assets" / "music",
         episode / "assets" / "sfx",
-        episode / "templates",
         episode / "cache",
         episode / "dist",
     )
@@ -2212,11 +2012,6 @@ def _create_episode_workspace(
             title=title,
             production_mode=production_mode,
         ),
-        force=force,
-    )
-    _write_yaml_if_missing(
-        episode / "templates" / "template.library.yaml",
-        {"templates": []},
         force=force,
     )
     _write_text_if_missing(episode / "input.md", _episode_input_markdown(title=title, source_text=prompt), force=force)
@@ -2257,6 +2052,9 @@ def _write_episode_yaml_if_missing(path: Path, data: dict, *, force: bool) -> No
 def _channel_yaml_template(data: dict) -> str:
     models = data.get("models") if isinstance(data.get("models"), dict) else {}
     creative = models.get("creative") if isinstance(models.get("creative"), dict) else {}
+    creative_planning = creative.get("planning") if isinstance(creative.get("planning"), dict) else {}
+    creative_writing = creative.get("writing") if isinstance(creative.get("writing"), dict) else {}
+    creative_review = creative.get("review") if isinstance(creative.get("review"), dict) else {}
     research_models = models.get("research") if isinstance(models.get("research"), dict) else {}
     discovery = data.get("discovery") if isinstance(data.get("discovery"), dict) else {}
     research = data.get("research") if isinstance(data.get("research"), dict) else {}
@@ -2279,6 +2077,9 @@ def _channel_yaml_template(data: dict) -> str:
     visual_quality = quality.get("visual") if isinstance(quality.get("visual"), dict) else {}
     readiness = data.get("readiness") if isinstance(data.get("readiness"), dict) else {}
     stage_cache = data.get("stage_cache") if isinstance(data.get("stage_cache"), dict) else {}
+    visual_identity = data.get("visual_identity") if isinstance(data.get("visual_identity"), dict) else {}
+    art_direction = visual_identity.get("art_direction") if isinstance(visual_identity.get("art_direction"), dict) else {}
+    channel_rules = visual_identity.get("channel_rules") if isinstance(visual_identity.get("channel_rules"), dict) else {}
     return f"""# ============================================================
 # Channel Identity
 # ============================================================
@@ -2289,14 +2090,30 @@ language: {_yaml_value(data.get("language", "en"))}
 audience: {_yaml_value(data.get("audience"))}
 tone: {_yaml_value(data.get("tone"))}
 format: {_yaml_value(data.get("format"))} # documentary explainer | news explainer | history documentary | story documentary
-visual_style: {_yaml_value(data.get("visual_style"))}
+
+visual_identity:
+  preset: {_yaml_value(visual_identity.get("preset"))} # illustrated_documentary | cinematic_realism | archival_documentary | news_editorial | motion_graphic_explainer
+  variant: {_yaml_value(visual_identity.get("variant"))}
+  strength: {_yaml_value(visual_identity.get("strength"))} # subtle | balanced | strong
+  art_direction:
+    medium: {_yaml_value(art_direction.get("medium"))}
+    character_style: {_yaml_value(art_direction.get("character_style"))}
+    linework: {_yaml_value(art_direction.get("linework"))}
+    lighting: {_yaml_value(art_direction.get("lighting"))}
+    palette: {_yaml_value(art_direction.get("palette"))}
+    composition: {_yaml_value(art_direction.get("composition"))}
+  channel_rules:
+    no_readable_text: {_yaml_value(channel_rules.get("no_readable_text"))}
+    recurring_characters: {_yaml_value(channel_rules.get("recurring_characters"))}
+    use_split_panels: {_yaml_value(channel_rules.get("use_split_panels"))}
+    use_symbolic_props: {_yaml_value(channel_rules.get("use_symbolic_props"))}
+    avoid: {_yaml_value(channel_rules.get("avoid", []))}
 
 # ============================================================
 # Production
 # ============================================================
 
-production_mode: {_yaml_value(data.get("production_mode"))} # ffmpeg | after_effects | hybrid
-template_strategy: {_yaml_value(data.get("template_strategy"))}
+production_mode: {_yaml_value(data.get("production_mode"))} # ffmpeg
 
 # ============================================================
 # Creative Models
@@ -2305,8 +2122,17 @@ template_strategy: {_yaml_value(data.get("template_strategy"))}
 models:
   default_provider: {_yaml_value(models.get("default_provider"))} # openai | anthropic
   creative:
-    model: {_yaml_value(creative.get("model"))}
-    temperature: {_yaml_value(creative.get("temperature"))}
+    provider: {_yaml_value(creative.get("provider"))} # openai | anthropic
+    planning:
+      model: {_yaml_value(creative_planning.get("model"))} # plain model uses creative.provider; provider:model can override
+      temperature: {_yaml_value(creative_planning.get("temperature"))}
+    writing:
+      model: {_yaml_value(creative_writing.get("model"))} # used for scene_writer and voice_director
+      temperature: {_yaml_value(creative_writing.get("temperature"))}
+    review:
+      model: {_yaml_value(creative_review.get("model"))} # used for quality/review roles
+      temperature: {_yaml_value(creative_review.get("temperature"))}
+    roles: {{}} # optional per-role overrides, e.g. scene_writer: {{model: anthropic:claude-sonnet-4-5}}
   research:
     scanner: {_yaml_value(research_models.get("scanner"))}
     reasoning: {_yaml_value(research_models.get("reasoning"))}
@@ -2348,17 +2174,22 @@ research:
 agents:
   enabled: {_yaml_value(agents.get("enabled"))}
   fallback_policy: {_yaml_value(agents.get("fallback_policy"))} # block | warn
+  visual_director:
+    max_parallel_scene_batches: {_yaml_value((agents.get("visual_director") if isinstance(agents.get("visual_director"), dict) else {}).get("max_parallel_scene_batches"))}
   roles:
-    producer: {_yaml_value(roles.get("producer"))}
-    story_editor: {_yaml_value(roles.get("story_editor"))}
-    retention_director: {_yaml_value(roles.get("retention_director"))}
+    plan_director: {_yaml_value(roles.get("plan_director"))}
+
     scene_writer: {_yaml_value(roles.get("scene_writer"))}
     voice_director: {_yaml_value(roles.get("voice_director"))}
     creative_director: {_yaml_value(roles.get("creative_director"))}
     visual_director: {_yaml_value(roles.get("visual_director"))}
     sound_director: {_yaml_value(roles.get("sound_director"))}
-    copy_director: {_yaml_value(roles.get("copy_director"))}
     quality_reviewer: {_yaml_value(roles.get("quality_reviewer"))}
+
+    # Advanced fallback roles. Usually leave false when plan_director is enabled.
+    producer: {_yaml_value(roles.get("producer"))}
+    story_editor: {_yaml_value(roles.get("story_editor"))}
+    retention_director: {_yaml_value(roles.get("retention_director"))}
 
 # ============================================================
 # Visuals And Media
@@ -2463,12 +2294,10 @@ source_file: {_yaml_value(data.get("source_file"))}
 # Production
 # ============================================================
 
-production_mode: {_yaml_value(data.get("production_mode"))} # ffmpeg | after_effects | hybrid
+production_mode: {_yaml_value(data.get("production_mode"))} # ffmpeg
 target_duration_sec: {_yaml_value(data.get("target_duration_sec"))}
 research_need: {_yaml_value(data.get("research_need"))} # auto | always | never
 format: {_yaml_value(data.get("format"))} # documentary explainer | news explainer | history documentary | story documentary
-visual_style: {_yaml_value(data.get("visual_style"))}
-template_strategy: {_yaml_value(data.get("template_strategy"))}
 
 # ============================================================
 # Research Overrides
@@ -2544,7 +2373,9 @@ def _yaml_value(value: object) -> str:
         return "true" if value else "false"
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return str(value)
-    if isinstance(value, (list, tuple, dict)):
+    if isinstance(value, (list, tuple)):
+        return json.dumps(list(value), ensure_ascii=False)
+    if isinstance(value, dict):
         return yaml.safe_dump(value, default_flow_style=True, allow_unicode=True).strip()
     text = str(value)
     if re.fullmatch(r"[A-Za-z0-9_./-]+", text):
@@ -2574,7 +2405,7 @@ def _build_discovery_search_query(*, prompt: str, channel_config: dict, discover
         "audience": _string_or_none(channel_config.get("audience")) or "general viewers",
         "tone": _string_or_none(channel_config.get("tone")) or "clear and engaging",
         "channel_name": _string_or_none(channel_config.get("name")) or _string_or_none(channel_config.get("channel_id")) or "this channel",
-        "visual_style": _string_or_none(channel_config.get("visual_style")) or "",
+        "visual_identity": _visual_identity_summary(channel_config.get("visual_identity")),
     }
     if template:
         try:
@@ -2587,10 +2418,27 @@ def _build_discovery_search_query(*, prompt: str, channel_config: dict, discover
         f"Format: {values['format']}\n"
         f"Audience: {values['audience']}\n"
         f"Tone: {values['tone']}\n"
-        f"Visual style: {values['visual_style']}\n"
+        f"Visual identity: {values['visual_identity']}\n"
         f"User prompt: {values['prompt']}\n"
         "Prioritize topics with clear viewer curiosity, source potential, strong visual possibilities, and a specific episode angle."
     ).strip()
+
+
+def _visual_identity_summary(value: object) -> str:
+    if not isinstance(value, dict):
+        return ""
+    parts: list[str] = []
+    for key in ("preset", "variant", "strength"):
+        item = _string_or_none(value.get(key))
+        if item:
+            parts.append(f"{key}: {item}")
+    art_direction = value.get("art_direction")
+    if isinstance(art_direction, dict):
+        for key in ("medium", "character_style", "lighting", "palette", "composition"):
+            item = _string_or_none(art_direction.get(key))
+            if item:
+                parts.append(f"{key}: {item}")
+    return "; ".join(parts)
 
 
 def _read_discovery_ideas(channel: Path) -> list[dict]:
@@ -2636,14 +2484,52 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
         "tone": "cinematic documentary",
         "audience": "viewers looking for clear explanations and strong storytelling",
         "format": "documentary explainer",
-        "visual_style": "cinematic documentary, realistic, high contrast, no readable text in generated images",
-        "template_strategy": "use templates when they improve the scene; fall back to ffmpeg when timing or fit is better",
+        "visual_identity": {
+            "preset": "illustrated_documentary",
+            "variant": "psychological_explainer",
+            "strength": "strong",
+            "art_direction": {
+                "medium": "mature editorial documentary illustration",
+                "character_style": "semi-realistic expressive human characters",
+                "linework": "crisp black ink outlines with controlled detail",
+                "lighting": "cinematic contrast with soft shadow depth",
+                "palette": "white, charcoal, muted blues, warm skin tones, red accents",
+                "composition": "large emotional subject, clean negative space, dark documentary support panel",
+            },
+            "channel_rules": {
+                "no_readable_text": True,
+                "recurring_characters": True,
+                "use_split_panels": True,
+                "use_symbolic_props": True,
+                "avoid": [
+                    "childish cartoon",
+                    "anime",
+                    "generic stock illustration",
+                    "photorealism",
+                    "random luxury imagery",
+                    "horror gore",
+                    "cluttered text",
+                ],
+            },
+        },
         "production_mode": "ffmpeg",
         "models": {
             "default_provider": "openai",
             "creative": {
-                "model": "gpt-4.1",
-                "temperature": 0.3,
+                "provider": "openai",
+                "planning": {
+                    "model": "gpt-4.1-mini",
+                    "temperature": 0.25,
+                },
+                "writing": {
+                    "model": "gpt-4.1",
+                    "temperature": 0.35,
+                },
+                "review": {
+                    "model": "gpt-4.1-mini",
+                    "temperature": 0.1,
+                },
+                "roles": {},
             },
             "research": {
                 "scanner": "gpt-4.1-mini",
@@ -2709,17 +2595,20 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
         "agents": {
             "enabled": True,
             "fallback_policy": "block",
+            "visual_director": {
+                "max_parallel_scene_batches": 4,
+            },
             "roles": {
-                "producer": True,
-                "story_editor": True,
-                "retention_director": True,
+                "plan_director": True,
                 "scene_writer": True,
                 "voice_director": True,
                 "creative_director": True,
                 "visual_director": True,
                 "sound_director": True,
-                "copy_director": True,
                 "quality_reviewer": False,
+                "producer": False,
+                "story_editor": False,
+                "retention_director": False,
             },
         },
         "generation": {
@@ -2777,8 +2666,6 @@ def _episode_config(
         "target_duration_sec": 480,
         "research_need": "auto",
         "format": "documentary explainer",
-        "visual_style": "inherit",
-        "template_strategy": "inherit",
         "research": {
             "query": None,
             "missing_policy": "placeholder",
@@ -2841,13 +2728,13 @@ def _channel_readme(*, channel_id: str, name: str) -> str:
 
 Welcome to your Obify channel workspace.
 
-Think of this folder as your video studio. It stores your channel settings, reusable media, reusable templates, and every video episode you create.
+Think of this folder as your video studio. It stores your channel settings, reusable media, and every video episode you create.
 
 ## The Simple Idea
 
 You give Obify an idea.
 
-Obify turns it into a planned video with script, voice, timing, visuals, templates, audio, render output, and review checks.
+Obify turns it into a planned video with script, voice, timing, visuals, audio, render output, and review checks.
 
 You watch the final draft.
 
@@ -2858,7 +2745,6 @@ You approve it or ask Obify to revise it.
 ```text
 channel.yaml      Your channel defaults
 assets/           Reusable images, clips, music, and sound effects
-templates/        Reusable video templates
 videos/           Your episodes
 ```
 
@@ -2940,12 +2826,10 @@ Obify will try to reuse good existing media before generating new media.
 
 ## Step 4: Check The Episode Before Spending Credits
 
-These commands are like checking your bag before a trip. They help catch missing files, missing templates, or weak setup before provider generation starts.
+These commands are like checking your bag before a trip. They help catch missing files or weak setup before provider generation starts.
 
 ```powershell
 obify media inspect videos/the-hidden-cost
-obify templates list videos/the-hidden-cost
-obify templates validate videos/the-hidden-cost
 obify proof assembly-dry-run videos/the-hidden-cost
 ```
 
@@ -2966,7 +2850,7 @@ What those commands mean:
 
 ```text
 plan     Think through the video: deep research, brief, script, scenes, and plan quality.
-prepare  Build the production plan: voice timing, visuals, sound, assets, and templates.
+prepare  Build the production plan: voice timing, visuals, sound, and assets.
 render   Create the final video files.
 review   Check the result and show approval or revision actions.
 ```
@@ -2983,7 +2867,7 @@ Autopilot shortcut:
 obify produce videos/the-hidden-cost
 ```
 
-`produce` runs the whole flow in one command. Use it after your channel settings, agents, templates, and providers are already trusted.
+`produce` runs the whole flow in one command. Use it after your channel settings, agents, and providers are already trusted.
 
 ## Step 6: See What Happened
 
@@ -3049,43 +2933,6 @@ obify research normalize videos/the-hidden-cost
 obify research inspect videos/the-hidden-cost
 ```
 
-## If You Want After Effects Templates
-
-Obify works without downloaded templates. It can use the normal FFmpeg path by default.
-
-If you download an After Effects template online, import the zip or extracted folder into this channel:
-
-```powershell
-obify templates import-ae "C:\\Downloads\\template.zip" --channel {channel_id} --confirm-use
-```
-
-For binary `.aep` templates, Obify can inspect the project through After Effects. Put your AE install folder in global settings once, or pass it during import:
-
-```powershell
-obify templates import-ae "C:\\Downloads\\template.zip" --channel {channel_id} --confirm-use --ae-app "D:\\Adobe After Effects 2025"
-```
-
-If Obify asks for permission approval, run:
-
-```powershell
-obify templates approve <template-id> --channel {channel_id} --confirm-use
-```
-
-Then check that Obify can see the template:
-
-```powershell
-obify templates list videos/the-hidden-cost
-obify templates validate videos/the-hidden-cost
-```
-
-Then produce with hybrid mode:
-
-```powershell
-obify render videos/the-hidden-cost --production-mode hybrid --execute-nexrender
-```
-
-Hybrid mode lets Obify use After Effects templates where they fit, while still using the normal FFmpeg path where that is safer.
-
 ## The Daily Routine
 
 Most days, you will do this:
@@ -3138,7 +2985,6 @@ script              Stop after Obify writes the script plan.
 timing              Stop after voice timing is planned.
 visual              Stop after visual requests are planned.
 asset_decisions     Stop after Obify decides reuse vs generation.
-template            Stop after templates are assigned.
 render              Stop after render jobs are planned or executed.
 review              Stop after automated review.
 ```
@@ -3186,7 +3032,6 @@ If you have no media, Obify can generate what it needs when providers are config
 
 ```powershell
 obify media inspect .
-obify templates list .
 obify proof assembly-dry-run .
 ```
 
@@ -3205,7 +3050,7 @@ What those commands mean:
 
 ```text
 plan     Think through the video: deep research, brief, script, scenes, and plan quality.
-prepare  Build the production plan: voice timing, visuals, sound, assets, and templates.
+prepare  Build the production plan: voice timing, visuals, sound, and assets.
 render   Create the final video files.
 review   Check the result and show approval or revision actions.
 ```
@@ -3280,7 +3125,6 @@ script              Stop after Obify writes the script plan.
 timing              Stop after voice timing is planned.
 visual              Stop after visual requests are planned.
 asset_decisions     Stop after Obify decides reuse vs generation.
-template            Stop after templates are assigned.
 render              Stop after render jobs are planned or executed.
 review              Stop after automated review.
 ```
@@ -3294,7 +3138,6 @@ assets/stills/          Episode images
 assets/video/           Episode videos
 assets/music/           Episode music
 assets/sfx/             Episode sound effects
-templates/              Episode-only templates
 cache/                  Obify plans and provider outputs
 dist/                   Final video output
 ```
@@ -3350,50 +3193,6 @@ Obify scans these folders when `inputs.inherit_channel_existing_assets` or `medi
 """
 
 
-def _templates_readme() -> str:
-    return """# Templates
-
-This folder stores reusable templates for this channel.
-
-Most users should not edit `template.library.yaml` by hand. Obify writes that file when you import or install templates.
-
-## Downloaded After Effects Templates
-
-If you download an After Effects template online, import the zip or extracted folder:
-
-```powershell
-obify templates import-ae "C:\\Downloads\\template.zip" --channel <channel-id> --confirm-use
-```
-
-For binary `.aep` templates, configure `after_effects.app_exe` in global settings or pass the install folder:
-
-```powershell
-obify templates import-ae "C:\\Downloads\\template.zip" --channel <channel-id> --confirm-use --ae-app "D:\\Adobe After Effects 2025"
-```
-
-Then check that Obify can see it:
-
-```powershell
-obify templates list .
-obify templates validate .
-```
-
-If Obify says the import needs permission approval, run:
-
-```powershell
-obify templates approve <template-id> --channel <channel-id> --confirm-use
-```
-
-## Advanced Internal Template Registration
-
-This command is mainly for Obify developers and advanced integrations:
-
-```powershell
-obify templates install . documentary-card --renderer static --tag documentary --slot image:main --slot text:title
-```
-"""
-
-
 def _videos_readme(*, channel_id: str) -> str:
     return f"""# Videos
 
@@ -3425,6 +3224,8 @@ def _v2_project_settings(
     selected_mode = production_mode or _string_or_none(v2_config.get("production_mode")) or _string_or_none(
         config.get("production_mode")
     ) or "ffmpeg"
+    if selected_mode != "ffmpeg":
+        selected_mode = "ffmpeg"
     settings = {
         "title": selected_title,
         "prompt": selected_prompt,
@@ -3439,7 +3240,7 @@ def _v2_project_settings(
         "source_constraints",
         "target_duration_sec",
         "tone",
-        "visual_style",
+        "visual_identity",
         "research",
         "research_dossier",
         "agents",
@@ -3453,9 +3254,6 @@ def _v2_project_settings(
     if require_media_ready is not None:
         settings["require_media_ready"] = require_media_ready
         settings["media_policy_source"] = "config"
-    require_template_ready = _bool_or_none(v2_config.get("require_template_ready"))
-    if require_template_ready is not None:
-        settings["require_template_ready"] = require_template_ready
     media_policy = _string_or_none(v2_config.get("media_policy"))
     if media_policy is not None:
         settings["media_policy"] = media_policy
@@ -3472,16 +3270,12 @@ def _v2_project_settings(
     generation = config.get("generation")
     if isinstance(generation, dict):
         settings["generation"] = generation
-    template_recommendations = _configured_template_recommendations(v2_config)
-    if template_recommendations:
-        settings["template_recommendations"] = template_recommendations
     try:
         settings["generation_policy"] = load_generation_policy(config)
         settings["readiness_policy"] = load_readiness_policy(_readiness_config(config, v2_config))
     except GenerationPolicyError as exc:
         raise click.ClickException(str(exc)) from exc
     return settings
-
 
 def _readiness_config(config: dict, v2_config: dict) -> dict:
     merged = dict(config)
@@ -3504,58 +3298,6 @@ def _configured_visual_sources(config: dict, v2_config: dict):
     if "media_sources" in config:
         return config["media_sources"]
     return None
-
-
-def _configured_template_recommendations(v2_config: dict) -> dict[str, dict]:
-    raw = None
-    creative_director = v2_config.get("creative_director")
-    if isinstance(creative_director, dict) and "template_recommendations" in creative_director:
-        raw = creative_director.get("template_recommendations")
-    elif "template_recommendations" in v2_config:
-        raw = v2_config.get("template_recommendations")
-    return _normalize_template_recommendations(raw)
-
-
-def _normalize_template_recommendations(raw) -> dict[str, dict]:
-    if raw is None:
-        return {}
-    if isinstance(raw, dict):
-        return {
-            str(scene_id): _normalize_template_recommendation(value)
-            for scene_id, value in raw.items()
-            if str(scene_id).strip() and _normalize_template_recommendation(value)
-        }
-    if isinstance(raw, list):
-        recommendations: dict[str, dict] = {}
-        for value in raw:
-            recommendation = _normalize_template_recommendation(value)
-            scene_id = recommendation.pop("scene_id", None)
-            if scene_id:
-                recommendations[str(scene_id)] = recommendation
-        return recommendations
-    return {}
-
-
-def _normalize_template_recommendation(value) -> dict:
-    if isinstance(value, str):
-        return {"template_id": value}
-    if not isinstance(value, dict):
-        return {}
-    recommendation: dict = {}
-    for key in ("template_id", "preferred_template_id", "reason"):
-        text = _string_or_none(value.get(key))
-        if text is not None:
-            recommendation[key] = text
-    for key in ("tags", "preferred_tags", "avoid_template_ids"):
-        items = _string_tuple(value.get(key))
-        if items:
-            recommendation[key] = items
-    if "confidence" in value and isinstance(value["confidence"], (int, float)):
-        recommendation["confidence"] = float(value["confidence"])
-    scene_id = _string_or_none(value.get("scene_id"))
-    if scene_id is not None:
-        recommendation["scene_id"] = scene_id
-    return recommendation
 
 
 def _normalize_visual_sources(project: Path, visual_sources):
@@ -3680,15 +3422,6 @@ def _requires_media_ready(settings: dict, *, cli_required: bool) -> bool:
     return isinstance(media_policy, str) and media_policy.strip().lower() == "strict"
 
 
-def _requires_template_ready(settings: dict, *, cli_required: bool) -> bool:
-    if cli_required:
-        return True
-    value = settings.get("require_template_ready")
-    if isinstance(value, bool):
-        return value
-    return False
-
-
 def _effective_media_policy(settings: dict) -> str:
     media_policy = settings.get("media_policy")
     if isinstance(media_policy, str) and media_policy.strip().lower() in {"advisory", "strict"}:
@@ -3807,7 +3540,7 @@ def _v2_research_provider_for_settings(settings: dict, system_settings):
         if depth in {"basic", "advanced"}:
             search_depth = depth
     provider = provider or _string_or_none(settings.get("research_provider"))
-    if provider is None or provider == "manual":
+    if provider is None or provider in {"manual", "none", "off", "disabled"}:
         return None
     if provider in {"gpt_researcher", "gpt-researcher"}:
         return GPTResearcherProvider(
@@ -3891,8 +3624,6 @@ def _stop_after_reaches_stage(stop_after: str | None, stage_name: str) -> bool:
         "voiceover",
         "timing",
         "clip_planning",
-        "template_direction",
-        "copy",
         "visual",
         "character_reference",
         "continuity",
@@ -3901,9 +3632,6 @@ def _stop_after_reaches_stage(stop_after: str | None, stage_name: str) -> bool:
         "assets",
         "visual_quality",
         "visual_repair",
-        "template",
-        "template_readiness",
-        "template_timing",
         "render",
         "assembly",
         "audio_mix",
@@ -3948,9 +3676,6 @@ def _v2_visual_repair_max_attempts(settings: dict) -> int:
 
 def _v2_agent_registry_for_settings(settings: dict, system_settings=None) -> AgentRegistry | None:
     registry = AgentRegistry(agents={})
-    recommendations = settings.get("template_recommendations")
-    if isinstance(recommendations, dict) and recommendations:
-        registry = registry.with_agent(ConfiguredCreativeDirectorAgent(recommendations=recommendations))
     agents_config = settings.get("agents")
     if isinstance(agents_config, dict) and agents_config.get("enabled", True) is not False:
         registry = _with_model_backed_agents(registry, _merged_agent_config(settings, agents_config), system_settings)
@@ -3960,13 +3685,18 @@ def _v2_agent_registry_for_settings(settings: dict, system_settings=None) -> Age
 def _merged_agent_config(settings: dict, agents_config: dict) -> dict:
     merged = dict(agents_config)
     model_settings = _model_policy_settings(settings)
-    provider = _model_default_provider(model_settings)
+    creative_models = _model_creative_settings(model_settings)
+    provider = _string_or_none(creative_models.get("provider")) or _model_default_provider(model_settings)
     if provider:
         merged["provider"] = provider
-    creative_models = _model_creative_settings(model_settings)
     for key in ("model", "temperature", "base_url"):
         if key in creative_models and creative_models[key] is not None:
             merged[key] = creative_models[key]
+    for key in ("planning", "writing", "review"):
+        if isinstance(creative_models.get(key), dict):
+            merged[key] = creative_models[key]
+    if isinstance(creative_models.get("roles"), dict):
+        merged["model_roles"] = creative_models["roles"]
     return merged
 
 
@@ -4182,11 +3912,6 @@ def _run_visual_director_acceptance_probe(
                         metadata={
                             "visual_anchor": "Elijah beside a cracked dry brook in ancient Israel",
                             "character_ids": ("elijah",),
-                            "template_role": "lower-third-safe",
-                            "template_composition_hints": (
-                                "subject on right third",
-                                "leave lower-left space for lower-third",
-                            ),
                         },
                     ),
                 ),
@@ -4387,29 +4112,90 @@ def _accepted_script_source_ids(script) -> tuple[str, ...]:
 def _with_model_backed_agents(registry: AgentRegistry, agents_config: dict, system_settings) -> AgentRegistry:
     provider = _string_or_none(agents_config.get("provider")) or "openai"
     if provider not in {"openai", "anthropic", "claude"}:
-        raise click.ClickException("ai.provider must be openai, anthropic, or claude")
+        raise click.ClickException("models.creative.provider must be openai, anthropic, or claude")
+    provider = "anthropic" if provider == "claude" else provider
     roles = _configured_agent_roles(agents_config)
     if not roles:
         return registry
     if system_settings is None:
         raise click.ClickException("configured model-backed agents require global settings")
-    default_model = _string_or_none(agents_config.get("model"))
-    if default_model is None:
-        raise click.ClickException("models.creative.model is required when model-backed agents are enabled")
-    temperature = _float_or_default(agents_config.get("temperature"), default=0.2)
-    agent_class, client = _agent_provider_factory(provider, agents_config, system_settings)
+    default_temperature = _float_or_default(agents_config.get("temperature"), default=0.2)
+    provider_clients: dict[str, tuple[type, object]] = {}
     for role, role_config in roles.items():
-        model = _string_or_none(role_config.get("model")) or default_model
+        resolved_provider, model = _agent_model_for_role(role, role_config, agents_config, default_provider=provider)
+        temperature = _agent_temperature_for_role(role, role_config, agents_config, default=default_temperature)
+        if resolved_provider not in provider_clients:
+            provider_clients[resolved_provider] = _agent_provider_factory(resolved_provider, agents_config, system_settings)
+        agent_class, client = provider_clients[resolved_provider]
         registry = registry.with_agent(
             agent_class(
                 role=role,
                 model=model,
                 client=client,
-                temperature=_float_or_default(role_config.get("temperature"), default=temperature),
-                name=f"{provider}_{role}",
+                temperature=temperature,
+                name=f"{resolved_provider}_{role}",
             )
         )
     return registry
+
+
+def _agent_model_for_role(role: str, role_config: dict, agents_config: dict, *, default_provider: str) -> tuple[str, str]:
+    value = _agent_policy_value_for_role(role, role_config, agents_config, "model")
+    if value is None:
+        value = _string_or_none(agents_config.get("model"))
+    if value is None:
+        bucket = _agent_model_bucket(role)
+        raise click.ClickException(
+            f"models.creative.{bucket}.model or models.creative.model is required for the {role} agent"
+        )
+    return _split_provider_model(value, default_provider=default_provider)
+
+
+def _agent_temperature_for_role(role: str, role_config: dict, agents_config: dict, *, default: float) -> float:
+    value = _agent_policy_value_for_role(role, role_config, agents_config, "temperature")
+    return _float_or_default(value, default=default)
+
+
+def _agent_policy_value_for_role(role: str, role_config: dict, agents_config: dict, key: str):
+    if key in role_config and role_config[key] is not None:
+        return role_config[key]
+    model_roles = agents_config.get("model_roles")
+    if isinstance(model_roles, dict):
+        model_role_config = model_roles.get(role)
+        if isinstance(model_role_config, dict) and key in model_role_config and model_role_config[key] is not None:
+            return model_role_config[key]
+    bucket_config = agents_config.get(_agent_model_bucket(role))
+    if isinstance(bucket_config, dict) and key in bucket_config and bucket_config[key] is not None:
+        return bucket_config[key]
+    return None
+
+
+def _agent_model_bucket(role: str) -> str:
+    if role in {"scene_writer", "voice_director"}:
+        return "writing"
+    if role in {"quality_reviewer", "publisher"}:
+        return "review"
+    return "planning"
+
+
+def _split_provider_model(value, *, default_provider: str) -> tuple[str, str]:
+    raw = _string_or_none(value)
+    if raw is None:
+        raise click.ClickException("agent model must be a non-empty string")
+    if ":" in raw:
+        provider, model = raw.split(":", 1)
+        provider = provider.strip().lower()
+        model = model.strip()
+    else:
+        provider = default_provider
+        model = raw.strip()
+    if provider == "claude":
+        provider = "anthropic"
+    if provider not in {"openai", "anthropic"}:
+        raise click.ClickException(f"unsupported creative model provider: {provider}")
+    if not model:
+        raise click.ClickException("agent model must include a model name")
+    return provider, model
 
 
 def _agent_provider_factory(provider: str, agents_config: dict, system_settings):
@@ -4456,6 +4242,7 @@ def _configured_agent_roles(agents_config: dict) -> dict:
 def _agent_role_or_none(value) -> str | None:
     role = _string_or_none(value)
     if role in {
+        "plan_director",
         "producer",
         "story_editor",
         "retention_director",
@@ -4464,7 +4251,6 @@ def _agent_role_or_none(value) -> str | None:
         "creative_director",
         "visual_director",
         "sound_director",
-        "copy_director",
         "timing_director",
         "quality_reviewer",
         "publisher",
@@ -4484,17 +4270,8 @@ def _float_or_default(value, *, default: float) -> float:
     return default
 
 
-def _v2_renderers_for_cli(ctx: click.Context, *, execute_nexrender: bool):
-    if not execute_nexrender:
-        return None
-    settings = (ctx.obj or {}).get("settings") if isinstance(ctx.obj, dict) else None
-    return {
-        "after_effects": AfterEffectsV2Renderer(
-            executable=True,
-            settings=settings,
-            require_template_trust=True,
-        )
-    }
+def _v2_renderers_for_cli(ctx: click.Context, **_deprecated_options):
+    return None
 
 
 def _inspect_media_sources(project: Path, *, settings: dict | None = None):
@@ -4644,7 +4421,6 @@ def _guided_pipeline_context_and_options(
     require_rendered_assembly: bool,
     include_review: bool,
     stop_after: str,
-    execute_nexrender: bool,
     require_voiceover_provider: bool | None = None,
 ) -> tuple[PipelineContext, ProductionPipelineOptions]:
     settings = _v2_project_settings(
@@ -4657,12 +4433,10 @@ def _guided_pipeline_context_and_options(
     context = PipelineContext(project_root=episode, episode_id=episode.name, settings=settings)
     system_settings = project_settings(ctx)
     readiness_policy = load_readiness_policy(settings)
-    require_template_ready = _requires_template_ready(settings, cli_required=False) or readiness_policy.require_template_ready
     options = ProductionPipelineOptions(
         production_mode=settings["production_mode"],
         execute_render=execute_render,
         require_rendered_assembly=require_rendered_assembly,
-        require_template_ready=require_template_ready,
         include_review=include_review,
         research_provider=_v2_research_provider_for_settings(settings, system_settings),
         asset_provider=_v2_asset_provider_for_settings(settings, system_settings),
@@ -4683,9 +4457,7 @@ def _guided_pipeline_context_and_options(
         readiness_policy=readiness_policy,
         visual_repair_max_attempts=_v2_visual_repair_max_attempts(settings),
         agents=_v2_agent_registry_for_settings(settings, system_settings),
-        renderers=_v2_renderers_for_cli(ctx, execute_nexrender=execute_nexrender),
-        use_after_effects_renderer_shell=execute_nexrender,
-        execute_after_effects_renderer=execute_nexrender,
+        renderers=_v2_renderers_for_cli(ctx),
     )
     return context, options
 
@@ -4696,14 +4468,22 @@ def _run_guided_until(
     options: ProductionPipelineOptions,
     stop_after: str,
     label: str,
+    initial_state: PipelineState | None = None,
+    start_after: str | None = None,
 ) -> PipelineState:
     try:
-        return _run_production_until(context, options=options, stop_after=stop_after)
-    except TemplateReadinessError as exc:
-        click.secho(f"{label} failed: {exc}", fg="red")
-        _print_template_readiness_summary(context)
-        _print_template_readiness_failure_fixes(exc.report)
-        raise SystemExit(1) from exc
+        options = replace(
+            options,
+            progress=create_cli_progress_reporter(label=label, settings=context.settings),
+            progress_label=label,
+        )
+        return _run_production_until(
+            context,
+            options=options,
+            stop_after=stop_after,
+            initial_state=initial_state,
+            start_after=start_after,
+        )
     except (VisualQualityError, VisualRepairError) as exc:
         click.secho(f"{label} blocked by visual quality: {exc}", fg="red")
         raise SystemExit(1) from exc
@@ -4729,14 +4509,76 @@ def _run_production_until(
     *,
     options: ProductionPipelineOptions,
     stop_after: str,
+    initial_state: PipelineState | None = None,
+    start_after: str | None = None,
 ):
     stages = build_production_stages(options)
     stage_names = tuple(stage.name for stage in stages)
     if stop_after not in stage_names:
         click.secho(f"run failed: stage {stop_after!r} is not available in this run.", fg="red")
         raise SystemExit(1)
+    start_index = 0
+    if start_after is not None:
+        if start_after not in stage_names:
+            click.secho(f"run failed: stage {start_after!r} is not available in this run.", fg="red")
+            raise SystemExit(1)
+        start_index = stage_names.index(start_after) + 1
     stop_index = stage_names.index(stop_after)
-    return PipelineOrchestrator(stages[: stop_index + 1]).run(context)
+    if start_index > stop_index:
+        click.secho(
+            f"run failed: command starts after {start_after!r} but stops at {stop_after!r}.",
+            fg="red",
+        )
+        raise SystemExit(1)
+    return PipelineOrchestrator(
+        stages[start_index : stop_index + 1],
+        progress=options.progress,
+        progress_label=options.progress_label,
+        prune_missing_plans=False,
+    ).run(context, initial_state)
+
+
+def _load_required_pipeline_state(context: PipelineContext, *, command: str, episode: Path) -> PipelineState:
+    try:
+        state = load_state_from_plans(context)
+    except PipelineRehydrationError as exc:
+        raise click.ClickException(
+            f"{command} cannot continue because the saved plan cache is invalid. Rerun: obify plan {episode}"
+        ) from exc
+    missing: list[str] = []
+    if state.episode is None:
+        missing.append("episode-plan.json")
+    if state.script is None:
+        missing.append("script-plan.json")
+    if not state.scenes:
+        missing.append("scene-plan.json")
+    if missing:
+        raise click.ClickException(
+            f"{command} requires a completed plan; missing {', '.join(missing)}. Run: obify plan {episode}"
+        )
+    if command == "render":
+        missing_prepare = _missing_prepare_artifacts(state)
+        if missing_prepare:
+            raise click.ClickException(
+                f"render requires completed prepare artifacts; missing {', '.join(missing_prepare)}. "
+                f"Run: obify prepare {episode}"
+            )
+    return state
+
+
+def _missing_prepare_artifacts(state: PipelineState) -> list[str]:
+    missing: list[str] = []
+    if state.voiceover_chunks is None:
+        missing.append("voiceover-chunk-plan.json")
+    if state.timing is None:
+        missing.append("timing-plan.json")
+    if state.clips is None:
+        missing.append("clip-plan.json")
+    if state.asset_decisions is None:
+        missing.append("asset-decision-plan.json")
+    if state.assets is None:
+        missing.append("asset-plan.json")
+    return missing
 
 
 def _run_pipeline_or_exit(
@@ -4746,7 +4588,6 @@ def _run_pipeline_or_exit(
     failure_label: str = "run",
     production_mode: str | None = None,
     require_media_ready: bool = False,
-    require_template_ready: bool = False,
     require_source_grounding: bool = False,
 ):
     settings = _v2_project_settings(episode, production_mode=production_mode)
@@ -4762,9 +4603,6 @@ def _run_pipeline_or_exit(
         _ensure_research_backed_pilot_ready(episode, settings=settings)
     media_ready_required = (
         _requires_media_ready(settings, cli_required=require_media_ready) or readiness_policy.require_media_ready
-    )
-    template_ready_required = (
-        _requires_template_ready(settings, cli_required=require_template_ready) or readiness_policy.require_template_ready
     )
     zero_warning_required = require_zero_warning_review or readiness_policy.require_zero_warning_review
     if media_ready_required:
@@ -4784,7 +4622,6 @@ def _run_pipeline_or_exit(
         production_mode=settings["production_mode"],
         execute_render=True,
         require_rendered_assembly=True,
-        require_template_ready=template_ready_required,
         include_review=True,
         asset_provider=_v2_asset_provider_for_settings(settings, system_settings),
         voiceover_provider=_v2_voiceover_provider_for_settings(settings, system_settings),
@@ -4796,13 +4633,11 @@ def _run_pipeline_or_exit(
         readiness_policy=readiness_policy,
         visual_repair_max_attempts=_v2_visual_repair_max_attempts(settings),
         agents=_v2_agent_registry_for_settings(settings, system_settings),
+        progress=create_cli_progress_reporter(label=failure_label, settings=settings),
+        progress_label=failure_label,
     )
     try:
         result = run_production_pipeline(context, options=options)
-    except TemplateReadinessError as exc:
-        click.secho(f"{failure_label} failed: {exc}", fg="red")
-        _print_template_readiness_summary(context)
-        raise SystemExit(1) from exc
     except (VisualQualityError, VisualRepairError) as exc:
         click.secho(f"{failure_label} blocked by visual quality: {exc}", fg="red")
         raise SystemExit(1) from exc
@@ -4975,12 +4810,10 @@ def _print_research_summary(summary: dict) -> None:
 def _produce_auto_repair_summary(state: PipelineState) -> dict:
     visual_metadata = state.visual_quality.metadata if state.visual_quality is not None else {}
     selected = visual_metadata.get("selected_asset_ids", {})
-    copy_metadata = state.copy.metadata if state.copy is not None else {}
     assembly_metadata = state.assembly.metadata if state.assembly is not None else {}
     return {
         "visual_attempt_count": _int_metadata(visual_metadata.get("repair_attempt_count")),
         "selected_visual_repair_count": len(selected) if isinstance(selected, dict) else 0,
-        "copy_repair_count": _int_metadata(copy_metadata.get("repair_count")),
         "audio_mix_status": str(assembly_metadata.get("audio_mix_status") or "unknown"),
         "audio_mean_volume_db": assembly_metadata.get("audio_mean_volume_db"),
         "audio_max_volume_db": assembly_metadata.get("audio_max_volume_db"),
@@ -4996,10 +4829,6 @@ def _produce_repair_notes(state: PipelineState) -> tuple[str, ...]:
         selected_count = len(selected) if isinstance(selected, dict) else 0
         if attempts:
             notes.append(f"Visual quality repair attempted {attempts} time(s); selected {selected_count} repaired asset(s).")
-    if state.copy is not None:
-        repair_count = _int_metadata(state.copy.metadata.get("repair_count"))
-        if repair_count:
-            notes.append(f"Template copy repaired {repair_count} weak text item(s).")
     if state.assembly is not None:
         audio_status = state.assembly.metadata.get("audio_mix_status")
         if audio_status:
@@ -5025,8 +4854,6 @@ def _produce_issue_action(finding: ReviewFinding) -> str:
         return "Let Obify retry visual repair or replace the affected media."
     if finding.category == "audio":
         return "Let Obify remix audio or inspect the audio mix report."
-    if finding.category == "template":
-        return "Let Obify choose a fallback template or fix the template slots."
     if finding.category == "timing":
         return "Regenerate voiceover timing or clip planning before rerendering."
     if finding.category == "render":
@@ -5079,21 +4906,20 @@ def v2_inspect_cmd(project: Path) -> None:
     for path in plans:
         click.echo(f"- {path.name}")
 
+    _print_cache_health_summary(context)
     _print_plan_summary(context, "scene-plan", label="scene plan")
     _print_plan_summary(context, "plan-quality", label="plan quality")
+    _print_plan_summary(context, "plan-cost", label="plan cost")
+    _print_plan_summary(context, "agent-latency", label="agent latency")
     _print_media_source_report_summary(context)
     _print_media_source_summary(context)
     _print_provider_asset_summary(context)
     _print_visual_quality_summary(context)
-    _print_plan_summary(context, "template-plan", label="template plan")
     _print_plan_summary(context, "render-plan", label="render plan")
     _print_plan_summary(context, "assembly-plan", label="assembly")
     _print_audio_mix_summary(context)
-    _print_template_readiness_summary(context, include_fixes=True)
-    _print_scene_template_contract_summary(context)
     _print_plan_summary(context, "review-report", label="review")
     _print_publish_gate_summary(context)
-    _print_ae_handoff_summary(context)
     try:
         typed_state = load_state_from_plans(context)
     except PipelineRehydrationError as exc:
@@ -5105,6 +4931,30 @@ def v2_inspect_cmd(project: Path) -> None:
         for diagnostic in _resume_diagnostics(load_resume_snapshot(context), dry_run):
             click.echo(f"resume diagnostic: {diagnostic}")
         click.echo(f"recommended command: {_recommended_resume_command(project, dry_run)}")
+
+
+def _print_cache_health_summary(context: PipelineContext) -> None:
+    snapshot = load_resume_snapshot(context)
+    available_count = len(snapshot.available_plans)
+    completed_count = len(snapshot.completed_stages)
+    missing_expected = _missing_expected_plan_names(snapshot)
+    status = "ready" if snapshot.resumable and not missing_expected else "needs_attention"
+    if not snapshot.resumable:
+        status = "missing"
+    click.echo(
+        f"cache health: {status} "
+        f"completed={completed_count} plans={available_count} missing={len(missing_expected)}"
+    )
+    if snapshot.latest_stage:
+        click.echo(f"cache latest stage: {snapshot.latest_stage}")
+    if missing_expected:
+        click.echo(f"cache missing expected plans: {_format_list(missing_expected)}")
+    try:
+        load_state_from_plans(context)
+    except PipelineRehydrationError as exc:
+        click.echo(f"cache typed state: not loadable ({exc})")
+    else:
+        click.echo("cache typed state: loadable")
 
 
 @v2_group.command(name="resume")
@@ -5128,31 +4978,16 @@ def v2_inspect_cmd(project: Path) -> None:
 )
 @click.option(
     "--production-mode",
-    type=click.Choice(("ffmpeg", "after_effects", "hybrid")),
+    type=click.Choice(("ffmpeg",)),
     default="ffmpeg",
     show_default=True,
-    help="Renderer policy mode when the next stage needs template/render behavior.",
+    help="Renderer policy mode when the next stage needs render behavior.",
 )
 @click.option("--execute-render", is_flag=True, help="Execute render jobs if resume reaches the render stage.")
 @click.option(
     "--require-rendered-assembly",
     is_flag=True,
     help="Only include rendered segment jobs if resume reaches the assembly stage.",
-)
-@click.option(
-    "--require-template-ready",
-    is_flag=True,
-    help="Stop before render when template readiness is not ready during resume.",
-)
-@click.option(
-    "--use-ae-renderer-shell",
-    is_flag=True,
-    help="Register the After Effects renderer shell for explicit AE handoff testing.",
-)
-@click.option(
-    "--execute-nexrender",
-    is_flag=True,
-    help="Allow the After Effects renderer shell to execute the local Nexrender CLI.",
 )
 @click.pass_context
 def v2_resume_cmd(
@@ -5164,9 +4999,6 @@ def v2_resume_cmd(
     production_mode: str,
     execute_render: bool,
     require_rendered_assembly: bool,
-    require_template_ready: bool,
-    use_ae_renderer_shell: bool,
-    execute_nexrender: bool,
 ) -> None:
     """Report or execute guarded resume steps."""
 
@@ -5195,8 +5027,6 @@ def v2_resume_cmd(
         production_mode=production_mode,
         execute_render=execute_render,
         require_rendered_assembly=require_rendered_assembly or readiness_policy.require_rendered_assembly,
-        require_template_ready=_requires_template_ready(settings, cli_required=require_template_ready)
-        or readiness_policy.require_template_ready,
         research_provider=_v2_research_provider_for_settings(settings, project_settings(ctx)),
         asset_provider=_v2_asset_provider_for_settings(settings, project_settings(ctx)),
         voiceover_provider=_v2_voiceover_provider_for_settings(settings, project_settings(ctx)),
@@ -5208,9 +5038,7 @@ def v2_resume_cmd(
         readiness_policy=readiness_policy,
         visual_repair_max_attempts=_v2_visual_repair_max_attempts(settings),
         agents=_v2_agent_registry_for_settings(settings, project_settings(ctx)),
-        renderers=_v2_renderers_for_cli(ctx, execute_nexrender=execute_nexrender),
-        use_after_effects_renderer_shell=use_ae_renderer_shell or execute_nexrender,
-        execute_after_effects_renderer=execute_nexrender,
+        renderers=_v2_renderers_for_cli(ctx),
     )
     stages_by_name = production_stage_by_name(resume_options)
     try:
@@ -5231,11 +5059,6 @@ def v2_resume_cmd(
             )
             dry_run = run_result.dry_run
             typed_state = run_result.state
-    except TemplateReadinessError as exc:
-        click.secho(f"resume failed: {exc}", fg="red")
-        _print_template_readiness_summary(context)
-        _print_template_readiness_failure_fixes(exc.report)
-        raise SystemExit(1) from exc
     except (VisualQualityError, VisualRepairError) as exc:
         click.secho(f"resume blocked by visual quality: {exc}", fg="red")
         raise SystemExit(1) from exc
@@ -5255,9 +5078,6 @@ def v2_resume_cmd(
     click.echo(f"scenes: {snapshot.state_index.get('scene_count', 0)}")
     click.echo(f"artifacts: {snapshot.state_index.get('artifact_count', 0)}")
     click.echo(f"typed state: loadable ({_typed_state_summary(typed_state)})")
-    if use_ae_renderer_shell or execute_nexrender:
-        click.echo(f"nexrender execution: {'enabled' if execute_nexrender else 'handoff'}")
-    _print_template_readiness_summary(context, include_fixes=True)
     for diagnostic in _resume_diagnostics(snapshot, dry_run):
         click.echo(f"resume diagnostic: {diagnostic}")
     if step_result is not None:
@@ -5277,591 +5097,6 @@ def v2_resume_cmd(
         click.echo(f"resume execution: stopped after {len(run_result.executed_stages)} stage(s)")
 
 
-@v2_templates_group.command(name="list")
-@click.argument("project", type=click.Path(exists=False, file_okay=False, path_type=Path))
-def v2_templates_list_cmd(project: Path) -> None:
-    """List templates discovered for an episode or channel."""
-
-    paths = discover_template_library_paths(project)
-    if not paths:
-        click.echo(f"template libraries: 0 ({project})")
-        click.echo("templates: 0")
-        return
-    registry = _load_registry_or_exit(paths)
-    click.echo(f"template libraries: {len(paths)}")
-    for path in paths:
-        click.echo(f"- {path}")
-    click.echo(f"templates: {len(registry.templates)}")
-    for spec in registry.templates:
-        tags = ", ".join(spec.tags) or "-"
-        click.echo(f"- {spec.template_id} [{spec.renderer}] tags: {tags}")
-
-
-@v2_templates_group.command(name="validate")
-@click.argument("project", type=click.Path(exists=False, file_okay=False, path_type=Path))
-def v2_templates_validate_cmd(project: Path) -> None:
-    """Validate template libraries discovered for an episode or channel."""
-
-    paths = discover_template_library_paths(project)
-    if not paths:
-        click.secho(f"template library validation failed: no libraries found for {project}", fg="red")
-        raise SystemExit(1)
-    registry = _load_registry_or_exit(paths)
-    click.secho("template library validation: OK", fg="green")
-    click.echo(f"libraries: {len(paths)}")
-    click.echo(f"templates: {len(registry.templates)}")
-
-
-@v2_templates_group.command(name="install")
-@click.argument("project", type=click.Path(exists=False, file_okay=False, path_type=Path))
-@click.argument("template_id")
-@click.option(
-    "--renderer",
-    type=click.Choice(("static", "ffmpeg", "after_effects", "remotion")),
-    required=True,
-    help="Renderer family for this template spec.",
-)
-@click.option("--name", default=None, help="Human-readable template name.")
-@click.option("--tag", "tags", multiple=True, help="Template routing tag. Can be used multiple times.")
-@click.option(
-    "--slot",
-    "slots",
-    multiple=True,
-    help="Slot in KIND:ID or KIND:ID:LABEL format. Can be used multiple times.",
-)
-@click.option("--package-path", default=None, help="Optional relative/absolute package path metadata.")
-@click.option(
-    "--metadata",
-    "metadata_items",
-    multiple=True,
-    help="Metadata in key=value format. Can be used multiple times.",
-)
-@click.option("--episode", "supports_episode", is_flag=True, help="Template supports whole-episode use.")
-@click.option("--scene/--no-scene", "supports_scene", default=True, help="Whether the template supports scene use.")
-def v2_templates_install_cmd(
-    project: Path,
-    template_id: str,
-    renderer: str,
-    name: str | None,
-    tags: tuple[str, ...],
-    slots: tuple[str, ...],
-    package_path: str | None,
-    metadata_items: tuple[str, ...],
-    supports_episode: bool,
-    supports_scene: bool,
-) -> None:
-    """Register one template spec in PROJECT/templates/template.library.yaml."""
-
-    try:
-        metadata = _metadata_from_items(metadata_items)
-        if package_path:
-            metadata["package_path"] = package_path
-        spec = TemplateSpec(
-            template_id=template_id,
-            name=name or template_id.replace("-", " ").title(),
-            renderer=renderer,  # type: ignore[arg-type]
-            slots=_slots_from_options(slots),
-            tags=tuple(tags),
-            supports_scene=supports_scene,
-            supports_episode=supports_episode,
-            metadata=metadata,
-        )
-        path = register_template_spec(default_template_library_path(project), spec)
-        load_template_registry((path,))
-    except TemplateLibraryLoadError as exc:
-        click.secho(f"template install failed: {exc}", fg="red")
-        raise SystemExit(1) from exc
-
-    click.secho("template installed", fg="green")
-    click.echo(f"library: {path}")
-    click.echo(f"template: {template_id} [{renderer}]")
-
-
-@v2_templates_group.command(name="preview")
-@click.argument("project", type=click.Path(exists=False, file_okay=False, path_type=Path))
-@click.option("--title", default=None, help="Episode title. Defaults to the project directory name.")
-@click.option("--prompt", default=None, help="Source/editorial prompt to preview.")
-@click.option(
-    "--prompt-file",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    default=None,
-    help="Read the source/editorial prompt from a text file.",
-)
-@click.option(
-    "--production-mode",
-    type=click.Choice(("ffmpeg", "after_effects", "hybrid")),
-    default="ffmpeg",
-    show_default=True,
-    help="Renderer policy mode for template routing.",
-)
-@click.option(
-    "--with-placeholder-assets",
-    is_flag=True,
-    help="Simulate visual/voiceover placeholder assets before routing templates.",
-)
-@click.option("--show-slot-details", is_flag=True, help="Print one line for every filled template slot.")
-@click.option("--json", "json_output", is_flag=True, help="Print the preview as JSON for API/UI consumers.")
-@click.option("--strict", is_flag=True, help="Exit non-zero when preview readiness is not ready.")
-def v2_templates_preview_cmd(
-    project: Path,
-    title: str | None,
-    prompt: str | None,
-    prompt_file: Path | None,
-    production_mode: str,
-    with_placeholder_assets: bool,
-    show_slot_details: bool,
-    json_output: bool,
-    strict: bool,
-) -> None:
-    """Preview scene-level template choices without rendering."""
-
-    settings = _v2_project_settings(
-        project,
-        title=title,
-        prompt=prompt,
-        prompt_file=prompt_file,
-        production_mode=production_mode,
-    )
-    production_mode = settings["production_mode"]
-    context = PipelineContext(
-        project_root=project,
-        episode_id=project.name,
-        settings=settings,
-    )
-    policy = production_policy_for_options(ProductionPipelineOptions(production_mode=production_mode), renderers={})
-    try:
-        state = PipelineOrchestrator(
-            [
-                EditorialStage(),
-                ScriptStage(),
-                SceneStage(),
-            ],
-            persist_state=False,
-        ).run(context)
-        if with_placeholder_assets:
-            state = _with_preview_placeholder_assets(context, state, settings=settings)
-        state = TemplateStage(
-            renderer_preference=policy.renderer_preference,
-            agents=_v2_agent_registry_for_settings(settings, project_settings(click.get_current_context())),
-        ).run(context, state)
-    except TemplateLibraryLoadError as exc:
-        click.secho(f"template preview failed: {exc}", fg="red")
-        raise SystemExit(1) from exc
-
-    payload = _template_preview_payload(project, production_mode, with_placeholder_assets, state)
-    readiness = payload["readiness"]
-    if json_output:
-        click.echo(json.dumps(payload, indent=2, ensure_ascii=False))
-        _exit_for_preview_strictness(strict=strict, readiness=readiness, emit=False)
-        return
-
-    click.secho(f"template preview: {project.name}", fg="green")
-    click.echo(f"production mode: {production_mode}")
-    click.echo(f"placeholder assets: {str(with_placeholder_assets).lower()}")
-    _print_preview_asset_summary(state)
-    click.echo(f"scenes: {len(state.scenes)}")
-    click.echo(f"assignments: {len(state.templates.assignments) if state.templates else 0}")
-    _print_preview_scene_coverage(payload["scene_coverage"])
-    _print_preview_slot_coverage(payload["slot_coverage"])
-    _print_preview_asset_source_coverage(payload["asset_source_coverage"])
-    if state.templates is None:
-        _exit_for_preview_strictness(strict=strict, readiness=readiness)
-        return
-    _print_preview_readiness(readiness)
-    _print_preview_fix_suggestions(readiness)
-    for assignment in state.templates.assignments:
-        score = assignment.metadata.get("route_score", 0)
-        candidates = ", ".join(assignment.metadata.get("candidate_template_ids", ())) or "-"
-        click.echo(
-            f"- {assignment.scene_id}: {assignment.template_id} [{assignment.renderer}] "
-            f"score={score} reason={assignment.reason}"
-        )
-        click.echo(f"  candidates: {candidates}")
-        _print_preview_routing_explanation(assignment.metadata)
-        _print_preview_slot_summary(assignment.metadata)
-        if show_slot_details:
-            _print_preview_slot_details(assignment, state)
-        _print_preview_creative_director_summary(assignment.metadata)
-        _print_preview_recommendation_warnings(assignment)
-    _exit_for_preview_strictness(strict=strict, readiness=readiness)
-
-
-def _load_registry_or_exit(paths: tuple[Path, ...]):
-    try:
-        return load_template_registry(paths)
-    except TemplateLibraryLoadError as exc:
-        click.secho(f"template library validation failed: {exc}", fg="red")
-        raise SystemExit(1) from exc
-
-
-def _slots_from_options(values: tuple[str, ...]) -> tuple[TemplateSlot, ...]:
-    if not values:
-        return (TemplateSlot(slot_id="image", kind="image", label="Main image"),)
-    return tuple(_slot_from_option(value) for value in values)
-
-
-def _slot_from_option(value: str) -> TemplateSlot:
-    parts = value.split(":", 2)
-    if len(parts) < 2:
-        raise TemplateLibraryLoadError(f"slot {value!r} must use KIND:ID or KIND:ID:LABEL format.")
-    kind, slot_id = parts[0].strip(), parts[1].strip()
-    label = parts[2].strip() if len(parts) == 3 and parts[2].strip() else None
-    allowed = {"text", "image", "video", "audio", "color", "data"}
-    if kind not in allowed:
-        raise TemplateLibraryLoadError(f"slot {value!r} has unsupported kind {kind!r}.")
-    if not slot_id:
-        raise TemplateLibraryLoadError(f"slot {value!r} is missing an id.")
-    return TemplateSlot(slot_id=slot_id, kind=kind, label=label)  # type: ignore[arg-type]
-
-
-def _metadata_from_items(values: tuple[str, ...]) -> dict[str, str]:
-    metadata: dict[str, str] = {}
-    for value in values:
-        if "=" not in value:
-            raise TemplateLibraryLoadError(f"metadata {value!r} must use key=value format.")
-        key, item_value = value.split("=", 1)
-        key = key.strip()
-        if not key:
-            raise TemplateLibraryLoadError(f"metadata {value!r} is missing a key.")
-        metadata[key] = item_value.strip()
-    return metadata
-
-
-def _template_preview_payload(project: Path, production_mode: str, with_placeholder_assets: bool, state) -> dict:
-    assignments = state.templates.assignments if state.templates is not None else ()
-    readiness_report = build_template_readiness_report(state)
-    return {
-        "kind": "obify.v2.template_preview",
-        "version": 1,
-        "project": project.as_posix(),
-        "production_mode": production_mode,
-        "placeholder_assets": with_placeholder_assets,
-        "scene_count": len(state.scenes),
-        "assignment_count": len(assignments),
-        "template_readiness": readiness_report,
-        "warning_count": readiness_report["warning_count"],
-        "warnings": readiness_report["warnings"],
-        "scene_coverage": readiness_report["scene_coverage"],
-        "slot_coverage": readiness_report["slot_coverage"],
-        "asset_source_coverage": readiness_report["asset_source_coverage"],
-        "readiness": readiness_report["readiness"],
-        "preview_assets": _preview_asset_summary_payload(state),
-        "assignments": [_template_preview_assignment_payload(assignment, state) for assignment in assignments],
-    }
-
-
-def _template_preview_assignment_payload(assignment, state) -> dict:
-    metadata = assignment.metadata
-    return {
-        "assignment_id": assignment.assignment_id,
-        "scene_id": assignment.scene_id,
-        "template_id": assignment.template_id,
-        "renderer": assignment.renderer,
-        "score": metadata.get("route_score", 0),
-        "reason": assignment.reason,
-        "candidates": list(metadata.get("candidate_template_ids", ())),
-        "routing_explanation": metadata.get("routing_explanation")
-        if isinstance(metadata.get("routing_explanation"), dict)
-        else {},
-        "slots": {
-            "required": list(_metadata_items(metadata, "required_slot_ids")),
-            "optional": list(_metadata_items(metadata, "optional_slot_ids")),
-            "filled": list(_metadata_items(metadata, "filled_slot_ids")),
-            "missing_required": list(_metadata_items(metadata, "missing_required_slot_ids")),
-            "missing_optional": list(_metadata_items(metadata, "missing_optional_slot_ids")),
-            "fills": [_template_preview_slot_fill_payload(fill, state) for fill in assignment.slot_fills],
-        },
-        "creative_director": metadata.get("creative_director") if isinstance(metadata.get("creative_director"), dict) else {"used": False},
-        "warnings": list(build_template_recommendation_warnings(assignment)),
-        "readiness": build_template_assignment_readiness(assignment),
-    }
-
-
-def _print_preview_routing_explanation(metadata: dict) -> None:
-    explanation = metadata.get("routing_explanation")
-    if not isinstance(explanation, dict):
-        return
-    selection_kind = explanation.get("selection_kind") or metadata.get("selection_kind") or "scored"
-    renderer_preference = ", ".join(_metadata_items(explanation, "renderer_preference")) or "-"
-    click.echo(f"  selected by: {selection_kind}; renderer policy: {renderer_preference}")
-    candidates = explanation.get("candidates")
-    if not isinstance(candidates, (list, tuple)) or not candidates:
-        return
-    top = []
-    for candidate in candidates[:3]:
-        if not isinstance(candidate, dict):
-            continue
-        template_id = candidate.get("template_id") or "-"
-        renderer = candidate.get("renderer") or "-"
-        score = candidate.get("score", 0)
-        top.append(f"{template_id}[{renderer}]={score}")
-    if top:
-        click.echo(f"  ranked: {', '.join(top)}")
-
-
-def _template_preview_slot_fill_payload(fill, state) -> dict:
-    asset_by_id = {
-        asset.asset_id: asset
-        for asset in (state.assets.assets if state.assets is not None else ())
-    }
-    return {
-        "slot_id": fill.slot_id,
-        "kind": fill.kind,
-        "value": fill.value,
-        "asset_id": fill.asset_id,
-        "source": slot_fill_source(fill, asset_by_id),
-        "confidence": fill.confidence,
-    }
-
-
-def _preview_asset_summary_payload(state) -> dict:
-    assets = state.assets.assets if state.assets is not None else ()
-    preview_assets = tuple(asset for asset in assets if asset.metadata.get("preview") is True)
-    creator_media_count = sum(1 for asset in preview_assets if asset.metadata.get("creator_media") is True)
-    synthetic_count = sum(1 for asset in preview_assets if asset.metadata.get("synthetic_placeholder") is True)
-    return {
-        "visual": len(preview_assets),
-        "creator_media": creator_media_count,
-        "synthetic": synthetic_count,
-    }
-
-
-def _with_preview_placeholder_assets(context: PipelineContext, state, *, settings: dict):
-    timing = _preview_timing_plan(state)
-    state = TimingStage().run(context, state.with_timing(timing))
-    agents = _v2_agent_registry_for_settings(settings, project_settings(click.get_current_context()))
-    state = ClipPlanningStage(agents=agents).run(context, state)
-    state = VisualStage(agents=agents).run(context, state)
-    if state.assets is None:
-        return state
-    preview_assets = tuple(_preview_asset_for_request(request) for request in state.assets.requests)
-    return state.with_assets(
-        AssetPlan(
-            requests=state.assets.requests,
-            assets=(*state.assets.assets, *preview_assets),
-            metadata={
-                **state.assets.metadata,
-                "preview_placeholder_assets": True,
-                "preview_placeholder_asset_count": len(preview_assets),
-                "preview_creator_media_count": sum(
-                    1 for asset in preview_assets if asset.metadata.get("creator_media") is True
-                ),
-                "preview_synthetic_media_count": sum(
-                    1 for asset in preview_assets if asset.metadata.get("synthetic_placeholder") is True
-                ),
-            },
-        )
-    )
-
-
-def _preview_timing_plan(state) -> TimingPlan:
-    duration_sec = round(
-        sum(scene.estimated_duration_sec or 3.0 for scene in state.scenes),
-        2,
-    )
-    voiceover = VoiceoverPlan(
-        asset_id="voiceover-main",
-        path="cache/assets/voiceover/voiceover.preview.txt",
-        duration_sec=duration_sec,
-        provider="preview",
-        voice_id="preview",
-        metadata={"preview": True, "placeholder": True},
-    )
-    return TimingPlan(
-        duration_sec=duration_sec,
-        source="estimate",
-        voiceover=voiceover,
-        metadata={"stage": "preview", "preview": True},
-    )
-
-
-def _preview_asset_for_request(request) -> AssetRef:
-    suffix = ".mp4" if request.kind == "video" else ".png"
-    source_path = _preview_request_source_path(request)
-    is_creator_media = source_path is not None
-    return AssetRef(
-        asset_id=request.request_id,
-        kind=request.kind,
-        path=source_path or f"cache/assets/{request.kind}/{request.request_id}.preview{suffix}",
-        scene_id=request.scene_id,
-        beat_id=request.beat_id,
-        status="selected",
-        duration_sec=request.duration_sec,
-        metadata={
-            "preview": True,
-            "placeholder": True,
-            "creator_media": is_creator_media,
-            "synthetic_placeholder": not is_creator_media,
-            "source": "creator_media" if is_creator_media else "template_preview",
-            **({"source_path": source_path} if source_path else {}),
-            "prompt": request.prompt,
-        },
-    )
-
-
-def _preview_request_source_path(request) -> str | None:
-    for key in ("source_path", "local_path", "image_path", "video_path"):
-        value = request.metadata.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
-
-
-def _print_preview_asset_summary(state) -> None:
-    assets = state.assets.assets if state.assets is not None else ()
-    preview_assets = tuple(asset for asset in assets if asset.metadata.get("preview") is True)
-    if not preview_assets:
-        return
-    creator_media_count = sum(1 for asset in preview_assets if asset.metadata.get("creator_media") is True)
-    synthetic_count = sum(1 for asset in preview_assets if asset.metadata.get("synthetic_placeholder") is True)
-    click.echo(
-        "preview assets: "
-        f"visual={len(preview_assets)} creator_media={creator_media_count} synthetic={synthetic_count}"
-    )
-
-
-def _exit_for_preview_strictness(*, strict: bool, readiness: dict, emit: bool = True) -> None:
-    if not strict or readiness.get("status") == "ready":
-        return
-    if emit:
-        click.secho(f"template preview strict gate failed: {readiness.get('status', 'unknown')}", fg="red")
-        for action in readiness.get("actions") or ():
-            click.echo(f"required action: {action}")
-    raise SystemExit(1)
-
-
-def _print_preview_readiness(readiness: dict) -> None:
-    click.echo(
-        "readiness: "
-        f"{readiness['status']} blockers={readiness['blocker_count']} "
-        f"warnings={readiness['warning_count']} actions={readiness['action_count']}"
-    )
-
-
-def _print_preview_scene_coverage(coverage: dict) -> None:
-    click.echo(
-        "scene coverage: "
-        f"{coverage['status']} scenes={coverage['scene_count']} assigned={coverage['assigned_scene_count']} "
-        f"missing={coverage['missing_count']} duplicate={coverage['duplicate_count']} "
-        f"orphaned={coverage['orphaned_count']}"
-    )
-    if coverage["missing_scene_ids"]:
-        click.echo(f"missing scenes: {', '.join(coverage['missing_scene_ids'])}")
-    if coverage["duplicate_scene_ids"]:
-        click.echo(f"duplicate scenes: {', '.join(coverage['duplicate_scene_ids'])}")
-    if coverage["orphaned_scene_ids"]:
-        click.echo(f"orphaned assignments: {', '.join(coverage['orphaned_scene_ids'])}")
-
-
-def _print_preview_slot_coverage(coverage: dict) -> None:
-    click.echo(
-        "slot coverage: "
-        f"required={coverage['required_count']} filled={coverage['filled_required_count']} "
-        f"missing_required={coverage['missing_required_count']} optional_missing={coverage['missing_optional_count']}"
-    )
-    for kind in slot_coverage_kind_order():
-        item = coverage["by_kind"].get(kind)
-        if item is None:
-            continue
-        click.echo(
-            "  "
-            f"{kind}: required={item['required']} filled_required={item['filled_required']} "
-            f"missing_required={item['missing_required']} optional_missing={item['missing_optional']}"
-        )
-
-
-def _print_preview_asset_source_coverage(coverage: dict) -> None:
-    by_source = coverage["by_source"]
-    click.echo(
-        "asset source coverage: "
-        f"filled={coverage['filled_slot_count']} "
-        f"creator_media={by_source.get('creator_media', {}).get('count', 0)} "
-        f"synthetic_preview={by_source.get('synthetic_preview', {}).get('count', 0)} "
-        f"voiceover={by_source.get('voiceover', {}).get('count', 0)} "
-        f"text={by_source.get('text', {}).get('count', 0)} "
-        f"literal={by_source.get('literal', {}).get('count', 0)}"
-    )
-
-
-def _print_preview_fix_suggestions(readiness: dict) -> None:
-    for fix in readiness.get("fixes") or ():
-        scene_id = fix.get("scene_id") or "-"
-        template_id = fix.get("template_id") or "-"
-        slot_id = fix.get("slot_id") or "-"
-        click.echo(
-            "fix: "
-            f"{fix.get('kind', 'unknown')} scene={scene_id} template={template_id} "
-            f"slot={slot_id} - {fix.get('message', '')}"
-        )
-
-
-def _print_preview_creative_director_summary(metadata: dict) -> None:
-    creative = metadata.get("creative_director") if isinstance(metadata.get("creative_director"), dict) else {}
-    if creative.get("used") is not True:
-        return
-    preferred_template_id = creative.get("preferred_template_id") or "-"
-    preferred_tags = ", ".join(creative.get("preferred_tags") or ()) or "-"
-    avoided = ", ".join(creative.get("avoid_template_ids") or ()) or "-"
-    click.echo(
-        "  creative director: "
-        f"template={preferred_template_id} tags={preferred_tags} avoided={avoided}"
-    )
-
-
-def _print_preview_recommendation_warnings(assignment) -> None:
-    for warning in build_template_recommendation_warnings(assignment):
-        click.echo(f"  recommendation warning: {warning['code']} - {warning['message']}")
-
-
-def _print_preview_slot_summary(metadata: dict) -> None:
-    required = _metadata_items(metadata, "required_slot_ids")
-    optional = _metadata_items(metadata, "optional_slot_ids")
-    filled = _metadata_items(metadata, "filled_slot_ids")
-    missing_required = _metadata_items(metadata, "missing_required_slot_ids")
-    missing_optional = _metadata_items(metadata, "missing_optional_slot_ids")
-    click.echo(
-        "  slots: "
-        f"required={len(required)} optional={len(optional)} filled={len(filled)} "
-        f"missing_required={len(missing_required)} missing_optional={len(missing_optional)}"
-    )
-    if missing_required:
-        click.echo(f"  missing required: {', '.join(missing_required)}")
-    if missing_optional:
-        click.echo(f"  missing optional: {', '.join(missing_optional)}")
-
-
-def _print_preview_slot_details(assignment, state) -> None:
-    asset_by_id = {
-        asset.asset_id: asset
-        for asset in (state.assets.assets if state.assets is not None else ())
-    }
-    if not assignment.slot_fills:
-        click.echo("  slot details: none")
-        return
-    for fill in assignment.slot_fills:
-        source = slot_fill_source(fill, asset_by_id)
-        asset_id = fill.asset_id or "-"
-        value = _short_preview_value(fill.value)
-        click.echo(
-            f"  slot {fill.slot_id} [{fill.kind}]: source={source} "
-            f"asset={asset_id} value={value}"
-        )
-
-
-def _short_preview_value(value: str) -> str:
-    text = str(value).replace("\n", " ").strip()
-    if len(text) <= 80:
-        return text
-    return f"{text[:77]}..."
-
-
-def _metadata_items(metadata: dict, key: str) -> tuple[str, ...]:
-    value = metadata.get(key)
-    if isinstance(value, (list, tuple)):
-        return tuple(str(item) for item in value)
-    return ()
-
-
 def _plan_files(context: PipelineContext) -> tuple[Path, ...]:
     if not context.project.plans_dir.exists():
         return ()
@@ -5875,12 +5110,12 @@ def _print_plan_summary(context: PipelineContext, plan_name: str, *, label: str)
     data = _read_json(path)
     if plan_name == "scene-plan":
         click.echo(f"{label}: {len(data.get('scenes', []))} scene(s)")
-    elif plan_name == "template-plan":
-        click.echo(f"{label}: {len(data.get('assignments', []))} assignment(s)")
-        _print_creative_director_template_summary(data)
-        _print_persisted_template_routing_summary(data)
     elif plan_name == "plan-quality":
         _print_plan_quality_command_summary(data, label=label)
+    elif plan_name == "plan-cost":
+        _print_plan_cost_command_summary(context, data)
+    elif plan_name == "agent-latency":
+        _print_agent_latency_command_summary(context, data)
     elif plan_name == "render-plan":
         jobs = data.get("jobs", [])
         statuses = _counts(job.get("status", "unknown") for job in jobs if isinstance(job, dict))
@@ -5919,52 +5154,52 @@ def _print_plan_quality_command_summary(plan_quality: dict, *, label: str = "pla
         click.echo(f"- ... {len(findings) - 3} more finding(s)")
 
 
-def _print_creative_director_template_summary(template_plan: dict) -> None:
-    metadata = template_plan.get("metadata") if isinstance(template_plan.get("metadata"), dict) else {}
-    used_count = int(metadata.get("creative_director_used_count") or 0)
-    recommended_count = int(metadata.get("creative_director_recommended_count") or 0)
-    avoided_count = int(metadata.get("creative_director_avoided_template_count") or 0)
-    if not any((used_count, recommended_count, avoided_count)):
-        return
-    click.echo(
-        "creative director templates: "
-        f"used={used_count}, recommended={recommended_count}, avoided={avoided_count}"
-    )
+def _write_partial_plan_cost_report(context: PipelineContext) -> None:
+    report = build_plan_cost_report_from_artifacts(context)
+    if report.get("item_count"):
+        write_plan_cost_report(context, report)
 
 
-def _print_persisted_template_routing_summary(template_plan: dict) -> None:
-    assignments = template_plan.get("assignments")
-    if not isinstance(assignments, list):
+def _print_plan_cost_command_summary(context: PipelineContext, report: dict | None = None) -> None:
+    if not isinstance(report, dict) or not report:
+        path = context.cache.plan_artifact("plan-cost")
+        if not path.exists():
+            return
+        report = _read_json(path)
+        if not isinstance(report, dict):
+            return
+    known_cost = report.get("known_cost_usd")
+    unknown_count = int(report.get("unknown_cost_item_count") or 0)
+    coverage = str(report.get("coverage") or "unknown")
+    if isinstance(known_cost, (int, float)):
+        suffix = "known" if coverage == "partial" else "estimated"
+        click.echo(f"plan cost: ${float(known_cost):.4f} {suffix}")
+    else:
+        click.echo("plan cost: unknown")
+    if unknown_count:
+        click.echo(f"cost coverage: partial ({unknown_count} item(s) without reported token usage)")
+    click.echo(f"cost report: {context.project.relative_path(context.cache.plan_artifact('plan-cost'))}")
+
+
+def _print_agent_latency_command_summary(context: PipelineContext, report: dict | None = None) -> None:
+    if not isinstance(report, dict) or not report:
+        path = context.cache.plan_artifact("agent-latency")
+        if not path.exists():
+            return
+        report = _read_json(path)
+        if not isinstance(report, dict):
+            return
+    call_count = int(report.get("agent_call_count") or 0)
+    total = report.get("total_agent_latency_sec")
+    if call_count <= 0:
+        click.echo("agent latency: no model-backed agent calls reported")
         return
-    for assignment in assignments[:5]:
-        if not isinstance(assignment, dict):
-            continue
-        metadata = assignment.get("metadata") if isinstance(assignment.get("metadata"), dict) else {}
-        explanation = metadata.get("routing_explanation") if isinstance(metadata.get("routing_explanation"), dict) else {}
-        if not explanation:
-            continue
-        scene_id = assignment.get("scene_id") or "-"
-        template_id = explanation.get("selected_template_id") or assignment.get("template_id") or "-"
-        renderer = explanation.get("selected_renderer") or assignment.get("renderer") or "-"
-        selection_kind = explanation.get("selection_kind") or metadata.get("selection_kind") or "scored"
-        score = explanation.get("selected_score", metadata.get("route_score", 0))
-        policy = ", ".join(_metadata_items(explanation, "renderer_preference")) or "-"
-        click.echo(
-            f"template route: scene={scene_id} template={template_id} "
-            f"renderer={renderer} selected_by={selection_kind} score={score} policy={policy}"
-        )
-        candidates = explanation.get("candidates")
-        if isinstance(candidates, list) and candidates:
-            top = []
-            for candidate in candidates[:3]:
-                if not isinstance(candidate, dict):
-                    continue
-                top.append(
-                    f"{candidate.get('template_id', '-')}[{candidate.get('renderer', '-')}]="
-                    f"{candidate.get('score', 0)}"
-                )
-            if top:
-                click.echo(f"template route candidates: {', '.join(top)}")
+    click.echo(f"agent latency: {call_count} call(s), {float(total or 0.0):.1f}s reported")
+    slowest = report.get("slowest_agent") if isinstance(report.get("slowest_agent"), dict) else None
+    if slowest:
+        role = slowest.get("role") or slowest.get("stage") or "agent"
+        click.echo(f"slowest agent: {role} {float(slowest.get('latency_sec') or 0.0):.1f}s")
+    click.echo(f"latency report: {context.project.relative_path(context.cache.plan_artifact('agent-latency'))}")
 
 
 def _print_media_source_summary(context: PipelineContext) -> None:
@@ -6079,11 +5314,11 @@ def _print_audio_mix_summary(context: PipelineContext) -> None:
     data = _read_json(path)
     inputs = [item for item in data.get("inputs", []) if isinstance(item, dict)]
     kinds = _counts(item.get("kind", "unknown") for item in inputs)
-    layers = _counts(item.get("sound_layer", "unknown") for item in inputs if item.get("sound_layer"))
+    audio_roles = _counts(item.get("audio_role", "unknown") for item in inputs)
     click.echo(
         "audio mix: "
         f"status={data.get('status', 'unknown')} inputs={len(inputs)} kinds={_format_counts(kinds)} "
-        f"layers={_format_counts(layers) if layers else '-'} "
+        f"audio_roles={_format_counts(audio_roles) if audio_roles else '-'} "
         f"output={context.project.relative_path(Path(str(data.get('output_path')))) if data.get('output_path') else '-'}"
     )
 
@@ -6139,93 +5374,6 @@ def _print_publish_readiness_report(report: dict) -> None:
             click.echo(f"- failed: {check.get('label', check.get('id', '-'))} ({check.get('detail', '-')})")
 
 
-def _print_scene_template_contract_summary(context: PipelineContext) -> None:
-    path = context.cache.plan_artifact("scene-template-contract")
-    if not path.exists():
-        return
-    data = _read_json(path)
-    click.echo(
-        "scene-template contract: "
-        f"{data.get('scene_count', 0)} scene(s), "
-        f"issues={data.get('issue_count', 0)}, "
-        f"ready={str(bool(data.get('ready'))).lower()}, "
-        f"report={context.project.relative_path(path)}"
-    )
-
-
-def _print_template_readiness_summary(context: PipelineContext, *, include_fixes: bool = False) -> None:
-    path = context.cache.plan_artifact("template-readiness")
-    if not path.exists():
-        return
-    data = _read_json(path)
-    readiness = data.get("readiness") if isinstance(data.get("readiness"), dict) else {}
-    click.echo(
-        "template readiness: "
-        f"{readiness.get('status', 'unknown')}, "
-        f"actions={readiness.get('action_count', 0)}, "
-        f"warnings={data.get('warning_count', 0)}, "
-        f"report={context.project.relative_path(path)}"
-    )
-    scene_coverage = data.get("scene_coverage") if isinstance(data.get("scene_coverage"), dict) else {}
-    if scene_coverage:
-        click.echo(
-            "template scene coverage: "
-            f"{scene_coverage.get('status', 'unknown')} "
-            f"scenes={scene_coverage.get('scene_count', 0)} "
-            f"assigned={scene_coverage.get('assigned_scene_count', 0)} "
-            f"missing={scene_coverage.get('missing_count', 0)} "
-            f"duplicate={scene_coverage.get('duplicate_count', 0)} "
-            f"orphaned={scene_coverage.get('orphaned_count', 0)}"
-        )
-    slot_coverage = data.get("slot_coverage") if isinstance(data.get("slot_coverage"), dict) else {}
-    if slot_coverage:
-        click.echo(
-            "template slot coverage: "
-            f"{slot_coverage.get('status', 'unknown')} "
-            f"required={slot_coverage.get('required_count', 0)} "
-            f"filled={slot_coverage.get('filled_required_count', 0)} "
-            f"missing_required={slot_coverage.get('missing_required_count', 0)} "
-            f"optional_missing={slot_coverage.get('missing_optional_count', 0)}"
-        )
-    source_coverage = data.get("asset_source_coverage") if isinstance(data.get("asset_source_coverage"), dict) else {}
-    by_source = source_coverage.get("by_source") if isinstance(source_coverage.get("by_source"), dict) else {}
-    if source_coverage:
-        click.echo(
-            "template asset sources: "
-            f"filled={source_coverage.get('filled_slot_count', 0)} "
-            f"creator_media={by_source.get('creator_media', {}).get('count', 0)} "
-            f"synthetic_preview={by_source.get('synthetic_preview', {}).get('count', 0)} "
-            f"voiceover={by_source.get('voiceover', {}).get('count', 0)} "
-            f"text={by_source.get('text', {}).get('count', 0)} "
-            f"literal={by_source.get('literal', {}).get('count', 0)}"
-        )
-    if include_fixes and readiness.get("status") != "ready":
-        _print_template_readiness_failure_fixes(data)
-
-
-def _print_template_readiness_failure_fixes(report: dict) -> None:
-    readiness = report.get("readiness") if isinstance(report.get("readiness"), dict) else {}
-    fixes = readiness.get("fixes") if isinstance(readiness.get("fixes"), list) else []
-    if not fixes:
-        return
-    click.echo("template readiness fixes:")
-    for fix in fixes[:8]:
-        if not isinstance(fix, dict):
-            continue
-        scene_id = fix.get("scene_id") or "-"
-        template_id = fix.get("template_id") or "-"
-        slot_id = fix.get("slot_id") or "-"
-        message = fix.get("message") or "Template readiness fix is required."
-        click.echo(
-            "template fix: "
-            f"{fix.get('kind', 'unknown')} scene={scene_id} template={template_id} "
-            f"slot={slot_id} - {message}"
-        )
-    remaining = len(fixes) - 8
-    if remaining > 0:
-        click.echo(f"template fix: {remaining} more fix(es) in template-readiness.json")
-
-
 def _render_consumers_by_asset_id(context: PipelineContext) -> dict[str, tuple[str, ...]]:
     render_plan_path = context.cache.plan_artifact("render-plan")
     if not render_plan_path.exists():
@@ -6254,34 +5402,6 @@ def _media_asset_status(metadata: dict) -> str:
 def _metadata(value: dict) -> dict:
     metadata = value.get("metadata") if isinstance(value, dict) else None
     return metadata if isinstance(metadata, dict) else {}
-
-
-def _print_ae_handoff_summary(context: PipelineContext) -> None:
-    handoffs = _ae_handoff_files(context)
-    if not handoffs:
-        return
-    click.echo(f"ae handoffs: {len(handoffs)}")
-    for path in handoffs:
-        try:
-            data = _read_json(path)
-        except (OSError, json.JSONDecodeError):
-            click.echo(f"- {context.project.relative_path(path)}: unreadable")
-            continue
-        job_id = data.get("job_id") or "-"
-        scene_id = data.get("scene_id") or "-"
-        template_id = data.get("template_id") or "-"
-        status = data.get("status") or "-"
-        slot_count = len(data.get("template_slots", ())) if isinstance(data.get("template_slots"), list) else 0
-        click.echo(
-            f"- {context.project.relative_path(path)}: "
-            f"job={job_id} scene={scene_id} template={template_id} status={status} slots={slot_count}"
-        )
-
-
-def _ae_handoff_files(context: PipelineContext) -> tuple[Path, ...]:
-    if not context.project.renders_dir.exists():
-        return ()
-    return tuple(sorted(context.project.renders_dir.glob("*.handoff.json")))
 
 
 def _read_json(path: Path):
@@ -6355,7 +5475,6 @@ def _missing_expected_plan_names(snapshot) -> tuple[str, ...]:
         "voiceover": "timing-plan.json",
         "timing": "timing-plan.json",
         "clip_planning": "clip-plan.json",
-        "template_direction": "template-direction-plan.json",
         "visual": "asset-plan.json",
         "continuity": "continuity-plan.json",
         "sound": "asset-plan.json",
@@ -6363,7 +5482,6 @@ def _missing_expected_plan_names(snapshot) -> tuple[str, ...]:
         "assets": "asset-plan.json",
         "visual_quality": "visual-quality-plan.json",
         "visual_repair": "visual-quality-plan.json",
-        "template": "template-plan.json",
         "render": "render-plan.json",
         "assembly": "assembly-plan.json",
         "review": "review-report.json",
@@ -6409,7 +5527,6 @@ def _typed_state_summary(state) -> str:
         "script",
         "timing",
         "assets",
-        "templates",
         "render",
         "assembly",
         "review",

@@ -1,6 +1,5 @@
 """Role definitions for Obify creative agents."""
 
-from obify.agents.roles.copy_director import AGENT_ROLE as COPY_DIRECTOR_ROLE
 from obify.agents.roles.creative_director import AGENT_ROLE as CREATIVE_DIRECTOR_ROLE
 from obify.agents.roles.producer import AGENT_ROLE as PRODUCER_ROLE
 from obify.agents.roles.publisher import AGENT_ROLE as PUBLISHER_ROLE
@@ -14,7 +13,6 @@ from obify.agents.roles.visual_director import AGENT_ROLE as VISUAL_DIRECTOR_ROL
 from obify.agents.roles.voice_director import AGENT_ROLE as VOICE_DIRECTOR_ROLE
 
 __all__ = [
-    "COPY_DIRECTOR_ROLE",
     "CREATIVE_DIRECTOR_ROLE",
     "PRODUCER_ROLE",
     "PUBLISHER_ROLE",

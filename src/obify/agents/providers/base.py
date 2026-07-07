@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -44,6 +45,7 @@ class ProviderBackedCreativeAgent:
     def run(self, inputs: AgentInput) -> AgentResult:
         if inputs.role != self.role:
             raise AgentProviderError(f"{self.role} agent received input for role {inputs.role}")
+        started = time.perf_counter()
         raw = self.client.run(
             role=self.role,
             model=self.model,
@@ -54,7 +56,14 @@ class ProviderBackedCreativeAgent:
             output_schema=output_schema_for_role(self.role),
         )
         normalized = parse_json_response(raw, provider=self.provider)
-        return agent_result_from_response(normalized, role=self.role, model=self.model, provider=self.provider)
+        result = agent_result_from_response(normalized, role=self.role, model=self.model, provider=self.provider)
+        return AgentResult(
+            intent=result.intent,
+            notes=result.notes,
+            messages=result.messages,
+            confidence=result.confidence,
+            metadata={**result.metadata, "latency_sec": round(time.perf_counter() - started, 3)},
+        )
 
 
 def instructions_for_role(role: AgentRole) -> str:
@@ -97,13 +106,31 @@ def prompt_for_input(inputs: AgentInput) -> str:
 
 
 def _role_contract(role: AgentRole) -> dict[str, Any]:
+    if role == "plan_director":
+        return {
+            "required_intent_fields": ("production_brief", "retention", "editorial"),
+            "production_brief": _role_contract("producer"),
+            "retention": _role_contract("retention_director"),
+            "editorial": _role_contract("story_editor"),
+            "quality_bar": (
+                "Act as the senior plan director. Return a compact but excellent production brief, retention spine, "
+                "and editorial beat plan in one response so downstream Scene Writer can produce the final script."
+            ),
+        }
     if role == "producer":
         return {
             "required_intent_fields": ("title", "premise", "hook", "research_need", "story_arc", "source_constraints"),
             "research_need": {"type": "string", "enum": ("none", "quick", "standard", "deep")},
             "story_arc": "array of at least two short strings",
             "source_constraints": "array of at least one short string",
-            "optional_fields": ("audience", "format", "tone", "target_duration_sec", "visual_style", "template_strategy", "risks"),
+            "optional_fields": (
+                "audience",
+                "format",
+                "tone",
+                "target_duration_sec",
+                "visual_identity",
+                "risks",
+            ),
             "quality_bar": (
                 "Create a sharp audience promise, a first-15-seconds hook, and a story arc with tension, escalation, "
                 "truth boundaries, and payoff. Prefer specific, visual, source-aware direction over generic documentary language."
@@ -128,7 +155,7 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "quality_bar": (
                 "Build a real reveal ladder. For an 8 minute episode, use roughly 6 to 10 beats: hook, setup, "
                 "evidence, contradiction, escalation, truth boundary, payoff. Every beat needs a visual anchor and a viewer question, "
-                "tension, or turn. Do not plan music, SFX, detailed templates, or render mechanics."
+                "tension, or turn. Do not plan music, SFX, detailed visual rendering, or render mechanics."
             ),
         }
     if role == "retention_director":
@@ -200,19 +227,17 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "clip_directions": (
                 "optional array for batched scene direction; each item is "
                 "{clip_id, prompt, asset_action, source_path, negative_prompt, composition_notes, "
-                "continuity_notes, template_fit_notes, generation_priority, provider_model}"
+                "continuity_notes, generation_priority, provider_model}"
             ),
             "optional_fields": (
                 "source_path",
                 "negative_prompt",
                 "composition_notes",
                 "continuity_notes",
-                "template_fit_notes",
                 "generation_priority",
                 "provider_model",
-                "scene_visual_style",
+                "scene_visual_identity",
                 "scene_continuity_notes",
-                "scene_template_fit_notes",
             ),
             "batch_rule": "when context.clips is supplied, return clip_directions with one item for each supplied clip_id",
             "clip_rhythm_rule": (
@@ -226,7 +251,11 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "required_intent_fields": ("music_beds or ambience_beds or sfx_moments",),
             "music_beds": "array of {id, start_sec, end_sec, prompt, mood, duck_under_voiceover, target_lufs, required}",
             "ambience_beds": "array of {scene_id, start_sec, end_sec, prompt, mood, duck_under_voiceover, target_lufs, required}",
-            "sfx_moments": "array of {scene_id, time_hint, anchor_text, start_sec, duration_sec, prompt, mood, duck_under_voiceover, target_lufs, required}",
+            "sfx_moments": (
+                "array of {scene_id, time_hint, anchor_text, start_sec, duration_sec, prompt, mood, "
+                "intent, mix_priority, duck_under_voiceover, target_lufs, required}; use target_lufs around -19 "
+                "for short accents that should poke through music"
+            ),
             "mix_notes": {
                 "voice_priority": "string",
                 "music_lufs": "number",
@@ -236,14 +265,8 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             },
             "rule": "voiceover clarity is always highest priority; use silence when sound would distract.",
         }
-    if role == "copy_director":
-        return {
-            "required_intent_fields": ("text",),
-            "role": {"type": "string", "enum": ("title", "lower_third", "caption", "quote", "chapter", "timeline", "date", "cta", "generic")},
-            "rule": "text must fit the slot_max_chars value supplied in context",
-        }
     if role == "creative_director":
-        return {"required_intent_fields": ("template_id or preferred_tags", "reason")}
+        return {"required_intent_fields": ("visual_strategy", "reason")}
     if role == "quality_reviewer":
         return {
             "required_intent_fields": ("status", "reason"),
@@ -252,11 +275,10 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "story_score",
                 "visual_score",
                 "audio_score",
-                "template_score",
                 "publishability_score",
             ),
             "findings": "array of {severity, category, message, fix_hint, scene_id, artifact_id}",
-            "finding_categories": ("editorial", "timing", "visual", "audio", "template", "render", "publishability"),
+            "finding_categories": ("editorial", "timing", "visual", "audio", "render", "publishability"),
         }
     return {"required_intent_fields": ()}
 

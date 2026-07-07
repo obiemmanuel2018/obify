@@ -4,7 +4,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from obify.storage import CacheLayout, ManifestStore, ProjectRef
+from obify.progress import EventProgressReporter
+from obify.storage import CachePaths, ManifestStore, ProjectRef
 
 
 @dataclass(frozen=True)
@@ -15,13 +16,17 @@ class PipelineContext:
     episode_id: str
     settings: dict[str, Any] = field(default_factory=dict)
     project: ProjectRef | None = None
-    cache: CacheLayout | None = None
+    cache: CachePaths | None = None
     manifests: ManifestStore | None = None
+    progress: EventProgressReporter | None = None
 
     def __post_init__(self) -> None:
-        project = self.project or ProjectRef(root=self.project_root, episode_id=self.episode_id)
+        project = self.project or ProjectRef(
+            root=self.project_root,
+            episode_id=self.episode_id,
+        )
         object.__setattr__(self, "project", project)
-        object.__setattr__(self, "cache", self.cache or CacheLayout(project))
+        object.__setattr__(self, "cache", self.cache or CachePaths(project))
         object.__setattr__(self, "manifests", self.manifests or ManifestStore())
 
     @classmethod
@@ -37,5 +42,5 @@ class PipelineContext:
             project=project,
         )
 
-    def ensure_layout(self) -> None:
-        self.project.ensure_layout()
+    def ensure_structure(self) -> None:
+        self.project.ensure_structure()

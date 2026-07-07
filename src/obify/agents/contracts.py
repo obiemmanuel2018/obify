@@ -35,12 +35,24 @@ def validated_intent(
 def agent_trace_metadata(result: AgentResult, *, role: AgentRole, source: str) -> dict[str, Any]:
     """Small audit payload stages can attach to their domain contract metadata."""
 
-    return {
+    trace_metadata = dict(result.metadata)
+    trace = {
         "agent_role": role,
         "agent_source": source,
         "agent_confidence": result.confidence,
         "agent_message_codes": tuple(message.code for message in result.messages if message.code),
     }
+    if isinstance(trace_metadata.get("provider"), str):
+        trace["agent_provider"] = trace_metadata["provider"]
+    if isinstance(trace_metadata.get("model"), str):
+        trace["agent_model"] = trace_metadata["model"]
+    if isinstance(trace_metadata.get("usage"), dict):
+        trace["agent_usage"] = trace_metadata["usage"]
+    if trace_metadata.get("latency_sec") is not None:
+        trace["agent_latency_sec"] = trace_metadata["latency_sec"]
+    if trace_metadata.get("estimated_cost_usd") is not None:
+        trace["agent_estimated_cost_usd"] = trace_metadata["estimated_cost_usd"]
+    return trace
 
 
 def agent_failure_diagnostic(

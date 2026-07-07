@@ -32,7 +32,7 @@ RESEARCH_PROFILE_PRESETS: dict[str, dict[str, int]] = {
         "max_results_per_query": 3,
     },
     "standard": {
-        "deep_research_breadth": 2,
+        "deep_research_breadth": 4,
         "deep_research_depth": 2,
         "deep_research_concurrency": 2,
         "total_words": 2500,
@@ -41,16 +41,16 @@ RESEARCH_PROFILE_PRESETS: dict[str, dict[str, int]] = {
         "max_results_per_query": 6,
     },
     "deep": {
-        "deep_research_breadth": 4,
+        "deep_research_breadth": 5,
         "deep_research_depth": 2,
-        "deep_research_concurrency": 2,
+        "deep_research_concurrency": 3,
         "total_words": 3500,
         "timeout_sec": 1200,
         "max_iterations": 4,
         "max_results_per_query": 8,
     },
     "investigative": {
-        "deep_research_breadth": 5,
+        "deep_research_breadth": 6,
         "deep_research_depth": 3,
         "deep_research_concurrency": 3,
         "total_words": 5000,
@@ -142,7 +142,7 @@ class GPTResearcherProvider:
             return None
         source_urls = self.source_urls or _source_urls_from_state(state)
         researcher_factory = self.researcher_factory or _load_gpt_researcher()
-        context.ensure_layout()
+        context.ensure_structure()
         resolved = _resolved_research_settings(
             profile=self.profile,
             timeout_sec=self.timeout_sec,

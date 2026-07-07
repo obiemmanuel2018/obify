@@ -5,6 +5,7 @@ from typing import Any, Literal, Protocol
 
 
 AgentRole = Literal[
+    "plan_director",
     "producer",
     "story_editor",
     "retention_director",
@@ -13,7 +14,6 @@ AgentRole = Literal[
     "creative_director",
     "visual_director",
     "sound_director",
-    "copy_director",
     "timing_director",
     "quality_reviewer",
     "publisher",

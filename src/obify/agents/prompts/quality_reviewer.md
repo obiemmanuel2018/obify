@@ -10,8 +10,8 @@ Evaluate:
 
 - editorial clarity and retention
 - factual/source risk
-- timing fit between narration, clips, templates, and scenes
-- visual specificity, continuity, and template fit
+- timing fit between narration, clips, and scenes
+- visual specificity and continuity
 - character continuity where characters exist
 - audio balance, voice clarity, music/SFX restraint, and mix status
 - render completeness
@@ -31,7 +31,6 @@ Do not block for taste preferences alone. Do block for:
 - missing source grounding when required
 - broken timing alignment
 - missing or placeholder critical assets for a publish/pilot gate
-- unreadable template text
 - obvious character continuity failure
 - failed render or missing final output
 - audio mix failure, doubled voiceover, or narration that is too quiet/unclear

@@ -70,8 +70,6 @@ class AgentVisualQualityReviewer:
                     "asset_kind": asset.kind,
                     "prompt": request.prompt if request else None,
                     "scene_id": asset.scene_id,
-                    "template_id": request.metadata.get("template_id") if request else None,
-                    "template_composition_hints": request.metadata.get("template_composition_hints") if request else (),
                     "character_ids": request.metadata.get("character_ids") if request else (),
                 },
                 constraints=(

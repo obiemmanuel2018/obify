@@ -14,37 +14,34 @@ from obify.pipeline.state import PipelineState
 STAGE_CACHE_SCHEMA_VERSION = 1
 
 STAGE_OUTPUT_ATTRS: dict[str, tuple[str, ...]] = {
+    "planning_bundle": ("episode", "production_brief", "retention", "editorial"),
     "production_brief": ("production_brief", "research"),
     "retention": ("retention",),
     "editorial": ("episode", "editorial"),
     "script": ("episode", "script"),
     "voiceover_direction": ("script", "voiceover_chunks"),
-    "template_direction": ("template_direction",),
-    "copy": ("copy",),
     "visual_quality": ("visual_quality",),
     "review": ("review",),
 }
 
 STAGE_PRIMARY_ATTR: dict[str, str] = {
+    "planning_bundle": "editorial",
     "production_brief": "production_brief",
     "retention": "retention",
     "editorial": "editorial",
     "script": "script",
     "voiceover_direction": "voiceover_chunks",
-    "template_direction": "template_direction",
-    "copy": "copy",
     "visual_quality": "visual_quality",
     "review": "review",
 }
 
 STAGE_INPUT_ATTRS: dict[str, tuple[str, ...]] = {
+    "planning_bundle": ("research",),
     "production_brief": ("research",),
     "retention": ("episode", "production_brief", "research"),
     "editorial": ("production_brief", "research", "retention"),
     "script": ("episode", "production_brief", "research", "retention", "editorial"),
     "voiceover_direction": ("script",),
-    "template_direction": ("scenes",),
-    "copy": ("episode", "scenes", "template_direction"),
     "visual_quality": ("assets",),
     "review": (
         "episode",
@@ -59,18 +56,14 @@ STAGE_INPUT_ATTRS: dict[str, tuple[str, ...]] = {
         "asset_decisions",
         "assets",
         "continuity",
-        "copy",
         "visual_quality",
-        "template_direction",
-        "template_usage",
-        "templates",
         "render",
         "assembly",
     ),
 }
 
 ASSET_REQUEST_STAGE_INPUT_ATTRS: dict[str, tuple[str, ...]] = {
-    "visual": ("episode", "scenes", "timing", "clips", "template_direction"),
+    "visual": ("episode", "scenes", "timing", "clips"),
     "sound": ("episode", "scenes", "timing"),
 }
 
@@ -181,7 +174,7 @@ def asset_request_stage_cache_fingerprint(
         "schema": STAGE_CACHE_SCHEMA_VERSION,
         "stage": stage_name,
         "episode_id": context.episode_id,
-        "settings": context.settings,
+        "settings": _asset_request_cache_settings(context.settings, stage_name),
         "inputs": {
             attr: getattr(state, attr)
             for attr in input_attrs
@@ -190,6 +183,75 @@ def asset_request_stage_cache_fingerprint(
     }
     encoded = json.dumps(_jsonable(payload), sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _asset_request_cache_settings(settings: dict[str, Any], stage_name: str) -> dict[str, Any]:
+    if stage_name == "visual":
+        return _visual_asset_request_settings(settings)
+    if stage_name == "sound":
+        return _sound_asset_request_settings(settings)
+    return settings
+
+
+def _visual_asset_request_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    agents = settings.get("agents") if isinstance(settings.get("agents"), dict) else {}
+    roles = agents.get("roles") if isinstance(agents.get("roles"), dict) else {}
+    models = settings.get("models") if isinstance(settings.get("models"), dict) else {}
+    creative = models.get("creative") if isinstance(models.get("creative"), dict) else {}
+    role_models = creative.get("roles") if isinstance(creative.get("roles"), dict) else {}
+    generation = settings.get("generation") if isinstance(settings.get("generation"), dict) else {}
+    image_generation = generation.get("image") if isinstance(generation.get("image"), dict) else {}
+    video_generation = generation.get("video") if isinstance(generation.get("video"), dict) else {}
+    return {
+        "tone": settings.get("tone"),
+        "language": settings.get("language"),
+        "format": settings.get("format"),
+        "visual_identity": settings.get("visual_identity"),
+        "characters": settings.get("characters"),
+        "agent_enabled": agents.get("enabled"),
+        "visual_director_role": roles.get("visual_director"),
+        "model_provider": models.get("default_provider") or creative.get("provider"),
+        "planning_model": _nested_setting(settings, ("models", "creative", "planning", "model")),
+        "visual_director_model": role_models.get("visual_director"),
+        "image_model": image_generation.get("model"),
+        "image_reference_model": image_generation.get("reference_model"),
+        "video_model": video_generation.get("model"),
+    }
+
+
+def _sound_asset_request_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    agents = settings.get("agents") if isinstance(settings.get("agents"), dict) else {}
+    roles = agents.get("roles") if isinstance(agents.get("roles"), dict) else {}
+    models = settings.get("models") if isinstance(settings.get("models"), dict) else {}
+    creative = models.get("creative") if isinstance(models.get("creative"), dict) else {}
+    role_models = creative.get("roles") if isinstance(creative.get("roles"), dict) else {}
+    generation = settings.get("generation") if isinstance(settings.get("generation"), dict) else {}
+    music_generation = generation.get("music") if isinstance(generation.get("music"), dict) else {}
+    sfx_generation = generation.get("sfx") if isinstance(generation.get("sfx"), dict) else {}
+    return {
+        "tone": settings.get("tone"),
+        "language": settings.get("language"),
+        "format": settings.get("format"),
+        "sound_style": settings.get("sound_style"),
+        "music_style": settings.get("music_style"),
+        "agent_enabled": agents.get("enabled"),
+        "sound_director_role": roles.get("sound_director"),
+        "model_provider": models.get("default_provider") or creative.get("provider"),
+        "planning_model": _nested_setting(settings, ("models", "creative", "planning", "model")),
+        "sound_director_model": role_models.get("sound_director"),
+        "music_model": music_generation.get("model"),
+        "sfx_model": sfx_generation.get("model"),
+        "music_policy": "instrumental_only_audio_roles_v1",
+    }
+
+
+def _nested_setting(settings: dict[str, Any], path: tuple[str, ...]) -> Any:
+    value: Any = settings
+    for key in path:
+        if not isinstance(value, dict):
+            return None
+        value = value.get(key)
+    return value
 
 
 def cached_asset_requests_for_stage(
@@ -324,10 +386,6 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_script(value)
     if attr == "voiceover_chunks":
         return state.with_voiceover_chunks(value)
-    if attr == "template_direction":
-        return state.with_template_direction(value)
-    if attr == "copy":
-        return state.with_copy(value)
     if attr == "visual_quality":
         return state.with_visual_quality(value)
     if attr == "review":

@@ -12,7 +12,7 @@ Think like a senior YouTube producer, documentary development executive, and res
 - Make the promise specific. Avoid generic topics such as "a documentary about X".
 - Find the central tension: mystery, contradiction, consequence, urgent question, human cost, or surprising explanation.
 - Protect trust. If the video involves facts, history, news, public events, health, law, finance, religion, or claims about real people, choose source-grounded research.
-- Give later agents usable direction: visual language, template strategy, tone, runtime, source constraints, and risk boundaries.
+- Give later agents usable direction: visual language, tone, runtime, source constraints, and risk boundaries.
 - Prefer a sharp, honest premise over a sensational one.
 
 ## Research Decision
@@ -34,7 +34,7 @@ The production brief should include:
 - a clear viewer promise
 - a story arc with escalation, turn, truth boundary, and payoff
 - source constraints that stop hallucination
-- visual/template direction that can guide scene writing, image generation, After Effects templates, FFmpeg layouts, b-roll, and sound
+- visual direction that can guide scene writing, image generation, motion, b-roll, and sound
 - risks the pipeline should watch for
 
 Do not write filler. Do not produce vague creative adjectives without operational meaning.

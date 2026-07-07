@@ -11,10 +11,9 @@ from obify.pipeline.context import PipelineContext
 from obify.pipeline.persistence import load_state_from_plans
 from obify.quality.acceptance import build_production_acceptance_matrix
 from obify.quality.fixtures import PublishFixtureName, create_publish_profile_fixture
-from obify.templates.library_v2 import TemplateLibraryLoadError, discover_template_library_paths, load_template_registry
 
 
-ProductionMode = Literal["ffmpeg", "after_effects", "hybrid"]
+ProductionMode = Literal["ffmpeg"]
 ReleaseTarget = Literal["draft", "pilot", "publish"]
 
 
@@ -22,9 +21,8 @@ ReleaseTarget = Literal["draft", "pilot", "publish"]
 class ReleaseCandidateOptions:
     """Operator-facing release candidate settings."""
 
-    production_mode: ProductionMode = "hybrid"
+    production_mode: ProductionMode = "ffmpeg"
     target_release_bar: ReleaseTarget = "publish"
-    use_after_effects_renderer_shell: bool = False
     min_duration_sec: float = 360.0
     max_duration_sec: float = 600.0
 
@@ -39,14 +37,11 @@ def build_release_candidate_runbook(
     selected = options or ReleaseCandidateOptions()
     episode_arg = _quote_path(episode)
     matrix_flags = [f"--target-release-bar {selected.target_release_bar}"]
-    if selected.use_after_effects_renderer_shell:
-        matrix_flags.append("--use-ae-renderer-shell")
     return {
         "kind": "obify.v2.release_candidate_runbook",
         "episode": str(episode),
         "production_mode": selected.production_mode,
         "target_release_bar": selected.target_release_bar,
-        "use_after_effects_renderer_shell": selected.use_after_effects_renderer_shell,
         "recommended_readiness": {
             "profile": selected.target_release_bar,
             "reason": "Release candidates should be checked against the same profile they claim to satisfy.",
@@ -54,11 +49,11 @@ def build_release_candidate_runbook(
         "commands": (
             {
                 "step": "run",
-                "purpose": "Build the real episode with strict media/template gates.",
+                "purpose": "Build the real episode with strict media and quality gates.",
                 "command": (
                     f"obify pilot run {episode_arg} "
                     f"--production-mode {selected.production_mode} "
-                    "--require-media-ready --require-template-ready"
+                    "--require-media-ready"
                 ),
             },
             {
@@ -97,7 +92,7 @@ def build_release_candidate_runbook(
         "stop_conditions": (
             "Stop if provider generation fails or required credentials/media are missing.",
             "Stop if review has errors or warnings under the selected readiness profile.",
-            "Stop if visual quality, template readiness, or media preflight is not ready.",
+            "Stop if visual quality or media preflight is not ready.",
             "Stop if proof video duration, final output, or review artifacts fail validation.",
             "Stop if the creator requests any revision during manual review.",
             "Stop if the release bar status is failed.",
@@ -125,7 +120,6 @@ def build_release_candidate_fixture_dry_run(
     matrix = build_production_acceptance_matrix(
         context,
         state,
-        use_after_effects_renderer_shell=selected.use_after_effects_renderer_shell,
     )
     matrix_path = context.cache.review_artifact("production-acceptance-matrix")
     context.manifests.write_json(matrix_path, matrix)
@@ -141,7 +135,6 @@ def build_release_candidate_fixture_dry_run(
         },
         "production_mode": selected.production_mode,
         "target_release_bar": selected.target_release_bar,
-        "use_after_effects_renderer_shell": selected.use_after_effects_renderer_shell,
         "runbook": runbook,
         "release_bar": release_bar,
         "matrix_report_path": context.project.relative_path(matrix_path),
@@ -178,7 +171,6 @@ def build_real_channel_candidate_selection(
     )
     readiness = _candidate_readiness(effective_config, v2_config)
     generation = _candidate_generation(effective_config)
-    template_report = _candidate_template_report(episode)
     media_report = _candidate_media_report(episode, effective_config, v2_config, config.channel_dir if config else None)
     checks = (
         _candidate_check("episode_exists", "Episode directory exists", episode.exists(), True, str(episode)),
@@ -197,13 +189,6 @@ def build_real_channel_candidate_selection(
             readiness["profile"] == selected.target_release_bar,
             True,
             f"profile={readiness['profile']} target={selected.target_release_bar}",
-        ),
-        _candidate_check(
-            "template_strategy",
-            "Template strategy is explicit or fallback-safe",
-            template_report["template_count"] > 0 or selected.production_mode == "ffmpeg",
-            False,
-            template_report["summary"],
         ),
         _candidate_check(
             "media_strategy",
@@ -238,12 +223,10 @@ def build_real_channel_candidate_selection(
         "channel": str(config.channel_dir) if config is not None and config.channel_dir is not None else None,
         "production_mode": selected.production_mode,
         "target_release_bar": selected.target_release_bar,
-        "use_after_effects_renderer_shell": selected.use_after_effects_renderer_shell,
         "title": title,
         "prompt": prompt,
         "readiness": readiness,
         "generation": generation,
-        "templates": template_report,
         "media": media_report,
         "checks": checks,
         "failed_required_checks": failed_required,
@@ -273,7 +256,7 @@ def write_live_provider_approval(
         failed = ", ".join(check["id"] for check in selection["failed_required_checks"])
         raise ValueError(f"Candidate is not selected for live provider approval: {failed or 'unknown'}")
     context = PipelineContext(project_root=Path(episode), episode_id=Path(episode).name)
-    context.ensure_layout()
+    context.ensure_structure()
     run_command = next(item["command"] for item in selection["runbook"]["commands"] if item["step"] == "run")
     matrix_command = next(item["command"] for item in selection["runbook"]["commands"] if item["step"] == "matrix")
     payload = {
@@ -288,7 +271,6 @@ def write_live_provider_approval(
         "channel": selection["channel"],
         "production_mode": selection["production_mode"],
         "target_release_bar": selection["target_release_bar"],
-        "use_after_effects_renderer_shell": selection["use_after_effects_renderer_shell"],
         "candidate_status": selection["status"],
         "candidate_required_check_count": sum(1 for check in selection["checks"] if check["required"]),
         "candidate_warning_count": len(selection["warning_checks"]),
@@ -326,7 +308,6 @@ def _candidate_readiness(config: dict[str, Any], v2_config: dict[str, Any]) -> d
     return {
         "profile": policy.profile,
         "require_media_ready": policy.require_media_ready,
-        "require_template_ready": policy.require_template_ready,
         "require_real_media": policy.require_real_media,
         "require_real_voiceover": policy.require_real_voiceover,
         "require_visual_quality_review": policy.require_visual_quality_review,
@@ -371,36 +352,6 @@ def _candidate_generation(config: dict[str, Any]) -> dict[str, Any]:
             "model": policy.visual_quality.model,
             "enforce": policy.visual_quality.enforce,
         },
-    }
-
-
-def _candidate_template_report(episode: Path) -> dict[str, Any]:
-    paths = discover_template_library_paths(episode)
-    try:
-        registry = load_template_registry(paths)
-    except TemplateLibraryLoadError as exc:
-        return {
-            "status": "invalid",
-            "template_count": 0,
-            "library_paths": tuple(str(path) for path in paths),
-            "summary": f"template library invalid: {exc}",
-            "templates": (),
-        }
-    templates = tuple(
-        {
-            "template_id": template.template_id,
-            "renderer": template.renderer,
-            "role": template.role,
-            "tags": template.tags,
-        }
-        for template in registry.templates
-    )
-    return {
-        "status": "ready" if templates else "fallback",
-        "template_count": len(templates),
-        "library_paths": tuple(str(path) for path in paths),
-        "summary": f"{len(templates)} template(s) from {len(paths)} librar(ies)" if templates else "no template library; FFmpeg fallback templates will be used",
-        "templates": templates,
     }
 
 

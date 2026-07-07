@@ -41,7 +41,7 @@ class VoiceoverPlan:
 
 @dataclass(frozen=True)
 class TimingPlan:
-    """Real timeline used by visuals, sound, templates, and renderers."""
+    """Real timeline used by visuals, sound, and renderers."""
 
     duration_sec: float
     cues: tuple[TimingCue, ...] = ()

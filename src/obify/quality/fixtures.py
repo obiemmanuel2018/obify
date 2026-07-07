@@ -25,11 +25,6 @@ from obify.domain import (
     ScenePlan,
     ScriptPlan,
     ScriptSegment,
-    TemplateAssignment,
-    TemplatePlan,
-    TemplateSlotFill,
-    TemplateUsage,
-    TemplateUsagePlan,
     TimingCue,
     TimingPlan,
     VisualQualityDecision,
@@ -77,7 +72,7 @@ def create_publish_profile_fixture(root: Path, *, name: PublishFixtureName) -> P
     expected_status = "publish_ready" if name != "publish-failing" else "blocked"
     context = PipelineContext(project_root=project, episode_id=name, settings={})
     state = _fixture_state(name=name, profile=profile)
-    context.ensure_layout()
+    context.ensure_structure()
     _write_obify_yaml(project, name=name, profile=profile)
     _write_fixture_media(project)
     if profile == "publish" and name == "publish-ready":
@@ -168,7 +163,6 @@ def _fixture_state(*, name: str, profile: str) -> PipelineState:
                     end_sec=6.0,
                     narration="This deterministic fixture verifies Obify publish readiness.",
                     visual_brief="Cinematic documentary fixture visual.",
-                    template_role="photo-card",
                     asset_request_ids=("visual-001",),
                 ),
             ),
@@ -219,30 +213,6 @@ def _fixture_state(*, name: str, profile: str) -> PipelineState:
             if visual_quality
             else None
         ),
-        templates=TemplatePlan(
-            assignments=(
-                TemplateAssignment(
-                    assignment_id="assignment-001",
-                    scene_id="scene-001",
-                    template_id="documentary-photo-card",
-                    renderer="ffmpeg",
-                    slot_fills=(TemplateSlotFill(slot_id="image", kind="image", value="visual-001", asset_id="visual-001"),),
-                ),
-            ),
-        ),
-        template_usage=TemplateUsagePlan(
-            usages=(
-                TemplateUsage(
-                    usage_id="usage-001",
-                    template_id="documentary-photo-card",
-                    renderer="ffmpeg",
-                    scene_id="scene-001",
-                    clip_id="clip-001",
-                    role="photo-card",
-                    slot_ids=("image",),
-                ),
-            ),
-        ),
         render=RenderPlan(
             jobs=(
                 RenderJob(
@@ -251,7 +221,6 @@ def _fixture_state(*, name: str, profile: str) -> PipelineState:
                     scene_id="scene-001",
                     output_path="cache/rendered/scene-001.mp4",
                     duration_sec=6.0,
-                    template_assignment_id="assignment-001",
                     input_asset_ids=("visual-001",),
                     status="rendered",
                 ),
@@ -272,7 +241,6 @@ def _fixture_state(*, name: str, profile: str) -> PipelineState:
             findings=review_findings,
             summary=f"Fixture review passed with {len(review_findings)} warning(s).",
             metadata={
-                "template_readiness_status": "ready",
                 "quality_reviewer_status": "approved" if publish_ready or profile == "pilot" else "not_configured",
                 "quality_reviewer_reason": "Fixture quality reviewer approved." if publish_ready or profile == "pilot" else "",
             },

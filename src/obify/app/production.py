@@ -83,7 +83,6 @@ def load_readiness_policy(config: dict[str, Any]) -> PublishReadinessPolicy:
         "require_media_ready",
         "require_real_media",
         "require_real_voiceover",
-        "require_template_ready",
         "require_visual_quality_review",
         "enforce_quality_reviewer",
         "require_source_grounding",
@@ -276,8 +275,14 @@ def _policy_text(config: dict[str, Any]) -> str:
                 values.append(value)
     presentation = config.get("presentation")
     if isinstance(presentation, dict):
-        for key in ("profile", "visual_style"):
+        for key in ("profile", "preset", "variant"):
             value = presentation.get(key)
+            if isinstance(value, str):
+                values.append(value)
+    visual_identity = config.get("visual_identity")
+    if isinstance(visual_identity, dict):
+        for key in ("preset", "variant", "strength"):
+            value = visual_identity.get(key)
             if isinstance(value, str):
                 values.append(value)
     return " ".join(values).replace("_", " ").replace("-", " ").lower()

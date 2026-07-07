@@ -5,7 +5,7 @@ from typing import Literal
 
 
 ReviewSeverity = Literal["info", "warning", "error"]
-ReviewCategory = Literal["editorial", "timing", "visual", "audio", "template", "render", "publishability"]
+ReviewCategory = Literal["editorial", "timing", "visual", "audio", "render", "publishability"]
 
 
 @dataclass(frozen=True)

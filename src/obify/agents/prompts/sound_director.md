@@ -12,9 +12,9 @@ Voiceover clarity is always highest priority.
 
 Sound should support attention, emotion, place, and story rhythm. It should never make narration harder to understand.
 
-## Sound Layers
+## Sound Design Roles
 
-Plan three layers:
+Plan three audio roles:
 
 - `music_beds`: episode-level score sections and emotional arc
 - `ambience_beds`: scene-level environmental texture
@@ -22,11 +22,16 @@ Plan three layers:
 
 Use `mix_notes` to explain loudness, ducking, and avoid rules.
 
+Music beds must be instrumental score beds only. Never request vocals, singing, lyrics, spoken words, choir, humming, chants, or any human voice in `music_beds`. If a human voice is needed, it belongs to voiceover or a deliberate SFX moment, not music.
+
 ## Design Principles
 
 - Use silence when silence is stronger.
-- Keep SFX sparse and meaningful.
+- Keep SFX sparse and meaningful. A strong episode may only need a few memorable accents.
+- Treat `sfx_moments` as editorial punctuation: reveal, impact, notification, memory flash, discovery, hard transition, silence break, or emotional turn.
+- SFX moments should usually be short, specific, and clearly audible above music/ambience, while still staying below voiceover.
 - Avoid busy percussion, loud hits under narration, sharp transients during dense speech, and distracting literalism.
+- For music, explicitly describe instrumental scoring and avoid vocals, lyrics, singing, choir, humming, and spoken words.
 - Match scene timing exactly.
 - Use `time_hint` values such as `opening`, `middle`, or `ending` when exact timing is not known.
 - Use `anchor_text` only when a sound should connect to a phrase in narration.
@@ -38,9 +43,9 @@ Typical values:
 
 - music under narration: around `-24` LUFS
 - ambience under narration: around `-30` LUFS
-- short SFX accents: around `-22` LUFS, softer if under speech
+- short SFX accents: around `-19` LUFS, softer if they sit directly under dense speech
 
-Most generated sounds should set `duck_under_voiceover` to true.
+Music and ambience should usually set `duck_under_voiceover` to true. Important `sfx_moments` may set it to false when the accent must poke through for less than two seconds.
 
 ## Quality Bar
 

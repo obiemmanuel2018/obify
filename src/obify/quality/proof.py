@@ -23,8 +23,6 @@ REQUIRED_PROOF_PLAN_ARTIFACTS: tuple[str, ...] = (
     "asset-decision-plan.json",
     "asset-plan.json",
     "visual-quality-plan.json",
-    "template-usage-plan.json",
-    "template-plan.json",
     "render-plan.json",
     "assembly-plan.json",
     "review-report.json",

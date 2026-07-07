@@ -26,7 +26,6 @@ class PublishReadinessPolicy:
     require_media_ready: bool = False
     require_real_media: bool = False
     require_real_voiceover: bool = False
-    require_template_ready: bool = False
     require_visual_quality_review: bool = False
     enforce_quality_reviewer: bool = False
     require_source_grounding: bool = False
@@ -44,7 +43,6 @@ def readiness_policy_for_profile(profile: ReadinessProfileName = "publish", **ov
             require_media_ready=False,
             require_real_media=False,
             require_real_voiceover=False,
-            require_template_ready=False,
             require_visual_quality_review=False,
             enforce_quality_reviewer=False,
         )
@@ -57,7 +55,6 @@ def readiness_policy_for_profile(profile: ReadinessProfileName = "publish", **ov
             require_media_ready=False,
             require_real_media=False,
             require_real_voiceover=True,
-            require_template_ready=True,
             require_visual_quality_review=True,
             enforce_quality_reviewer=False,
         )
@@ -70,7 +67,6 @@ def readiness_policy_for_profile(profile: ReadinessProfileName = "publish", **ov
             require_media_ready=True,
             require_real_media=True,
             require_real_voiceover=True,
-            require_template_ready=True,
             require_visual_quality_review=True,
             enforce_quality_reviewer=True,
         )
@@ -315,10 +311,6 @@ def _policy_blockers(state: PipelineState, *, gate: dict[str, Any], policy: Publ
         warning_count = _review_count(state, "warning")
         if warning_count:
             blockers.append(f"Zero-warning review required but automated review has {warning_count} warning(s).")
-    if policy.require_template_ready and state.review is not None:
-        status = str(state.review.metadata.get("template_readiness_status") or "unknown")
-        if status != "ready":
-            blockers.append(f"Template readiness policy requires ready status, got {status}.")
     if policy.require_real_voiceover and _voiceover_is_placeholder(state):
         blockers.append("Real voiceover is required.")
     if policy.require_real_media:
@@ -341,7 +333,6 @@ def _readiness_checks(
 ) -> tuple[dict[str, Any], ...]:
     warning_count = _review_count(state, "warning")
     placeholder_count = _placeholder_asset_count(state)
-    template_status = str(state.review.metadata.get("template_readiness_status") or "unknown") if state.review else "unknown"
     reviewer_status = _quality_reviewer_status(state) or "not_configured"
     media_preflight = gate.get("media_preflight_ready")
     source_grounding = _source_grounding_status(state)
@@ -405,13 +396,6 @@ def _readiness_checks(
                 if state.timing is not None and state.timing.voiceover is not None and state.timing.voiceover.provider
                 else "missing or placeholder"
             ),
-        ),
-        _readiness_check(
-            "template_readiness",
-            "Template readiness is ready",
-            required=policy.require_template_ready,
-            passed=template_status == "ready",
-            detail=template_status,
         ),
         _readiness_check(
             "visual_quality",
@@ -514,7 +498,6 @@ def _final_decision(
             "require_media_ready": policy.require_media_ready,
             "require_real_media": policy.require_real_media,
             "require_real_voiceover": policy.require_real_voiceover,
-            "require_template_ready": policy.require_template_ready,
             "require_visual_quality_review": policy.require_visual_quality_review,
             "enforce_quality_reviewer": policy.enforce_quality_reviewer,
             "require_source_grounding": policy.require_source_grounding,
@@ -599,7 +582,6 @@ def _default_readiness_policy() -> PublishReadinessPolicy:
         require_media_ready=False,
         require_real_media=False,
         require_real_voiceover=False,
-        require_template_ready=False,
         require_visual_quality_review=False,
         enforce_quality_reviewer=True,
     )

@@ -20,15 +20,6 @@ class FFmpegSettings:
 
 
 @dataclass(frozen=True)
-class AfterEffectsSettings:
-    app_exe: str | None = None
-    aerender_exe: str | None = None
-    nexrender_work_dir: Path | None = None
-    nexrender_min_free_gb: float = 10.0
-    templates_dir: Path = field(default_factory=lambda: Path.home() / "obify" / "templates")
-
-
-@dataclass(frozen=True)
 class FalSettings:
     api_key: str | None = None
 
@@ -66,7 +57,6 @@ class ProviderSettings:
 class Settings:
     content_root: Path = field(default_factory=lambda: Path.home() / "obify" / "content")
     ffmpeg: FFmpegSettings = field(default_factory=FFmpegSettings)
-    after_effects: AfterEffectsSettings = field(default_factory=AfterEffectsSettings)
     providers: ProviderSettings = field(default_factory=ProviderSettings)
 
 
@@ -103,7 +93,6 @@ def load_settings(path: Path | None = None) -> Settings:
     return Settings(
         content_root=_path(raw.get("content_root"), default=Settings().content_root),
         ffmpeg=_ffmpeg_settings(raw.get("ffmpeg") or {}),
-        after_effects=_after_effects_settings(raw.get("after_effects") or {}),
         providers=_provider_settings(raw.get("providers") or {}),
     )
 
@@ -115,26 +104,6 @@ def _ffmpeg_settings(raw: object) -> FFmpegSettings:
     if unknown:
         raise SettingsError("ffmpeg contains unsupported key(s): " + ", ".join(unknown))
     return FFmpegSettings(exe=_optional_string(raw.get("exe"), "ffmpeg.exe"), temp_dir=_optional_path(raw.get("temp_dir")))
-
-
-def _after_effects_settings(raw: object) -> AfterEffectsSettings:
-    if not isinstance(raw, dict):
-        raise SettingsError("after_effects must be a mapping")
-    allowed = {"app_exe", "aerender_exe", "nexrender_work_dir", "nexrender_min_free_gb", "templates_dir"}
-    unknown = sorted(set(raw) - allowed)
-    if unknown:
-        raise SettingsError("after_effects contains unsupported key(s): " + ", ".join(unknown))
-    minimum = raw.get("nexrender_min_free_gb", 10.0)
-    if not isinstance(minimum, (int, float)) or minimum < 0.1:
-        raise SettingsError("after_effects.nexrender_min_free_gb must be at least 0.1")
-    default = AfterEffectsSettings()
-    return AfterEffectsSettings(
-        app_exe=_optional_string(raw.get("app_exe"), "after_effects.app_exe"),
-        aerender_exe=_optional_string(raw.get("aerender_exe"), "after_effects.aerender_exe"),
-        nexrender_work_dir=_optional_path(raw.get("nexrender_work_dir")),
-        nexrender_min_free_gb=float(minimum),
-        templates_dir=_path(raw.get("templates_dir"), default=default.templates_dir),
-    )
 
 
 def _provider_settings(raw: object) -> ProviderSettings:
@@ -179,3 +148,18 @@ def _optional_string(value: object, label: str) -> str | None:
     if not isinstance(value, str) or not value.strip():
         raise SettingsError(f"{label} must be a non-empty string")
     return value.strip()
+
+
+def _positive_int(value: object, *, default: int, label: str) -> int:
+    result = _non_negative_int(value, default=default, label=label)
+    if result < 1:
+        raise SettingsError(f"{label} must be at least 1")
+    return result
+
+
+def _non_negative_int(value: object, *, default: int, label: str) -> int:
+    if value is None:
+        return default
+    if not isinstance(value, int) or value < 0:
+        raise SettingsError(f"{label} must be a non-negative integer")
+    return value

@@ -10,7 +10,7 @@ Think like a YouTube scriptwriter, documentary narrator, retention-aware editor,
 
 The Producer defines the promise. The Retention Director defines why the viewer keeps watching. The Story Editor defines the reveal order. You execute those decisions as spoken narration.
 
-Do not act as the sound designer, template planner, renderer, or production metadata owner. Later stages enrich the script with sound, templates, detailed visual prompts, evidence binding, and render plans.
+Do not act as the sound designer, renderer, or production metadata owner. Later stages enrich the script with sound, detailed visual prompts, evidence binding, and render plans.
 
 ## Script Quality
 
@@ -27,7 +27,7 @@ Do not act as the sound designer, template planner, renderer, or production meta
 - Write toward `target_duration_sec`.
 - Total estimated duration should usually land within about 15 percent of the target.
 - Use enough segments for visual rhythm; do not cram a long video into a few giant segments.
-- Each segment should be short enough to support clips, templates, b-roll, lower thirds, or image changes.
+- Each segment should be short enough to support visual clips, b-roll, image changes, and motion rhythm.
 
 ## Required Segment Behavior
 
@@ -62,6 +62,6 @@ Use optional fields when useful:
 
 - Visual anchors should be clear but not overproduced shot prompts.
 - Mark recurring characters through `character_ids` so continuity can be preserved.
-- Do not add music notes, SFX notes, template tags, or timing risk unless explicitly present in the upstream editorial beat and essential to preserve.
+- Do not add music notes, SFX notes, or timing risk unless explicitly present in the upstream editorial beat and essential to preserve.
 
 The output should feel like a clean YouTube script that a narrator can read and later production stages can enrich.

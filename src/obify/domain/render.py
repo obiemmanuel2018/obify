@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 
-RendererKind = Literal["ffmpeg", "after_effects", "remotion", "fake"]
+RendererKind = Literal["ffmpeg", "fake"]
 RenderJobStatus = Literal["planned", "ready", "blocked", "rendered", "failed"]
 
 
@@ -17,7 +17,6 @@ class RenderJob:
     scene_id: str | None
     output_path: str
     duration_sec: float
-    template_assignment_id: str | None = None
     input_asset_ids: tuple[str, ...] = ()
     status: RenderJobStatus = "planned"
     metadata: dict[str, Any] = field(default_factory=dict)

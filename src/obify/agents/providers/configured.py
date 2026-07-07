@@ -21,7 +21,7 @@ class ConfiguredCreativeDirectorAgent:
             return AgentResult(metadata={"source": "config"})
         return (
             AgentResult(intent=intent, confidence=_confidence(intent), metadata={"source": "config"})
-            .with_message("Configured template recommendation loaded.", code="template.recommendation.config")
+            .with_message("Configured visual recommendation loaded.", code="visual.recommendation.config")
         )
 
 

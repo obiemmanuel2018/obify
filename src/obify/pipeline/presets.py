@@ -6,6 +6,7 @@ from typing import Any, Literal
 from obify.agents import AgentRegistry
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.orchestrator import PipelineOrchestrator
+from obify.pipeline.progress import ProgressReporter
 from obify.pipeline.stages import (
     AssemblyStage,
     AudioMixStage,
@@ -17,10 +18,10 @@ from obify.pipeline.stages import (
     ClipPlanningStage,
     PlaceholderAssetProvider,
     ContinuityStage,
-    CopyStage,
     EditorialStage,
     EvidenceBinderStage,
     PlanQualityStage,
+    PlanningBundleStage,
     ProductionBriefStage,
     ResearchStage,
     RetentionStage,
@@ -31,10 +32,6 @@ from obify.pipeline.stages import (
     ScriptQualityStage,
     SourceGroundingRepairStage,
     SoundStage,
-    TemplateStage,
-    TemplateDirectionStage,
-    TemplateReadinessStage,
-    TemplateTimingStage,
     TimingStage,
     VisualStage,
     VisualQualityStage,
@@ -47,19 +44,17 @@ from obify.research import ResearchProvider
 from obify.quality.visual_review import AgentVisualQualityReviewer, MetadataVisualQualityReviewer, VisualQualityReviewer
 from obify.pipeline.state import PipelineState
 from obify.renderers.v2 import V2Renderer
-from obify.renderers.after_effects import AfterEffectsV2Renderer
 from obify.renderers.ffmpeg import FFmpegV2Renderer
 
 
-ProductionMode = Literal["ffmpeg", "after_effects", "hybrid"]
+ProductionMode = Literal["ffmpeg"]
 
 
 @dataclass(frozen=True)
 class ProductionModePolicy:
-    """Renderer and template-routing policy for one production mode."""
+    """Renderer policy for one production mode."""
 
     mode: ProductionMode
-    renderer_preference: tuple[str, ...]
     available_renderers: tuple[str, ...]
     unavailable_renderer_policy: Literal["block", "fallback"]
 
@@ -78,15 +73,14 @@ class ProductionPipelineOptions:
     voiceover_provider: VoiceoverProvider | None = None
     agents: AgentRegistry | None = None
     use_default_ffmpeg_renderer: bool = True
-    use_after_effects_renderer_shell: bool = False
-    execute_after_effects_renderer: bool = False
-    require_template_ready: bool = False
     require_visual_quality_review: bool = False
     enforce_quality_reviewer: bool = False
     readiness_policy: Any | None = None
     visual_quality_enabled: bool = True
     visual_repair_max_attempts: int = 1
     visual_quality_reviewer: VisualQualityReviewer | None = None
+    progress: ProgressReporter | None = None
+    progress_label: str = "run"
 
 
 def build_production_orchestrator(
@@ -94,7 +88,12 @@ def build_production_orchestrator(
 ) -> PipelineOrchestrator:
     """Build the standard v2 production orchestrator."""
 
-    return PipelineOrchestrator(build_production_stages(options))
+    options = options or ProductionPipelineOptions()
+    return PipelineOrchestrator(
+        build_production_stages(options),
+        progress=options.progress,
+        progress_label=options.progress_label,
+    )
 
 
 def build_production_stages(
@@ -114,6 +113,7 @@ def build_production_stages(
     readiness = options.readiness_policy
     stages = [
         ResearchStage(provider=options.research_provider),
+        PlanningBundleStage(agents=options.agents),
         ProductionBriefStage(agents=options.agents),
         BriefResearchStage(provider=options.research_provider),
         RetentionStage(agents=options.agents),
@@ -128,8 +128,6 @@ def build_production_stages(
         VoiceoverStage(provider=options.voiceover_provider) if options.voiceover_provider is not None else VoiceoverStage(),
         TimingStage(),
         ClipPlanningStage(agents=options.agents),
-        TemplateDirectionStage(renderer_preference=policy.renderer_preference),
-        CopyStage(agents=options.agents),
         VisualStage(agents=options.agents),
         CharacterReferenceStage(provider=asset_provider),
         ContinuityStage(),
@@ -145,11 +143,6 @@ def build_production_stages(
             enforce=options.require_visual_quality_review
             or (readiness.require_visual_quality_review if readiness is not None else False),
         ),
-        TemplateStage(renderer_preference=policy.renderer_preference, agents=options.agents),
-        TemplateReadinessStage(
-            enforce=options.require_template_ready or (readiness.require_template_ready if readiness is not None else False)
-        ),
-        TemplateTimingStage(),
         RenderStage(
             renderers=renderers,
             available_renderers=policy.available_renderers,
@@ -198,11 +191,6 @@ def _renderers_for_options(options: ProductionPipelineOptions) -> dict[str, V2Re
     renderers = dict(options.renderers or {})
     if options.use_default_ffmpeg_renderer and "ffmpeg" not in renderers:
         renderers["ffmpeg"] = FFmpegV2Renderer()
-    if options.use_after_effects_renderer_shell and "after_effects" not in renderers:
-        renderers["after_effects"] = AfterEffectsV2Renderer(
-            executable=options.execute_after_effects_renderer,
-            require_template_trust=options.execute_after_effects_renderer,
-        )
     return renderers
 
 
@@ -215,20 +203,11 @@ def production_policy_for_options(
     if mode == "ffmpeg":
         return ProductionModePolicy(
             mode=mode,
-            renderer_preference=("static", "ffmpeg", "after_effects", "remotion"),
             available_renderers=_unique(("ffmpeg", *explicit_renderers)),
             unavailable_renderer_policy="fallback",
         )
-    if mode == "after_effects":
-        return ProductionModePolicy(
-            mode=mode,
-            renderer_preference=("after_effects", "static", "ffmpeg", "remotion"),
-            available_renderers=_unique(explicit_renderers),
-            unavailable_renderer_policy="block",
-        )
     return ProductionModePolicy(
-        mode="hybrid",
-        renderer_preference=("after_effects", "static", "ffmpeg", "remotion"),
+        mode="ffmpeg",
         available_renderers=_unique(("ffmpeg", *explicit_renderers)),
         unavailable_renderer_policy="fallback",
     )

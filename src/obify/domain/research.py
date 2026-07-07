@@ -57,6 +57,8 @@ class ResearchEvidencePacket:
     claims: tuple[dict[str, Any], ...] = ()
     sources: tuple[dict[str, Any], ...] = ()
     uncertainties: tuple[str, ...] = ()
+    timeline: tuple[dict[str, Any], ...] = ()
+    quotes: tuple[dict[str, Any], ...] = ()
     visual_opportunities: tuple[str, ...] = ()
     instructions: tuple[str, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)

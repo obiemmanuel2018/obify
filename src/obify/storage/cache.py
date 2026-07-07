@@ -7,7 +7,7 @@ from obify.storage.projects import ProjectRef
 
 
 @dataclass(frozen=True)
-class CacheLayout:
+class CachePaths:
     """Named cache paths for generated media, plans, renders, and reviews."""
 
     project: ProjectRef
@@ -22,9 +22,6 @@ class CacheLayout:
     def review_artifact(self, name: str) -> Path:
         filename = name if name.endswith(".json") else f"{name}.json"
         return self.project.reviews_dir / filename
-
-    def template_artifact(self, template_id: str, filename: str) -> Path:
-        return self.project.templates_dir / template_id / filename
 
     def asset_artifact(self, kind: str, filename: str) -> Path:
         return self.project.assets_dir / kind / filename

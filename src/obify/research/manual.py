@@ -26,7 +26,10 @@ class ManualResearchProvider:
                 return dossier
         cached = context.cache.plan_artifact("research-dossier")
         if cached.exists():
-            loaded = context.manifests.read_json(cached)
+            try:
+                loaded = context.manifests.read_json(cached)
+            except (OSError, ValueError):
+                return None
             return research_dossier_from_mapping(loaded)
         return None
 

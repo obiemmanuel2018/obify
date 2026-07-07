@@ -1,4 +1,4 @@
-"""Creative director agent boundary for template and visual strategy."""
+"""Creative director agent boundary for visual strategy."""
 
 from obify.agents.base import AgentRole
 

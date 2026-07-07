@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from obify.renderers.ffmpeg.motion import source_kind_from_suffix, visual_base_filter_chain
 from obify.renderers.v2 import RenderJobRequest, RenderJobResult
 
 
@@ -18,10 +19,26 @@ class FFmpegV2Renderer:
         output_path = request.output_path
         output_path.parent.mkdir(parents=True, exist_ok=True)
         duration = max(0.1, float(request.job.duration_sec or 0.1))
+        raw_timed_clips = request.job.metadata.get("timed_clips")
         timed_clips = _timed_clips(request)
+        if _has_timed_clip_metadata(raw_timed_clips) and not timed_clips:
+            return RenderJobResult(
+                request.job.job_id,
+                output_path,
+                False,
+                self.renderer,
+                "timed clip assets could not be resolved",
+            )
         source_path = _source_asset_path(request)
         result = subprocess.run(
-            _timed_segment_command(self.ffmpeg_exe, output_path, duration_sec=duration, timed_clips=timed_clips)
+            _timed_segment_command(
+                self.ffmpeg_exe,
+                output_path,
+                duration_sec=duration,
+                timed_clips=timed_clips,
+                metadata=request.job.metadata,
+                scene_id=request.job.scene_id or request.job.job_id,
+            )
             if timed_clips
             else _segment_command(
                 self.ffmpeg_exe,
@@ -29,6 +46,7 @@ class FFmpegV2Renderer:
                 duration_sec=duration,
                 scene_id=request.job.scene_id or request.job.job_id,
                 source_path=source_path,
+                metadata=request.job.metadata,
             ),
             capture_output=True,
             text=True,
@@ -45,12 +63,22 @@ class FFmpegV2Renderer:
         return RenderJobResult(request.job.job_id, output_path, True, self.renderer, message)
 
 
-def _timed_clips(request: RenderJobRequest) -> tuple[tuple[Path, float], ...]:
+def _timed_clips(request: RenderJobRequest) -> tuple[tuple[Path, float, dict], ...]:
     raw = request.job.metadata.get("timed_clips")
-    if not isinstance(raw, (list, tuple)):
-        return ()
+    if isinstance(raw, (list, tuple)):
+        clips = _timed_clips_from_items(request, raw)
+        if clips:
+            return clips
+    return ()
+
+
+def _has_timed_clip_metadata(raw: object) -> bool:
+    return isinstance(raw, (list, tuple)) and bool(raw)
+
+
+def _timed_clips_from_items(request: RenderJobRequest, raw: list | tuple) -> tuple[tuple[Path, float, dict], ...]:
     supported = {".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov", ".mkv", ".webm"}
-    clips: list[tuple[Path, float]] = []
+    clips: list[tuple[Path, float, dict]] = []
     for item in raw:
         if not isinstance(item, dict) or not isinstance(item.get("asset_id"), str):
             return ()
@@ -63,7 +91,7 @@ def _timed_clips(request: RenderJobRequest) -> tuple[tuple[Path, float], ...]:
             return ()
         if duration <= 0:
             return ()
-        clips.append((path, duration))
+        clips.append((path, duration, {str(key): value for key, value in item.items()}))
     return tuple(clips)
 
 
@@ -72,11 +100,13 @@ def _timed_segment_command(
     output_path: Path,
     *,
     duration_sec: float,
-    timed_clips: tuple[tuple[Path, float], ...],
+    timed_clips: tuple[tuple[Path, float, dict], ...],
+    metadata: dict,
+    scene_id: str,
 ) -> list[str]:
     duration = f"{duration_sec:.3f}"
     args = [ffmpeg_exe, "-hide_banner", "-loglevel", "error", "-y"]
-    for path, _clip_duration in timed_clips:
+    for path, _clip_duration, _clip_metadata in timed_clips:
         if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
             args.extend(["-loop", "1", "-i", str(path)])
         else:
@@ -86,19 +116,30 @@ def _timed_segment_command(
 
     filters: list[str] = []
     labels: list[str] = []
-    for index, (_path, clip_duration) in enumerate(timed_clips):
+    for index, (_path, clip_duration, clip_metadata) in enumerate(timed_clips):
         label = f"v{index}"
         labels.append(f"[{label}]")
+        base_chain = visual_base_filter_chain(
+            metadata={**metadata, **clip_metadata},
+            duration_sec=clip_duration,
+            source_kind=source_kind_from_suffix(_path.suffix),
+            clip_index=index,
+            scene_fade=False,
+        )
+        transition_chain = _timed_clip_transition_chain(
+            duration_sec=clip_duration,
+            index=index,
+            clip_count=len(timed_clips),
+        )
         filters.append(
             (
                 f"[{index}:v:0]"
-                "scale=1280:720:force_original_aspect_ratio=decrease,"
-                "pad=1280:720:(ow-iw)/2:(oh-ih)/2,"
-                f"format=yuv420p,trim=duration={clip_duration:.3f},setpts=PTS-STARTPTS"
+                f"{base_chain},trim=duration={clip_duration:.3f},setpts=PTS-STARTPTS{transition_chain}"
                 f"[{label}]"
             )
         )
-    filters.append(f"{''.join(labels)}concat=n={len(labels)}:v=1:a=0[vout]")
+    filters.append(f"{''.join(labels)}concat=n={len(labels)}:v=1:a=0[vbase]")
+    filters.append("[vbase]format=yuv420p[vout]")
     return [
         *args,
         "-filter_complex",
@@ -130,23 +171,46 @@ def _segment_command(
     duration_sec: float,
     scene_id: str,
     source_path: Path | None,
+    metadata: dict,
 ) -> list[str]:
     duration = f"{duration_sec:.3f}"
+    source_kind = source_kind_from_suffix(source_path.suffix) if source_path is not None else "fallback"
+    base_chain = visual_base_filter_chain(
+        metadata=metadata,
+        duration_sec=duration_sec,
+        source_kind=source_kind,
+    )
+    video_filter = f"{base_chain},format=yuv420p"
     if source_path is not None and source_path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
         source_args = ["-loop", "1", "-i", str(source_path)]
-        filters = ["-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuv420p"]
+        filters = ["-vf", video_filter]
     elif source_path is not None and source_path.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"}:
         source_args = ["-stream_loop", "-1", "-i", str(source_path)]
-        filters = ["-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuv420p", "-map", "0:v:0", "-map", "1:a:0"]
+        filters = ["-vf", video_filter, "-map", "0:v:0", "-map", "1:a:0"]
     else:
         source_args = ["-f", "lavfi", "-i", f"color=c={_scene_color(scene_id)}:s=1280x720:r=30:d={duration}"]
-        filters = []
+        filters = ["-vf", video_filter]
     return [
         ffmpeg_exe, "-hide_banner", "-loglevel", "error", "-y", *source_args,
         "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
         "-t", duration, *filters, "-shortest", "-c:v", "libx264", "-preset", "veryfast",
         "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(output_path),
     ]
+
+
+def _timed_clip_transition_chain(*, duration_sec: float, index: int, clip_count: int) -> str:
+    if clip_count <= 1 or duration_sec < 1.0:
+        return ""
+    fade_duration = min(0.16, duration_sec / 5)
+    parts: list[str] = []
+    if index > 0:
+        parts.append(f"fade=t=in:st=0:d={fade_duration:.3f}")
+    if index + 1 < clip_count:
+        start = max(0.0, duration_sec - fade_duration)
+        parts.append(f"fade=t=out:st={start:.3f}:d={fade_duration:.3f}")
+    if not parts:
+        return ""
+    return "," + ",".join(parts)
 
 
 def _source_asset_path(request: RenderJobRequest) -> Path | None:

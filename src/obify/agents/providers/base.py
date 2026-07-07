@@ -246,6 +246,25 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             ),
             "decision_rule": "reuse/import only when a concrete source_path is already available; otherwise choose generate",
         }
+    if role == "motion_director":
+        return {
+            "required_intent_fields": ("provider", "clip_directions"),
+            "provider_rule": "Use the selected provider from context. Do not choose or change providers.",
+            "provider": {"type": "string", "enum": ("fal",)},
+            "clip_directions": (
+                "non-empty array of {clip_id, provider, motion_intent, prompt, negative_prompt, "
+                "camera_behavior, action_constraints, continuity_notes, provider_params}"
+            ),
+            "provider_guidance_rule": (
+                "Use context.provider_capabilities and context.provider_guidance to shape provider-specific fields. "
+                "Do not rely on hard-coded provider assumptions in the role prompt."
+            ),
+            "duration_rule": "Do not invent duration. Obify supplies clip timing and the renderer fits motion to it.",
+            "quality_bar": (
+                "Motion should feel intentional and cinematic without hallucinating new story facts, readable text, "
+                "extra limbs, distorted hands, or distracting action. Prefer subtle documentary motion over random movement."
+            ),
+        }
     if role == "sound_director":
         return {
             "required_intent_fields": ("music_beds or ambience_beds or sfx_moments",),

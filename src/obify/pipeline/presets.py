@@ -20,6 +20,10 @@ from obify.pipeline.stages import (
     ContinuityStage,
     EditorialStage,
     EvidenceBinderStage,
+    MotionProvider,
+    MotionQualityStage,
+    MotionRenderStage,
+    MotionStage,
     PlanQualityStage,
     PlanningBundleStage,
     ProductionBriefStage,
@@ -71,6 +75,7 @@ class ProductionPipelineOptions:
     asset_provider: AssetProvider | None = None
     research_provider: ResearchProvider | None = None
     voiceover_provider: VoiceoverProvider | None = None
+    motion_providers: dict[str, MotionProvider] | None = None
     agents: AgentRegistry | None = None
     use_default_ffmpeg_renderer: bool = True
     require_visual_quality_review: bool = False
@@ -134,6 +139,7 @@ def build_production_stages(
         SoundStage(agents=options.agents),
         AssetDecisionStage(),
         AssetStage(provider=asset_provider),
+        MotionStage(agents=options.agents),
         VisualQualityStage(reviewer=visual_quality_reviewer, enabled=options.visual_quality_enabled),
         VisualRepairStage(
             provider=asset_provider,
@@ -142,6 +148,14 @@ def build_production_stages(
             max_attempts=options.visual_repair_max_attempts,
             enforce=options.require_visual_quality_review
             or (readiness.require_visual_quality_review if readiness is not None else False),
+        ),
+        MotionRenderStage(
+            providers=options.motion_providers,
+            execute=options.execute_render,
+        ),
+        MotionQualityStage(
+            enabled=options.execute_render,
+            enforce=options.execute_render,
         ),
         RenderStage(
             renderers=renderers,

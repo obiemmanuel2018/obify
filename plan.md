@@ -1,24 +1,25 @@
-# Obify Motion-First Production Plan
+# Obify DepthFlow Motion Integration Plan
 
 ## Final Goal
 
-Obify should no longer render still images directly as flat slides.
+Obify should produce polished FFmpeg videos where still images are not flat
+slides. Every image-based visual beat should become a voiceover-timed motion
+clip before final assembly.
 
-Every still-image visual clip must become a finished motion clip before final
-assembly. Voiceover timing remains the source of truth, so motion clips must fit
-the exact clip durations produced from narration alignment.
-
-The first production motion provider is Fal image-to-video. DepthFlow and other
-providers can be added later through the same motion contract.
+DepthFlow is the default motion provider because it is local, cost-controlled,
+repeatable, and fits Obify's documentary/explainer production style. Fal remains
+an optional premium provider for image-to-video shots that need richer generated
+movement.
 
 ```text
 input.md
   -> plan
-  -> voiceover timing
-  -> clip plan
+  -> voiceover
+  -> timing
+  -> clip planning
   -> visual assets
   -> motion direction
-  -> Fal motion render
+  -> DepthFlow motion render
   -> motion quality
   -> FFmpeg assembly
   -> audio mix
@@ -27,47 +28,74 @@ input.md
 
 ## Product Decision
 
-The user chooses the motion provider in `channel.yaml`.
-
-The Motion Director does not choose providers. It creates provider-specific
-creative instructions for the provider selected by the channel or episode
-config.
-
-User-facing config should stay this simple:
+Default channel config:
 
 ```yaml
 motion:
   enabled: true
-  provider: fal
+  provider: depthflow # depthflow | fal
+
+  depthflow:
+    preset: cinematic_push
+    estimator: depth_anything_v2
+    fps: 30
+    width: 1920
+    height: 1080
+    ssaa: 1.5
 
   fal:
     model: fal-ai/kling-video/v2.1/master/image-to-video
     negative_prompt: distorted hands, extra fingers, text, watermark
 ```
 
-Do not expose these as user config:
+Keep user config simple. Do not expose provider internals unless creators truly
+need them. Voiceover timing decides clip duration; provider code fits the output
+to that duration.
 
-- `duration_sec`
-- `min_duration_sec`
-- `max_duration_sec`
-- `require_motion_for_images`
-- global `motion_strength`
+## Why DepthFlow First
 
-Actual duration comes from voiceover timing and clip planning. Provider limits
-belong inside provider capability code, not `channel.yaml`.
+DepthFlow gives Obify:
+
+- local motion rendering without per-clip API cost
+- no cloud credit blocker for long videos
+- repeatable camera movement for consistent channel style
+- good documentary motion from single generated images
+- easier cache/retry behavior than remote video generation
+- a clean bridge to future depth estimators
+
+DepthFlow does not replace Fal. It becomes the everyday production engine. Fal
+is still useful for premium movement, living scenes, and shots where 2.5D
+parallax is not enough.
+
+## Provider Roles
+
+```text
+depthflow
+  Default. Local 2.5D camera motion from still images.
+  Best for: documentary, psychology, history, finance, explainer, source-card
+  scenes, cinematic push-ins, pull-backs, parallax reveals.
+
+fal
+  Optional cloud image-to-video.
+  Best for: emotional character movement, environmental animation, action,
+  atmospheric loops, shots where actual object motion is needed.
+```
+
+The Motion Director does not choose the provider. It receives the selected
+provider and writes creative motion intent for that provider.
 
 ## Core Rules
 
-1. Voiceover timing decides final visual timing.
-2. Clip planning decides visual beat boundaries.
-3. Still-image clips must become motion clips before assembly.
-4. The configured motion provider must fit those clip boundaries.
-5. Motion output is cached and reused.
-6. Render assembly consumes finished clip videos, not raw still images.
-7. Failed motion is a render-readiness problem, not something to silently hide.
-8. Provider execution is deterministic; agent output is creative intent only.
-9. Provider-specific details live behind a common motion contract.
-10. The system must remain inspectable and resumable.
+1. Voiceover timing remains the source of truth.
+2. Clip planning decides the visual beat boundaries.
+3. Image clips become motion clips before assembly.
+4. DepthFlow is the default provider for new channels and episodes.
+5. Fal is optional and must use the same motion contract.
+6. Provider-specific execution details live behind provider adapters.
+7. Motion output is cached by source asset, timing, provider, and params.
+8. Failed motion blocks render readiness when motion is required.
+9. Final assembly consumes motion clips, not raw still images.
+10. The pipeline must remain inspectable, resumable, and testable.
 
 ## Architecture
 
@@ -91,6 +119,7 @@ src/obify/
     cache.py
     providers/
       base.py
+      depthflow.py
       fal.py
 
   pipeline/
@@ -102,50 +131,55 @@ src/obify/
         motion_quality_stage.py
 ```
 
-DepthFlow later:
-
-```text
-src/obify/motion/providers/depthflow.py
-```
-
-No pipeline redesign should be required to add it.
+No pipeline rewrite should be needed. DepthFlow is a provider implementation
+inside the existing motion system.
 
 ## Motion Contract
 
-Provider-agnostic plan:
+Provider-agnostic request:
+
+```json
+{
+  "clip_id": "clip-004",
+  "asset_id": "visual-004",
+  "provider": "depthflow",
+  "start_sec": 18.2,
+  "end_sec": 24.7,
+  "duration_sec": 6.5,
+  "motion_intent": "slow investigative push-in toward the phone",
+  "params": {
+    "preset": "cinematic_push",
+    "camera": {
+      "zoom_start": 1.0,
+      "zoom_end": 1.12,
+      "offset_x": 0.03,
+      "offset_y": -0.02,
+      "steady": 0.75,
+      "focus": "subject"
+    },
+    "render": {
+      "fps": 30,
+      "width": 1920,
+      "height": 1080,
+      "ssaa": 1.5
+    }
+  }
+}
+```
+
+Fal request remains prompt-based:
 
 ```json
 {
   "clip_id": "clip-004",
   "asset_id": "visual-004",
   "provider": "fal",
-  "start_sec": 18.2,
-  "end_sec": 24.7,
   "duration_sec": 6.5,
-  "motion_intent": "subtle anxious phone-checking moment",
+  "motion_intent": "anxious phone-checking moment",
   "params": {
-    "prompt": "...",
-    "negative_prompt": "...",
-    "model": "fal-ai/kling-video/v2.1/master/image-to-video"
-  }
-}
-```
-
-Fal needs text prompts.
-
-DepthFlow later will need camera/depth parameters, not text as the main output:
-
-```json
-{
-  "clip_id": "clip-004",
-  "provider": "depthflow",
-  "motion_intent": "slow investigative push-in",
-  "params": {
-    "camera_motion": "depth_push_in",
-    "subject_region": "center_right",
-    "depth_strength": 0.35,
-    "start_scale": 1.02,
-    "end_scale": 1.14
+    "model": "fal-ai/kling-video/v2.1/master/image-to-video",
+    "prompt": "Subtle handheld push-in...",
+    "negative_prompt": "distorted hands, extra fingers, text, watermark"
   }
 }
 ```
@@ -154,86 +188,114 @@ DepthFlow later will need camera/depth parameters, not text as the main output:
 
 ```text
 cache/motion/
-  plans/
-    motion-plan.json
   clips/
     clip-001.motion.mp4
     clip-002.motion.mp4
   provider/
-    clip-001.fal.json
+    clip-001.depthflow.json
+    clip-002.fal.json
   quality/
     motion-quality.json
 ```
 
 Cache fingerprint must include:
 
-- source asset id and file hash
+- source image file hash
 - clip id
-- clip start/end/duration
+- clip duration
 - provider
-- provider model
-- prompt
-- negative prompt
-- channel visual style
-- relevant provider config
+- provider config
+- motion params
+- visual style
+- renderer version
 
-## Phase 1: Motion Domain Contracts
+## Phase 1: Update The Motion Plan
 
-Add typed motion models.
+Rewrite the motion roadmap so DepthFlow is the default provider and Fal is the
+optional premium provider.
 
 Files:
 
 ```text
-src/obify/domain/motion.py
-src/obify/domain/__init__.py
-src/obify/pipeline/state.py
-src/obify/pipeline/persistence.py
-```
-
-Add:
-
-- `MotionPlan`
-- `MotionClip`
-- `MotionSegment`
-- `MotionProviderRequest`
-- `MotionProviderResult`
-- `MotionQualityReport`
-
-Persist:
-
-```text
-cache/plans/motion-plan.json
+plan.md
 ```
 
 Adds to Obify:
 
-- a real motion contract
-- inspectable motion state
-- a stable path for providers
+- a clear final direction
+- no confusion about Fal being the only motion path
+- a phased DepthFlow implementation target
 
 Done when:
 
-- tests construct and persist/reload `MotionPlan`
-- `load_state_from_plans()` rehydrates motion state
-- no render behavior changes yet
+- `plan.md` names DepthFlow as default
+- future phases describe exact files and outcomes
 
-## Phase 2: Motion Config Scaffold
+Status: done.
 
-Add user-facing motion config to channel and episode scaffolds.
+## Phase 2: DepthFlow Provider Capability
+
+Add DepthFlow to the internal provider registry.
+
+Files:
+
+```text
+src/obify/motion/contracts.py
+src/obify/motion/registry.py
+tests/unit/test_v2_structure.py
+```
+
+Capabilities:
+
+- provider id: `depthflow`
+- source kind: image
+- supports prompts: false
+- supports negative prompts: false
+- supports local rendering: true
+- supports exact duration through FFmpeg duration adapter
+- output format: mp4
+- suitable for long clips through local render + trim/fill
+
+Adds to Obify:
+
+- `motion.provider: depthflow` becomes valid
+- config validation understands local motion
+- provider capabilities can be supplied to Motion Director
+
+Done when:
+
+- `available_motion_provider_ids()` returns `depthflow` and `fal`
+- invalid providers still fail clearly
+- tests prove depthflow capabilities resolve
+
+Status: done.
+
+## Phase 3: Default Scaffold Config
+
+Make DepthFlow the default in channel and episode scaffolds.
 
 Files:
 
 ```text
 src/obify/app/cli/commands.py
 config/settings.example.yaml
+tests/unit/test_v2_structure.py
 ```
 
-Scaffold config:
+New scaffold:
 
 ```yaml
 motion:
   enabled: true
-  provider: fal
+  provider: depthflow # depthflow | fal
+
+  depthflow:
+    preset: cinematic_push
+    estimator: depth_anything_v2
+    fps: 30
+    width: 1920
+    height: 1080
+    ssaa: 1.5
 
   fal:
     model: fal-ai/kling-video/v2.1/master/image-to-video
@@ -242,227 +304,158 @@ motion:
 
 Adds to Obify:
 
-- simple provider selection
-- no noisy duration or strength config
+- new users get local motion by default
+- Fal remains available without being the default cost path
 
 Done when:
 
-- new channel scaffold contains the motion block
-- existing config loading preserves the block
-- README mentions motion in plain language
+- `obify init channel ...` writes DepthFlow default config
+- README text explains DepthFlow simply
+- existing channels can still set `provider: fal`
 
-## Phase 3: Motion Provider Capabilities
+Status: done.
 
-Add internal provider capability registry.
+## Phase 4: DepthFlow Motion Director Output
 
-Files:
-
-```text
-src/obify/motion/contracts.py
-src/obify/motion/registry.py
-src/obify/motion/providers/base.py
-```
-
-Capabilities include:
-
-- provider id
-- supports prompts
-- supports negative prompts
-- source asset requirements
-- supported/typical durations
-- whether longer clips need split/trim
-- output format
-
-User should not edit provider capabilities.
-
-Adds to Obify:
-
-- clean validation
-- future provider extensibility
-
-Done when:
-
-- `provider: fal` resolves to the Fal motion provider
-- unsupported provider names fail clearly
-
-## Phase 4: Motion Director Agent Contract
-
-Add a Motion Director role.
+Teach Motion Director to produce provider-neutral creative intent plus
+DepthFlow camera params when the selected provider is DepthFlow.
 
 Files:
 
 ```text
 src/obify/agents/prompts/motion_director.md
-src/obify/agents/roles/motion_director.py
 src/obify/agents/structured_outputs.py
-src/obify/agents/providers/base.py
+src/obify/agents/roles/motion_director.py
+src/obify/motion/validation.py
 ```
 
-Input:
+DepthFlow output should include:
 
-- selected provider
-- provider capabilities
-- clip timing
-- scene narration
-- visual prompt
-- source asset metadata
-- channel visual style
+- `motion_intent`
+- `camera_behavior`
+- `provider_params.preset`
+- `provider_params.camera.zoom_start`
+- `provider_params.camera.zoom_end`
+- `provider_params.camera.offset_x`
+- `provider_params.camera.offset_y`
+- `provider_params.camera.steady`
+- `provider_params.camera.focus`
 
-Output for Fal:
-
-- motion intent
-- prompt
-- negative prompt
-- camera behavior
-- action constraints
-- continuity notes
+Do not put DepthFlow CLI flags inside the prompt. Provider adapters translate
+structured params into execution details.
 
 Adds to Obify:
 
-- provider-aware creative motion
-- prompts aligned to narration
+- creative camera movement without fragile prompt hacks
+- clean support for different provider param shapes
 
 Done when:
 
-- fake agent can return valid Fal motion directions
-- invalid directions produce repairable diagnostics
-- provider is not chosen by the agent
+- fake Motion Director can return valid DepthFlow params
+- validation rejects unsafe or unknown camera values
+- Fal output still works
 
-## Phase 5: Motion Planning Stage
+Status: done.
 
-Add prepare-stage motion planning after assets/continuity.
+## Phase 5: DepthFlow Command Builder
+
+Create a local provider wrapper that can build a DepthFlow render job without
+executing it in tests.
 
 Files:
 
 ```text
-src/obify/pipeline/stages/prepare/motion_stage.py
-src/obify/pipeline/presets.py
-src/obify/pipeline/stages/__init__.py
+src/obify/motion/providers/depthflow.py
+tests/unit/test_v2_structure.py
 ```
 
 Responsibilities:
 
-- find image-based clips
-- use exact clip duration from `ClipPlan`
-- call Motion Director when agents are enabled
-- create deterministic direction when agents are disabled
-- validate request shape against provider capabilities
-- persist `motion-plan.json`
-- cache motion directions per clip
+- accept `MotionProviderRequest`
+- resolve source image path
+- resolve output path
+- create provider report path
+- build a deterministic DepthFlow command or Python invocation
+- support injectable command runner for tests
+- fail clearly when DepthFlow is missing
 
 Adds to Obify:
 
-- motion is planned before render
-- reruns reuse motion planning
-- motion intent follows voiceover-timed clips
+- first local motion provider boundary
+- no hard dependency on live DepthFlow in unit tests
 
 Done when:
 
-- `obify prepare` writes `motion-plan.json`
-- every image clip has a motion request
-- video clips do not require image-to-video motion
+- tests verify command construction
+- missing executable error is clear
+- provider report is written
 
-## Phase 6: Fal Motion Provider
+Status: done.
 
-Implement Fal image-to-video provider.
+## Phase 6: DepthFlow Render Execution
+
+Make DepthFlow actually render local motion clips.
 
 Files:
 
 ```text
-src/obify/motion/providers/fal.py
-src/obify/motion/registry.py
-src/obify/generation/providers/fal.py
-```
-
-Responsibilities:
-
-- receive image path
-- send image, prompt, negative prompt, and model to Fal
-- wait for result
-- download video
-- write provider report
-- return motion clip path
-
-Output:
-
-```text
-cache/motion/clips/clip-004.motion.mp4
-cache/motion/provider/clip-004.fal.json
-```
-
-Adds to Obify:
-
-- first real motion provider
-- generated image-to-video clips
-
-Done when:
-
-- provider can run in fake/test mode
-- provider has clear error messages
-- provider writes auditable metadata
-
-## Phase 7: Duration Adapter
-
-Fit provider output to voiceover timing.
-
-Files:
-
-```text
+src/obify/motion/providers/depthflow.py
 src/obify/motion/duration.py
-src/obify/motion/providers/fal.py
 ```
 
-Rules:
+Responsibilities:
 
-- target duration comes from `ClipPlan`
-- provider capabilities decide split/trim behavior
-- if provider output is longer, trim to exact duration
-- if target is longer than provider can produce in one request, split into segments
-- final motion clip duration must match the clip duration
+- render temporary raw DepthFlow output
+- fit final output to exact voiceover-derived duration
+- write final clip to `cache/motion/clips/*.motion.mp4`
+- write `cache/motion/provider/*.depthflow.json`
+- capture command, params, elapsed time, and output metadata
 
 Adds to Obify:
 
-- no arbitrary 5-second motion mismatch
-- long narration beats remain aligned
+- local image-to-motion generation
+- no Fal credits needed for everyday production
 
 Done when:
 
-- tests cover trim-to-fit
-- tests cover split-to-fit
-- output duration is exact within tolerance
+- live DepthFlow smoke can create one MP4
+- output duration matches expected duration within tolerance
+- provider report is inspectable
 
-## Phase 8: Motion Render Stage
+Status: done for provider execution boundary and duration-fit behavior. Full
+episode/live smoke remains Phase 10 after render-stage wiring.
 
-Render motion clips before assembly.
+## Phase 7: Motion Render Stage Integration
+
+Register DepthFlow as a real provider in render execution.
 
 Files:
 
 ```text
 src/obify/pipeline/stages/render/motion_render_stage.py
-src/obify/pipeline/stages/render/render_stage.py
-src/obify/renderers/ffmpeg/v2.py
-```
-
-Rule:
-
-```text
-Render assembly consumes motion clips for image-based clips.
+src/obify/motion/providers/__init__.py
+src/obify/motion/registry.py
 ```
 
 Adds to Obify:
 
-- still images are transformed before assembly
-- render path becomes more production-grade
+- `obify render` can execute DepthFlow clips
+- render cache works for DepthFlow and Fal
 
 Done when:
 
-- render uses `cache/motion/clips/*.motion.mp4`
-- raw still images are not assembled directly for image clips
-- video assets can still pass through as source video clips
+- render stage picks DepthFlow when configured
+- rerender reuses valid DepthFlow clips
+- failed DepthFlow jobs resume only missing clips
 
-## Phase 9: Motion Quality Gate
+Status: done. `MotionRenderStage` now registers DepthFlow beside Fal through
+the same provider map, reads `motion.depthflow.executable` and
+`motion.depthflow.timeout_sec`, and keeps the existing motion cache/reuse path
+shared across providers.
 
-Validate motion outputs.
+## Phase 8: DepthFlow Quality Policy
+
+Use existing motion quality checks and add DepthFlow-specific diagnostics.
 
 Files:
 
@@ -473,119 +466,163 @@ src/obify/pipeline/stages/render/motion_quality_stage.py
 
 Checks:
 
-- output exists
+- file exists
 - video has frames
-- video is not black
-- duration matches expected clip duration
-- resolution is acceptable
-- provider report is present
+- not black
+- duration matches target
+- resolution matches config
+- provider report exists
+- DepthFlow command exited successfully
 
 Adds to Obify:
 
-- bad motion does not enter final assembly
-- failure is visible and actionable
+- bad local renders cannot silently enter final videos
+- creator gets useful failure messages
 
 Done when:
 
-- motion quality report is persisted
-- render blocks on failed motion quality
-- inspect shows motion readiness
+- inspect reports DepthFlow readiness
+- quality failure explains what broke
 
-## Phase 10: Cache And Resume Hardening
+Status: done. Motion quality now reads provider reports, records a compact
+provider-report summary, detects failed provider commands, checks report
+duration against expected clip timing, and adds DepthFlow diagnostics for
+missing command data, raw output, and duration-fit metadata.
 
-Make motion generation safe to rerun.
+## Phase 9: CLI And Inspect UX
+
+Make command output clear for local motion.
 
 Files:
 
 ```text
-src/obify/motion/cache.py
-src/obify/pipeline/resume.py
-src/obify/pipeline/stage_cache.py
+src/obify/app/cli/commands.py
+src/obify/pipeline/progress.py
 ```
 
-Adds:
-
-- per-clip motion cache
-- provider request fingerprint
-- resume from failed motion render
-- no duplicated Fal calls when output already exists and fingerprint matches
-
-Done when:
-
-- rerender does not regenerate existing valid motion clips
-- failed motion resumes only missing/failed clips
-- inspect reports reused/rendered/failed counts
-
-## Phase 11: CLI And Inspect UX
-
-Update command output.
-
-`obify prepare`:
+Expected UX:
 
 ```text
-motion: planned 31 clip(s), provider=fal
-```
-
-`obify render`:
-
-```text
-motion render: 31 clip(s), 28 reused, 3 rendered
-```
-
-`obify inspect`:
-
-```text
-motion: provider=fal clips=31 ready=31 failed=0
+motion: provider=depthflow clips=24 planned
+motion render: 24 clip(s), 22 reused, 2 rendered
+motion quality: passed 24/24
 ```
 
 Adds to Obify:
 
-- clear user feedback
-- no mystery long-running motion calls
+- users understand that local motion is being used
+- no confusion with Fal credits or cloud video
 
 Done when:
 
-- inspect summarizes motion state
-- progress UI shows motion stages cleanly
-- next-step guidance is clear on failure
+- `prepare`, `render`, `inspect`, and `review` summarize DepthFlow cleanly
 
-## Phase 12: Real Episode Smoke Test
+Status: done. Prepare and render command summaries now show motion provider,
+engine type, clip counts, cache reuse, render failures, and quality status.
+Inspect/review summaries now report motion outputs, local/cloud engine, and
+motion quality issue counts.
 
-Use a real episode and the Fal provider.
+## Phase 10: Local Episode Smoke
+
+Run one real episode with DepthFlow.
+
+Commands:
+
+```text
+obify plan <episode>
+obify prepare <episode>
+obify render <episode>
+obify inspect <episode>
+obify review <episode>
+```
 
 Success criteria:
 
-- `obify plan <episode>` completes
-- `obify prepare <episode>` writes motion plan
-- `obify render <episode>` creates motion clips
-- final MP4 uses motion clips
-- visual timing follows voiceover timing
-- rerender reuses motion clips
-- inspect reports motion readiness
+- plan completes
+- prepare writes DepthFlow motion requests
+- render creates local motion clips
+- final video uses those motion clips
+- rerender reuses cached clips
+- inspect reports ready motion
 
-This phase proves Obify has moved from slideshow-style image rendering to a
-motion-first production engine.
+Adds to Obify:
 
-## Later: DepthFlow Provider
+- proof that DepthFlow is now the default motion engine
 
-DepthFlow should be added only after the Fal provider path is stable.
+## Phase 11: DepthFlow Presets
 
-DepthFlow should use the same motion contract, but provider params will be
-camera/depth controls rather than text prompts.
+Add Obify-owned camera presets so channels get consistent style without tuning
+numbers.
 
-No pipeline redesign should be needed.
+Preset examples:
+
+```text
+cinematic_push
+slow_reveal
+investigative_dolly
+documentary_pullback
+tense_micro_drift
+portrait_parallax
+source_card_hold
+```
+
+Files:
+
+```text
+src/obify/motion/providers/depthflow.py
+src/obify/motion/presets.py
+tests/unit/test_v2_structure.py
+```
+
+Adds to Obify:
+
+- professional style consistency
+- safer camera params
+- easier channel branding
+
+Done when:
+
+- preset names map to validated camera params
+- Motion Director can select from allowed preset names
+
+## Phase 12: Depth Estimator Upgrade Path
+
+Keep Depth Anything v2 as the default estimator first. Add Depth Anything 3 only
+after the DepthFlow provider is stable.
+
+Reason:
+
+- DepthFlow currently has clearer support around Depth Anything v2.
+- Depth Anything 3 is promising, but should be treated as a backend upgrade,
+  not the first integration risk.
+
+Future config:
+
+```yaml
+motion:
+  depthflow:
+    estimator: depth_anything_v3 # future
+```
+
+Adds to Obify later:
+
+- better depth maps when the integration is stable
+- improved parallax for complex scenes
 
 ## Stop Condition
 
-Stop this motion implementation when:
+Stop the DepthFlow implementation when:
 
-- every image-based clip has a motion plan
-- Fal can render motion clips from generated/reused images
-- motion clips fit voiceover-derived durations
-- final assembly uses motion clips
+- DepthFlow is the default scaffold provider
+- DepthFlow capabilities resolve in registry
+- Motion Director can produce DepthFlow camera plans
+- DepthFlow provider can render local MP4 clips
+- output duration matches voiceover timing
 - motion cache works
-- inspect clearly reports motion status
-- tests prove plan, prepare, render, cache, and quality behavior
+- motion quality blocks bad clips
+- final FFmpeg assembly uses motion clips
+- inspect reports DepthFlow readiness
+- tests cover config, planning, rendering, cache, and quality
 
-At that point, Obify has the core motion architecture needed for premium
-YouTube production.
+At that point, Obify has a robust local motion engine for publishable YouTube
+production, with Fal still available for premium generated video shots.

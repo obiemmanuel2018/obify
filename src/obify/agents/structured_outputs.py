@@ -173,6 +173,28 @@ class VisualDirectorIntentOutput(BaseModel):
     clip_directions: list[VisualDirectorClipDirectionOutput] = Field(default_factory=list)
 
 
+class MotionDirectorClipDirectionOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clip_id: str
+    provider: Literal["depthflow", "fal"]
+    motion_intent: str
+    prompt: str | None = None
+    negative_prompt: str | None = None
+    camera_behavior: str | None = None
+    action_constraints: list[str] = Field(default_factory=list)
+    continuity_notes: list[str] = Field(default_factory=list)
+    provider_params: dict[str, Any] = Field(default_factory=dict)
+
+
+class MotionDirectorIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["depthflow", "fal"]
+    clip_directions: list[MotionDirectorClipDirectionOutput] = Field(min_length=1)
+    overall_direction: str | None = None
+
+
 class QualityReviewerFindingOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -254,6 +276,10 @@ class VisualDirectorAgentOutput(AgentOutputBase):
     intent: VisualDirectorIntentOutput
 
 
+class MotionDirectorAgentOutput(AgentOutputBase):
+    intent: MotionDirectorIntentOutput
+
+
 class QualityReviewerAgentOutput(AgentOutputBase):
     intent: QualityReviewerIntentOutput
 
@@ -279,6 +305,8 @@ def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
         return VoiceDirectorAgentOutput
     if role == "visual_director":
         return VisualDirectorAgentOutput
+    if role == "motion_director":
+        return MotionDirectorAgentOutput
     if role == "quality_reviewer":
         return QualityReviewerAgentOutput
     return None

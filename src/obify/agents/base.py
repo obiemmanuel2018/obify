@@ -13,6 +13,7 @@ AgentRole = Literal[
     "voice_director",
     "creative_director",
     "visual_director",
+    "motion_director",
     "sound_director",
     "timing_director",
     "quality_reviewer",

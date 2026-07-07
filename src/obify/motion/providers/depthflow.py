@@ -1,0 +1,331 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+from typing import Any, Protocol
+
+from obify.domain.motion import MotionProviderRequest, MotionProviderResult
+from obify.motion.duration import FFmpegMotionDurationAdapter, MotionDurationAdapter
+from obify.motion.providers.base import MotionProviderError
+from obify.motion.registry import DEPTHFLOW_MOTION_CAPABILITIES
+
+
+class DepthFlowMotionProviderError(MotionProviderError):
+    """Raised when DepthFlow local motion rendering fails."""
+
+
+@dataclass(frozen=True)
+class DepthFlowCommandResult:
+    """Result returned by the DepthFlow command runner boundary."""
+
+    returncode: int
+    stdout: str = ""
+    stderr: str = ""
+    elapsed_sec: float | None = None
+
+
+class DepthFlowCommandRunner(Protocol):
+    """Execution boundary for DepthFlow CLI commands."""
+
+    def run(self, command: list[str], *, timeout_sec: float) -> DepthFlowCommandResult:
+        ...
+
+
+@dataclass(frozen=True)
+class SubprocessDepthFlowCommandRunner:
+    """Run DepthFlow through the local command line executable."""
+
+    def run(self, command: list[str], *, timeout_sec: float) -> DepthFlowCommandResult:
+        started = time.perf_counter()
+        env = os.environ.copy()
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+        env.setdefault("PYTHONUTF8", "1")
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=timeout_sec, env=env)
+        except FileNotFoundError as exc:
+            raise DepthFlowMotionProviderError(
+                "DepthFlow executable was not found. Install DepthFlow or set motion.depthflow.executable."
+            ) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise DepthFlowMotionProviderError(f"DepthFlow render timed out after {timeout_sec:.0f}s") from exc
+        except OSError as exc:
+            raise DepthFlowMotionProviderError(f"DepthFlow render could not start: {exc}") from exc
+        return DepthFlowCommandResult(
+            returncode=result.returncode,
+            stdout=result.stdout,
+            stderr=result.stderr,
+            elapsed_sec=round(time.perf_counter() - started, 3),
+        )
+
+
+@dataclass(frozen=True)
+class DepthFlowMotionProvider:
+    """Render MotionProviderRequest objects through the local DepthFlow CLI."""
+
+    root: Path | None = None
+    executable: str = "depthflow"
+    runner: DepthFlowCommandRunner = field(default_factory=SubprocessDepthFlowCommandRunner)
+    duration_adapter: MotionDurationAdapter | None = field(default_factory=FFmpegMotionDurationAdapter)
+    timeout_sec: float = 1800.0
+    capabilities = DEPTHFLOW_MOTION_CAPABILITIES
+
+    def render(self, request: MotionProviderRequest) -> MotionProviderResult:
+        if request.provider != "depthflow":
+            raise DepthFlowMotionProviderError(
+                f"DepthFlowMotionProvider cannot render provider {request.provider!r}"
+            )
+        source_path = _resolve(self.root, request.source_path)
+        output_path = _resolve(self.root, request.output_path)
+        if not source_path.exists():
+            raise DepthFlowMotionProviderError(f"DepthFlow source image does not exist: {source_path}")
+        if not _executable_available(self.executable):
+            raise DepthFlowMotionProviderError(
+                f"DepthFlow executable was not found: {self.executable}. "
+                "Install DepthFlow or set motion.depthflow.executable."
+        )
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        target_duration = _target_duration(request)
+        raw_output_path = _raw_output_path(output_path)
+        command = build_depthflow_command(
+            request,
+            source_path=source_path,
+            output_path=raw_output_path,
+            executable=self.executable,
+            duration_sec=target_duration,
+        )
+        result = self.runner.run(command, timeout_sec=self.timeout_sec)
+        if result.returncode != 0:
+            raise DepthFlowMotionProviderError(_command_error_message(result))
+        if not raw_output_path.exists() or raw_output_path.stat().st_size <= 0:
+            raise DepthFlowMotionProviderError(f"DepthFlow did not write raw output video: {raw_output_path}")
+        duration_fit = None
+        if self.duration_adapter is not None:
+            duration_fit = self.duration_adapter.fit_to_duration(
+                raw_output_path,
+                output_path,
+                target_duration_sec=target_duration,
+            )
+        elif raw_output_path != output_path:
+            raw_output_path.replace(output_path)
+        if not output_path.exists() or output_path.stat().st_size <= 0:
+            raise DepthFlowMotionProviderError(f"DepthFlow duration fit did not write output video: {output_path}")
+        report_path = _provider_report_path(self.root, request)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report = {
+            "kind": "obify.v2.motion_provider_report",
+            "provider": "depthflow",
+            "request_id": request.request_id,
+            "clip_id": request.clip_id,
+            "source_path": source_path.as_posix(),
+            "raw_output_path": raw_output_path.as_posix(),
+            "output_path": output_path.as_posix(),
+            "duration_sec": target_duration,
+            "params": _safe_params(request.params),
+            "command": command,
+            "duration_fit": duration_fit.metadata if duration_fit is not None else {"operation": "not_applied"},
+            "returncode": result.returncode,
+            "stdout_tail": _tail(result.stdout),
+            "stderr_tail": _tail(result.stderr),
+            "elapsed_sec": result.elapsed_sec,
+        }
+        report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return MotionProviderResult(
+            request_id=request.request_id,
+            clip_id=request.clip_id,
+            provider="depthflow",
+            output_path=output_path.as_posix(),
+            status="rendered",
+            duration_sec=target_duration,
+            report_path=report_path.as_posix(),
+            metadata={
+                "provider_report": report_path.as_posix(),
+                "command": command,
+                "duration_sec": target_duration,
+                "elapsed_sec": result.elapsed_sec,
+                "duration_adapter": type(self.duration_adapter).__name__ if self.duration_adapter is not None else None,
+            },
+        )
+
+
+def build_depthflow_command(
+    request: MotionProviderRequest,
+    *,
+    source_path: Path,
+    output_path: Path,
+    executable: str = "depthflow",
+    duration_sec: float | None = None,
+) -> list[str]:
+    """Build the local DepthFlow command for a motion request."""
+
+    params = request.params
+    target_duration = _target_duration(request) if duration_sec is None else round(float(duration_sec), 3)
+    render = _render_params(params)
+    command = [
+        executable,
+        "input",
+        "--image",
+        source_path.as_posix(),
+    ]
+    command.extend(_camera_commands(params))
+    command.extend(
+        [
+            "h264",
+            "--preset",
+            str(params.get("encoder_preset") or "veryfast"),
+            "--tune",
+            str(params.get("encoder_tune") or "stillimage"),
+            "main",
+            "--render",
+            "--time",
+            f"{target_duration:.3f}",
+            "--output",
+            output_path.as_posix(),
+        ]
+    )
+    _append_int(command, "--width", render.get("width"))
+    _append_int(command, "--height", render.get("height"))
+    _append_float(command, "--fps", render.get("fps"))
+    _append_float(command, "--ssaa", render.get("ssaa"))
+    _append_float(command, "--quality", render.get("quality"))
+    return command
+
+
+def _camera_commands(params: dict[str, Any]) -> list[str]:
+    camera = params.get("camera") if isinstance(params.get("camera"), dict) else {}
+    preset = str(params.get("preset") or "cinematic_push")
+    zoom_start = _float_or_none(camera.get("zoom_start"))
+    zoom_end = _float_or_none(camera.get("zoom_end"))
+    offset_x = _float_or_none(camera.get("offset_x")) or 0.0
+    offset_y = _float_or_none(camera.get("offset_y")) or 0.0
+    steady = _float_or_none(camera.get("steady"))
+    commands: list[str] = []
+
+    zoom_delta = 0.1 if zoom_start is None or zoom_end is None else zoom_end - zoom_start
+    zoom_intensity = _clamp(abs(zoom_delta) * 8.0, 0.05, 4.0)
+    if preset in {"cinematic_push", "slow_reveal", "source_card_hold", "portrait_parallax"}:
+        commands.extend(["zoom", "--intensity", _format_float(zoom_intensity), "--no-loop"])
+        if zoom_delta < 0:
+            commands.append("--reverse")
+    elif preset in {"documentary_pullback"}:
+        commands.extend(["zoom", "--intensity", _format_float(max(zoom_intensity, 0.2)), "--reverse", "--no-loop"])
+    elif preset in {"investigative_dolly"}:
+        commands.extend(["dolly", "--intensity", _format_float(max(zoom_intensity, 0.2)), "--no-loop"])
+    elif preset in {"tense_micro_drift"}:
+        commands.extend(["horizontal", "--intensity", "0.15", "--no-loop"])
+        if steady is not None:
+            commands.extend(["--steady", _format_float(steady)])
+        return commands
+    else:
+        commands.extend(["zoom", "--intensity", _format_float(zoom_intensity), "--no-loop"])
+
+    if abs(offset_x) >= 0.01:
+        commands.extend(["horizontal", "--intensity", _format_float(_clamp(abs(offset_x) * 2.0, 0.05, 1.5)), "--no-loop"])
+        if offset_x < 0:
+            commands.append("--reverse")
+        if steady is not None:
+            commands.extend(["--steady", _format_float(steady)])
+    if abs(offset_y) >= 0.01:
+        commands.extend(["vertical", "--intensity", _format_float(_clamp(abs(offset_y) * 2.0, 0.05, 1.5)), "--no-loop"])
+        if offset_y < 0:
+            commands.append("--reverse")
+        if steady is not None:
+            commands.extend(["--steady", _format_float(steady)])
+    return commands
+
+
+def _render_params(params: dict[str, Any]) -> dict[str, Any]:
+    nested = params.get("render") if isinstance(params.get("render"), dict) else {}
+    return {
+        "fps": nested.get("fps", params.get("fps")),
+        "width": nested.get("width", params.get("width")),
+        "height": nested.get("height", params.get("height")),
+        "ssaa": nested.get("ssaa", params.get("ssaa")),
+        "quality": nested.get("quality", params.get("quality")),
+    }
+
+
+def _target_duration(request: MotionProviderRequest) -> float:
+    try:
+        duration = float(request.duration_sec)
+    except (TypeError, ValueError) as exc:
+        raise DepthFlowMotionProviderError(f"{request.request_id}: duration_sec is required for DepthFlow motion") from exc
+    if duration <= 0:
+        raise DepthFlowMotionProviderError(f"{request.request_id}: duration_sec must be greater than zero")
+    return round(duration, 3)
+
+
+def _resolve(root: Path | None, path: str) -> Path:
+    candidate = Path(path)
+    if candidate.is_absolute() or root is None:
+        return candidate
+    return root / candidate
+
+
+def _provider_report_path(root: Path | None, request: MotionProviderRequest) -> Path:
+    output = _resolve(root, request.output_path)
+    try:
+        motion_dir = output.parent.parent
+    except IndexError:
+        motion_dir = output.parent
+    return motion_dir / "provider" / f"{request.clip_id}.depthflow.json"
+
+
+def _raw_output_path(output_path: Path) -> Path:
+    return output_path.with_suffix(output_path.suffix + ".provider-raw.mp4")
+
+
+def _executable_available(executable: str) -> bool:
+    path = Path(executable)
+    if path.is_absolute() or path.parent != Path("."):
+        return path.exists()
+    return shutil.which(executable) is not None
+
+
+def _append_int(command: list[str], key: str, value: object) -> None:
+    if value is None:
+        return
+    command.extend([key, str(int(value))])
+
+
+def _append_float(command: list[str], key: str, value: object) -> None:
+    number = _float_or_none(value)
+    if number is None:
+        return
+    command.extend([key, _format_float(number)])
+
+
+def _float_or_none(value: object) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _clamp(value: float, minimum: float, maximum: float) -> float:
+    return max(minimum, min(maximum, value))
+
+
+def _format_float(value: float) -> str:
+    return f"{value:.3f}".rstrip("0").rstrip(".")
+
+
+def _command_error_message(result: DepthFlowCommandResult) -> str:
+    detail = result.stderr.strip() or result.stdout.strip() or "unknown DepthFlow error"
+    return f"DepthFlow render failed: {detail}"
+
+
+def _tail(text: str, *, limit: int = 4000) -> str:
+    if len(text) <= limit:
+        return text
+    return text[-limit:]
+
+
+def _safe_params(params: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in params.items() if key not in {"api_key", "key", "token"}}

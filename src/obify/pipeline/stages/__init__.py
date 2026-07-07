@@ -20,6 +20,7 @@ from obify.pipeline.stages.prepare.asset_decision_stage import AssetDecisionErro
 from obify.pipeline.stages.prepare.character_reference_stage import CharacterReferenceStage
 from obify.pipeline.stages.prepare.clip_planning_stage import ClipPlanningStage
 from obify.pipeline.stages.prepare.continuity_stage import ContinuityError, ContinuityStage
+from obify.pipeline.stages.prepare.motion_stage import MotionStage, MotionStageError
 from obify.pipeline.stages.prepare.sound_stage import SoundStage
 from obify.pipeline.stages.prepare.timing_stage import TimingAlignmentError, TimingStage
 from obify.pipeline.stages.prepare.visual_stage import VisualStage, VisualStageError
@@ -40,6 +41,8 @@ from obify.pipeline.stages.plan.script_stage import ScriptStage
 from obify.pipeline.stages.plan.source_grounding_repair_stage import SourceGroundingRepairStage
 from obify.pipeline.stages.render.assembly_stage import AssemblyStage
 from obify.pipeline.stages.render.audio_mix_stage import AudioMixStage
+from obify.pipeline.stages.render.motion_quality_stage import MotionQualityStage, MotionQualityStageError
+from obify.pipeline.stages.render.motion_render_stage import MotionProvider, MotionRenderStage, MotionRenderStageError
 from obify.pipeline.stages.render.render_stage import RenderStage
 from obify.pipeline.stages.review.review_stage import ReviewStage
 
@@ -62,6 +65,13 @@ __all__ = [
     "ImageAssetProvider",
     "ImportedImageProvider",
     "ImportedVideoProvider",
+    "MotionStage",
+    "MotionStageError",
+    "MotionProvider",
+    "MotionQualityStage",
+    "MotionQualityStageError",
+    "MotionRenderStage",
+    "MotionRenderStageError",
     "PlaceholderAssetProvider",
     "PlaceholderVideoProvider",
     "PlanQualityStage",

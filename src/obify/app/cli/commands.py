@@ -81,6 +81,7 @@ from obify.pipeline.stages import (
     RoutedAssetProvider,
     SceneStage,
     ScriptStage,
+    MotionQualityStageError,
     TimingAlignmentError,
     VisualRepairError,
     VisualQualityError,
@@ -102,6 +103,7 @@ from obify.generation.providers.elevenlabs import ElevenLabsHttpVoiceClient
 from obify.generation.providers.elevenlabs_audio import ElevenLabsAudioProviderError
 from obify.generation.providers.fal import FalImageProviderError
 from obify.generation.providers.openai_vision import OpenAIVisionReviewError
+from obify.motion import MotionProviderRegistryError, motion_provider_capabilities_from_config
 from obify.quality.acceptance import build_production_acceptance_matrix
 from obify.quality.approval import build_publish_readiness_report, write_human_approval
 from obify.quality.fixtures import create_publish_profile_fixtures
@@ -870,7 +872,7 @@ def v2_proof_assembly_dry_run_cmd(
     )
     try:
         state = _run_production_until(context, options=options, stop_after=stop_after)
-    except (TimingAlignmentError, VisualQualityError, VisualRepairError) as exc:
+    except (TimingAlignmentError, VisualQualityError, VisualRepairError, MotionQualityStageError) as exc:
         raise click.ClickException(str(exc)) from exc
 
     report = _proof_assembly_dry_run_payload(
@@ -1139,6 +1141,7 @@ def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | Non
     click.echo(f"voiceover: {result.timing.voiceover.provider if result.timing and result.timing.voiceover else '-'}")
     click.echo(f"duration: {result.timing.duration_sec:.1f}s" if result.timing else "duration: -")
     click.echo(f"assets: {asset_count}")
+    _print_motion_prepare_command_summary(result)
     _print_command_next("render", episode)
 
 
@@ -1183,6 +1186,7 @@ def v2_render_cmd(ctx: click.Context, episode: Path, production_mode: str | None
     if final_output_path is not None:
         click.echo(f"path: {final_output_path}")
     click.echo(f"segments: {len(result.assembly.segment_paths) if result.assembly else 0}")
+    _print_motion_render_command_summary(result)
     click.echo(f"audio mix: {result.assembly.metadata.get('audio_mix_status', '-') if result.assembly else '-'}")
     if failed_render_jobs:
         click.echo(f"failed render jobs: {len(failed_render_jobs)}")
@@ -1213,6 +1217,47 @@ def _print_command_result_header(status: str) -> None:
 
 def _print_command_next(command: str, episode: Path) -> None:
     click.echo(f"next: obify {command} {episode}")
+
+
+def _print_motion_prepare_command_summary(state: PipelineState) -> None:
+    motion = state.motion
+    if motion is None:
+        click.echo("motion: disabled")
+        return
+    planned = len(motion.requests)
+    skipped = motion.metadata.get("skipped_clip_count", 0)
+    click.echo(
+        "motion: "
+        f"provider={motion.provider} engine={_motion_provider_engine(motion.provider)} "
+        f"planned={planned} skipped={skipped}"
+    )
+
+
+def _print_motion_render_command_summary(state: PipelineState) -> None:
+    motion = state.motion
+    if motion is None:
+        click.echo("motion render: disabled")
+        return
+    metadata = motion.metadata
+    total = len(motion.requests)
+    reused = int(metadata.get("motion_render_reused_count") or 0)
+    rendered = int(metadata.get("motion_render_new_count") or 0)
+    failed = int(metadata.get("motion_render_failed_count") or 0)
+    quality = motion.quality.status if motion.quality is not None else "skipped"
+    click.echo(
+        "motion render: "
+        f"provider={motion.provider} engine={_motion_provider_engine(motion.provider)} "
+        f"clips={total} reused={reused} rendered={rendered} failed={failed} quality={quality}"
+    )
+
+
+def _motion_provider_engine(provider: object) -> str:
+    value = str(provider or "").strip().lower()
+    if value == "depthflow":
+        return "local"
+    if value == "fal":
+        return "cloud"
+    return "custom" if value else "-"
 
 
 def _command_present_participle(command: str) -> str:
@@ -1311,6 +1356,10 @@ def v2_produce_cmd(
     )
     try:
         result = run_production_pipeline(context, options=options)
+    except MotionQualityStageError as exc:
+        click.secho(f"produce blocked by motion quality: {exc}", fg="red")
+        click.echo("Inspect cache/plans/motion-quality.json and rerun render after motion outputs are fixed.")
+        raise SystemExit(1) from exc
     except (VisualQualityError, VisualRepairError) as exc:
         click.secho(f"produce blocked by visual quality: {exc}", fg="red")
         click.echo("Obify could not complete the automatic visual repair loop. Inspect visual-quality-plan.json.")
@@ -1901,7 +1950,7 @@ def v2_run_cmd(
             result = run_production_pipeline(context, options=options)
         else:
             result = _run_production_until(context, options=options, stop_after=stop_after)
-    except (VisualQualityError, VisualRepairError) as exc:
+    except (VisualQualityError, VisualRepairError, MotionQualityStageError) as exc:
         click.secho(f"run blocked by visual quality: {exc}", fg="red")
         click.echo("resume after the reviewer is available, or inspect cache/plans/visual-quality-plan.json.")
         raise SystemExit(1) from exc
@@ -2063,6 +2112,9 @@ def _channel_yaml_template(data: dict) -> str:
     inputs = data.get("inputs") if isinstance(data.get("inputs"), dict) else {}
     media_library = data.get("media_library") if isinstance(data.get("media_library"), dict) else {}
     clip_planning = data.get("clip_planning") if isinstance(data.get("clip_planning"), dict) else {}
+    motion = data.get("motion") if isinstance(data.get("motion"), dict) else {}
+    depthflow_motion = motion.get("depthflow") if isinstance(motion.get("depthflow"), dict) else {}
+    fal_motion = motion.get("fal") if isinstance(motion.get("fal"), dict) else {}
     voiceover = data.get("voiceover") if isinstance(data.get("voiceover"), dict) else {}
     voiceover_chunking = voiceover.get("chunking") if isinstance(voiceover.get("chunking"), dict) else {}
     voiceover_assembly = voiceover.get("assembly") if isinstance(voiceover.get("assembly"), dict) else {}
@@ -2183,6 +2235,7 @@ agents:
     voice_director: {_yaml_value(roles.get("voice_director"))}
     creative_director: {_yaml_value(roles.get("creative_director"))}
     visual_director: {_yaml_value(roles.get("visual_director"))}
+    motion_director: {_yaml_value(roles.get("motion_director"))}
     sound_director: {_yaml_value(roles.get("sound_director"))}
     quality_reviewer: {_yaml_value(roles.get("quality_reviewer"))}
 
@@ -2204,6 +2257,24 @@ media_library:
 clip_planning:
   max_clip_duration_sec: {_yaml_value(clip_planning.get("max_clip_duration_sec"))}
   min_clip_duration_sec: {_yaml_value(clip_planning.get("min_clip_duration_sec"))}
+
+# ============================================================
+# Motion
+# ============================================================
+
+motion:
+  enabled: {_yaml_value(motion.get("enabled"))}
+  provider: {_yaml_value(motion.get("provider"))} # depthflow | fal
+  depthflow:
+    preset: {_yaml_value(depthflow_motion.get("preset"))}
+    estimator: {_yaml_value(depthflow_motion.get("estimator"))}
+    fps: {_yaml_value(depthflow_motion.get("fps"))}
+    width: {_yaml_value(depthflow_motion.get("width"))}
+    height: {_yaml_value(depthflow_motion.get("height"))}
+    ssaa: {_yaml_value(depthflow_motion.get("ssaa"))}
+  fal:
+    model: {_yaml_value(fal_motion.get("model"))}
+    negative_prompt: {_yaml_value(fal_motion.get("negative_prompt"))}
 
 # ============================================================
 # Voiceover
@@ -2272,6 +2343,9 @@ def _episode_yaml_template(data: dict) -> str:
     media_library = data.get("media_library") if isinstance(data.get("media_library"), dict) else {}
     clip_planning = data.get("clip_planning") if isinstance(data.get("clip_planning"), dict) else {}
     characters = data.get("characters") if isinstance(data.get("characters"), dict) else {}
+    motion = data.get("motion") if isinstance(data.get("motion"), dict) else {}
+    depthflow_motion = motion.get("depthflow") if isinstance(motion.get("depthflow"), dict) else {}
+    fal_motion = motion.get("fal") if isinstance(motion.get("fal"), dict) else {}
     generation = data.get("generation") if isinstance(data.get("generation"), dict) else {}
     image = generation.get("image") if isinstance(generation.get("image"), dict) else {}
     voice = generation.get("voice") if isinstance(generation.get("voice"), dict) else {}
@@ -2323,6 +2397,24 @@ clip_planning:
 
 characters:
   characters: {_yaml_value(characters.get("characters", []))}
+
+# ============================================================
+# Motion Overrides
+# ============================================================
+
+motion:
+  enabled: {_yaml_value(motion.get("enabled"))}
+  provider: {_yaml_value(motion.get("provider"))} # depthflow | fal
+  depthflow:
+    preset: {_yaml_value(depthflow_motion.get("preset"))}
+    estimator: {_yaml_value(depthflow_motion.get("estimator"))}
+    fps: {_yaml_value(depthflow_motion.get("fps"))}
+    width: {_yaml_value(depthflow_motion.get("width"))}
+    height: {_yaml_value(depthflow_motion.get("height"))}
+    ssaa: {_yaml_value(depthflow_motion.get("ssaa"))}
+  fal:
+    model: {_yaml_value(fal_motion.get("model"))}
+    negative_prompt: {_yaml_value(fal_motion.get("negative_prompt"))}
 
 # ============================================================
 # Generation Overrides
@@ -2574,6 +2666,22 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
             "max_clip_duration_sec": 7.0,
             "min_clip_duration_sec": 2.0,
         },
+        "motion": {
+            "enabled": True,
+            "provider": "depthflow",
+            "depthflow": {
+                "preset": "cinematic_push",
+                "estimator": "depth_anything_v2",
+                "fps": 30,
+                "width": 1920,
+                "height": 1080,
+                "ssaa": 1.5,
+            },
+            "fal": {
+                "model": "fal-ai/kling-video/v2.1/master/image-to-video",
+                "negative_prompt": "distorted hands, extra fingers, text, watermark",
+            },
+        },
         "voiceover": {
             "mode": "chunked",
             "chunking": {
@@ -2604,6 +2712,7 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                 "voice_director": True,
                 "creative_director": True,
                 "visual_director": True,
+                "motion_director": True,
                 "sound_director": True,
                 "quality_reviewer": False,
                 "producer": False,
@@ -2683,6 +2792,22 @@ def _episode_config(
         "characters": {
             "characters": [],
         },
+        "motion": {
+            "enabled": True,
+            "provider": "depthflow",
+            "depthflow": {
+                "preset": "cinematic_push",
+                "estimator": "depth_anything_v2",
+                "fps": 30,
+                "width": 1920,
+                "height": 1080,
+                "ssaa": 1.5,
+            },
+            "fal": {
+                "model": "fal-ai/kling-video/v2.1/master/image-to-video",
+                "negative_prompt": "distorted hands, extra fingers, text, watermark",
+            },
+        },
         "generation": {
             "image": {
                 "enabled": True,
@@ -2734,7 +2859,7 @@ Think of this folder as your video studio. It stores your channel settings, reus
 
 You give Obify an idea.
 
-Obify turns it into a planned video with script, voice, timing, visuals, audio, render output, and review checks.
+Obify turns it into a planned video with script, voice, timing, visuals, motion, audio, render output, and review checks.
 
 You watch the final draft.
 
@@ -2805,6 +2930,8 @@ research_need: standard
 
 For allowed setting values, read the comments inside `channel.yaml` and each episode's `obify.yaml`.
 
+Motion is controlled in `channel.yaml` under `motion`. New channels use DepthFlow by default, which turns still images into local cinematic camera motion. You can switch `motion.provider` to `fal` when a video needs premium cloud image-to-video movement. Obify uses the voiceover timing and clip plan to decide how long each motion clip should be, so do not set fixed motion durations manually.
+
 ## Step 3: Add Any Media You Already Have
 
 This step is optional. If you already have images, clips, music, or sound effects, drop them into these folders.
@@ -2850,7 +2977,7 @@ What those commands mean:
 
 ```text
 plan     Think through the video: deep research, brief, script, scenes, and plan quality.
-prepare  Build the production plan: voice timing, visuals, sound, and assets.
+prepare  Build the production plan: voice timing, visuals, sound, motion, and assets.
 render   Create the final video files.
 review   Check the result and show approval or revision actions.
 ```
@@ -3015,6 +3142,8 @@ For setting explanations and allowed values, open the channel-level `README.md`.
 
 Most episodes only need you to edit `input.md`, `title`, `target_duration_sec`, `production_mode`, and `research_need`.
 
+Motion normally comes from the channel defaults. New channels use DepthFlow by default for local cinematic motion; switch an episode to `fal` only when that video needs premium cloud image-to-video movement. Motion clip duration follows the voiceover timing, so do not set fixed motion durations manually.
+
 ## Step 2: Add Optional Media
 
 If you already have images, video clips, music, or sound effects, place them here:
@@ -3050,7 +3179,7 @@ What those commands mean:
 
 ```text
 plan     Think through the video: deep research, brief, script, scenes, and plan quality.
-prepare  Build the production plan: voice timing, visuals, sound, and assets.
+prepare  Build the production plan: voice timing, visuals, sound, motion, and assets.
 render   Create the final video files.
 review   Check the result and show approval or revision actions.
 ```
@@ -3246,6 +3375,7 @@ def _v2_project_settings(
         "agents",
         "clip_planning",
         "voiceover",
+        "motion",
     ):
         value = v2_config.get(key) if key in v2_config else config.get(key)
         if value is not None:
@@ -3273,7 +3403,8 @@ def _v2_project_settings(
     try:
         settings["generation_policy"] = load_generation_policy(config)
         settings["readiness_policy"] = load_readiness_policy(_readiness_config(config, v2_config))
-    except GenerationPolicyError as exc:
+        settings["motion_capabilities"] = motion_provider_capabilities_from_config(config)
+    except (GenerationPolicyError, MotionProviderRegistryError) as exc:
         raise click.ClickException(str(exc)) from exc
     return settings
 
@@ -4250,6 +4381,7 @@ def _agent_role_or_none(value) -> str | None:
         "voice_director",
         "creative_director",
         "visual_director",
+        "motion_director",
         "sound_director",
         "timing_director",
         "quality_reviewer",
@@ -4484,6 +4616,10 @@ def _run_guided_until(
             initial_state=initial_state,
             start_after=start_after,
         )
+    except MotionQualityStageError as exc:
+        click.secho(f"{label} blocked by motion quality: {exc}", fg="red")
+        click.echo("Inspect cache/plans/motion-quality.json and rerun render after motion outputs are fixed.")
+        raise SystemExit(1) from exc
     except (VisualQualityError, VisualRepairError) as exc:
         click.secho(f"{label} blocked by visual quality: {exc}", fg="red")
         raise SystemExit(1) from exc
@@ -4578,6 +4714,8 @@ def _missing_prepare_artifacts(state: PipelineState) -> list[str]:
         missing.append("asset-decision-plan.json")
     if state.assets is None:
         missing.append("asset-plan.json")
+    if state.motion is None:
+        missing.append("motion-plan.json")
     return missing
 
 
@@ -4638,6 +4776,9 @@ def _run_pipeline_or_exit(
     )
     try:
         result = run_production_pipeline(context, options=options)
+    except MotionQualityStageError as exc:
+        click.secho(f"{failure_label} blocked by motion quality: {exc}", fg="red")
+        raise SystemExit(1) from exc
     except (VisualQualityError, VisualRepairError) as exc:
         click.secho(f"{failure_label} blocked by visual quality: {exc}", fg="red")
         raise SystemExit(1) from exc
@@ -4878,6 +5019,8 @@ def _print_acceptance_inspect_summary(episode: Path, *, include_publish_gate: bo
     context = PipelineContext(project_root=episode, episode_id=episode.name, settings=_v2_project_settings(episode))
     _print_provider_asset_summary(context)
     _print_visual_quality_summary(context)
+    _print_motion_summary(context)
+    _print_motion_quality_summary(context)
     _print_audio_mix_summary(context)
     _print_plan_summary(context, "review-report", label="review")
     if include_publish_gate:
@@ -4915,6 +5058,8 @@ def v2_inspect_cmd(project: Path) -> None:
     _print_media_source_summary(context)
     _print_provider_asset_summary(context)
     _print_visual_quality_summary(context)
+    _print_motion_summary(context)
+    _print_motion_quality_summary(context)
     _print_plan_summary(context, "render-plan", label="render plan")
     _print_plan_summary(context, "assembly-plan", label="assembly")
     _print_audio_mix_summary(context)
@@ -5059,6 +5204,10 @@ def v2_resume_cmd(
             )
             dry_run = run_result.dry_run
             typed_state = run_result.state
+    except MotionQualityStageError as exc:
+        click.secho(f"resume blocked by motion quality: {exc}", fg="red")
+        click.echo("inspect cache/plans/motion-quality.json before rendering.")
+        raise SystemExit(1) from exc
     except (VisualQualityError, VisualRepairError) as exc:
         click.secho(f"resume blocked by visual quality: {exc}", fg="red")
         raise SystemExit(1) from exc
@@ -5305,6 +5454,61 @@ def _print_visual_quality_summary(context: PipelineContext) -> None:
     ]
     if unresolved:
         click.echo(f"visual quality unresolved: {', '.join(unresolved[:8])}")
+
+
+def _print_motion_summary(context: PipelineContext) -> None:
+    path = context.cache.plan_artifact("motion-plan")
+    if not path.exists():
+        return
+    data = _read_json(path)
+    clips = [item for item in data.get("clips", []) if isinstance(item, dict)]
+    results = [item for item in data.get("results", []) if isinstance(item, dict)]
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    result_statuses = _counts(item.get("status", "unknown") for item in results)
+    ready = sum(1 for item in clips if item.get("status") in {"rendered", "ready"})
+    failed = sum(1 for item in clips if item.get("status") == "failed")
+    provider = data.get("provider", "-")
+    click.echo(
+        "motion: "
+        f"provider={provider} engine={_motion_provider_engine(provider)} "
+        f"clips={len(clips)} ready={ready} failed={failed} "
+        f"outputs={_format_counts(result_statuses) if result_statuses else '-'} "
+        f"reused={metadata.get('motion_render_reused_count', 0)} "
+        f"new={metadata.get('motion_render_new_count', 0)} "
+        f"render_failed={metadata.get('motion_render_failed_count', 0)}"
+    )
+
+
+def _print_motion_quality_summary(context: PipelineContext) -> None:
+    path = context.cache.plan_artifact("motion-quality")
+    if not path.exists():
+        return
+    data = _read_json(path)
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    failed = data.get("failed_clip_ids") if isinstance(data.get("failed_clip_ids"), list) else []
+    findings = [item for item in data.get("findings", []) if isinstance(item, dict)]
+    issue_counts = _motion_quality_issue_counts(findings)
+    click.echo(
+        "motion quality: "
+        f"status={data.get('status', 'unknown')} "
+        f"checked={metadata.get('checked_count', len(data.get('checked_clip_ids') or []))} "
+        f"failed={metadata.get('failed_count', len(failed))} "
+        f"issues={_format_counts(issue_counts) if issue_counts else '-'}"
+    )
+    if failed:
+        click.echo(f"motion quality failed clips: {', '.join(str(item) for item in failed[:8])}")
+
+
+def _motion_quality_issue_counts(findings: list[dict]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for finding in findings:
+        issues = finding.get("issues")
+        if not isinstance(issues, list | tuple):
+            continue
+        for issue in issues:
+            key = str(issue or "").strip() or "unknown"
+            counts[key] = counts.get(key, 0) + 1
+    return counts
 
 
 def _print_audio_mix_summary(context: PipelineContext) -> None:

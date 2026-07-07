@@ -652,6 +652,29 @@ def _rehydrate_artifact_registry(context: PipelineContext, state: PipelineState)
                 )
             )
 
+    if state.motion is not None:
+        for clip in state.motion.clips:
+            if clip.status != "rendered":
+                continue
+            output_path = _project_path(context, clip.output_path)
+            if not output_path.exists():
+                continue
+            updated = updated.with_registered_artifact(
+                ArtifactRef(
+                    artifact_id=f"motion:{clip.clip_id}",
+                    path=output_path,
+                    kind="motion",
+                    stage="motion_render",
+                    metadata={
+                        "clip_id": clip.clip_id,
+                        "source_asset_id": clip.source_asset_id,
+                        "provider": clip.provider,
+                        "duration_sec": clip.duration_sec,
+                        "rehydrated": True,
+                    },
+                )
+            )
+
     if state.render is not None:
         for job in state.render.jobs:
             output_path = _project_path(context, job.output_path)

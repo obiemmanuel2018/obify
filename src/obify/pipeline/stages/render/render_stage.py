@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
-from obify.domain import AssetRef, Clip, RenderJob, RenderPlan, ScenePlan
+from obify.domain import AssetRef, Clip, MotionPlan, RenderJob, RenderPlan, ScenePlan
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 from obify.progress import progress_event
@@ -29,7 +29,7 @@ class RenderStage:
             state.render,
             available_renderers=available_renderers,
             unavailable_renderer_policy=self.unavailable_renderer_policy,
-        ) else _build_render_plan(
+        ) and not _render_plan_needs_motion_refresh(state) else _build_render_plan(
             context=context,
             state=state,
             default_renderer=self.default_renderer,
@@ -71,6 +71,7 @@ def _build_render_plan(
                 scenes=state.scenes,
                 assets=assets,
                 clips=clips,
+                motion=state.motion,
                 voiceover_asset_id=voiceover_asset_id,
                 timeline_duration_sec=timing.duration_sec,
                 default_renderer=default_renderer,
@@ -120,6 +121,30 @@ def _can_reuse_render_plan(
     )
 
 
+def _render_plan_needs_motion_refresh(state: PipelineState) -> bool:
+    if state.render is None or state.motion is None or not state.motion.results:
+        return False
+    rendered_clip_ids = {
+        result.clip_id
+        for result in state.motion.results
+        if result.status == "rendered" and state.artifact_registry.get(_motion_artifact_id(result.clip_id)) is not None
+    }
+    if not rendered_clip_ids:
+        return False
+    for job in state.render.jobs:
+        timed_clips = job.metadata.get("timed_clips")
+        if not isinstance(timed_clips, (list, tuple)):
+            continue
+        for item in timed_clips:
+            if (
+                isinstance(item, dict)
+                and item.get("clip_id") in rendered_clip_ids
+                and item.get("render_source") != "motion"
+            ):
+                return True
+    return False
+
+
 def _enrich_render_plan(plan: RenderPlan) -> RenderPlan:
     return plan
 
@@ -132,6 +157,7 @@ def _job_for_scene(
     scenes: tuple[ScenePlan, ...],
     assets: tuple[AssetRef, ...],
     clips: tuple[Clip, ...],
+    motion: MotionPlan | None,
     voiceover_asset_id: str | None,
     timeline_duration_sec: float,
     default_renderer: str,
@@ -158,11 +184,13 @@ def _job_for_scene(
         scene_id=scene.scene_id,
         clips=clips,
         assets=assets,
+        motion=motion,
         timeline_start_sec=timeline_start_sec,
         timeline_end_sec=timeline_end_sec,
     )
     blocked_reason = "missing_clip_assets" if clip_render["missing_clip_ids"] else None
     input_asset_ids = tuple(asset.asset_id for asset in assets if asset.scene_id == scene.scene_id)
+    input_asset_ids = (*input_asset_ids, *tuple(str(item["asset_id"]) for item in clip_render["timed_clips"]))
     if voiceover_asset_id is not None:
         input_asset_ids = (*input_asset_ids, voiceover_asset_id)
     input_asset_ids = tuple(dict.fromkeys(input_asset_ids))
@@ -183,6 +211,7 @@ def _job_for_scene(
             "timed_clips": clip_render["timed_clips"],
             "expected_clip_count": clip_render["expected_clip_count"],
             "timed_clip_count": clip_render["timed_clip_count"],
+            "motion_clip_count": clip_render["motion_clip_count"],
             "missing_clip_ids": clip_render["missing_clip_ids"],
             "clip_asset_coverage_status": clip_render["coverage_status"],
             "requested_renderer": requested_renderer,
@@ -236,6 +265,7 @@ def _clip_render_metadata(
     scene_id: str,
     clips: tuple[Clip, ...],
     assets: tuple[AssetRef, ...],
+    motion: MotionPlan | None,
     timeline_start_sec: float,
     timeline_end_sec: float,
 ) -> dict[str, object]:
@@ -247,18 +277,24 @@ def _clip_render_metadata(
     scene_clips = tuple(clip for clip in clips if clip.scene_id == scene_id)
     selected = [clip for clip in scene_clips if clip.clip_id in assets_by_clip]
     missing_clip_ids = tuple(clip.clip_id for clip in scene_clips if clip.clip_id not in assets_by_clip)
+    rendered_motion_by_clip = _rendered_motion_by_clip(motion)
     payload: list[dict[str, object]] = []
     for index, clip in enumerate(selected):
         asset = assets_by_clip[clip.clip_id]
+        motion_ref = rendered_motion_by_clip.get(clip.clip_id)
+        asset_id = motion_ref["asset_id"] if motion_ref is not None else asset.asset_id
         next_start = _next_scene_clip_start(clip=clip, scene_clips=scene_clips, timeline_end_sec=timeline_end_sec)
         payload.append(
             {
                 "clip_id": clip.clip_id,
-                "asset_id": asset.asset_id,
+                "asset_id": asset_id,
+                "source_asset_id": asset.asset_id,
                 "start_sec": round(max(0.0, clip.start_sec - timeline_start_sec), 3),
                 "end_sec": round(max(0.0, next_start - timeline_start_sec), 3),
                 "anchor_source": clip.metadata.get("anchor_source"),
                 "kind": clip.kind,
+                "render_source": "motion" if motion_ref is not None else "asset",
+                **({"motion_output_path": motion_ref["output_path"]} if motion_ref is not None else {}),
                 "motion_style": clip.motion_style,
                 "visual_brief": clip.visual_brief,
                 "narration": clip.narration,
@@ -271,7 +307,26 @@ def _clip_render_metadata(
         "timed_clip_count": len(payload),
         "missing_clip_ids": missing_clip_ids,
         "coverage_status": "complete" if not missing_clip_ids else "missing_assets",
+        "motion_clip_count": sum(1 for item in payload if item.get("render_source") == "motion"),
     }
+
+
+def _rendered_motion_by_clip(motion: MotionPlan | None) -> dict[str, dict[str, str]]:
+    if motion is None:
+        return {}
+    rendered: dict[str, dict[str, str]] = {}
+    for clip in motion.clips:
+        if clip.status != "rendered":
+            continue
+        rendered[clip.clip_id] = {
+            "asset_id": _motion_artifact_id(clip.clip_id),
+            "output_path": clip.output_path,
+        }
+    return rendered
+
+
+def _motion_artifact_id(clip_id: str) -> str:
+    return f"motion:{clip_id}"
 
 
 def _next_scene_clip_start(*, clip: Clip, scene_clips: tuple[Clip, ...], timeline_end_sec: float) -> float:

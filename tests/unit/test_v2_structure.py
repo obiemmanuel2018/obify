@@ -5709,7 +5709,7 @@ def test_v2_motion_quality_inspects_depthflow_provider_report(
 
     assert inspection.status == "failed"
     assert "provider_command_failed" in inspection.issues
-    assert "missing_depthflow_raw_output" in inspection.issues
+    assert "missing_depthflow_raw_output" not in inspection.issues
     assert inspection.metadata is not None
     assert inspection.metadata["provider_report"]["provider"] == "depthflow"
     assert inspection.metadata["provider_report"]["returncode"] == 1
@@ -5787,8 +5787,9 @@ def test_v2_motion_render_stage_registers_depthflow_provider_from_settings(tmp_p
             "motion": {
                 "enabled": True,
                 "provider": "depthflow",
+                "keep_provider_raw": True,
                 "depthflow": {
-                    "executable": "custom-depthflow",
+                    "exe": "custom-depthflow",
                     "timeout_sec": 42,
                 },
             }
@@ -5802,7 +5803,45 @@ def test_v2_motion_render_stage_registers_depthflow_provider_from_settings(tmp_p
     depthflow = providers["depthflow"]
     assert isinstance(depthflow, DepthFlowMotionProvider)
     assert depthflow.executable == "custom-depthflow"
+    assert depthflow.keep_provider_raw is True
     assert depthflow.timeout_sec == 42
+
+
+def test_v2_motion_render_stage_supports_legacy_depthflow_executable_setting(tmp_path: Path) -> None:
+    from obify.motion.providers import DepthFlowMotionProvider
+    from obify.pipeline.stages.render.motion_render_stage import _providers_for_context
+
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="ep-001",
+        settings={
+            "motion": {
+                "provider": "depthflow",
+                "depthflow": {
+                    "executable": "legacy-depthflow",
+                },
+            }
+        },
+    )
+
+    provider = _providers_for_context(context, providers=None)["depthflow"]
+
+    assert isinstance(provider, DepthFlowMotionProvider)
+    assert provider.executable == "legacy-depthflow"
+
+
+def test_v2_motion_render_stage_auto_locates_depthflow_local_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import obify.pipeline.stages.render.motion_render_stage as motion_render_stage
+
+    home = tmp_path / "home"
+    local_bin = home / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    exe = local_bin / "depthflow.exe"
+    exe.write_text("fake", encoding="utf-8")
+    monkeypatch.setattr(motion_render_stage.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(motion_render_stage.Path, "home", lambda: home)
+
+    assert motion_render_stage._depthflow_executable({}) == exe.as_posix()
 
 
 def test_v2_motion_render_stage_rerenders_stale_motion_result(tmp_path: Path) -> None:
@@ -7371,12 +7410,18 @@ def test_init_channel_and_episode_scaffold_motion_defaults(tmp_path: Path) -> No
     for config in (channel_config, episode_config):
         assert config["motion"]["enabled"] is True
         assert config["motion"]["provider"] == "depthflow"
+        assert config["motion"]["keep_provider_raw"] is False
+        assert config["motion"]["depthflow"]["exe"] is None
         assert config["motion"]["depthflow"]["preset"] == "cinematic_push"
         assert config["motion"]["depthflow"]["estimator"] == "depth_anything_v2"
         assert config["motion"]["depthflow"]["fps"] == 30
         assert config["motion"]["depthflow"]["width"] == 1920
         assert config["motion"]["depthflow"]["height"] == 1080
         assert config["motion"]["depthflow"]["ssaa"] == 1.5
+        assert config["motion"]["depthflow"]["depth_anything_v3"]["python"] is None
+        assert config["motion"]["depthflow"]["depth_anything_v3"]["model"] == "depth-anything/DA3MONO-LARGE"
+        assert config["motion"]["depthflow"]["depth_anything_v3"]["device"] == "auto"
+        assert config["motion"]["depthflow"]["depth_anything_v3"]["timeout_sec"] == 1800
         assert config["motion"]["fal"]["model"] == "fal-ai/kling-video/v2.1/master/image-to-video"
         assert config["motion"]["fal"]["negative_prompt"] == "distorted hands, extra fingers, text, watermark"
 
@@ -9670,6 +9715,7 @@ def test_v2_depthflow_command_builder_uses_chained_cli(tmp_path: Path) -> None:
     from obify.motion.providers import build_depthflow_command
 
     source = tmp_path / "source.png"
+    depth = tmp_path / "source.depth.png"
     output = tmp_path / "motion.mp4"
     request = MotionProviderRequest(
         request_id="motion-request-001",
@@ -9701,9 +9747,11 @@ def test_v2_depthflow_command_builder_uses_chained_cli(tmp_path: Path) -> None:
         output_path=output,
         executable="depthflow",
         duration_sec=4.25,
+        depth_path=depth,
     )
 
     assert command[:4] == ["depthflow", "input", "--image", source.as_posix()]
+    assert command[command.index("--depth") + 1] == depth.as_posix()
     assert "zoom" in command
     assert "horizontal" in command
     assert "vertical" in command
@@ -9782,14 +9830,64 @@ def test_v2_depthflow_motion_provider_writes_output_and_report(tmp_path: Path) -
     assert Path(result.output_path).read_bytes() == b"mp4-fit"
     assert calls and calls[0][0] == executable.as_posix()
     report = json.loads(Path(result.report_path or "").read_text(encoding="utf-8"))
+    raw_output = Path(report["raw_output_path"])
     assert report["provider"] == "depthflow"
     assert report["clip_id"] == "clip-001"
     assert report["duration_sec"] == 3.5
     assert report["command"] == calls[0]
     assert report["elapsed_sec"] == 1.25
     assert report["raw_output_path"].endswith(".motion.mp4.provider-raw.mp4")
+    assert report["raw_output_kept"] is False
+    assert not raw_output.exists()
     assert report["duration_fit"]["operation"] == "fake_fit"
     assert result.metadata["duration_adapter"] == "_FakeDurationAdapter"
+
+
+def test_v2_depthflow_motion_provider_can_keep_raw_output_when_requested(tmp_path: Path) -> None:
+    from obify.motion.providers import DepthFlowCommandResult, DepthFlowMotionProvider
+
+    source = tmp_path / "source.png"
+    source.write_bytes(b"png")
+    executable = tmp_path / "depthflow.exe"
+    executable.write_text("fake", encoding="utf-8")
+
+    class _FakeDepthFlowRunner:
+        def run(self, command: list[str], *, timeout_sec: float) -> DepthFlowCommandResult:
+            Path(command[command.index("--output") + 1]).write_bytes(b"raw-mp4")
+            return DepthFlowCommandResult(returncode=0, stdout="ok", stderr="", elapsed_sec=0.5)
+
+    class _FakeDurationAdapter:
+        def fit_to_duration(self, source_path: Path, output_path: Path, *, target_duration_sec: float) -> MotionDurationFitResult:
+            output_path.write_bytes(b"fit-mp4")
+            return MotionDurationFitResult(
+                output_path=output_path,
+                target_duration_sec=target_duration_sec,
+                source_duration_sec=target_duration_sec,
+                operation="copy",
+                metadata={"operation": "copy"},
+            )
+
+    request = MotionProviderRequest(
+        request_id="motion-request-001",
+        clip_id="clip-001",
+        provider="depthflow",
+        source_path=source.as_posix(),
+        output_path=(tmp_path / "clip-001.motion.mp4").as_posix(),
+        duration_sec=1.0,
+    )
+
+    result = DepthFlowMotionProvider(
+        executable=executable.as_posix(),
+        keep_provider_raw=True,
+        runner=_FakeDepthFlowRunner(),
+        duration_adapter=_FakeDurationAdapter(),
+    ).render(request)
+
+    report = json.loads(Path(result.report_path or "").read_text(encoding="utf-8"))
+    raw_output = Path(report["raw_output_path"])
+    assert report["raw_output_kept"] is True
+    assert raw_output.exists()
+    assert raw_output.read_bytes() == b"raw-mp4"
 
 
 def test_v2_depthflow_motion_provider_reports_missing_executable(tmp_path: Path) -> None:
@@ -9808,6 +9906,71 @@ def test_v2_depthflow_motion_provider_reports_missing_executable(tmp_path: Path)
 
     with pytest.raises(DepthFlowMotionProviderError, match="DepthFlow executable was not found"):
         DepthFlowMotionProvider(executable=(tmp_path / "missing-depthflow.exe").as_posix()).render(request)
+
+
+def test_v2_depth_map_stage_attaches_cached_depth_anything_3_maps(tmp_path: Path) -> None:
+    from obify.pipeline.stages.render.depth_map_stage import DepthMapStage
+
+    episode = tmp_path / "episode-001"
+    source = episode / "cache" / "assets" / "image" / "visual-001.png"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"png")
+    context = PipelineContext(
+        project_root=episode,
+        episode_id="episode-001",
+        settings={
+            "motion": {
+                "enabled": True,
+                "provider": "depthflow",
+                "depthflow": {
+                    "estimator": "depth_anything_v3",
+                    "depth_anything_v3": {
+                        "python": "python",
+                        "model": "depth-anything/DA3MONO-LARGE",
+                        "device": "auto",
+                    },
+                },
+            }
+        },
+    )
+    request = MotionProviderRequest(
+        request_id="motion-request-001",
+        clip_id="clip-001",
+        provider="depthflow",
+        source_path="cache/assets/image/visual-001.png",
+        output_path="cache/motion/clips/clip-001.motion.mp4",
+        duration_sec=2.0,
+        params={"estimator": "depth_anything_v3"},
+    )
+    state = PipelineState(motion=MotionPlan(provider="depthflow", requests=(request,)))
+
+    import obify.pipeline.stages.render.depth_map_stage as depth_map_stage
+
+    class _FakeEstimator:
+        model = "depth-anything/DA3MONO-LARGE"
+
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def render(self, *, source_path: Path, output_path: Path, report_path: Path):
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(b"depth")
+            report_path.write_text(json.dumps({"status": "rendered"}) + "\n", encoding="utf-8")
+
+    original = depth_map_stage.DepthAnything3Estimator
+    depth_map_stage.DepthAnything3Estimator = _FakeEstimator
+    try:
+        result = DepthMapStage(execute=True).run(context, state)
+        second = DepthMapStage(execute=True).run(context, result)
+    finally:
+        depth_map_stage.DepthAnything3Estimator = original
+
+    updated = result.motion.requests[0]
+    assert updated.params["depth_estimator"] == "depth_anything_v3"
+    assert updated.params["depth_path"].startswith("cache/motion/depth/")
+    assert episode.joinpath(updated.params["depth_path"]).exists()
+    assert result.motion.metadata["depth_maps"]["rendered_count"] == 1
+    assert second.motion.metadata["depth_maps"]["reused_count"] == 1
 
 
 def test_v2_fal_motion_provider_writes_video_and_report(tmp_path: Path) -> None:

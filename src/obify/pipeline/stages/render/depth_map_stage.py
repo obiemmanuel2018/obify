@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from obify.domain.motion import MotionPlan, MotionProviderRequest
+from obify.motion.providers.depthflow.depth import (
+    DepthAnything3Estimator,
+    DepthMapError,
+    cached_depth_map_is_valid,
+    depth_cache_key,
+)
+from obify.pipeline.context import PipelineContext
+from obify.pipeline.state import PipelineState
+
+
+class DepthMapStageError(RuntimeError):
+    """Raised when render-time depth maps cannot be prepared."""
+
+
+@dataclass(frozen=True)
+class DepthMapStage:
+    """Generate cached depth maps for local motion providers that support them."""
+
+    execute: bool = False
+    name: str = "depth_maps"
+
+    def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        if state.motion is None or not state.motion.requests:
+            return state
+        if not self.execute or not _motion_enabled(context.settings):
+            return state
+
+        estimator_settings = _depth_anything_3_settings(context.settings)
+        estimator = DepthAnything3Estimator(
+            python=_depth_anything_3_python(estimator_settings),
+            model=_depth_anything_3_model(estimator_settings),
+            device=_depth_anything_3_device(estimator_settings),
+            timeout_sec=_depth_anything_3_timeout_sec(estimator_settings),
+        )
+        updated_requests: list[MotionProviderRequest] = []
+        reused_count = 0
+        rendered_count = 0
+        skipped_count = 0
+
+        for request in state.motion.requests:
+            if not _request_uses_depth_anything_3(context.settings, request):
+                skipped_count += 1
+                updated_requests.append(request)
+                continue
+            try:
+                updated, reused = _request_with_depth_map(
+                    context,
+                    request,
+                    estimator=estimator,
+                    model=estimator.model,
+                )
+            except DepthMapError as exc:
+                raise DepthMapStageError(str(exc)) from exc
+            if reused:
+                reused_count += 1
+            else:
+                rendered_count += 1
+            updated_requests.append(updated)
+
+        motion = replace(
+            state.motion,
+            requests=tuple(updated_requests),
+            metadata={
+                **state.motion.metadata,
+                "depth_maps": {
+                    "provider": "depth_anything_v3",
+                    "model": estimator.model,
+                    "reused_count": reused_count,
+                    "rendered_count": rendered_count,
+                    "skipped_count": skipped_count,
+                },
+            },
+        )
+        return state.with_motion(motion)
+
+
+def _request_with_depth_map(
+    context: PipelineContext,
+    request: MotionProviderRequest,
+    *,
+    estimator: DepthAnything3Estimator,
+    model: str,
+) -> tuple[MotionProviderRequest, bool]:
+    source_path = context.project.resolve(request.source_path)
+    key = depth_cache_key(source_path=source_path, model=model)
+    depth_dir = context.project.cache_path("motion", "depth")
+    output_path = depth_dir / f"{request.clip_id}.{key[:12]}.depth.png"
+    report_path = depth_dir / f"{request.clip_id}.{key[:12]}.depth.json"
+    reused = cached_depth_map_is_valid(output_path, report_path)
+    if not reused:
+        estimator.render(source_path=source_path, output_path=output_path, report_path=report_path)
+    params = dict(request.params)
+    params["depth_path"] = context.project.relative_path(output_path)
+    params["depth_estimator"] = "depth_anything_v3"
+    params["depth_report_path"] = context.project.relative_path(report_path)
+    return replace(request, params=params), reused
+
+
+def _motion_enabled(settings: dict[str, Any]) -> bool:
+    motion = settings.get("motion") if isinstance(settings.get("motion"), dict) else {}
+    return motion.get("enabled") is not False
+
+
+def _request_uses_depth_anything_3(settings: dict[str, Any], request: MotionProviderRequest) -> bool:
+    if request.provider != "depthflow":
+        return False
+    estimator = request.params.get("estimator")
+    if isinstance(estimator, str) and estimator.strip():
+        return estimator.strip() == "depth_anything_v3"
+    motion = settings.get("motion") if isinstance(settings.get("motion"), dict) else {}
+    depthflow = motion.get("depthflow") if isinstance(motion.get("depthflow"), dict) else {}
+    return depthflow.get("estimator") == "depth_anything_v3"
+
+
+def _depth_anything_3_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    motion = settings.get("motion") if isinstance(settings.get("motion"), dict) else {}
+    depthflow = motion.get("depthflow") if isinstance(motion.get("depthflow"), dict) else {}
+    nested = depthflow.get("depth_anything_v3") if isinstance(depthflow.get("depth_anything_v3"), dict) else {}
+    return nested
+
+
+def _depth_anything_3_python(settings: dict[str, Any]) -> str:
+    value = settings.get("python")
+    return value.strip() if isinstance(value, str) and value.strip() else "python"
+
+
+def _depth_anything_3_model(settings: dict[str, Any]) -> str:
+    value = settings.get("model")
+    return value.strip() if isinstance(value, str) and value.strip() else "depth-anything/DA3MONO-LARGE"
+
+
+def _depth_anything_3_device(settings: dict[str, Any]) -> str:
+    value = settings.get("device")
+    return value.strip() if isinstance(value, str) and value.strip() else "auto"
+
+
+def _depth_anything_3_timeout_sec(settings: dict[str, Any]) -> float:
+    value = settings.get("timeout_sec")
+    try:
+        timeout = float(value)
+    except (TypeError, ValueError):
+        return 1800.0
+    return timeout if timeout > 0 else 1800.0

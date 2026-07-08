@@ -527,6 +527,7 @@ _STAGE_DISPLAYS: dict[str, StageDisplay] = {
     "asset": StageDisplay("Asset Generation", "Producing or loading media assets.", "Preparation"),
     "visual_quality": StageDisplay("Visual Review", "Reviewing generated visuals against the brief.", "Preparation"),
     "visual_repair": StageDisplay("Visual Repair", "Repairing visuals that miss the creative brief.", "Preparation"),
+    "depth_maps": StageDisplay("Depth Maps", "Preparing depth maps for local cinematic motion.", "Rendering"),
     "motion_render": StageDisplay("Motion Render", "Rendering image clips into timed motion clips.", "Rendering"),
     "motion_quality": StageDisplay("Motion Quality", "Checking motion clips before scene assembly.", "Rendering"),
     "render": StageDisplay("Render Jobs", "Rendering scene segments.", "Rendering"),

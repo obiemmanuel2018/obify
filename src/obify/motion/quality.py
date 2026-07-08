@@ -200,7 +200,16 @@ def _read_provider_report(path: Path | None) -> dict[str, Any] | None:
 
 def _provider_report_summary(report: dict[str, Any]) -> dict[str, Any]:
     summary: dict[str, Any] = {}
-    for key in ("provider", "request_id", "clip_id", "returncode", "elapsed_sec", "raw_output_path", "output_path"):
+    for key in (
+        "provider",
+        "request_id",
+        "clip_id",
+        "returncode",
+        "elapsed_sec",
+        "raw_output_path",
+        "raw_output_kept",
+        "output_path",
+    ):
         value = report.get(key)
         if isinstance(value, (str, int, float, bool)) or value is None:
             summary[key] = value
@@ -232,13 +241,6 @@ def _depthflow_provider_report_issues(report: dict[str, Any]) -> list[str]:
     issues: list[str] = []
     if not isinstance(report.get("command"), list) or not report.get("command"):
         issues.append("missing_depthflow_command")
-    raw_output = report.get("raw_output_path")
-    if isinstance(raw_output, str) and raw_output.strip():
-        raw_path = Path(raw_output)
-        if raw_path.is_absolute() and (not raw_path.exists() or raw_path.stat().st_size <= 0):
-            issues.append("missing_depthflow_raw_output")
-    else:
-        issues.append("missing_depthflow_raw_output")
     duration_fit = report.get("duration_fit")
     if not isinstance(duration_fit, dict) or not duration_fit:
         issues.append("missing_depthflow_duration_fit")

@@ -34,14 +34,21 @@ Default channel config:
 motion:
   enabled: true
   provider: depthflow # depthflow | fal
+  keep_provider_raw: false
 
   depthflow:
+    exe: null # auto-detects depthflow on PATH or ~/.local/bin/depthflow.exe
     preset: cinematic_push
-    estimator: depth_anything_v2
+    estimator: depth_anything_v2 # depth_anything_v2 | depth_anything_v3
     fps: 30
     width: 1920
     height: 1080
     ssaa: 1.5
+    depth_anything_v3:
+      python: null # Python env with depth-anything-3 installed
+      model: depth-anything/DA3MONO-LARGE
+      device: auto # auto | cuda | cpu
+      timeout_sec: 1800
 
   fal:
     model: fal-ai/kling-video/v2.1/master/image-to-video
@@ -449,9 +456,9 @@ Done when:
 - failed DepthFlow jobs resume only missing clips
 
 Status: done. `MotionRenderStage` now registers DepthFlow beside Fal through
-the same provider map, reads `motion.depthflow.executable` and
-`motion.depthflow.timeout_sec`, and keeps the existing motion cache/reuse path
-shared across providers.
+the same provider map, reads `motion.depthflow.exe`,
+`motion.keep_provider_raw`, and `motion.depthflow.timeout_sec`, and keeps the
+existing motion cache/reuse path shared across providers.
 
 ## Phase 8: DepthFlow Quality Policy
 
@@ -587,8 +594,8 @@ Done when:
 
 ## Phase 12: Depth Estimator Upgrade Path
 
-Keep Depth Anything v2 as the default estimator first. Add Depth Anything 3 only
-after the DepthFlow provider is stable.
+Keep Depth Anything v2 as the default estimator first. Add Depth Anything 3 as
+an opt-in depth-map provider after the DepthFlow provider is stable.
 
 Reason:
 
@@ -596,18 +603,37 @@ Reason:
 - Depth Anything 3 is promising, but should be treated as a backend upgrade,
   not the first integration risk.
 
-Future config:
+Config:
 
 ```yaml
 motion:
   depthflow:
-    estimator: depth_anything_v3 # future
+    estimator: depth_anything_v3
+    depth_anything_v3:
+      python: C:/path/to/python-with-depth-anything-3.exe
+      model: depth-anything/DA3MONO-LARGE
+      device: auto
+      timeout_sec: 1800
 ```
 
-Adds to Obify later:
+Adds to Obify:
 
 - better depth maps when the integration is stable
 - improved parallax for complex scenes
+- cached per-clip depth maps under `cache/motion/depth`
+- a clean handoff into DepthFlow through `--depth`
+
+Status: first bridge implemented. `DepthMapStage` generates/reuses DA3 depth
+maps when `motion.depthflow.estimator: depth_anything_v3`, stores the depth map
+path in each motion request, and DepthFlow consumes that depth map with
+`--depth`. Channel and episode scaffolds expose the DA3 runtime settings while
+keeping Depth Anything v2 as the default.
+
+Remaining DA3 work:
+
+- install or select a Python runtime that has `depth-anything-3` and GPU deps
+- run a real DA3 render smoke on an episode
+- compare DA2 vs DA3 motion output visually before switching defaults
 
 ## Stop Condition
 
@@ -619,6 +645,7 @@ Stop the DepthFlow implementation when:
 - DepthFlow provider can render local MP4 clips
 - output duration matches voiceover timing
 - motion cache works
+- optional DA3 depth maps feed DepthFlow through cached `--depth` inputs
 - motion quality blocks bad clips
 - final FFmpeg assembly uses motion clips
 - inspect reports DepthFlow readiness

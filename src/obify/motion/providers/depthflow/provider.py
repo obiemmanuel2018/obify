@@ -52,7 +52,7 @@ class SubprocessDepthFlowCommandRunner:
             result = subprocess.run(command, capture_output=True, text=True, timeout=timeout_sec, env=env)
         except FileNotFoundError as exc:
             raise DepthFlowMotionProviderError(
-                "DepthFlow executable was not found. Install DepthFlow or set motion.depthflow.executable."
+                "DepthFlow executable was not found. Install DepthFlow or set motion.depthflow.exe."
             ) from exc
         except subprocess.TimeoutExpired as exc:
             raise DepthFlowMotionProviderError(f"DepthFlow render timed out after {timeout_sec:.0f}s") from exc
@@ -72,6 +72,7 @@ class DepthFlowMotionProvider:
 
     root: Path | None = None
     executable: str = "depthflow"
+    keep_provider_raw: bool = False
     runner: DepthFlowCommandRunner = field(default_factory=SubprocessDepthFlowCommandRunner)
     duration_adapter: MotionDurationAdapter | None = field(default_factory=FFmpegMotionDurationAdapter)
     timeout_sec: float = 1800.0
@@ -89,17 +90,19 @@ class DepthFlowMotionProvider:
         if not _executable_available(self.executable):
             raise DepthFlowMotionProviderError(
                 f"DepthFlow executable was not found: {self.executable}. "
-                "Install DepthFlow or set motion.depthflow.executable."
+                "Install DepthFlow or set motion.depthflow.exe."
         )
         output_path.parent.mkdir(parents=True, exist_ok=True)
         target_duration = _target_duration(request)
         raw_output_path = _raw_output_path(output_path)
+        depth_path = _resolve_depth_path(self.root, request.params.get("depth_path"))
         command = build_depthflow_command(
             request,
             source_path=source_path,
             output_path=raw_output_path,
             executable=self.executable,
             duration_sec=target_duration,
+            depth_path=depth_path,
         )
         result = self.runner.run(command, timeout_sec=self.timeout_sec)
         report_path = _provider_report_path(self.root, request)
@@ -110,6 +113,7 @@ class DepthFlowMotionProvider:
                 source_path=source_path,
                 raw_output_path=raw_output_path,
                 output_path=output_path,
+                depth_path=depth_path,
                 target_duration=target_duration,
                 command=command,
                 result=result,
@@ -124,6 +128,7 @@ class DepthFlowMotionProvider:
                 source_path=source_path,
                 raw_output_path=raw_output_path,
                 output_path=output_path,
+                depth_path=depth_path,
                 target_duration=target_duration,
                 command=command,
                 result=result,
@@ -147,6 +152,7 @@ class DepthFlowMotionProvider:
                 source_path=source_path,
                 raw_output_path=raw_output_path,
                 output_path=output_path,
+                depth_path=depth_path,
                 target_duration=target_duration,
                 command=command,
                 result=result,
@@ -154,12 +160,15 @@ class DepthFlowMotionProvider:
                 status="failed",
             )
             raise DepthFlowMotionProviderError(f"DepthFlow duration fit did not write output video: {output_path}")
+        if not self.keep_provider_raw and raw_output_path != output_path:
+            raw_output_path.unlink(missing_ok=True)
         _write_provider_report(
             report_path,
             request=request,
             source_path=source_path,
             raw_output_path=raw_output_path,
             output_path=output_path,
+            depth_path=depth_path,
             target_duration=target_duration,
             command=command,
             result=result,
@@ -191,6 +200,7 @@ def build_depthflow_command(
     output_path: Path,
     executable: str = "depthflow",
     duration_sec: float | None = None,
+    depth_path: Path | None = None,
 ) -> list[str]:
     """Build the local DepthFlow command for a motion request."""
 
@@ -203,6 +213,8 @@ def build_depthflow_command(
         "--image",
         source_path.as_posix(),
     ]
+    if depth_path is not None:
+        command.extend(["--depth", depth_path.as_posix()])
     command.extend(_camera_commands(params))
     command.extend(
         [
@@ -299,6 +311,15 @@ def _resolve(root: Path | None, path: str) -> Path:
     return root / candidate
 
 
+def _resolve_depth_path(root: Path | None, value: object) -> Path | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    path = _resolve(root, value.strip())
+    if not path.exists():
+        raise DepthFlowMotionProviderError(f"DepthFlow depth map does not exist: {path}")
+    return path
+
+
 def _provider_report_path(root: Path | None, request: MotionProviderRequest) -> Path:
     output = _resolve(root, request.output_path)
     try:
@@ -367,6 +388,7 @@ def _write_provider_report(
     source_path: Path,
     raw_output_path: Path,
     output_path: Path,
+    depth_path: Path | None,
     target_duration: float,
     command: list[str],
     result: DepthFlowCommandResult,
@@ -381,6 +403,7 @@ def _write_provider_report(
         "request_id": request.request_id,
         "clip_id": request.clip_id,
         "source_path": source_path.as_posix(),
+        "depth_path": depth_path.as_posix() if depth_path is not None else None,
         "raw_output_path": raw_output_path.as_posix(),
         "output_path": output_path.as_posix(),
         "duration_sec": target_duration,
@@ -397,6 +420,7 @@ def _write_provider_report(
         "elapsed_sec": result.elapsed_sec,
         "raw_output_exists": raw_output_path.exists(),
         "raw_output_size": raw_output_path.stat().st_size if raw_output_path.exists() else 0,
+        "raw_output_kept": raw_output_path.exists() and raw_output_path != output_path,
         "output_exists": output_path.exists(),
         "output_size": output_path.stat().st_size if output_path.exists() else 0,
     }

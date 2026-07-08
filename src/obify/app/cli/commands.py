@@ -2265,13 +2265,20 @@ clip_planning:
 motion:
   enabled: {_yaml_value(motion.get("enabled"))}
   provider: {_yaml_value(motion.get("provider"))} # depthflow | fal
+  keep_provider_raw: {_yaml_value(motion.get("keep_provider_raw"))} # false keeps cache clean; true keeps provider debug videos
   depthflow:
+    exe: {_yaml_value(depthflow_motion.get("exe"))} # null auto-detects depthflow on PATH or ~/.local/bin/depthflow.exe
     preset: {_yaml_value(depthflow_motion.get("preset"))}
-    estimator: {_yaml_value(depthflow_motion.get("estimator"))}
+    estimator: {_yaml_value(depthflow_motion.get("estimator"))} # depth_anything_v2 | depth_anything_v3
     fps: {_yaml_value(depthflow_motion.get("fps"))}
     width: {_yaml_value(depthflow_motion.get("width"))}
     height: {_yaml_value(depthflow_motion.get("height"))}
     ssaa: {_yaml_value(depthflow_motion.get("ssaa"))}
+    depth_anything_v3:
+      python: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("python"))} # Python env with depth-anything-3 installed
+      model: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("model"))}
+      device: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("device"))} # auto | cuda | cpu
+      timeout_sec: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("timeout_sec"))}
   fal:
     model: {_yaml_value(fal_motion.get("model"))}
     negative_prompt: {_yaml_value(fal_motion.get("negative_prompt"))}
@@ -2405,13 +2412,20 @@ characters:
 motion:
   enabled: {_yaml_value(motion.get("enabled"))}
   provider: {_yaml_value(motion.get("provider"))} # depthflow | fal
+  keep_provider_raw: {_yaml_value(motion.get("keep_provider_raw"))} # false keeps cache clean; true keeps provider debug videos
   depthflow:
+    exe: {_yaml_value(depthflow_motion.get("exe"))} # null auto-detects depthflow on PATH or ~/.local/bin/depthflow.exe
     preset: {_yaml_value(depthflow_motion.get("preset"))}
-    estimator: {_yaml_value(depthflow_motion.get("estimator"))}
+    estimator: {_yaml_value(depthflow_motion.get("estimator"))} # depth_anything_v2 | depth_anything_v3
     fps: {_yaml_value(depthflow_motion.get("fps"))}
     width: {_yaml_value(depthflow_motion.get("width"))}
     height: {_yaml_value(depthflow_motion.get("height"))}
     ssaa: {_yaml_value(depthflow_motion.get("ssaa"))}
+    depth_anything_v3:
+      python: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("python"))} # Python env with depth-anything-3 installed
+      model: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("model"))}
+      device: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("device"))} # auto | cuda | cpu
+      timeout_sec: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("timeout_sec"))}
   fal:
     model: {_yaml_value(fal_motion.get("model"))}
     negative_prompt: {_yaml_value(fal_motion.get("negative_prompt"))}
@@ -2669,13 +2683,21 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
         "motion": {
             "enabled": True,
             "provider": "depthflow",
+            "keep_provider_raw": False,
             "depthflow": {
+                "exe": None,
                 "preset": "cinematic_push",
                 "estimator": "depth_anything_v2",
                 "fps": 30,
                 "width": 1920,
                 "height": 1080,
                 "ssaa": 1.5,
+                "depth_anything_v3": {
+                    "python": None,
+                    "model": "depth-anything/DA3MONO-LARGE",
+                    "device": "auto",
+                    "timeout_sec": 1800,
+                },
             },
             "fal": {
                 "model": "fal-ai/kling-video/v2.1/master/image-to-video",
@@ -2795,13 +2817,21 @@ def _episode_config(
         "motion": {
             "enabled": True,
             "provider": "depthflow",
+            "keep_provider_raw": False,
             "depthflow": {
+                "exe": None,
                 "preset": "cinematic_push",
                 "estimator": "depth_anything_v2",
                 "fps": 30,
                 "width": 1920,
                 "height": 1080,
                 "ssaa": 1.5,
+                "depth_anything_v3": {
+                    "python": None,
+                    "model": "depth-anything/DA3MONO-LARGE",
+                    "device": "auto",
+                    "timeout_sec": 1800,
+                },
             },
             "fal": {
                 "model": "fal-ai/kling-video/v2.1/master/image-to-video",

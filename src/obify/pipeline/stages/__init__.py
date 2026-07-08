@@ -41,6 +41,7 @@ from obify.pipeline.stages.plan.script_stage import ScriptStage
 from obify.pipeline.stages.plan.source_grounding_repair_stage import SourceGroundingRepairStage
 from obify.pipeline.stages.render.assembly_stage import AssemblyStage
 from obify.pipeline.stages.render.audio_mix_stage import AudioMixStage
+from obify.pipeline.stages.render.depth_map_stage import DepthMapStage, DepthMapStageError
 from obify.pipeline.stages.render.motion_quality_stage import MotionQualityStage, MotionQualityStageError
 from obify.pipeline.stages.render.motion_render_stage import MotionProvider, MotionRenderStage, MotionRenderStageError
 from obify.pipeline.stages.render.render_stage import RenderStage
@@ -58,6 +59,8 @@ __all__ = [
     "ClipPlanningStage",
     "ContinuityError",
     "ContinuityStage",
+    "DepthMapStage",
+    "DepthMapStageError",
     "DeterministicImageProvider",
     "EditorialStage",
     "EvidenceBinderStage",

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+import shutil
 from typing import Protocol
 
 from obify.domain.motion import MotionClip, MotionPlan, MotionProviderRequest, MotionProviderResult, MotionSegment
@@ -109,6 +110,7 @@ def _providers_for_context(context: PipelineContext, providers: dict[str, Motion
         resolved["depthflow"] = DepthFlowMotionProvider(
             root=context.project.root,
             executable=_depthflow_executable(context.settings),
+            keep_provider_raw=_keep_provider_raw(context.settings),
             timeout_sec=_depthflow_timeout_sec(context.settings),
         )
     if "fal" not in resolved:
@@ -120,8 +122,25 @@ def _providers_for_context(context: PipelineContext, providers: dict[str, Motion
 def _depthflow_executable(settings: dict) -> str:
     motion = settings.get("motion") if isinstance(settings.get("motion"), dict) else {}
     depthflow = motion.get("depthflow") if isinstance(motion.get("depthflow"), dict) else {}
-    executable = depthflow.get("executable")
-    return executable.strip() if isinstance(executable, str) and executable.strip() else "depthflow"
+    for key in ("exe", "executable"):
+        value = depthflow.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return _default_depthflow_executable()
+
+
+def _default_depthflow_executable() -> str:
+    if shutil.which("depthflow"):
+        return "depthflow"
+    local_exe = Path.home() / ".local" / "bin" / "depthflow.exe"
+    if local_exe.exists():
+        return local_exe.as_posix()
+    return "depthflow"
+
+
+def _keep_provider_raw(settings: dict) -> bool:
+    motion = settings.get("motion") if isinstance(settings.get("motion"), dict) else {}
+    return motion.get("keep_provider_raw") is True
 
 
 def _depthflow_timeout_sec(settings: dict) -> float:

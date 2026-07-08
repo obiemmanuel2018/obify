@@ -18,6 +18,7 @@ from obify.pipeline.stages import (
     ClipPlanningStage,
     PlaceholderAssetProvider,
     ContinuityStage,
+    DepthMapStage,
     EditorialStage,
     EvidenceBinderStage,
     MotionProvider,
@@ -148,6 +149,9 @@ def build_production_stages(
             max_attempts=options.visual_repair_max_attempts,
             enforce=options.require_visual_quality_review
             or (readiness.require_visual_quality_review if readiness is not None else False),
+        ),
+        DepthMapStage(
+            execute=options.execute_render,
         ),
         MotionRenderStage(
             providers=options.motion_providers,

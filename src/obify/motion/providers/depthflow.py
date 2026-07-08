@@ -45,6 +45,9 @@ class SubprocessDepthFlowCommandRunner:
         env = os.environ.copy()
         env.setdefault("PYTHONIOENCODING", "utf-8")
         env.setdefault("PYTHONUTF8", "1")
+        env.setdefault("NO_COLOR", "1")
+        env.setdefault("TERM", "dumb")
+        env.setdefault("TURBOPIPE", "0")
         try:
             result = subprocess.run(command, capture_output=True, text=True, timeout=timeout_sec, env=env)
         except FileNotFoundError as exc:
@@ -99,9 +102,34 @@ class DepthFlowMotionProvider:
             duration_sec=target_duration,
         )
         result = self.runner.run(command, timeout_sec=self.timeout_sec)
+        report_path = _provider_report_path(self.root, request)
         if result.returncode != 0:
+            _write_provider_report(
+                report_path,
+                request=request,
+                source_path=source_path,
+                raw_output_path=raw_output_path,
+                output_path=output_path,
+                target_duration=target_duration,
+                command=command,
+                result=result,
+                duration_fit=None,
+                status="failed",
+            )
             raise DepthFlowMotionProviderError(_command_error_message(result))
         if not raw_output_path.exists() or raw_output_path.stat().st_size <= 0:
+            _write_provider_report(
+                report_path,
+                request=request,
+                source_path=source_path,
+                raw_output_path=raw_output_path,
+                output_path=output_path,
+                target_duration=target_duration,
+                command=command,
+                result=result,
+                duration_fit=None,
+                status="failed",
+            )
             raise DepthFlowMotionProviderError(f"DepthFlow did not write raw output video: {raw_output_path}")
         duration_fit = None
         if self.duration_adapter is not None:
@@ -113,27 +141,31 @@ class DepthFlowMotionProvider:
         elif raw_output_path != output_path:
             raw_output_path.replace(output_path)
         if not output_path.exists() or output_path.stat().st_size <= 0:
+            _write_provider_report(
+                report_path,
+                request=request,
+                source_path=source_path,
+                raw_output_path=raw_output_path,
+                output_path=output_path,
+                target_duration=target_duration,
+                command=command,
+                result=result,
+                duration_fit=duration_fit,
+                status="failed",
+            )
             raise DepthFlowMotionProviderError(f"DepthFlow duration fit did not write output video: {output_path}")
-        report_path = _provider_report_path(self.root, request)
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report = {
-            "kind": "obify.v2.motion_provider_report",
-            "provider": "depthflow",
-            "request_id": request.request_id,
-            "clip_id": request.clip_id,
-            "source_path": source_path.as_posix(),
-            "raw_output_path": raw_output_path.as_posix(),
-            "output_path": output_path.as_posix(),
-            "duration_sec": target_duration,
-            "params": _safe_params(request.params),
-            "command": command,
-            "duration_fit": duration_fit.metadata if duration_fit is not None else {"operation": "not_applied"},
-            "returncode": result.returncode,
-            "stdout_tail": _tail(result.stdout),
-            "stderr_tail": _tail(result.stderr),
-            "elapsed_sec": result.elapsed_sec,
-        }
-        report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        _write_provider_report(
+            report_path,
+            request=request,
+            source_path=source_path,
+            raw_output_path=raw_output_path,
+            output_path=output_path,
+            target_duration=target_duration,
+            command=command,
+            result=result,
+            duration_fit=duration_fit,
+            status="rendered",
+        )
         return MotionProviderResult(
             request_id=request.request_id,
             clip_id=request.clip_id,
@@ -192,6 +224,7 @@ def build_depthflow_command(
     _append_float(command, "--fps", render.get("fps"))
     _append_float(command, "--ssaa", render.get("ssaa"))
     _append_float(command, "--quality", render.get("quality"))
+    command.append("--turbo" if params.get("turbo") is True else "--no-turbo")
     return command
 
 
@@ -325,6 +358,49 @@ def _tail(text: str, *, limit: int = 4000) -> str:
     if len(text) <= limit:
         return text
     return text[-limit:]
+
+
+def _write_provider_report(
+    report_path: Path,
+    *,
+    request: MotionProviderRequest,
+    source_path: Path,
+    raw_output_path: Path,
+    output_path: Path,
+    target_duration: float,
+    command: list[str],
+    result: DepthFlowCommandResult,
+    duration_fit: object | None,
+    status: str,
+) -> None:
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report = {
+        "kind": "obify.v2.motion_provider_report",
+        "provider": "depthflow",
+        "status": status,
+        "request_id": request.request_id,
+        "clip_id": request.clip_id,
+        "source_path": source_path.as_posix(),
+        "raw_output_path": raw_output_path.as_posix(),
+        "output_path": output_path.as_posix(),
+        "duration_sec": target_duration,
+        "params": _safe_params(request.params),
+        "command": command,
+        "duration_fit": (
+            duration_fit.metadata
+            if duration_fit is not None and hasattr(duration_fit, "metadata")
+            else {"operation": "not_applied"}
+        ),
+        "returncode": result.returncode,
+        "stdout_tail": _tail(result.stdout),
+        "stderr_tail": _tail(result.stderr),
+        "elapsed_sec": result.elapsed_sec,
+        "raw_output_exists": raw_output_path.exists(),
+        "raw_output_size": raw_output_path.stat().st_size if raw_output_path.exists() else 0,
+        "output_exists": output_path.exists(),
+        "output_size": output_path.stat().st_size if output_path.exists() else 0,
+    }
+    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _safe_params(params: dict[str, Any]) -> dict[str, Any]:

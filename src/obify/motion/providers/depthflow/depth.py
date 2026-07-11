@@ -48,6 +48,7 @@ class SubprocessDepthAnything3CommandRunner:
         env = os.environ.copy()
         env.setdefault("PYTHONIOENCODING", "utf-8")
         env.setdefault("PYTHONUTF8", "1")
+        env.setdefault("MPLCONFIGDIR", str(Path.cwd() / ".matplotlib-cache"))
         try:
             result = subprocess.run(command, capture_output=True, text=True, timeout=timeout_sec, env=env)
         except FileNotFoundError as exc:

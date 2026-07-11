@@ -96,7 +96,7 @@ class RichProductionProgressReporter:
         description = _progress_description(state, stage)
 
         progress = Progress(
-            SpinnerColumn(style=self.theme.value),
+            SpinnerColumn("line", style=self.theme.value),
             TextColumn("[bold]{task.description}"),
             TextColumn("[dim]elapsed[/dim]"),
             TimeElapsedColumn(),

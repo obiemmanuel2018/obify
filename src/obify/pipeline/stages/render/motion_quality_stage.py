@@ -113,6 +113,8 @@ def _build_motion_quality_report(
             "min_width": policy.min_width,
             "min_height": policy.min_height,
             "max_black_frame_ratio": policy.max_black_frame_ratio,
+            "min_motion_mean_abs_diff": policy.min_motion_mean_abs_diff,
+            "min_motion_changed_pixel_ratio": policy.min_motion_changed_pixel_ratio,
         },
     )
 

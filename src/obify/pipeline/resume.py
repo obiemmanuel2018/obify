@@ -31,6 +31,7 @@ STANDARD_PRODUCTION_STAGE_ORDER: tuple[str, ...] = (
     "render",
     "assembly",
     "audio_mix",
+    "subtitles",
     "review",
 )
 
@@ -226,6 +227,7 @@ def _stage_is_complete(state: PipelineState, stage_name: str) -> bool:
         "render": lambda item: item.render is not None and bool(item.render.jobs),
         "assembly": lambda item: item.assembly is not None,
         "audio_mix": lambda item: item.assembly is not None and "audio_mix_status" in item.assembly.metadata,
+        "subtitles": lambda item: item.assembly is not None and "subtitle_status" in item.assembly.metadata,
         "review": lambda item: item.review is not None,
     }
     if stage_name not in checks:

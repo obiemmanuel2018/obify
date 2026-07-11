@@ -10,7 +10,7 @@ from obify.domain.motion import MotionProviderRequest, MotionProviderResult
 from obify.pipeline.context import PipelineContext
 
 
-MOTION_CACHE_SCHEMA_VERSION = 1
+MOTION_CACHE_SCHEMA_VERSION = 5
 
 
 def motion_request_fingerprint(context: PipelineContext, request: MotionProviderRequest) -> str:
@@ -48,6 +48,10 @@ def reusable_motion_result(
     output_path = context.project.resolve(result.output_path)
     if not output_path.exists() or output_path.stat().st_size <= 0:
         return None
+    if result.report_path:
+        report_path = context.project.resolve(result.report_path)
+        if not report_path.exists() or report_path.stat().st_size <= 0:
+            return None
     expected = motion_request_fingerprint(context, request)
     actual = _motion_cache_metadata(result).get("request_fingerprint")
     if actual != expected:

@@ -110,6 +110,7 @@ def _providers_for_context(context: PipelineContext, providers: dict[str, Motion
         resolved["depthflow"] = DepthFlowMotionProvider(
             root=context.project.root,
             executable=_depthflow_executable(context.settings),
+            scene_executable=_depthflow_scene_executable(context.settings),
             keep_provider_raw=_keep_provider_raw(context.settings),
             timeout_sec=_depthflow_timeout_sec(context.settings),
         )
@@ -136,6 +137,16 @@ def _default_depthflow_executable() -> str:
     if local_exe.exists():
         return local_exe.as_posix()
     return "depthflow"
+
+
+def _depthflow_scene_executable(settings: dict) -> str | None:
+    motion = settings.get("motion") if isinstance(settings.get("motion"), dict) else {}
+    depthflow = motion.get("depthflow") if isinstance(motion.get("depthflow"), dict) else {}
+    for key in ("scene_executable", "scene_python", "python"):
+        value = depthflow.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
 
 
 def _keep_provider_raw(settings: dict) -> bool:

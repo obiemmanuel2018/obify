@@ -37,6 +37,7 @@ from obify.pipeline.stages import (
     ScriptQualityStage,
     SourceGroundingRepairStage,
     SoundStage,
+    SubtitleStage,
     TimingStage,
     VisualStage,
     VisualQualityStage,
@@ -140,7 +141,6 @@ def build_production_stages(
         SoundStage(agents=options.agents),
         AssetDecisionStage(),
         AssetStage(provider=asset_provider),
-        MotionStage(agents=options.agents),
         VisualQualityStage(reviewer=visual_quality_reviewer, enabled=options.visual_quality_enabled),
         VisualRepairStage(
             provider=asset_provider,
@@ -150,6 +150,7 @@ def build_production_stages(
             enforce=options.require_visual_quality_review
             or (readiness.require_visual_quality_review if readiness is not None else False),
         ),
+        MotionStage(agents=options.agents),
         DepthMapStage(
             execute=options.execute_render,
         ),
@@ -172,6 +173,7 @@ def build_production_stages(
             or (readiness.require_rendered_assembly if readiness is not None else False)
         ),
         AudioMixStage(),
+        SubtitleStage(),
     ]
     if options.include_review:
         stages.append(

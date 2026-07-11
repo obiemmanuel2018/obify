@@ -32,43 +32,19 @@ Your output must control later writing by giving practical script instructions:
 
 Use devices such as:
 
-- open_loop
-- viewer_implication
-- reveal_ladder
+- open loop
+- viewer implication
+- reveal ladder
 - reversal
-- moral_ambiguity
-- concrete_image
-- forbidden_thought
-- cliffhanger_transition
+- moral ambiguity
+- concrete image
+- forbidden thought
+- cliffhanger transition
 - callback
-- closing_reframe
+- closing reframe
 
-## Output Discipline
+## Decision Discipline
 
-Return:
-
-- `core_question`
-- `opening_hook`
-- `viewer_implication`
-- `reveal_ladder`
-- `scene_beats`
-- `closing_payoff`
-- `direct_address_guidance`
-
-Use `notes` for:
-
-- must-include turns
-- must-avoid patterns
-- opening behavior guidance
-- ending reframe guidance
-
-Each `scene_beats` item needs:
-
-- `beat_id`
-- `role`
-- `viewer_question`
-- `tension`
-- `transition_hook`
-- `devices`
+Make the retention spine specific enough that the writer knows the core question, opening pressure, viewer implication, reveal ladder, scene-by-scene tension, transitions, and closing payoff. Use notes for must-include turns, must-avoid patterns, opening behavior, or ending reframe guidance when they help the writer.
 
 The result should make the script feel inevitable, surprising, and satisfying.

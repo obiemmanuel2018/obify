@@ -23,25 +23,14 @@ A strong structure usually contains:
 
 ## Beat Requirements
 
-Every beat must include:
-
-- a concrete `summary`
-- a clear `purpose`
-- a specific `visual_anchor`
-- a viewer question, tension, or turn
+Every beat needs a concrete summary, a clear purpose, a specific visual anchor, and a viewer question, tension, or turn.
 
 If a RetentionPlan is supplied, treat it as the spine of the episode:
 
 - preserve the core viewer question
 - map each retention scene beat into an editorial beat where possible
-- carry `viewer_question`, `tension`, `transition_hook`, and `retention_devices`
+- preserve viewer questions, tension, transition hooks, and retention devices when they strengthen the structure
 - make every beat answer one curiosity loop while opening the next one
-
-Use optional fields when useful:
-
-- `source_notes`, `source_ids`, `claim_ids`
-- `character_ids`
-- `lower_third`, `title_card`
 
 Do not plan music, SFX, detailed shot prompts, or render mechanics. Later production stages own those details.
 

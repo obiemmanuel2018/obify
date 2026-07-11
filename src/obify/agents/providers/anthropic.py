@@ -5,7 +5,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-from obify.agents.base import AgentRole
+from obify.agents.base import AgentMedia, AgentRole
 from obify.agents.providers.base import AgentProviderError, ProviderBackedCreativeAgent, parse_json_response
 
 
@@ -29,6 +29,7 @@ class AnthropicAgentProviderClient:
         temperature: float,
         output_model: type[Any] | None = None,
         output_schema: dict[str, Any] | None = None,
+        media: tuple[AgentMedia, ...] = (),
     ) -> dict[str, Any]:
         if not self.api_key:
             raise AnthropicAgentProviderError("missing Anthropic API key in settings.yaml")

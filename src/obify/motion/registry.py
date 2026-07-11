@@ -55,22 +55,29 @@ DEPTHFLOW_MOTION_CAPABILITIES = MotionProviderCapabilities(
     output_format="mp4",
     runs_locally=True,
     guidance={
-        "provider_params": (
-            "preset",
-            "camera.zoom_start",
-            "camera.zoom_end",
-            "camera.offset_x",
-            "camera.offset_y",
-            "camera.steady",
-            "camera.focus",
-            "render.fps",
-            "render.width",
-            "render.height",
-            "render.ssaa",
-        ),
+        "provider_params": {
+            "camera": (
+                "zoom_start",
+                "zoom_end",
+                "offset_x",
+                "offset_y",
+                "steady",
+            ),
+        },
+        "camera_limits": {
+            "zoom_start": {"min": 0.96, "max": 1.04, "typical": 1.0},
+            "zoom_end": {"min": 0.96, "max": 1.14, "typical": 1.04},
+            "offset_x": {"min": -0.06, "max": 0.06, "typical": 0.0},
+            "offset_y": {"min": -0.04, "max": 0.04, "typical": 0.0},
+            "steady": {"min": 0.65, "max": 1.0, "typical": 0.85},
+        },
         "camera_behavior": (
-            "Describe the intended camera movement in production language, such as slow push-in, "
-            "documentary pull-back, investigative dolly, or subtle parallax hold."
+            "Describe the intended camera movement in plain production language, then choose bounded "
+            "raw camera values from the supplied camera_limits."
+        ),
+        "safety": (
+            "Close faces, hands, phones, UI, documents, or readable text need minimal offset, restrained "
+            "zoom, and high steady. Wider images with safe margins and clear depth can use more offset."
         ),
     },
     notes=(

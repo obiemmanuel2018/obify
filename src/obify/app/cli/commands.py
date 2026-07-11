@@ -103,7 +103,10 @@ from obify.generation.providers.elevenlabs import ElevenLabsHttpVoiceClient
 from obify.generation.providers.elevenlabs_audio import ElevenLabsAudioProviderError
 from obify.generation.providers.fal import FalImageProviderError
 from obify.generation.providers.openai_vision import OpenAIVisionReviewError
-from obify.motion import MotionProviderRegistryError, motion_provider_capabilities_from_config
+from obify.motion import (
+    MotionProviderRegistryError,
+    motion_provider_capabilities_from_config,
+)
 from obify.quality.acceptance import build_production_acceptance_matrix
 from obify.quality.approval import build_publish_readiness_report, write_human_approval
 from obify.quality.fixtures import create_publish_profile_fixtures
@@ -1124,14 +1127,14 @@ def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | Non
         execute_render=False,
         require_rendered_assembly=False,
         include_review=False,
-        stop_after="visual_repair",
+        stop_after="motion",
     )
     _print_command_start("prepare", episode, production_mode=str(context.settings["production_mode"]))
     initial_state = _load_required_pipeline_state(context, command="prepare", episode=episode)
     result = _run_guided_until(
         context,
         options=options,
-        stop_after="visual_repair",
+        stop_after="motion",
         label="prepare",
         initial_state=initial_state,
         start_after="plan_quality",
@@ -2268,17 +2271,11 @@ motion:
   keep_provider_raw: {_yaml_value(motion.get("keep_provider_raw"))} # false keeps cache clean; true keeps provider debug videos
   depthflow:
     exe: {_yaml_value(depthflow_motion.get("exe"))} # null auto-detects depthflow on PATH or ~/.local/bin/depthflow.exe
-    preset: {_yaml_value(depthflow_motion.get("preset"))}
-    estimator: {_yaml_value(depthflow_motion.get("estimator"))} # depth_anything_v2 | depth_anything_v3
+    estimator: {_yaml_value(depthflow_motion.get("estimator"))} # default local depth estimator
     fps: {_yaml_value(depthflow_motion.get("fps"))}
     width: {_yaml_value(depthflow_motion.get("width"))}
     height: {_yaml_value(depthflow_motion.get("height"))}
     ssaa: {_yaml_value(depthflow_motion.get("ssaa"))}
-    depth_anything_v3:
-      python: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("python"))} # Python env with depth-anything-3 installed
-      model: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("model"))}
-      device: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("device"))} # auto | cuda | cpu
-      timeout_sec: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("timeout_sec"))}
   fal:
     model: {_yaml_value(fal_motion.get("model"))}
     negative_prompt: {_yaml_value(fal_motion.get("negative_prompt"))}
@@ -2415,17 +2412,11 @@ motion:
   keep_provider_raw: {_yaml_value(motion.get("keep_provider_raw"))} # false keeps cache clean; true keeps provider debug videos
   depthflow:
     exe: {_yaml_value(depthflow_motion.get("exe"))} # null auto-detects depthflow on PATH or ~/.local/bin/depthflow.exe
-    preset: {_yaml_value(depthflow_motion.get("preset"))}
-    estimator: {_yaml_value(depthflow_motion.get("estimator"))} # depth_anything_v2 | depth_anything_v3
+    estimator: {_yaml_value(depthflow_motion.get("estimator"))} # default local depth estimator
     fps: {_yaml_value(depthflow_motion.get("fps"))}
     width: {_yaml_value(depthflow_motion.get("width"))}
     height: {_yaml_value(depthflow_motion.get("height"))}
     ssaa: {_yaml_value(depthflow_motion.get("ssaa"))}
-    depth_anything_v3:
-      python: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("python"))} # Python env with depth-anything-3 installed
-      model: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("model"))}
-      device: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("device"))} # auto | cuda | cpu
-      timeout_sec: {_yaml_value((depthflow_motion.get("depth_anything_v3") if isinstance(depthflow_motion.get("depth_anything_v3"), dict) else {}).get("timeout_sec"))}
   fal:
     model: {_yaml_value(fal_motion.get("model"))}
     negative_prompt: {_yaml_value(fal_motion.get("negative_prompt"))}
@@ -2686,18 +2677,11 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
             "keep_provider_raw": False,
             "depthflow": {
                 "exe": None,
-                "preset": "cinematic_push",
                 "estimator": "depth_anything_v2",
                 "fps": 30,
                 "width": 1920,
                 "height": 1080,
                 "ssaa": 1.5,
-                "depth_anything_v3": {
-                    "python": None,
-                    "model": "depth-anything/DA3MONO-LARGE",
-                    "device": "auto",
-                    "timeout_sec": 1800,
-                },
             },
             "fal": {
                 "model": "fal-ai/kling-video/v2.1/master/image-to-video",
@@ -2820,18 +2804,11 @@ def _episode_config(
             "keep_provider_raw": False,
             "depthflow": {
                 "exe": None,
-                "preset": "cinematic_push",
                 "estimator": "depth_anything_v2",
                 "fps": 30,
                 "width": 1920,
                 "height": 1080,
                 "ssaa": 1.5,
-                "depth_anything_v3": {
-                    "python": None,
-                    "model": "depth-anything/DA3MONO-LARGE",
-                    "device": "auto",
-                    "timeout_sec": 1800,
-                },
             },
             "fal": {
                 "model": "fal-ai/kling-video/v2.1/master/image-to-video",
@@ -4400,23 +4377,24 @@ def _configured_agent_roles(agents_config: dict) -> dict:
     return roles
 
 
+MODEL_BACKED_AGENT_ROLES = {
+    "plan_director",
+    "producer",
+    "story_editor",
+    "retention_director",
+    "scene_writer",
+    "voice_director",
+    "creative_director",
+    "visual_director",
+    "motion_director",
+    "sound_director",
+    "quality_reviewer",
+}
+
+
 def _agent_role_or_none(value) -> str | None:
     role = _string_or_none(value)
-    if role in {
-        "plan_director",
-        "producer",
-        "story_editor",
-        "retention_director",
-        "scene_writer",
-        "voice_director",
-        "creative_director",
-        "visual_director",
-        "motion_director",
-        "sound_director",
-        "timing_director",
-        "quality_reviewer",
-        "publisher",
-    }:
+    if role in MODEL_BACKED_AGENT_ROLES:
         return role
     return None
 

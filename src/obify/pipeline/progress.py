@@ -533,5 +533,6 @@ _STAGE_DISPLAYS: dict[str, StageDisplay] = {
     "render": StageDisplay("Render Jobs", "Rendering scene segments.", "Rendering"),
     "assembly": StageDisplay("Assembly", "Combining rendered segments into one video.", "Rendering"),
     "audio_mix": StageDisplay("Audio Mix", "Balancing voiceover, music, ambience, and SFX.", "Rendering"),
+    "subtitles": StageDisplay("Subtitles", "Writing caption sidecars from voice timing.", "Rendering"),
     "review": StageDisplay("Final Review", "Checking publish readiness and final quality.", "Review"),
 }

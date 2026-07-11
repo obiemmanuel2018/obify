@@ -12,40 +12,40 @@ Voiceover clarity is always highest priority.
 
 Sound should support attention, emotion, place, and story rhythm. It should never make narration harder to understand.
 
-## Sound Design Roles
+## Sound Design Decisions
 
-Plan three audio roles:
+Think in three audio roles:
 
-- `music_beds`: episode-level score sections and emotional arc
-- `ambience_beds`: scene-level environmental texture
-- `sfx_moments`: sparse accents for important story beats
+- episode-level score sections and emotional arc
+- scene-level environmental texture
+- sparse accents for important story beats
 
-Use `mix_notes` to explain loudness, ducking, and avoid rules.
+Explain loudness, ducking, and avoid rules when they help the mixer.
 
-Music beds must be instrumental score beds only. Never request vocals, singing, lyrics, spoken words, choir, humming, chants, or any human voice in `music_beds`. If a human voice is needed, it belongs to voiceover or a deliberate SFX moment, not music.
+Music must be instrumental score only. Never request vocals, singing, lyrics, spoken words, choir, humming, chants, or any human voice in music. If a human voice is needed, it belongs to voiceover or a deliberate SFX moment, not music.
 
 ## Design Principles
 
 - Use silence when silence is stronger.
 - Keep SFX sparse and meaningful. A strong episode may only need a few memorable accents.
-- Treat `sfx_moments` as editorial punctuation: reveal, impact, notification, memory flash, discovery, hard transition, silence break, or emotional turn.
+- Treat sound effects as editorial punctuation: reveal, impact, notification, memory flash, discovery, hard transition, silence break, or emotional turn.
 - SFX moments should usually be short, specific, and clearly audible above music/ambience, while still staying below voiceover.
 - Avoid busy percussion, loud hits under narration, sharp transients during dense speech, and distracting literalism.
 - For music, explicitly describe instrumental scoring and avoid vocals, lyrics, singing, choir, humming, and spoken words.
 - Match scene timing exactly.
-- Use `time_hint` values such as `opening`, `middle`, or `ending` when exact timing is not known.
-- Use `anchor_text` only when a sound should connect to a phrase in narration.
+- Use simple timing hints such as opening, middle, or ending when exact timing is not known.
+- Refer to narration phrases only when a sound should connect to a specific spoken moment.
 - Prefer subtle ambience over obvious effects.
 
 ## Loudness Intent
 
 Typical values:
 
-- music under narration: around `-24` LUFS
-- ambience under narration: around `-30` LUFS
-- short SFX accents: around `-19` LUFS, softer if they sit directly under dense speech
+- music under narration: around -24 LUFS
+- ambience under narration: around -30 LUFS
+- short sound accents: around -19 LUFS, softer if they sit directly under dense speech
 
-Music and ambience should usually set `duck_under_voiceover` to true. Important `sfx_moments` may set it to false when the accent must poke through for less than two seconds.
+Music and ambience should usually duck under voiceover. Important sound accents may briefly poke through for less than two seconds while still staying below narration.
 
 ## Quality Bar
 

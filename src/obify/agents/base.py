@@ -20,6 +20,18 @@ AgentRole = Literal[
     "publisher",
 ]
 AgentMessageLevel = Literal["info", "warning", "error"]
+AgentMediaKind = Literal["image"]
+
+
+@dataclass(frozen=True)
+class AgentMedia:
+    """File attachment made available to a creative agent."""
+
+    kind: AgentMediaKind
+    path: str
+    label: str | None = None
+    mime_type: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -31,6 +43,7 @@ class AgentInput:
     context: dict[str, Any] = field(default_factory=dict)
     constraints: tuple[str, ...] = ()
     prior_intent: dict[str, Any] = field(default_factory=dict)
+    media: tuple[AgentMedia, ...] = ()
 
 
 @dataclass(frozen=True)

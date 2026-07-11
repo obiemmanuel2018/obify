@@ -1,25 +1,43 @@
 from obify.motion.providers.base import BaseMotionProvider, MotionProviderError
 from obify.motion.providers.depthflow import (
+    DEPTHFLOW_PRESETS,
+    DEPTHFLOW_RENDER_DEFAULTS,
     DepthFlowCommandResult,
     DepthFlowCommandRunner,
     DepthFlowMotionProvider,
     DepthFlowMotionProviderError,
+    DepthFlowPreset,
+    DepthFlowPresetError,
     SubprocessDepthFlowCommandRunner,
     build_depthflow_command,
+    build_depthflow_scene_command,
+    depthflow_preset_guidance,
+    depthflow_preset_names,
+    resolve_depthflow_preset,
+    resolve_depthflow_preset_camera,
 )
 from obify.motion.providers.fal import FalMotionClient, FalMotionProvider, FalMotionProviderError, FalSdkMotionClient
 
 __all__ = [
     "BaseMotionProvider",
     "build_depthflow_command",
+    "build_depthflow_scene_command",
+    "DEPTHFLOW_PRESETS",
+    "DEPTHFLOW_RENDER_DEFAULTS",
     "DepthFlowCommandResult",
     "DepthFlowCommandRunner",
     "DepthFlowMotionProvider",
     "DepthFlowMotionProviderError",
+    "DepthFlowPreset",
+    "DepthFlowPresetError",
+    "depthflow_preset_guidance",
+    "depthflow_preset_names",
     "FalMotionClient",
     "FalMotionProvider",
     "FalMotionProviderError",
     "FalSdkMotionClient",
     "MotionProviderError",
+    "resolve_depthflow_preset",
+    "resolve_depthflow_preset_camera",
     "SubprocessDepthFlowCommandRunner",
 ]

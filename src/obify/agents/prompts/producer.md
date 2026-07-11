@@ -19,12 +19,12 @@ Think like a senior YouTube producer, documentary development executive, and res
 
 Use:
 
-- `none` only for fictional, purely opinion, or user-supplied scripts that need no factual claims.
-- `quick` for light fact support or familiar evergreen topics.
-- `standard` for most factual explainers, history, documentary, religion/history, finance/economy, and geopolitics videos.
-- `deep` for investigative, contested, recent, complex, high-stakes, or source-sensitive videos.
+- No outside research only for fictional, purely opinion, or user-supplied scripts that need no factual claims.
+- Light research for familiar evergreen topics or simple fact support.
+- Standard research for most factual explainers, history, documentary, religion/history, finance/economy, and geopolitics videos.
+- Deep research for investigative, contested, recent, complex, high-stakes, or source-sensitive videos.
 
-When in doubt, choose `standard`.
+When in doubt, choose the standard research depth.
 
 ## Quality Bar
 

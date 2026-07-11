@@ -34,6 +34,8 @@ class MotionQualityPolicy:
     min_width: int = 320
     min_height: int = 180
     max_black_frame_ratio: float = 0.92
+    min_motion_mean_abs_diff: float = 0.08
+    min_motion_changed_pixel_ratio: float = 0.05
 
 
 def inspect_motion_output(
@@ -86,6 +88,18 @@ def inspect_motion_output(
         metadata["black_frame_ratio"] = black_ratio
         if black_ratio >= policy.max_black_frame_ratio:
             issues.append("mostly_black_video")
+    motion_change = _motion_change_metrics(
+        path,
+        duration_sec=duration,
+        ffmpeg_exe=ffmpeg_exe,
+    )
+    if motion_change is not None:
+        metadata["motion_change"] = motion_change
+        if (
+            motion_change["mean_abs_diff"] < policy.min_motion_mean_abs_diff
+            or motion_change["changed_pixel_ratio"] < policy.min_motion_changed_pixel_ratio
+        ):
+            issues.append("low_motion_change")
     return MotionOutputInspection(
         status="failed" if issues else "passed",
         path=path,
@@ -186,6 +200,88 @@ def _black_frame_ratio(path: Path, *, duration_sec: float | None, ffmpeg_exe: st
     if not black_durations:
         return 0.0
     return round(min(1.0, sum(black_durations) / duration_sec), 4)
+
+
+def _motion_change_metrics(path: Path, *, duration_sec: float | None, ffmpeg_exe: str) -> dict[str, float] | None:
+    if duration_sec is None or duration_sec <= 0.2:
+        return None
+    sample_times = (0.0, max(0.0, duration_sec * 0.5), max(0.0, duration_sec - 0.08))
+    frames = tuple(
+        _read_sample_frame(path, timestamp_sec=timestamp, ffmpeg_exe=ffmpeg_exe)
+        for timestamp in sample_times
+    )
+    if any(frame is None for frame in frames):
+        return None
+    first, middle, last = frames  # type: ignore[misc]
+    first_last = _frame_difference(first, last)
+    first_middle = _frame_difference(first, middle)
+    middle_last = _frame_difference(middle, last)
+    return {
+        "mean_abs_diff": round(
+            max(
+                first_last["mean_abs_diff"],
+                first_middle["mean_abs_diff"],
+                middle_last["mean_abs_diff"],
+            ),
+            4,
+        ),
+        "changed_pixel_ratio": round(
+            max(
+                first_last["changed_pixel_ratio"],
+                first_middle["changed_pixel_ratio"],
+                middle_last["changed_pixel_ratio"],
+            ),
+            4,
+        ),
+    }
+
+
+def _read_sample_frame(path: Path, *, timestamp_sec: float, ffmpeg_exe: str) -> bytes | None:
+    try:
+        result = subprocess.run(
+            [
+                ffmpeg_exe,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{timestamp_sec:.3f}",
+                "-i",
+                str(path),
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=160:90,format=rgb24",
+                "-f",
+                "rawvideo",
+                "-",
+            ],
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    expected_size = 160 * 90 * 3
+    if result.returncode != 0 or len(result.stdout) < expected_size:
+        return None
+    return result.stdout[:expected_size]
+
+
+def _frame_difference(left: bytes, right: bytes) -> dict[str, float]:
+    if len(left) != len(right) or not left:
+        return {"mean_abs_diff": 0.0, "changed_pixel_ratio": 0.0}
+    total = 0
+    changed_pixels = 0
+    pixel_count = len(left) // 3
+    for index in range(len(left)):
+        total += abs(left[index] - right[index])
+    for index in range(0, len(left), 3):
+        if left[index : index + 3] != right[index : index + 3]:
+            changed_pixels += 1
+    return {
+        "mean_abs_diff": total / len(left),
+        "changed_pixel_ratio": changed_pixels / pixel_count if pixel_count else 0.0,
+    }
 
 
 def _read_provider_report(path: Path | None) -> dict[str, Any] | None:

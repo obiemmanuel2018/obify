@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from obify.agents.base import AgentRole
+from obify.agents.base import AgentMedia, AgentRole
 from obify.agents.providers.base import AgentProviderClient
 
 
@@ -24,6 +24,7 @@ class FakeAgentProviderClient(AgentProviderClient):
         temperature: float,
         output_model: type[Any] | None = None,
         output_schema: dict[str, Any] | None = None,
+        media: tuple[AgentMedia, ...] = (),
     ) -> dict[str, Any]:
         self.calls.append(
             {
@@ -34,6 +35,7 @@ class FakeAgentProviderClient(AgentProviderClient):
                 "temperature": temperature,
                 "output_model": output_model,
                 "output_schema": output_schema,
+                "media": media,
             }
         )
         return self.response

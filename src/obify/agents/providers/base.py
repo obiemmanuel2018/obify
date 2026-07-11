@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from obify.agents.base import AgentInput, AgentMessage, AgentResult, AgentRole
+from obify.agents.base import AgentInput, AgentMedia, AgentMessage, AgentResult, AgentRole
 from obify.agents.structured_outputs import output_model_for_role, output_schema_for_role
 
 
@@ -27,6 +27,7 @@ class AgentProviderClient(Protocol):
         temperature: float,
         output_model: type[Any] | None = None,
         output_schema: dict[str, Any] | None = None,
+        media: tuple[AgentMedia, ...] = (),
     ) -> object:
         """Return the provider response as an Obify-style JSON object."""
 
@@ -54,6 +55,7 @@ class ProviderBackedCreativeAgent:
             temperature=self.temperature,
             output_model=output_model_for_role(self.role),
             output_schema=output_schema_for_role(self.role),
+            media=inputs.media,
         )
         normalized = parse_json_response(raw, provider=self.provider)
         result = agent_result_from_response(normalized, role=self.role, model=self.model, provider=self.provider)
@@ -68,10 +70,11 @@ class ProviderBackedCreativeAgent:
 
 def instructions_for_role(role: AgentRole) -> str:
     base = (
-        f"You are Obify's {role}. Return only JSON. "
+        f"You are Obify's {role}. "
         "Never render files, mutate project state, or call external tools unless Obify explicitly passes them. "
-        "Produce structured creative intent for the deterministic pipeline. "
-        "Use exact enum values when a contract lists them."
+        "Produce creative intent for the deterministic pipeline. "
+        "When the provider gives you an output schema, treat that schema as the authority for shape and exact enum values. "
+        "Use the role guidance for judgment, boundaries, and creative decisions."
     )
     role_prompt = _role_prompt_text(role)
     if role_prompt:
@@ -93,9 +96,11 @@ def prompt_for_input(inputs: AgentInput) -> str:
         "context": inputs.context,
         "constraints": inputs.constraints,
         "prior_intent": inputs.prior_intent,
+        "media": tuple(_media_payload(item) for item in inputs.media),
         "response_contract": {
-            "intent": "object; required creative decision payload for this role",
+            "intent": "schema-shaped creative decision payload for this role",
             "role_contract": _role_contract(inputs.role),
+            "contract_authority": "native provider structured-output schema when available; role_contract is guidance",
             "notes": "array of short strings",
             "messages": "array of {level, message, code}",
             "confidence": "number from 0 to 1 or null",
@@ -103,6 +108,16 @@ def prompt_for_input(inputs: AgentInput) -> str:
         },
     }
     return json.dumps(payload, ensure_ascii=False, default=_json_default)
+
+
+def _media_payload(media: AgentMedia) -> dict[str, Any]:
+    return {
+        "kind": media.kind,
+        "path": media.path,
+        "label": media.label,
+        "mime_type": media.mime_type,
+        "metadata": media.metadata,
+    }
 
 
 def _role_contract(role: AgentRole) -> dict[str, Any]:
@@ -250,14 +265,24 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
         return {
             "required_intent_fields": ("provider", "clip_directions"),
             "provider_rule": "Use the selected provider from context. Do not choose or change providers.",
-            "provider": {"type": "string", "enum": ("fal",)},
+            "provider": {"type": "string", "enum": ("depthflow", "fal")},
             "clip_directions": (
-                "non-empty array of {clip_id, provider, motion_intent, prompt, negative_prompt, "
-                "camera_behavior, action_constraints, continuity_notes, provider_params}"
+                "non-empty array using the selected provider shape. Depthflow items are "
+                "{clip_id, provider, preset, reason}. Fal items are "
+                "{clip_id, provider, prompt, negative_prompt, options, reason}."
             ),
             "provider_guidance_rule": (
                 "Use context.provider_capabilities and context.provider_guidance to shape provider-specific fields. "
                 "Do not rely on hard-coded provider assumptions in the role prompt."
+            ),
+            "depthflow_camera_rule": (
+                "For depthflow, inspect attached image media and choose preset using only validated names from "
+                "context.provider_guidance.allowed_preset_names. Copy one allowed preset string exactly; do not invent "
+                "aliases. Do not return camera, provider_params, action_constraints, continuity_notes, or motion_intent."
+            ),
+            "fal_prompt_rule": (
+                "For fal, return prompt, optional negative_prompt, optional options, and a short reason. "
+                "Do not return camera, provider_params, action_constraints, continuity_notes, or motion_intent."
             ),
             "duration_rule": "Do not invent duration. Obify supplies clip timing and the renderer fits motion to it.",
             "quality_bar": (

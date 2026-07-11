@@ -5,8 +5,11 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from obify.renderers.ffmpeg.motion import source_kind_from_suffix, visual_base_filter_chain
 from obify.renderers.v2 import RenderJobRequest, RenderJobResult
+
+
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm"}
 
 
 class FFmpegV2Renderer:
@@ -119,13 +122,7 @@ def _timed_segment_command(
     for index, (_path, clip_duration, clip_metadata) in enumerate(timed_clips):
         label = f"v{index}"
         labels.append(f"[{label}]")
-        base_chain = visual_base_filter_chain(
-            metadata={**metadata, **clip_metadata},
-            duration_sec=clip_duration,
-            source_kind=source_kind_from_suffix(_path.suffix),
-            clip_index=index,
-            scene_fade=False,
-        )
+        base_chain = _visual_base_filter_chain(duration_sec=clip_duration, scene_fade=False)
         transition_chain = _timed_clip_transition_chain(
             duration_sec=clip_duration,
             index=index,
@@ -174,12 +171,7 @@ def _segment_command(
     metadata: dict,
 ) -> list[str]:
     duration = f"{duration_sec:.3f}"
-    source_kind = source_kind_from_suffix(source_path.suffix) if source_path is not None else "fallback"
-    base_chain = visual_base_filter_chain(
-        metadata=metadata,
-        duration_sec=duration_sec,
-        source_kind=source_kind,
-    )
+    base_chain = _visual_base_filter_chain(duration_sec=duration_sec)
     video_filter = f"{base_chain},format=yuv420p"
     if source_path is not None and source_path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
         source_args = ["-loop", "1", "-i", str(source_path)]
@@ -214,12 +206,25 @@ def _timed_clip_transition_chain(*, duration_sec: float, index: int, clip_count:
 
 
 def _source_asset_path(request: RenderJobRequest) -> Path | None:
-    supported = {".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov", ".mkv", ".webm"}
     for asset_id in request.job.input_asset_ids:
         path = request.context.artifacts.get(asset_id)
-        if path is not None and path.exists() and path.suffix.lower() in supported:
+        if path is not None and path.exists() and path.suffix.lower() in IMAGE_EXTENSIONS | VIDEO_EXTENSIONS:
             return path
     return None
+
+
+def _visual_base_filter_chain(*, duration_sec: float, scene_fade: bool = True) -> str:
+    chain = "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    if scene_fade:
+        chain = _with_scene_fade(chain, max(0.1, float(duration_sec or 0.1)))
+    return chain
+
+
+def _with_scene_fade(chain: str, duration_sec: float) -> str:
+    fade_in = min(0.18, duration_sec / 4)
+    fade_out = min(0.22, duration_sec / 4)
+    fade_out_start = max(0.0, duration_sec - fade_out)
+    return f"{chain},fade=t=in:st=0:d={fade_in:.3f},fade=t=out:st={fade_out_start:.3f}:d={fade_out:.3f}"
 
 
 def _scene_color(scene_id: str) -> str:

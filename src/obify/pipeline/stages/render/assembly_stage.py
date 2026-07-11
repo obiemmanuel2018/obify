@@ -20,12 +20,12 @@ class AssemblyStage:
     name: str = "assembly"
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
-        if state.assembly is not None and state.assembly.segment_paths and _assembly_output_exists(context, state.assembly):
-            return state
         if state.render is None:
             raise ValueError("PipelineState does not contain a RenderPlan.")
 
         jobs = _eligible_jobs(context, state.render.jobs, require_rendered=self.require_rendered)
+        if state.assembly is not None and _assembly_output_is_current(context, state.assembly, jobs):
+            return state
         voiceover = state.timing.voiceover if state.timing is not None else None
         assembly_manifest = context.project.dist_dir / "final.obify.json"
         final_status, final_error = _assemble_final_output(
@@ -88,8 +88,24 @@ class AssemblyStage:
         return updated
 
 
-def _assembly_output_exists(context: PipelineContext, assembly: AssemblyPlan) -> bool:
-    return context.project.resolve(assembly.output_path).exists()
+def _assembly_output_is_current(
+    context: PipelineContext,
+    assembly: AssemblyPlan,
+    jobs: tuple[RenderJob, ...],
+) -> bool:
+    if not assembly.segment_paths:
+        return False
+    expected_segments = tuple(job.output_path for job in jobs)
+    if assembly.segment_paths != expected_segments:
+        return False
+    output_path = context.project.resolve(assembly.output_path)
+    if not output_path.exists():
+        return False
+    segment_paths = [context.project.resolve(path) for path in assembly.segment_paths]
+    if not segment_paths or any(not path.exists() for path in segment_paths):
+        return False
+    output_mtime = output_path.stat().st_mtime
+    return all(output_mtime >= path.stat().st_mtime for path in segment_paths)
 
 
 def _eligible_jobs(context: PipelineContext, jobs: tuple[RenderJob, ...], *, require_rendered: bool) -> tuple[RenderJob, ...]:

@@ -21,9 +21,9 @@ Evaluate:
 
 Use:
 
-- `approved` when the work is ready for the next gate or has only minor non-blocking notes.
-- `revise` when the issue is fixable and should be improved before publishing.
-- `blocked` when the issue prevents trustworthy or usable output.
+- Approve when the work is ready for the next gate or has only minor non-blocking notes.
+- Request revision when the issue is fixable and should be improved before publishing.
+- Block when the issue prevents trustworthy or usable output.
 
 Do not block for taste preferences alone. Do block for:
 
@@ -51,9 +51,9 @@ Avoid vague comments like "improve quality". Say what is wrong, where it is, and
 
 Score conservatively:
 
-- `0.90-1.00`: strong, publish-ready
-- `0.75-0.89`: good but may need polish
-- `0.50-0.74`: usable draft with meaningful issues
-- below `0.50`: weak, risky, or blocked
+- 0.90 to 1.00: strong, publish-ready
+- 0.75 to 0.89: good but may need polish
+- 0.50 to 0.74: usable draft with meaningful issues
+- below 0.50: weak, risky, or blocked
 
 The output should help Obify improve the production, not merely judge it.

@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
+import mimetypes
+from pathlib import Path
+import re
 from typing import Any
 
-from obify.agents import AgentContractError, AgentInput, AgentRegistry, validated_intent
+from obify.agents import AgentContractError, AgentInput, AgentMedia, AgentRegistry, validated_intent
 from obify.domain import AssetRef, Clip
 from obify.domain.motion import MotionClip, MotionPlan, MotionProviderRequest
 from obify.motion import (
@@ -12,6 +17,7 @@ from obify.motion import (
     validate_motion_director_intent,
 )
 from obify.motion.validation import MotionDirectionValidationError
+from obify.motion.providers.depthflow.presets import resolve_depthflow_preset
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 
@@ -80,7 +86,11 @@ class MotionStage:
             output_path = context.project.relative_path(
                 context.project.cache_path("motion", "clips", f"{clip.clip_id}.motion.mp4")
             )
-            params = _motion_params(context, direction=direction, capabilities=capabilities)
+            params = _motion_params(
+                context,
+                direction=direction,
+                capabilities=capabilities,
+            )
             motion_clip = MotionClip(
                 clip_id=clip.clip_id,
                 source_asset_id=asset.asset_id,
@@ -89,18 +99,21 @@ class MotionStage:
                 start_sec=round(float(clip.start_sec), 3),
                 end_sec=round(float(clip.end_sec), 3),
                 duration_sec=round(float(clip.duration_sec), 3),
-                motion_intent=str(direction.get("motion_intent") or clip.motion_style or "subtle documentary motion"),
+                motion_intent=str(
+                    direction.get("reason")
+                    or direction.get("motion_intent")
+                    or clip.motion_style
+                    or "subtle documentary motion"
+                ),
                 params=params,
-                metadata={
-                    "stage": self.name,
-                    "scene_id": clip.scene_id,
-                    "asset_path": asset.path,
-                    "source_asset_kind": asset.kind,
-                    "direction_source": direction.get("_source", "agent"),
-                    "camera_behavior": direction.get("camera_behavior"),
-                    "action_constraints": tuple(direction.get("action_constraints") or ()),
-                    "continuity_notes": tuple(direction.get("continuity_notes") or ()),
-                },
+                metadata=_metadata_payload(
+                    scene_id=clip.scene_id,
+                    asset_path=asset.path,
+                    source_asset_kind=asset.kind,
+                    direction_source=direction.get("_source", "agent"),
+                    reason=direction.get("reason") or direction.get("camera_behavior"),
+                    preset=params.get("preset"),
+                ),
             )
             motion_clips.append(motion_clip)
             requests.append(
@@ -172,39 +185,212 @@ def _motion_directions(
 ) -> dict[str, dict[str, Any]]:
     if not image_clips or agents is None or agents.get("motion_director") is None:
         return {}
-    result = agents.run(
-        AgentInput(
-            role="motion_director",
-            task="Create provider-aware motion direction for voice-timed visual clips.",
-            context={
-                "provider": capabilities.provider_id,
-                "provider_capabilities": _capability_payload(capabilities),
-                "provider_guidance": capabilities.guidance,
-                "visual_identity": context.settings.get("visual_identity", {}),
-                "clips": tuple(_clip_context(clip, assets_by_clip) for clip in image_clips),
-            },
-            constraints=(
-                "do not change the selected provider",
-                "match each supplied clip_id exactly once",
-                "do not invent durations",
-                "preserve visual continuity and source image identity",
-            ),
-        )
-    )
-    try:
-        intent = validated_intent(result, role="motion_director")
-        validate_motion_director_intent(
-            intent,
+    directions: dict[str, dict[str, Any]] = {}
+    pending: list[Clip] = []
+    for clip in image_clips:
+        cached = _load_cached_motion_direction(
+            context,
+            clip,
+            assets_by_clip=assets_by_clip,
             capabilities=capabilities,
-            expected_clip_ids=tuple(clip.clip_id for clip in image_clips),
         )
-    except (AgentContractError, MotionDirectionValidationError) as exc:
-        raise MotionStageError(f"motion_director returned unusable motion direction: {exc}") from exc
-    return {
-        str(item["clip_id"]): {**item, "_source": "motion_director"}
-        for item in intent.get("clip_directions", ())
-        if isinstance(item, dict) and item.get("clip_id")
+        if cached is None:
+            pending.append(clip)
+        else:
+            directions[clip.clip_id] = cached
+    batch_size = _motion_director_batch_size(context)
+    for batch_index, batch in enumerate(_clip_batches(tuple(pending), batch_size), start=1):
+        result = agents.run(
+            AgentInput(
+                role="motion_director",
+                task="Create provider-aware motion direction for voice-timed visual clips.",
+                context={
+                    "provider": capabilities.provider_id,
+                    "provider_capabilities": _capability_payload(capabilities),
+                    "provider_guidance": _provider_guidance(capabilities),
+                    "visual_identity": context.settings.get("visual_identity", {}),
+                    "clips": tuple(_clip_context(clip, assets_by_clip) for clip in batch),
+                    "batch": {
+                        "index": batch_index,
+                        "total": _batch_count(len(pending), batch_size),
+                    },
+                },
+                constraints=(
+                    "do not change the selected provider",
+                    "match each supplied clip_id exactly once",
+                    "do not invent durations",
+                    "preserve visual continuity and source image identity",
+                ),
+                media=_motion_media(context, batch, assets_by_clip),
+            )
+        )
+        try:
+            intent = validated_intent(result, role="motion_director")
+            validate_motion_director_intent(
+                intent,
+                capabilities=capabilities,
+                expected_clip_ids=tuple(clip.clip_id for clip in batch),
+            )
+        except (AgentContractError, MotionDirectionValidationError) as exc:
+            raise MotionStageError(f"motion_director returned unusable motion direction: {exc}") from exc
+        directions.update(
+            {
+                str(item["clip_id"]): {**item, "_source": "motion_director"}
+                for item in intent.get("clip_directions", ())
+                if isinstance(item, dict) and item.get("clip_id")
+            }
+        )
+        for clip in batch:
+            direction = directions.get(clip.clip_id)
+            if direction is not None:
+                _write_cached_motion_direction(
+                    context,
+                    clip,
+                    assets_by_clip=assets_by_clip,
+                    capabilities=capabilities,
+                    direction=direction,
+                )
+    return directions
+
+
+def _clip_batches(clips: tuple[Clip, ...], batch_size: int) -> tuple[tuple[Clip, ...], ...]:
+    return tuple(tuple(clips[index : index + batch_size]) for index in range(0, len(clips), batch_size))
+
+
+def _motion_director_batch_size(context: PipelineContext) -> int:
+    motion_config = context.settings.get("motion") if isinstance(context.settings.get("motion"), dict) else {}
+    director_config = motion_config.get("director") if isinstance(motion_config.get("director"), dict) else {}
+    configured = director_config.get("max_batch_clips")
+    if isinstance(configured, int) and not isinstance(configured, bool):
+        return max(1, min(configured, 8))
+    return 4
+
+
+def _batch_count(total: int, batch_size: int) -> int:
+    if total <= 0:
+        return 0
+    return (total + batch_size - 1) // batch_size
+
+
+def _load_cached_motion_direction(
+    context: PipelineContext,
+    clip: Clip,
+    *,
+    assets_by_clip: dict[str, tuple[AssetRef, ...]],
+    capabilities: MotionProviderCapabilities,
+) -> dict[str, Any] | None:
+    path = _motion_direction_cache_path(context, clip.clip_id)
+    if not path.exists():
+        return None
+    try:
+        data = context.manifests.read_json(path)
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
+    if data.get("fingerprint") != _motion_direction_cache_fingerprint(
+        context,
+        clip,
+        assets_by_clip=assets_by_clip,
+        capabilities=capabilities,
+    ):
+        return None
+    direction = data.get("direction")
+    if not isinstance(direction, dict) or direction.get("clip_id") != clip.clip_id:
+        return None
+    return {**direction, "_source": "motion_director"}
+
+
+def _write_cached_motion_direction(
+    context: PipelineContext,
+    clip: Clip,
+    *,
+    assets_by_clip: dict[str, tuple[AssetRef, ...]],
+    capabilities: MotionProviderCapabilities,
+    direction: dict[str, Any],
+) -> None:
+    context.manifests.write_json(
+        _motion_direction_cache_path(context, clip.clip_id),
+        {
+            "kind": "obify.v2.motion_director_clip_cache",
+            "clip_id": clip.clip_id,
+            "provider": capabilities.provider_id,
+            "fingerprint": _motion_direction_cache_fingerprint(
+                context,
+                clip,
+                assets_by_clip=assets_by_clip,
+                capabilities=capabilities,
+            ),
+            "direction": _motion_direction_cache_payload(direction, capabilities=capabilities),
+        },
+    )
+
+
+def _motion_direction_cache_path(context: PipelineContext, clip_id: str) -> Path:
+    return context.project.plans_dir / "motion-director-clips" / f"{_safe_cache_name(clip_id)}.json"
+
+
+def _motion_direction_cache_fingerprint(
+    context: PipelineContext,
+    clip: Clip,
+    *,
+    assets_by_clip: dict[str, tuple[AssetRef, ...]],
+    capabilities: MotionProviderCapabilities,
+) -> str:
+    payload = {
+        "provider": capabilities.provider_id,
+        "provider_guidance": _provider_guidance(capabilities),
+        "visual_identity": context.settings.get("visual_identity", {}),
+        "clip": _clip_context(clip, assets_by_clip),
+        "asset_signature": _clip_asset_signature(context, clip, assets_by_clip),
     }
+    encoded = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _clip_asset_signature(
+    context: PipelineContext,
+    clip: Clip,
+    assets_by_clip: dict[str, tuple[AssetRef, ...]],
+) -> dict[str, Any]:
+    asset = _asset_for_clip(clip, assets_by_clip, kind="image")
+    if asset is None:
+        return {}
+    path = context.project.resolve(asset.path)
+    try:
+        stat = path.stat()
+    except OSError:
+        return {"path": asset.path, "exists": False}
+    return {
+        "path": asset.path,
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+    }
+
+
+def _safe_cache_name(value: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", value.strip())
+    return safe.strip(".-") or "clip"
+
+
+def _motion_direction_cache_payload(
+    direction: dict[str, Any],
+    *,
+    capabilities: MotionProviderCapabilities,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "clip_id": direction.get("clip_id"),
+        "provider": capabilities.provider_id,
+        "reason": direction.get("reason") or direction.get("camera_behavior") or direction.get("motion_intent"),
+    }
+    if capabilities.provider_id == "depthflow":
+        payload["preset"] = direction.get("preset")
+    elif capabilities.provider_id == "fal":
+        payload["prompt"] = direction.get("prompt")
+        if direction.get("negative_prompt"):
+            payload["negative_prompt"] = direction.get("negative_prompt")
+        options = direction.get("options")
+        if isinstance(options, dict) and options:
+            payload["options"] = options
+    return {key: value for key, value in payload.items() if value not in (None, "", (), {})}
 
 
 def _clip_context(clip: Clip, assets_by_clip: dict[str, tuple[AssetRef, ...]]) -> dict[str, Any]:
@@ -231,6 +417,61 @@ def _clip_context(clip: Clip, assets_by_clip: dict[str, tuple[AssetRef, ...]]) -
     }
 
 
+def _motion_media(
+    context: PipelineContext,
+    image_clips: tuple[Clip, ...],
+    assets_by_clip: dict[str, tuple[AssetRef, ...]],
+) -> tuple[AgentMedia, ...]:
+    media: list[AgentMedia] = []
+    for clip in image_clips:
+        asset = _asset_for_clip(clip, assets_by_clip, kind="image")
+        if asset is None:
+            continue
+        resolved_path = context.project.resolve(asset.path)
+        media.append(
+            AgentMedia(
+                kind="image",
+                path=resolved_path.as_posix(),
+                label=clip.clip_id,
+                mime_type=_image_mime_type(resolved_path.as_posix()),
+                metadata={
+                    "clip_id": clip.clip_id,
+                    "scene_id": clip.scene_id,
+                    "asset_id": asset.asset_id,
+                    "source_path": asset.path,
+                    "width": asset.width,
+                    "height": asset.height,
+                },
+            )
+        )
+    return tuple(media)
+
+
+def _image_mime_type(path: str) -> str:
+    return mimetypes.guess_type(path)[0] or "image/png"
+
+
+def _provider_guidance(capabilities: MotionProviderCapabilities) -> dict[str, Any]:
+    guidance = dict(capabilities.guidance)
+    if capabilities.provider_id == "depthflow":
+        from obify.motion.providers.depthflow.presets import depthflow_preset_guidance, depthflow_preset_names
+
+        for key in ("provider_params", "camera_limits", "camera_behavior"):
+            guidance.pop(key, None)
+        guidance["preset_selection"] = {
+            "mode": "validated_depthflow_presets",
+            "agent_task": "choose the best validated preset by name from preset_options",
+            "current_contract": "Return one exact value from allowed_preset_names in each DepthFlow clip direction.",
+        }
+        guidance["allowed_preset_names"] = depthflow_preset_names()
+        guidance["preset_options"] = depthflow_preset_guidance()
+    return guidance
+
+
+def _metadata_payload(**values: Any) -> dict[str, Any]:
+    return {key: value for key, value in values.items() if value not in (None, "", (), {})}
+
+
 def _deterministic_direction(
     context: PipelineContext,
     *,
@@ -244,29 +485,18 @@ def _deterministic_direction(
         f"motion: {clip.motion_style}" if clip.motion_style else "subtle documentary motion",
         "keep the source image identity stable",
     ]
-    provider_params: dict[str, Any] = {}
-    if capabilities.provider_id == "depthflow":
-        provider_params = {
-            "camera": {
-                "zoom_start": 1.0,
-                "zoom_end": 1.1,
-                "offset_x": 0.0,
-                "offset_y": 0.0,
-                "steady": 0.75,
-                "focus": "subject",
-            }
-        }
-    return {
+    direction: dict[str, Any] = {
         "_source": "deterministic",
         "clip_id": clip.clip_id,
         "provider": capabilities.provider_id,
-        "motion_intent": clip.motion_style or "subtle documentary motion",
+        "reason": clip.motion_style or "subtle documentary motion",
+    }
+    if capabilities.provider_id == "depthflow":
+        return {**direction, "preset": "subject_focus_push"}
+    return {
+        **direction,
         "prompt": ", ".join(part for part in prompt_parts if part),
         "negative_prompt": _negative_prompt(context, capabilities),
-        "camera_behavior": clip.motion_style or "subtle documentary movement",
-        "action_constraints": ("no new story events", "preserve faces and hands", "no readable text"),
-        "continuity_notes": (f"source asset: {asset.asset_id}",),
-        "provider_params": provider_params,
     }
 
 
@@ -278,15 +508,39 @@ def _motion_params(
 ) -> dict[str, Any]:
     motion_config = context.settings.get("motion") if isinstance(context.settings.get("motion"), dict) else {}
     provider_config = motion_config.get(capabilities.provider_id) if isinstance(motion_config.get(capabilities.provider_id), dict) else {}
-    provider_params = direction.get("provider_params") if isinstance(direction.get("provider_params"), dict) else {}
-    params: dict[str, Any] = {**provider_config, **provider_params}
+    if capabilities.provider_id == "depthflow":
+        params = _depthflow_motion_params(provider_config, direction)
+    else:
+        options = direction.get("options") if isinstance(direction.get("options"), dict) else {}
+        legacy_params = direction.get("provider_params") if isinstance(direction.get("provider_params"), dict) else {}
+        params = {**provider_config, **legacy_params, **options}
     if capabilities.supports_prompts:
         params["prompt"] = direction.get("prompt")
     if capabilities.supports_negative_prompts:
         params["negative_prompt"] = direction.get("negative_prompt") or _negative_prompt(context, capabilities)
-    if direction.get("camera_behavior"):
-        params["camera_behavior"] = direction.get("camera_behavior")
     return {key: value for key, value in params.items() if value not in (None, "", ())}
+
+
+def _depthflow_motion_params(provider_config: dict[str, Any], direction: dict[str, Any]) -> dict[str, Any]:
+    params = {key: value for key, value in provider_config.items() if key not in {"preset", "camera"}}
+    preset_name = direction.get("preset") if isinstance(direction.get("preset"), str) else None
+    if preset_name is None:
+        configured = provider_config.get("preset")
+        preset_name = configured if isinstance(configured, str) and configured.strip() else "subject_focus_push"
+    preset = resolve_depthflow_preset(preset_name)
+    params["preset"] = preset.name
+    if preset.camera:
+        params["camera"] = dict(preset.camera)
+    params["preset_description"] = preset.description
+    if preset.scene_name:
+        params["depthflow_scene"] = preset.scene_name
+    render_settings = preset.render_settings
+    if render_settings:
+        params["preset_render"] = dict(render_settings)
+        for key, value in render_settings.items():
+            if key not in params:
+                params[key] = value
+    return params
 
 
 def _negative_prompt(context: PipelineContext, capabilities: MotionProviderCapabilities) -> str | None:

@@ -9,8 +9,11 @@ htmlcov/
 build/
 dist/
 .venv/
+.da3-venv/
 venv/
 node_modules/
 scratch/
+.matplotlib-cache/
+.uv-cache/
 tests/fixtures/tiny-video/
 .tmp/

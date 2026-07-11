@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import hashlib
 from pathlib import Path
+import re
 from typing import Any
 
 from obify.domain.motion import MotionPlan, MotionProviderRequest
@@ -13,6 +15,10 @@ from obify.motion.providers.depthflow.depth import (
 )
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
+
+
+_DEPTH_CACHE_KEY_CHARS = 12
+_DEPTH_CLIP_SLUG_CHARS = 32
 
 
 class DepthMapStageError(RuntimeError):
@@ -91,8 +97,7 @@ def _request_with_depth_map(
     source_path = context.project.resolve(request.source_path)
     key = depth_cache_key(source_path=source_path, model=model)
     depth_dir = context.project.cache_path("motion", "depth")
-    output_path = depth_dir / f"{request.clip_id}.{key[:12]}.depth.png"
-    report_path = depth_dir / f"{request.clip_id}.{key[:12]}.depth.json"
+    output_path, report_path = _depth_cache_paths(depth_dir, request, key)
     reused = cached_depth_map_is_valid(output_path, report_path)
     if not reused:
         estimator.render(source_path=source_path, output_path=output_path, report_path=report_path)
@@ -101,6 +106,23 @@ def _request_with_depth_map(
     params["depth_estimator"] = "depth_anything_v3"
     params["depth_report_path"] = context.project.relative_path(report_path)
     return replace(request, params=params), reused
+
+
+def _depth_cache_paths(depth_dir: Path, request: MotionProviderRequest, key: str) -> tuple[Path, Path]:
+    stem = f"{_short_depth_clip_slug(request.clip_id)}.{key[:_DEPTH_CACHE_KEY_CHARS]}"
+    return depth_dir / f"{stem}.depth.png", depth_dir / f"{stem}.depth.json"
+
+
+def _short_depth_clip_slug(clip_id: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", clip_id.strip())
+    slug = re.sub(r"-{2,}", "-", slug).strip(".-_")
+    if not slug:
+        return "clip"
+    if len(slug) <= _DEPTH_CLIP_SLUG_CHARS:
+        return slug
+    digest = hashlib.sha1(slug.encode("utf-8")).hexdigest()[:8]
+    prefix = slug[: _DEPTH_CLIP_SLUG_CHARS - len(digest) - 1].rstrip(".-_")
+    return f"{prefix}-{digest}"
 
 
 def _motion_enabled(settings: dict[str, Any]) -> bool:

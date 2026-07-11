@@ -5,17 +5,19 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 import zipfile
 from dataclasses import replace
 from pathlib import Path
+from typing import get_args
 
 import pytest
 import yaml
 import click
 from click.testing import CliRunner
 
-from obify.agents import AgentInput, AgentRegistry, AgentResult
+from obify.agents import AgentInput, AgentMedia, AgentRegistry, AgentResult
 from obify.agents.providers import (
     AnthropicCreativeAgent,
     FakeAgentProviderClient,
@@ -153,6 +155,7 @@ from obify.pipeline.stages import (
     ScriptQualityStage,
     SourceGroundingRepairStage,
     SoundStage,
+    SubtitleStage,
     EditorialStage,
     TimingAlignmentError,
     TimingStage,
@@ -196,6 +199,7 @@ from obify.motion.providers.fal import FalMotionProvider, FalMotionProviderError
 from obify.motion.duration import MotionDurationFitResult, split_target_duration
 from obify.motion.quality import MotionOutputInspection
 from obify.generation.providers.openai_vision import OpenAIVisionQualityReviewer
+from obify.generation.subtitles import SubtitleCue, build_subtitle_cues, format_ass, format_srt, write_subtitle_files
 from obify.app.cli.main import cli as public_cli
 
 
@@ -740,6 +744,8 @@ def test_v2_motion_provider_registry_rejects_unknown_provider() -> None:
 
 
 def test_v2_motion_director_structured_output_schema_is_registered() -> None:
+    from obify.motion.providers.depthflow.presets import DepthFlowPresetName, depthflow_preset_names
+
     output_model = output_model_for_role("motion_director")
     output_schema = output_schema_for_role("motion_director")
 
@@ -749,15 +755,97 @@ def test_v2_motion_director_structured_output_schema_is_registered() -> None:
     assert "intent" in output_schema["properties"]
     provider_values = output_schema["$defs"]["MotionDirectorIntentOutput"]["properties"]["provider"]["enum"]
     assert provider_values == ["depthflow", "fal"]
+    model_schema = output_model.model_json_schema()
+    model_clip_props = model_schema["$defs"]["MotionDirectorClipDirectionOutput"]["properties"]
+    clip_props = output_schema["$defs"]["MotionDirectorClipDirectionOutput"]["properties"]
+    assert "preset" in clip_props
+    assert get_args(DepthFlowPresetName) == depthflow_preset_names()
+    assert model_clip_props["preset"]["anyOf"][0]["enum"] == list(depthflow_preset_names())
+    assert clip_props["preset"]["anyOf"][0]["enum"] == list(depthflow_preset_names())
+    assert "camera" not in clip_props
+
+
+def test_v2_motion_director_structured_output_rejects_unknown_depthflow_preset() -> None:
+    from pydantic import ValidationError
+
+    output_model = output_model_for_role("motion_director")
+    assert output_model is not None
+
+    with pytest.raises(ValidationError, match="Input should be"):
+        output_model.model_validate(
+            {
+                "intent": {
+                    "provider": "depthflow",
+                    "clip_directions": [
+                        {
+                            "clip_id": "clip-001",
+                            "provider": "depthflow",
+                            "preset": "static_hold",
+                            "reason": "Keep the evidence still.",
+                        }
+                    ],
+                }
+            }
+        )
+
+
+def test_v2_motion_director_structured_output_wraps_root_intent_fields() -> None:
+    output_model = output_model_for_role("motion_director")
+    assert output_model is not None
+
+    parsed = output_model.model_validate(
+        {
+            "provider": "depthflow",
+            "clip_directions": [
+                {
+                    "clip_id": "clip-001",
+                    "provider": "depthflow",
+                    "preset": "ambient_depth_drift",
+                    "reason": "Keep it atmospheric.",
+                }
+            ],
+        }
+    )
+
+    assert parsed.intent.provider == "depthflow"
+    assert parsed.intent.clip_directions[0].preset == "ambient_depth_drift"
+
+
+def test_v2_creative_and_sound_director_structured_output_schemas_are_registered() -> None:
+    creative_model = output_model_for_role("creative_director")
+    creative_schema = output_schema_for_role("creative_director")
+    sound_model = output_model_for_role("sound_director")
+    sound_schema = output_schema_for_role("sound_director")
+
+    assert creative_model is not None
+    assert creative_model.__name__ == "CreativeDirectorAgentOutput"
+    assert creative_schema is not None
+    creative_ref = creative_schema["properties"]["intent"]["$ref"]
+    assert creative_ref.endswith("CreativeDirectorIntentOutput")
+
+    assert sound_model is not None
+    assert sound_model.__name__ == "SoundDirectorAgentOutput"
+    assert sound_schema is not None
+    sound_props = sound_schema["$defs"]["SoundDirectorIntentOutput"]["properties"]
+    assert {"music_beds", "ambience_beds", "sfx_moments", "mix_notes"}.issubset(sound_props)
 
 
 def test_v2_motion_director_prompt_is_provider_neutral() -> None:
     prompt = (Path("src/obify/agents/prompts/motion_director.md")).read_text(encoding="utf-8")
 
     assert "For Fal" not in prompt
-    assert "Use provider guidance from context" in prompt
-    assert "clip purpose and narration drive the creative decision" in prompt
-    assert "Return the structured fields Obify asks for" in prompt
+    assert "supplied production guidance" in prompt
+    assert "clip purpose and narration drive the motion decision" in prompt
+    assert "validated motion vocabulary" in prompt
+    assert "context" not in prompt.lower()
+    assert "provider_guidance" not in prompt
+    assert "preset_options" not in prompt
+    assert "`clip_id`" not in prompt
+    assert "`provider`" not in prompt
+    assert "`preset`" not in prompt
+    assert "`reason`" not in prompt
+    assert "prefer subject_focus_push" not in prompt.lower()
+    assert "choose from the supplied preset list" not in prompt
     assert "`motion_intent`" not in prompt
 
 
@@ -771,13 +859,10 @@ def test_v2_motion_director_intent_validation_accepts_fal_clip_directions() -> N
             {
                 "clip_id": "clip-001",
                 "provider": "fal",
-                "motion_intent": "slow anxious push-in",
                 "prompt": "Slow documentary push-in on a tired person holding a phone; keep face and hands stable.",
                 "negative_prompt": "distorted hands, extra fingers, readable text, watermark",
-                "camera_behavior": "slow push-in with slight parallax",
-                "action_constraints": ["no new objects", "no readable screen text"],
-                "continuity_notes": ["preserve the source character identity"],
-                "provider_params": {"model": "fal-ai/kling-video/v2.1/master/image-to-video"},
+                "options": {"model": "fal-ai/kling-video/v2.1/master/image-to-video"},
+                "reason": "Close phone/face shot, so keep motion subtle and identity stable.",
             }
         ],
     }
@@ -788,10 +873,10 @@ def test_v2_motion_director_intent_validation_accepts_fal_clip_directions() -> N
         expected_clip_ids=("clip-001",),
     )
 
-    assert validated["clip_directions"][0]["motion_intent"] == "slow anxious push-in"
+    assert validated["clip_directions"][0]["options"]["model"] == "fal-ai/kling-video/v2.1/master/image-to-video"
 
 
-def test_v2_motion_director_intent_validation_accepts_depthflow_camera_params() -> None:
+def test_v2_motion_director_intent_validation_accepts_depthflow_preset() -> None:
     from obify.motion import resolve_motion_provider_capabilities, validate_motion_director_intent
 
     intent = {
@@ -801,21 +886,8 @@ def test_v2_motion_director_intent_validation_accepts_depthflow_camera_params() 
             {
                 "clip_id": "clip-001",
                 "provider": "depthflow",
-                "motion_intent": "slow investigative push-in",
-                "camera_behavior": "slow push-in with subtle parallax",
-                "action_constraints": ["do not create new action"],
-                "continuity_notes": ["keep source composition stable"],
-                "provider_params": {
-                    "preset": "cinematic_push",
-                    "camera": {
-                        "zoom_start": 1.0,
-                        "zoom_end": 1.12,
-                        "offset_x": 0.03,
-                        "offset_y": -0.02,
-                        "steady": 0.75,
-                        "focus": "subject",
-                    },
-                },
+                "preset": "subject_focus_push",
+                "reason": "Close phone/face shot, so use a validated subject-focused push-in.",
             }
         ],
     }
@@ -826,7 +898,7 @@ def test_v2_motion_director_intent_validation_accepts_depthflow_camera_params() 
         expected_clip_ids=("clip-001",),
     )
 
-    assert validated["clip_directions"][0]["provider_params"]["camera"]["zoom_end"] == 1.12
+    assert validated["clip_directions"][0]["preset"] == "subject_focus_push"
 
 
 def test_v2_motion_director_intent_validation_rejects_depthflow_text_video_fields() -> None:
@@ -852,7 +924,7 @@ def test_v2_motion_director_intent_validation_rejects_depthflow_text_video_field
         validate_motion_director_intent(intent, capabilities=resolve_motion_provider_capabilities("depthflow"))
 
 
-def test_v2_motion_director_intent_validation_rejects_bad_depthflow_camera_values() -> None:
+def test_v2_motion_director_intent_validation_rejects_depthflow_provider_params() -> None:
     from obify.motion import (
         MotionDirectionValidationError,
         resolve_motion_provider_capabilities,
@@ -871,7 +943,99 @@ def test_v2_motion_director_intent_validation_rejects_bad_depthflow_camera_value
         ],
     }
 
-    with pytest.raises(MotionDirectionValidationError, match="zoom_end must be between"):
+    with pytest.raises(MotionDirectionValidationError, match="must not include provider_params"):
+        validate_motion_director_intent(intent, capabilities=resolve_motion_provider_capabilities("depthflow"))
+
+
+def test_v2_motion_director_intent_validation_rejects_raw_depthflow_camera_values() -> None:
+    from obify.motion import (
+        MotionDirectionValidationError,
+        resolve_motion_provider_capabilities,
+        validate_motion_director_intent,
+    )
+
+    intent = {
+        "provider": "depthflow",
+        "clip_directions": [
+            {
+                "clip_id": "clip-001",
+                "provider": "depthflow",
+                "motion_intent": "wide image parallax",
+                "camera": {"offset_x": 0.2},
+            }
+        ],
+    }
+
+    with pytest.raises(MotionDirectionValidationError, match="must choose preset, not raw camera values"):
+        validate_motion_director_intent(intent, capabilities=resolve_motion_provider_capabilities("depthflow"))
+
+
+def test_v2_motion_director_intent_validation_rejects_unapproved_depthflow_preset() -> None:
+    from obify.motion import (
+        MotionDirectionValidationError,
+        resolve_motion_provider_capabilities,
+        validate_motion_director_intent,
+    )
+
+    intent = {
+        "provider": "depthflow",
+        "clip_directions": [
+            {
+                "clip_id": "clip-001",
+                "provider": "depthflow",
+                "preset": "micro_parallax_left",
+                "reason": "Use parallax.",
+            }
+        ],
+    }
+
+    with pytest.raises(MotionDirectionValidationError, match="must be one of"):
+        validate_motion_director_intent(intent, capabilities=resolve_motion_provider_capabilities("depthflow"))
+
+
+def test_v2_motion_director_intent_validation_rejects_depthflow_preset_alias() -> None:
+    from obify.motion import (
+        MotionDirectionValidationError,
+        resolve_motion_provider_capabilities,
+        validate_motion_director_intent,
+    )
+
+    intent = {
+        "provider": "depthflow",
+        "clip_directions": [
+            {
+                "clip_id": "clip-001",
+                "provider": "depthflow",
+                "preset": "gentle_reveal",
+                "reason": "A gentle reveal supports the narration.",
+            }
+        ],
+    }
+
+    with pytest.raises(MotionDirectionValidationError, match="must be one of"):
+        validate_motion_director_intent(intent, capabilities=resolve_motion_provider_capabilities("depthflow"))
+
+
+def test_v2_motion_director_intent_validation_rejects_depthflow_fake_camera_controls() -> None:
+    from obify.motion import (
+        MotionDirectionValidationError,
+        resolve_motion_provider_capabilities,
+        validate_motion_director_intent,
+    )
+
+    intent = {
+        "provider": "depthflow",
+        "clip_directions": [
+            {
+                "clip_id": "clip-001",
+                "provider": "depthflow",
+                "motion_intent": "focus on the face",
+                "provider_params": {"camera": {"focus": "face"}},
+            }
+        ],
+    }
+
+    with pytest.raises(MotionDirectionValidationError, match="must not include provider_params"):
         validate_motion_director_intent(intent, capabilities=resolve_motion_provider_capabilities("depthflow"))
 
 
@@ -953,6 +1117,53 @@ def test_v2_motion_stage_creates_requests_from_resolved_image_assets(tmp_path: P
     assert result.motion.requests[0].duration_sec == 4.25
 
 
+def test_v2_motion_stage_depthflow_deterministic_default_uses_visible_push(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={"motion": {"enabled": True, "provider": "depthflow"}},
+    )
+    image = context.project.root / "cache" / "assets" / "image" / "visual-001.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"image")
+    state = PipelineState(
+        clips=ClipPlan(
+            clips=(
+                Clip(
+                    clip_id="clip-001",
+                    scene_id="scene-001",
+                    start_sec=0.0,
+                    end_sec=3.0,
+                    narration="One more check.",
+                    visual_brief="A person checking a phone.",
+                ),
+            )
+        ),
+        assets=AssetPlan(
+            assets=(
+                AssetRef(
+                    asset_id="visual-001",
+                    kind="image",
+                    path="cache/assets/image/visual-001.png",
+                    beat_id="clip-001",
+                    metadata={"clip_id": "clip-001"},
+                ),
+            )
+        ),
+    )
+
+    result = MotionStage().run(context, state)
+
+    assert result.motion is not None
+    assert result.motion.provider == "depthflow"
+    assert result.motion.clips[0].params["preset"] == "subject_focus_push"
+    assert result.motion.clips[0].params["depthflow_scene"] == "subject_focus_push"
+    assert "camera" not in result.motion.clips[0].params
+    assert "preset_safe_crop" not in result.motion.clips[0].params
+    assert result.motion.requests[0].params["preset"] == "subject_focus_push"
+    assert result.motion.clips[0].metadata["direction_source"] == "deterministic"
+
+
 def test_v2_motion_stage_uses_motion_director_agent_directions(tmp_path: Path) -> None:
     class _FakeMotionDirectorAgent:
         name = "fake_motion_director"
@@ -962,6 +1173,13 @@ def test_v2_motion_stage_uses_motion_director_agent_directions(tmp_path: Path) -
             assert inputs.context["provider"] == "fal"
             assert inputs.context["provider_guidance"]["prompt"]
             assert inputs.context["clips"][0]["clip_id"] == "clip-001"
+            assert len(inputs.media) == 1
+            assert inputs.media[0].kind == "image"
+            assert inputs.media[0].label == "clip-001"
+            assert Path(inputs.media[0].path) == expected_image_path
+            assert inputs.media[0].mime_type == "image/png"
+            assert inputs.media[0].metadata["asset_id"] == "visual-001"
+            assert inputs.media[0].metadata["clip_id"] == "clip-001"
             return AgentResult(
                 intent={
                     "provider": "fal",
@@ -969,13 +1187,10 @@ def test_v2_motion_stage_uses_motion_director_agent_directions(tmp_path: Path) -
                         {
                             "clip_id": "clip-001",
                             "provider": "fal",
-                            "motion_intent": "quiet dread push-in",
                             "prompt": "A restrained push-in that makes the phone feel heavier in the hand.",
                             "negative_prompt": "distorted hands, watermark",
-                            "camera_behavior": "slow push-in",
-                            "action_constraints": ["no new objects"],
-                            "continuity_notes": ["keep the same tired expression"],
-                            "provider_params": {"seed": 12},
+                            "options": {"seed": 12},
+                            "reason": "Close phone/face shot, so use a slow push-in without changing identity.",
                         }
                     ],
                 }
@@ -986,6 +1201,9 @@ def test_v2_motion_stage_uses_motion_director_agent_directions(tmp_path: Path) -
         episode_id="episode-001",
         settings={"motion": {"enabled": True, "provider": "fal", "fal": {"model": "fal-model"}}},
     )
+    expected_image_path = context.project.root / "cache" / "assets" / "image" / "visual-001.png"
+    expected_image_path.parent.mkdir(parents=True)
+    expected_image_path.write_bytes(b"image")
     state = PipelineState(
         clips=ClipPlan(
             clips=(
@@ -1016,9 +1234,12 @@ def test_v2_motion_stage_uses_motion_director_agent_directions(tmp_path: Path) -
     result = MotionStage(agents=registry).run(context, state)
 
     assert result.motion is not None
-    assert result.motion.clips[0].motion_intent == "quiet dread push-in"
+    assert result.motion.clips[0].motion_intent == "Close phone/face shot, so use a slow push-in without changing identity."
     assert result.motion.clips[0].params["prompt"] == "A restrained push-in that makes the phone feel heavier in the hand."
     assert result.motion.clips[0].params["seed"] == 12
+    assert "camera_behavior" not in result.motion.clips[0].params
+    assert "stage" not in result.motion.clips[0].metadata
+    assert result.motion.clips[0].metadata["reason"] == "Close phone/face shot, so use a slow push-in without changing identity."
     assert result.motion.clips[0].metadata["direction_source"] == "motion_director"
 
 
@@ -1031,7 +1252,32 @@ def test_v2_motion_stage_uses_depthflow_motion_director_camera_params(tmp_path: 
             assert inputs.context["provider"] == "depthflow"
             assert inputs.context["provider_capabilities"]["runs_locally"] is True
             assert "prompt" not in inputs.context["provider_guidance"]
+            assert "camera_limits" not in inputs.context["provider_guidance"]
+            assert "provider_params" not in inputs.context["provider_guidance"]
+            assert "camera_behavior" not in inputs.context["provider_guidance"]
+            assert inputs.context["provider_guidance"]["preset_selection"]["mode"] == "validated_depthflow_presets"
+            preset_options = inputs.context["provider_guidance"]["preset_options"]
+            expected_names = [
+                "subject_focus_push",
+                "horizontal_parallax",
+                "vertical_parallax",
+                "slow_reveal_push",
+                "ambient_depth_drift",
+                "diagonal_parallax",
+                "pressure_drift_push",
+                "breathing_depth_sway",
+                "orbital_parallax",
+            ]
+            assert inputs.context["provider_guidance"]["allowed_preset_names"] == tuple(expected_names)
+            assert [item["name"] for item in preset_options] == expected_names
+            assert all("camera" not in item for item in preset_options)
+            assert all("approved" not in item for item in preset_options)
             assert inputs.context["clips"][0]["clip_id"] == "clip-001"
+            assert len(inputs.media) == 1
+            assert inputs.media[0].kind == "image"
+            assert inputs.media[0].label == "clip-001"
+            assert Path(inputs.media[0].path) == expected_image_path
+            assert inputs.media[0].metadata["asset_id"] == "visual-001"
             return AgentResult(
                 intent={
                     "provider": "depthflow",
@@ -1039,21 +1285,8 @@ def test_v2_motion_stage_uses_depthflow_motion_director_camera_params(tmp_path: 
                         {
                             "clip_id": "clip-001",
                             "provider": "depthflow",
-                            "motion_intent": "investigative depth push",
-                            "camera_behavior": "slow push-in with subtle rightward parallax",
-                            "action_constraints": ["keep the phone and face stable"],
-                            "continuity_notes": ["preserve the original lighting"],
-                            "provider_params": {
-                                "preset": "cinematic_push",
-                                "camera": {
-                                    "zoom_start": 1.0,
-                                    "zoom_end": 1.14,
-                                    "offset_x": 0.04,
-                                    "offset_y": -0.01,
-                                    "steady": 0.8,
-                                    "focus": "phone",
-                                },
-                            },
+                            "preset": "subject_focus_push",
+                            "reason": "Close phone/face shot, so use validated subject-focused push-in.",
                         }
                     ],
                 }
@@ -1067,16 +1300,25 @@ def test_v2_motion_stage_uses_depthflow_motion_director_camera_params(tmp_path: 
                 "enabled": True,
                 "provider": "depthflow",
                 "depthflow": {
-                    "preset": "cinematic_push",
                     "estimator": "depth_anything_v2",
                     "fps": 30,
                     "width": 1920,
                     "height": 1080,
                     "ssaa": 1.5,
+                    "camera": {
+                        "zoom_start": 1.0,
+                        "zoom_end": 1.02,
+                        "offset_x": 0.0,
+                        "offset_y": 0.0,
+                        "steady": 0.95,
+                    },
                 },
             }
         },
     )
+    expected_image_path = context.project.root / "cache" / "assets" / "image" / "visual-001.png"
+    expected_image_path.parent.mkdir(parents=True)
+    expected_image_path.write_bytes(b"image")
     state = PipelineState(
         clips=ClipPlan(
             clips=(
@@ -1108,13 +1350,135 @@ def test_v2_motion_stage_uses_depthflow_motion_director_camera_params(tmp_path: 
 
     assert result.motion is not None
     assert result.motion.provider == "depthflow"
-    assert result.motion.clips[0].motion_intent == "investigative depth push"
+    assert result.motion.clips[0].motion_intent == "Close phone/face shot, so use validated subject-focused push-in."
     assert result.motion.clips[0].params["estimator"] == "depth_anything_v2"
-    assert result.motion.clips[0].params["camera"]["zoom_end"] == 1.14
-    assert result.motion.clips[0].params["camera_behavior"] == "slow push-in with subtle rightward parallax"
+    assert result.motion.clips[0].params["preset"] == "subject_focus_push"
+    assert result.motion.clips[0].params["depthflow_scene"] == "subject_focus_push"
+    assert "camera" not in result.motion.clips[0].params
+    assert result.motion.clips[0].params["quality"] == 0.65
+    assert result.motion.clips[0].params["preset_render"] == {
+        "ssaa": 1.5,
+        "quality": 0.65,
+        "encoder_preset": "slow",
+    }
+    assert "camera" not in result.motion.requests[0].params
+    assert result.motion.requests[0].params["preset"] == "subject_focus_push"
+    assert result.motion.requests[0].params["estimator"] == "depth_anything_v2"
+    assert result.motion.requests[0].params["width"] == 1920
+    assert result.motion.requests[0].params["ssaa"] == 1.5
+    assert "preset_requires_overscan" not in result.motion.requests[0].params
+    assert "preset_safe_crop" not in result.motion.requests[0].params
+    assert "preset_risk" not in result.motion.requests[0].params
+    assert "camera_behavior" not in result.motion.clips[0].params
+    assert "camera_behavior" not in result.motion.requests[0].params
+    assert "stage" not in result.motion.clips[0].metadata
+    assert result.motion.clips[0].metadata["reason"] == "Close phone/face shot, so use validated subject-focused push-in."
+    assert result.motion.clips[0].metadata["preset"] == "subject_focus_push"
+    assert "preset_requires_overscan" not in result.motion.clips[0].metadata
+    assert "preset_safe_crop" not in result.motion.clips[0].metadata
+    assert "preset_risk" not in result.motion.clips[0].metadata
     assert "prompt" not in result.motion.clips[0].params
     assert "negative_prompt" not in result.motion.clips[0].params
     assert result.motion.clips[0].metadata["direction_source"] == "motion_director"
+
+
+def test_v2_motion_stage_batches_multimodal_motion_director_inputs(tmp_path: Path) -> None:
+    class _BatchingMotionDirectorAgent:
+        name = "batching_motion_director"
+        role = "motion_director"
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[tuple[str, ...], tuple[str | None, ...], dict]] = []
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            clip_ids = tuple(str(clip["clip_id"]) for clip in inputs.context["clips"])
+            self.calls.append((clip_ids, tuple(media.label for media in inputs.media), inputs.context["batch"]))
+            return AgentResult(
+                intent={
+                    "provider": "depthflow",
+                    "clip_directions": [
+                        {
+                            "clip_id": clip_id,
+                            "provider": "depthflow",
+                            "reason": "Image supports gentle parallax.",
+                            "preset": "subject_focus_push",
+                        }
+                        for clip_id in clip_ids
+                    ],
+                }
+            )
+
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={
+            "motion": {
+                "enabled": True,
+                "provider": "depthflow",
+                "director": {"max_batch_clips": 2},
+            }
+        },
+    )
+    clips = []
+    assets = []
+    for index in range(5):
+        clip_id = f"clip-{index + 1:03d}"
+        asset_path = f"cache/assets/image/visual-{index + 1:03d}.png"
+        resolved_path = context.project.root / asset_path
+        resolved_path.parent.mkdir(parents=True, exist_ok=True)
+        resolved_path.write_bytes(b"image")
+        clips.append(
+            Clip(
+                clip_id=clip_id,
+                scene_id="scene-001",
+                start_sec=float(index),
+                end_sec=float(index + 1),
+                narration=f"Narration {index + 1}",
+                visual_brief=f"Visual {index + 1}",
+            )
+        )
+        assets.append(
+            AssetRef(
+                asset_id=f"visual-{index + 1:03d}",
+                kind="image",
+                path=asset_path,
+                beat_id=clip_id,
+                metadata={"clip_id": clip_id},
+            )
+        )
+    agent = _BatchingMotionDirectorAgent()
+    registry = AgentRegistry(agents={}).with_agent(agent)
+    state = PipelineState(clips=ClipPlan(clips=tuple(clips)), assets=AssetPlan(assets=tuple(assets)))
+
+    result = MotionStage(agents=registry).run(context, state)
+
+    assert [call[0] for call in agent.calls] == [
+        ("clip-001", "clip-002"),
+        ("clip-003", "clip-004"),
+        ("clip-005",),
+    ]
+    assert [call[1] for call in agent.calls] == [
+        ("clip-001", "clip-002"),
+        ("clip-003", "clip-004"),
+        ("clip-005",),
+    ]
+    assert [call[2] for call in agent.calls] == [
+        {"index": 1, "total": 3},
+        {"index": 2, "total": 3},
+        {"index": 3, "total": 3},
+    ]
+    assert result.motion is not None
+    assert len(result.motion.clips) == 5
+    assert all(clip.metadata["direction_source"] == "motion_director" for clip in result.motion.clips)
+    assert (context.project.plans_dir / "motion-director-clips" / "clip-001.json").exists()
+
+    agent.calls.clear()
+    cached_result = MotionStage(agents=registry).run(context, state)
+
+    assert agent.calls == []
+    assert cached_result.motion is not None
+    assert len(cached_result.motion.clips) == 5
+    assert all(clip.metadata["direction_source"] == "motion_director" for clip in cached_result.motion.clips)
 
 
 def test_v2_motion_stage_skips_video_assets(tmp_path: Path) -> None:
@@ -1157,11 +1521,13 @@ def test_v2_motion_stage_skips_video_assets(tmp_path: Path) -> None:
     assert result.motion.metadata["skipped_clips"][0]["reason"] == "video_asset"
 
 
-def test_v2_standard_pipeline_runs_motion_after_assets() -> None:
+def test_v2_standard_pipeline_runs_motion_after_visual_repair() -> None:
     names = tuple(stage.name for stage in build_production_stages(ProductionPipelineOptions()))
 
     assert "motion" in names
-    assert names.index("assets") < names.index("motion") < names.index("visual_quality")
+    assert names.index("assets") < names.index("visual_quality") < names.index("visual_repair") < names.index("motion")
+    assert names.index("motion") < names.index("depth_maps") < names.index("motion_render")
+    assert names.index("assembly") < names.index("audio_mix") < names.index("subtitles") < names.index("review")
 
 
 def test_v2_pipeline_orchestrator_persists_stage_snapshots(tmp_path: Path) -> None:
@@ -1375,6 +1741,21 @@ def test_v2_resume_dry_run_reports_next_missing_stage() -> None:
     assert dry_run.next_stage == "production_brief"
     assert dry_run.remaining_stages[0] == "production_brief"
     assert dry_run.remaining_stages[-1] == "review"
+
+
+def test_v2_resume_dry_run_reports_subtitles_after_audio_mix() -> None:
+    state = PipelineState(
+        assembly=AssemblyPlan(
+            segment_paths=("cache/renders/scene.mp4",),
+            output_path="dist/final.audio.mp4",
+            metadata={"audio_mix_status": "mixed"},
+        ),
+    )
+
+    dry_run = plan_resume_dry_run(state, stage_order=("audio_mix", "subtitles", "review"))
+
+    assert dry_run.next_stage == "subtitles"
+    assert dry_run.remaining_stages[0] == "subtitles"
 
 
 def test_v2_resume_option_flags_are_stage_specific() -> None:
@@ -1781,6 +2162,87 @@ def test_v2_provider_backed_creative_agent_maps_pydantic_structured_result() -> 
     assert result.intent["story_arc"] == ["hook", "evidence"]
     assert result.confidence == 0.81
     assert result.metadata["provider"] == "test_agent_sdk"
+
+
+def test_v2_provider_backed_creative_agent_passes_media_manifest_to_provider() -> None:
+    client = FakeAgentProviderClient(
+        {
+            "intent": {
+                "provider": "depthflow",
+                "clip_directions": [
+                    {
+                        "clip_id": "clip-001",
+                        "provider": "depthflow",
+                        "motion_intent": "subtle push-in based on the final still",
+                    }
+                ],
+            },
+        }
+    )
+    agent = ProviderBackedCreativeAgent(
+        role="motion_director",
+        model="gpt-test",
+        client=client,
+        provider="test_agent_sdk",
+    )
+    media = (
+        AgentMedia(
+            kind="image",
+            path="cache/assets/image/visual-001.png",
+            label="clip-001",
+            mime_type="image/png",
+            metadata={"asset_id": "visual-001"},
+        ),
+    )
+
+    result = agent.run(
+        AgentInput(
+            role="motion_director",
+            task="Create provider-aware motion direction.",
+            context={"provider": "depthflow"},
+            media=media,
+        )
+    )
+
+    prompt_payload = json.loads(client.calls[0]["prompt"])
+    assert result.intent["provider"] == "depthflow"
+    assert client.calls[0]["media"] == media
+    assert prompt_payload["media"][0]["kind"] == "image"
+    assert prompt_payload["media"][0]["label"] == "clip-001"
+    assert prompt_payload["media"][0]["path"] == "cache/assets/image/visual-001.png"
+    assert prompt_payload["media"][0]["metadata"]["asset_id"] == "visual-001"
+
+
+def test_v2_openai_agent_runner_input_keeps_text_only_prompt() -> None:
+    from obify.agents.providers.openai import _runner_input
+
+    assert _runner_input("plain prompt", media=()) == "plain prompt"
+
+
+def test_v2_openai_agent_runner_input_encodes_image_media(tmp_path: Path) -> None:
+    from obify.agents.providers.openai import _runner_input
+
+    image_path = tmp_path / "visual-001.png"
+    image_path.write_bytes(b"image-bytes")
+
+    payload = _runner_input(
+        "motion prompt",
+        media=(
+            AgentMedia(
+                kind="image",
+                path=image_path.as_posix(),
+                label="clip-001",
+                mime_type="image/png",
+            ),
+        ),
+    )
+
+    assert isinstance(payload, list)
+    content = payload[0]["content"]
+    assert content[0] == {"type": "input_text", "text": "motion prompt"}
+    assert content[1] == {"type": "input_text", "text": "Attached image: clip-001"}
+    assert content[2]["type"] == "input_image"
+    assert content[2]["image_url"] == "data:image/png;base64,aW1hZ2UtYnl0ZXM="
 
 
 
@@ -3411,6 +3873,198 @@ def test_v2_voiceover_stage_creates_alignment_from_provider_words(tmp_path: Path
     assert result.require_timing().metadata["allocation"] == "voiceover_alignment"
     assert result.require_timing().cues[0].start_sec == 0.1
     assert result.require_timing().cues[1].start_sec == 1.35
+
+
+def test_v2_subtitle_cues_prefer_word_alignment() -> None:
+    alignment = VoiceoverAlignment(
+        voiceover_asset_id="voiceover-main",
+        duration_sec=4.0,
+        source="elevenlabs_forced_alignment",
+        segments=(
+            VoiceoverAlignmentSegment(
+                segment_id="alignment-001",
+                scene_id="scene-001",
+                script_segment_id="seg-001",
+                start_sec=0.1,
+                end_sec=3.1,
+                text="First scene opens softly before the reveal lands.",
+                metadata={
+                    "word_timings": (
+                        {"text": "First", "start_sec": 0.1, "end_sec": 0.35},
+                        {"text": "scene", "start_sec": 0.4, "end_sec": 0.65},
+                        {"text": "opens", "start_sec": 0.7, "end_sec": 1.0},
+                        {"text": "softly", "start_sec": 1.05, "end_sec": 1.35},
+                        {"text": "before", "start_sec": 1.5, "end_sec": 1.85},
+                        {"text": "the", "start_sec": 1.9, "end_sec": 2.05},
+                        {"text": "reveal", "start_sec": 2.1, "end_sec": 2.45},
+                        {"text": "lands.", "start_sec": 2.5, "end_sec": 3.1},
+                    )
+                },
+            ),
+        ),
+    )
+
+    cues = build_subtitle_cues(voiceover_alignment=alignment, max_words_per_cue=4)
+
+    assert [cue.source for cue in cues] == ["word_alignment", "word_alignment"]
+    assert cues[0].start_sec == 0.1
+    assert cues[0].end_sec == 1.35
+    assert cues[0].text == "First scene opens softly"
+    assert cues[1].text == "before the reveal lands."
+    assert cues[0].metadata["alignment_source"] == "elevenlabs_forced_alignment"
+    assert cues[0].metadata["word_timings"] == [
+        {"text": "First", "start_sec": 0.1, "end_sec": 0.35},
+        {"text": "scene", "start_sec": 0.4, "end_sec": 0.65},
+        {"text": "opens", "start_sec": 0.7, "end_sec": 1.0},
+        {"text": "softly", "start_sec": 1.05, "end_sec": 1.35},
+    ]
+
+
+def test_v2_subtitle_cues_fall_back_to_segment_alignment() -> None:
+    alignment = VoiceoverAlignment(
+        voiceover_asset_id="voiceover-main",
+        duration_sec=6.0,
+        source="elevenlabs_character_alignment",
+        segments=(
+            VoiceoverAlignmentSegment(
+                segment_id="alignment-001",
+                scene_id="scene-001",
+                script_segment_id="seg-001",
+                start_sec=0.0,
+                end_sec=6.0,
+                text="A longer narration line needs readable caption chunks for the final video.",
+            ),
+        ),
+    )
+
+    cues = build_subtitle_cues(voiceover_alignment=alignment, max_words_per_cue=6)
+
+    assert [cue.source for cue in cues] == ["segment_alignment", "segment_alignment"]
+    assert cues[0].start_sec == 0.0
+    assert cues[-1].end_sec == 6.0
+    assert cues[0].script_segment_id == "seg-001"
+    assert cues[0].metadata["alignment_segment_id"] == "alignment-001"
+
+
+def test_v2_subtitle_cues_can_use_script_estimates_without_alignment() -> None:
+    script = ScriptPlan(
+        title="Estimated Subtitles",
+        segments=(
+            ScriptSegment(
+                segment_id="seg-001",
+                scene_id="scene-001",
+                text="Estimated captions still give the review video something useful.",
+                estimated_duration_sec=4.0,
+            ),
+        ),
+    )
+
+    cues = build_subtitle_cues(script=script, max_words_per_cue=6)
+
+    assert cues
+    assert cues[0].source == "script_estimate"
+    assert cues[0].start_sec == 0.0
+    assert cues[-1].end_sec == 4.0
+    assert cues[0].metadata["estimated_duration_sec"] == 4.0
+
+
+def test_v2_subtitle_srt_formatter_outputs_subrip_blocks() -> None:
+    cues = (
+        SubtitleCue(
+            cue_id="subtitle-001",
+            start_sec=0.12,
+            end_sec=2.345,
+            text="First caption line.",
+            source="word_alignment",
+        ),
+        SubtitleCue(
+            cue_id="subtitle-002",
+            start_sec=62.0,
+            end_sec=64.5,
+            text="Second line\ncontinues cleanly.",
+            source="word_alignment",
+        ),
+    )
+
+    output = format_srt(cues)
+
+    assert output == (
+        "1\n"
+        "00:00:00,120 --> 00:00:02,345\n"
+        "First caption line.\n\n"
+        "2\n"
+        "00:01:02,000 --> 00:01:04,500\n"
+        "Second line\n"
+        "continues cleanly.\n"
+    )
+
+
+def test_v2_subtitle_ass_formatter_outputs_styled_events() -> None:
+    cues = (
+        SubtitleCue(
+            cue_id="subtitle-001",
+            start_sec=0.12,
+            end_sec=2.345,
+            text="First {caption}\nline.",
+            source="word_alignment",
+        ),
+    )
+
+    output = format_ass(cues)
+
+    assert "[V4+ Styles]" in output
+    assert "Style: ObifyCaption,Arial,64" in output
+    assert "Dialogue: 0,0:00:00.12,0:00:02.35,ObifyCaption" in output
+    assert r"First \{caption\}\Nline." in output
+
+
+def test_v2_subtitle_ass_formatter_outputs_dynamic_word_highlights() -> None:
+    cues = (
+        SubtitleCue(
+            cue_id="subtitle-001",
+            start_sec=0.0,
+            end_sec=1.7,
+            text="to expect rewards without effort.",
+            source="word_alignment",
+            metadata={
+                "word_timings": [
+                    {"text": "to", "start_sec": 0.0, "end_sec": 0.12},
+                    {"text": "expect", "start_sec": 0.12, "end_sec": 0.45},
+                    {"text": "rewards", "start_sec": 0.45, "end_sec": 0.9},
+                    {"text": "without", "start_sec": 0.9, "end_sec": 1.25},
+                    {"text": "effort.", "start_sec": 1.25, "end_sec": 1.7},
+                ]
+            },
+        ),
+    )
+
+    output = format_ass(cues)
+
+    assert "Dialogue: 0,0:00:00.00,0:00:01.70,ObifyCaption" in output
+    assert "Dialogue: 1,0:00:00.45,0:00:00.90,ObifyCaption" in output
+    assert r"{\alpha&H00&\1c&H0047C2FF&\bord5}rewards{\alpha&HFF&}" in output
+
+
+def test_v2_subtitle_file_writer_creates_srt_and_ass(tmp_path: Path) -> None:
+    cues = (
+        SubtitleCue(
+            cue_id="subtitle-001",
+            start_sec=0.0,
+            end_sec=1.5,
+            text="Ready for review.",
+            source="segment_alignment",
+        ),
+    )
+    srt_path = tmp_path / "episode-001" / "dist" / "final.srt"
+    ass_path = tmp_path / "episode-001" / "dist" / "final.ass"
+
+    result = write_subtitle_files(cues, srt_path=srt_path, ass_path=ass_path)
+
+    assert result.cue_count == 1
+    assert result.srt_path == srt_path
+    assert result.ass_path == ass_path
+    assert srt_path.read_text(encoding="utf-8").startswith("1\n00:00:00,000 --> 00:00:01,500")
+    assert "Ready for review." in ass_path.read_text(encoding="utf-8")
 
 
 def test_v2_timing_stage_blocks_inconsistent_voiceover_alignment() -> None:
@@ -5715,6 +6369,37 @@ def test_v2_motion_quality_inspects_depthflow_provider_report(
     assert inspection.metadata["provider_report"]["returncode"] == 1
 
 
+def test_v2_motion_quality_flags_rendered_but_visually_static_clip(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from obify.motion import quality as motion_quality_module
+
+    output_path = tmp_path / "clip-001.motion.mp4"
+    output_path.write_bytes(b"mp4")
+    monkeypatch.setattr(
+        motion_quality_module,
+        "_probe_media",
+        lambda _path, *, ffprobe_exe: {
+            "format": {"duration": "4.0"},
+            "streams": [{"codec_type": "video", "width": 1920, "height": 1080}],
+        },
+    )
+    monkeypatch.setattr(motion_quality_module, "_black_frame_ratio", lambda *_args, **_kwargs: 0.0)
+    monkeypatch.setattr(
+        motion_quality_module,
+        "_motion_change_metrics",
+        lambda *_args, **_kwargs: {"mean_abs_diff": 0.01, "changed_pixel_ratio": 0.005},
+    )
+
+    inspection = motion_quality_module.inspect_motion_output(output_path, expected_duration_sec=4.0)
+
+    assert inspection.status == "failed"
+    assert "low_motion_change" in inspection.issues
+    assert inspection.metadata is not None
+    assert inspection.metadata["motion_change"]["mean_abs_diff"] == 0.01
+
+
 def test_v2_motion_render_stage_reuses_matching_cached_motion_result(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     image_path = context.project.root / "cache" / "assets" / "image" / "visual-001.png"
@@ -5776,6 +6461,73 @@ def test_v2_motion_render_stage_reuses_matching_cached_motion_result(tmp_path: P
     assert second.motion.metadata["motion_render_new_count"] == 0
 
 
+def test_v2_motion_render_stage_rerenders_when_cached_provider_report_is_missing(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    image_path = context.project.root / "cache" / "assets" / "image" / "visual-001.png"
+    image_path.parent.mkdir(parents=True)
+    image_path.write_bytes(b"png")
+    calls: list[str] = []
+
+    class _FakeMotionProvider:
+        def render(self, request: MotionProviderRequest) -> MotionProviderResult:
+            calls.append(request.clip_id)
+            output_path = context.project.resolve(request.output_path)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(b"motion mp4")
+            report_path = context.project.cache_path("motion", "provider", f"{request.clip_id}.depthflow.json")
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            report_path.write_text('{"status":"rendered"}', encoding="utf-8")
+            return MotionProviderResult(
+                request_id=request.request_id,
+                clip_id=request.clip_id,
+                provider=request.provider,
+                output_path=request.output_path,
+                status="rendered",
+                duration_sec=request.duration_sec,
+                report_path=context.project.relative_path(report_path),
+            )
+
+    request = MotionProviderRequest(
+        request_id="motion-request-001",
+        clip_id="clip-001",
+        provider="depthflow",
+        source_path="cache/assets/image/visual-001.png",
+        output_path="cache/motion/clips/clip-001.motion.mp4",
+        duration_sec=4.0,
+        params={"camera": {"zoom_start": 1.0, "zoom_end": 1.04}},
+        metadata={"source_asset_id": "visual-001", "scene_id": "scene-001"},
+    )
+    motion = MotionPlan(
+        provider="depthflow",
+        clips=(
+            MotionClip(
+                clip_id="clip-001",
+                source_asset_id="visual-001",
+                provider="depthflow",
+                output_path=request.output_path,
+                start_sec=0.0,
+                end_sec=4.0,
+                duration_sec=4.0,
+                motion_intent="slow push",
+                params=request.params,
+            ),
+        ),
+        requests=(request,),
+    )
+    stage = MotionRenderStage(providers={"depthflow": _FakeMotionProvider()}, execute=True)
+
+    first = stage.run(context, PipelineState(motion=motion))
+    report_path = context.project.resolve(first.motion.results[0].report_path or "")
+    report_path.unlink()
+    second = stage.run(context, first)
+
+    assert calls == ["clip-001", "clip-001"]
+    assert second.motion is not None
+    assert second.motion.results[0].metadata["motion_cache"]["status"] == "rendered"
+    assert second.motion.metadata["motion_render_reused_count"] == 0
+    assert second.motion.metadata["motion_render_new_count"] == 1
+
+
 def test_v2_motion_render_stage_registers_depthflow_provider_from_settings(tmp_path: Path) -> None:
     from obify.motion.providers import DepthFlowMotionProvider
     from obify.pipeline.stages.render.motion_render_stage import _providers_for_context
@@ -5805,6 +6557,233 @@ def test_v2_motion_render_stage_registers_depthflow_provider_from_settings(tmp_p
     assert depthflow.executable == "custom-depthflow"
     assert depthflow.keep_provider_raw is True
     assert depthflow.timeout_sec == 42
+
+
+def test_v2_depthflow_preset_registry_exposes_approved_safe_moves() -> None:
+    from obify.motion.providers import (
+        DEPTHFLOW_RENDER_DEFAULTS,
+        depthflow_preset_guidance,
+        depthflow_preset_names,
+        resolve_depthflow_preset,
+        resolve_depthflow_preset_camera,
+    )
+
+    names = depthflow_preset_names()
+    guidance = depthflow_preset_guidance()
+    camera = resolve_depthflow_preset_camera("subject_focus_push")
+
+    assert names == (
+        "subject_focus_push",
+        "horizontal_parallax",
+        "vertical_parallax",
+        "slow_reveal_push",
+        "ambient_depth_drift",
+        "diagonal_parallax",
+        "pressure_drift_push",
+        "breathing_depth_sway",
+        "orbital_parallax",
+    )
+    assert guidance[0] == {
+        "name": "subject_focus_push",
+        "description": resolve_depthflow_preset("subject_focus_push").description,
+        "render_mode": "depth_scene",
+    }
+    assert camera == {}
+    assert resolve_depthflow_preset("subject_focus_push").render == {}
+    assert DEPTHFLOW_RENDER_DEFAULTS == {
+        "ssaa": 1.5,
+        "quality": 0.65,
+        "encoder_preset": "slow",
+    }
+    assert resolve_depthflow_preset("subject_focus_push").render_settings == DEPTHFLOW_RENDER_DEFAULTS
+    subject = resolve_depthflow_preset("subject_focus_push")
+    parallax = resolve_depthflow_preset("horizontal_parallax")
+    vertical = resolve_depthflow_preset("vertical_parallax")
+    reveal = resolve_depthflow_preset("slow_reveal_push")
+    drift = resolve_depthflow_preset("ambient_depth_drift")
+    diagonal = resolve_depthflow_preset("diagonal_parallax")
+    pressure = resolve_depthflow_preset("pressure_drift_push")
+    sway = resolve_depthflow_preset("breathing_depth_sway")
+    orbital = resolve_depthflow_preset("orbital_parallax")
+    assert subject.scene is None
+    assert subject.scene_name == "subject_focus_push"
+    assert parallax.scene is None
+    assert parallax.scene_name == "horizontal_parallax"
+    assert vertical.scene is None
+    assert vertical.scene_name == "vertical_parallax"
+    assert reveal.scene is None
+    assert reveal.scene_name == "slow_reveal_push"
+    assert drift.scene is None
+    assert drift.scene_name == "ambient_depth_drift"
+    assert diagonal.scene is None
+    assert diagonal.scene_name == "diagonal_parallax"
+    assert pressure.scene is None
+    assert pressure.scene_name == "pressure_drift_push"
+    assert sway.scene is None
+    assert sway.scene_name == "breathing_depth_sway"
+    assert orbital.scene is None
+    assert orbital.scene_name == "orbital_parallax"
+    renderer_source = Path("src/obify/motion/providers/depthflow/scene_renderer.py").read_text(encoding="utf-8")
+    for name in names:
+        assert f'"{name}"' not in renderer_source
+    assert "def _move_t(" in renderer_source
+    assert "_RENDER_DURATION_SEC = max(0.1, float(args.duration))" in renderer_source
+    assert not Path("src/obify/motion/providers/depthflow/scene_ids.py").exists()
+
+
+def test_v2_depthflow_preset_registry_rejects_removed_presets() -> None:
+    from obify.motion.providers import (
+        DepthFlowPresetError,
+        depthflow_preset_names,
+        resolve_depthflow_preset,
+    )
+
+    assert depthflow_preset_names() == (
+        "subject_focus_push",
+        "horizontal_parallax",
+        "vertical_parallax",
+        "slow_reveal_push",
+        "ambient_depth_drift",
+        "diagonal_parallax",
+        "pressure_drift_push",
+        "breathing_depth_sway",
+        "orbital_parallax",
+    )
+    for removed in ("hold_still", "subtle_dolly_in", "gentle_dolly_in", "slow_pressure_push", "subtle_dolly_out", "micro_parallax_left"):
+        with pytest.raises(DepthFlowPresetError, match="must be one of"):
+            resolve_depthflow_preset(removed)
+
+
+def test_v2_depthflow_preset_camera_resolution_returns_empty_copy_for_depth_scenes() -> None:
+    from obify.motion.providers import resolve_depthflow_preset, resolve_depthflow_preset_camera
+
+    camera = resolve_depthflow_preset_camera("subject_focus_push")
+    camera["zoom_end"] = 9.0
+
+    assert resolve_depthflow_preset("subject_focus_push").camera == {}
+
+
+def _load_depthflow_preset_scratch_module():
+    path = Path("scratch/depthflow-lab/depthflow_preset_tester.py")
+    spec = importlib.util.spec_from_file_location("depthflow_preset_tester_scratch", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_v2_depthflow_preset_scratch_builds_review_manifest_from_motion_plan(tmp_path: Path) -> None:
+    from obify.motion.providers.depthflow.depth import depth_cache_key
+
+    scratch = _load_depthflow_preset_scratch_module()
+    episode = tmp_path / "episode-001"
+    context = PipelineContext(project_root=episode, episode_id="episode-001")
+    context.ensure_structure()
+    image = episode / "cache" / "assets" / "image" / "visual-001.png"
+    image.parent.mkdir(parents=True, exist_ok=True)
+    image.write_bytes(b"png")
+    key = depth_cache_key(source_path=image, model="depth-anything/DA3MONO-LARGE")
+    depth = episode / "cache" / "motion" / "depth" / f"clip-001.{key[:12]}.depth.png"
+    depth.parent.mkdir(parents=True, exist_ok=True)
+    depth.write_bytes(b"depth")
+    motion_plan = {
+        "requests": [
+            {
+                "clip_id": "clip-001",
+                "provider": "depthflow",
+                "source_path": "cache/assets/image/visual-001.png",
+                "params": {},
+            }
+        ]
+    }
+    (episode / "cache" / "plans" / "motion-plan.json").write_text(json.dumps(motion_plan), encoding="utf-8")
+
+    run = scratch.run_depthflow_preset_scratch(
+        context,
+        options=scratch.DepthFlowPresetScratchOptions(
+            max_images=1,
+            presets=("subject_focus_push",),
+            output_name="scratch-review",
+        ),
+    )
+
+    manifest = json.loads(run.manifest_path.read_text(encoding="utf-8"))
+
+    assert run.executed is False
+    assert len(run.requests) == 1
+    assert run.requests[0].params["preset"] == "subject_focus_push"
+    assert run.requests[0].params["depth_path"] == "cache/motion/depth/clip-001." + key[:12] + ".depth.png"
+    assert run.requests[0].output_path == "cache/reviews/scratch-review/clip-001.subject_focus_push.mp4"
+    assert run.requests[0].params["depthflow_scene"] == "subject_focus_push"
+    assert "camera" not in run.requests[0].params
+    assert run.requests[0].params["render"]["quality"] == 0.65
+    assert manifest["kind"] == "obify.v2.depthflow_preset_scratch"
+    assert manifest["executed"] is False
+    assert manifest["sample_count"] == 1
+    assert manifest["preset_count"] == 1
+    assert manifest["requests"][0]["preset"] == "subject_focus_push"
+    assert manifest["requests"][0]["depth_path"] == run.requests[0].params["depth_path"]
+
+
+def test_v2_depthflow_preset_scratch_executes_with_injected_provider(tmp_path: Path) -> None:
+    scratch = _load_depthflow_preset_scratch_module()
+    episode = tmp_path / "episode-001"
+    context = PipelineContext(project_root=episode, episode_id="episode-001")
+    image = episode / "cache" / "assets" / "image" / "visual-001.png"
+    image.parent.mkdir(parents=True, exist_ok=True)
+    image.write_bytes(b"png")
+    calls: list[MotionProviderRequest] = []
+
+    class _FakeProvider:
+        def render(self, request: MotionProviderRequest) -> MotionProviderResult:
+            calls.append(request)
+            return MotionProviderResult(
+                request_id=request.request_id,
+                clip_id=request.clip_id,
+                provider=request.provider,
+                output_path=request.output_path,
+                status="rendered",
+                duration_sec=request.duration_sec,
+                report_path="cache/motion/provider/report.json",
+            )
+
+    run = scratch.run_depthflow_preset_scratch(
+        context,
+        options=scratch.DepthFlowPresetScratchOptions(
+            max_images=1,
+            presets=("subject_focus_push", "horizontal_parallax"),
+            execute=True,
+        ),
+        provider=_FakeProvider(),
+    )
+    manifest = json.loads(run.manifest_path.read_text(encoding="utf-8"))
+
+    assert len(calls) == 2
+    assert len(run.results) == 2
+    assert manifest["executed"] is True
+    assert [item["status"] for item in manifest["results"]] == ["rendered", "rendered"]
+
+
+def test_v2_depthflow_preset_scratch_rejects_removed_preset_names(tmp_path: Path) -> None:
+    from obify.motion.providers import DepthFlowPresetError
+
+    scratch = _load_depthflow_preset_scratch_module()
+    episode = tmp_path / "episode-001"
+    context = PipelineContext(project_root=episode, episode_id="episode-001")
+    image = episode / "cache" / "assets" / "image" / "visual-001.png"
+    image.parent.mkdir(parents=True, exist_ok=True)
+    image.write_bytes(b"png")
+
+    with pytest.raises(DepthFlowPresetError, match="must be one of"):
+        scratch.run_depthflow_preset_scratch(
+            context,
+            options=scratch.DepthFlowPresetScratchOptions(
+                max_images=1,
+                presets=("micro_parallax_left",),
+            ),
+        )
 
 
 def test_v2_motion_render_stage_supports_legacy_depthflow_executable_setting(tmp_path: Path) -> None:
@@ -6046,6 +7025,194 @@ def test_v2_audio_mix_stage_maps_sound_design_metadata_to_mix_inputs(tmp_path: P
     assert inputs[2].volume < inputs[1].volume
     assert inputs[3].duck_under_voiceover is False
     assert inputs[3].volume > inputs[2].volume
+
+
+def test_v2_subtitle_stage_burns_captioned_video_and_writes_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from obify.pipeline.stages.render import subtitle_stage as subtitle_module
+
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    final_path = context.project.dist_dir / "final.audio.mp4"
+    final_path.parent.mkdir(parents=True)
+    final_path.write_bytes(b"video")
+    burn_calls: list[tuple[Path, Path, Path]] = []
+
+    def _fake_burn(ffmpeg_exe: str, *, source_path: Path, subtitle_path: Path, output_path: Path):
+        del ffmpeg_exe
+        burn_calls.append((source_path, subtitle_path, output_path))
+        output_path.write_bytes(b"captioned-video")
+        return subprocess.CompletedProcess(["ffmpeg"], 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subtitle_module, "_burn_in_subtitles", _fake_burn)
+    alignment = VoiceoverAlignment(
+        voiceover_asset_id="voiceover-main",
+        duration_sec=2.5,
+        source="elevenlabs_forced_alignment",
+        segments=(
+            VoiceoverAlignmentSegment(
+                segment_id="alignment-001",
+                scene_id="scene-001",
+                script_segment_id="seg-001",
+                start_sec=0.0,
+                end_sec=2.5,
+                text="First caption lands cleanly.",
+                metadata={
+                    "word_timings": (
+                        {"text": "First", "start_sec": 0.0, "end_sec": 0.3},
+                        {"text": "caption", "start_sec": 0.35, "end_sec": 0.8},
+                        {"text": "lands", "start_sec": 0.85, "end_sec": 1.2},
+                        {"text": "cleanly.", "start_sec": 1.25, "end_sec": 2.5},
+                    )
+                },
+            ),
+        ),
+    )
+    state = PipelineState(
+        script=ScriptPlan(
+            title="Captioned",
+            segments=(ScriptSegment(segment_id="seg-001", scene_id="scene-001", text="First caption lands cleanly."),),
+        ),
+        voiceover_alignment=alignment,
+        assembly=AssemblyPlan(
+            output_path="dist/final.audio.mp4",
+            metadata={"audio_mix_status": "mixed"},
+        ),
+    )
+
+    result = SubtitleStage().run(context, state)
+
+    assert result.assembly is not None
+    assert result.assembly.subtitle_path == "dist/final.srt"
+    assert result.assembly.output_path == "dist/final.audio.captioned.mp4"
+    assert result.assembly.metadata["subtitle_status"] == "burned_in"
+    assert result.assembly.metadata["subtitle_cue_count"] == 1
+    assert result.assembly.metadata["subtitle_source"] == "word_alignment"
+    assert result.assembly.metadata["subtitle_ass_path"] == "dist/final.ass"
+    assert result.assembly.metadata["subtitle_captioned_path"] == "dist/final.audio.captioned.mp4"
+    assert result.assembly.metadata["subtitle_burn_status"] == "burned_in"
+    assert result.artifacts["subtitles"]["status"] == "burned_in"
+    assert result.artifacts["subtitles"]["burn_status"] == "burned_in"
+    assert result.artifacts["subtitles"]["captioned_video_path"] == "dist/final.audio.captioned.mp4"
+    assert result.artifact_registry.get("subtitles-srt") is not None
+    assert result.artifact_registry.get("subtitles-ass") is not None
+    assert result.artifact_registry.get("assembly-final-captioned") is not None
+    assert burn_calls == [
+        (
+            context.project.root / "dist" / "final.audio.mp4",
+            context.project.root / "dist" / "final.ass",
+            context.project.root / "dist" / "final.audio.captioned.mp4",
+        )
+    ]
+    assert (context.project.root / "dist" / "final.audio.captioned.mp4").read_bytes() == b"captioned-video"
+    assert (context.project.root / "dist" / "final.srt").read_text(encoding="utf-8").startswith(
+        "1\n00:00:00,000 --> 00:00:02,500"
+    )
+    assert "First caption lands cleanly." in (context.project.root / "dist" / "final.ass").read_text(encoding="utf-8")
+    report = json.loads((context.project.root / "cache" / "reviews" / "subtitles.json").read_text(encoding="utf-8"))
+    assert report["status"] == "burned_in"
+    assert report["source"] == "word_alignment"
+    assert report["cue_count"] == 1
+    assert report["srt_path"] == "dist/final.srt"
+    assert report["burn_status"] == "burned_in"
+    assert report["captioned_video_path"] == "dist/final.audio.captioned.mp4"
+
+
+def test_v2_subtitle_stage_keeps_sidecars_when_video_source_is_missing(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        script=ScriptPlan(
+            title="Captioned",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="Missing source still gets sidecars.",
+                    estimated_duration_sec=2.0,
+                ),
+            ),
+        ),
+        assembly=AssemblyPlan(output_path="dist/final.audio.mp4", metadata={"audio_mix_status": "mixed"}),
+    )
+
+    result = SubtitleStage().run(context, state)
+
+    assert result.assembly is not None
+    assert result.assembly.output_path == "dist/final.audio.mp4"
+    assert result.assembly.subtitle_path == "dist/final.srt"
+    assert result.assembly.metadata["subtitle_status"] == "written"
+    assert result.assembly.metadata["subtitle_burn_status"] == "skipped"
+    assert result.assembly.metadata["subtitle_burn_skip_reason"] == "missing_video_source"
+    assert (context.project.root / "dist" / "final.srt").exists()
+    assert (context.project.root / "dist" / "final.ass").exists()
+    report = json.loads((context.project.root / "cache" / "reviews" / "subtitles.json").read_text(encoding="utf-8"))
+    assert report["status"] == "written"
+    assert report["burn_status"] == "skipped"
+    assert report["burn_skip_reason"] == "missing_video_source"
+
+
+def test_v2_subtitle_stage_records_burn_failure_without_losing_sidecars(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from obify.pipeline.stages.render import subtitle_stage as subtitle_module
+
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    final_path = context.project.dist_dir / "final.audio.mp4"
+    final_path.parent.mkdir(parents=True)
+    final_path.write_bytes(b"video")
+
+    def _fake_burn(ffmpeg_exe: str, *, source_path: Path, subtitle_path: Path, output_path: Path):
+        del ffmpeg_exe, source_path, subtitle_path, output_path
+        return subprocess.CompletedProcess(["ffmpeg"], 1, stdout="", stderr="subtitle filter failed")
+
+    monkeypatch.setattr(subtitle_module, "_burn_in_subtitles", _fake_burn)
+    state = PipelineState(
+        script=ScriptPlan(
+            title="Captioned",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="Failure still leaves sidecars.",
+                    estimated_duration_sec=2.0,
+                ),
+            ),
+        ),
+        assembly=AssemblyPlan(output_path="dist/final.audio.mp4", metadata={"audio_mix_status": "mixed"}),
+    )
+
+    result = SubtitleStage().run(context, state)
+
+    assert result.assembly is not None
+    assert result.assembly.output_path == "dist/final.audio.mp4"
+    assert result.assembly.metadata["subtitle_status"] == "written"
+    assert result.assembly.metadata["subtitle_burn_status"] == "failed"
+    assert result.assembly.metadata["subtitle_burn_error"] == "subtitle filter failed"
+    assert result.artifact_registry.get("assembly-final-captioned") is None
+    assert (context.project.root / "dist" / "final.srt").exists()
+    assert (context.project.root / "dist" / "final.ass").exists()
+    report = json.loads((context.project.root / "cache" / "reviews" / "subtitles.json").read_text(encoding="utf-8"))
+    assert report["status"] == "written"
+    assert report["burn_status"] == "failed"
+    assert report["burn_error"] == "subtitle filter failed"
+
+
+def test_v2_subtitle_stage_skips_when_no_cues_are_available(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(assembly=AssemblyPlan(output_path="dist/final.mp4"))
+
+    result = SubtitleStage().run(context, state)
+
+    assert result.assembly is not None
+    assert result.assembly.subtitle_path is None
+    assert result.assembly.metadata["subtitle_status"] == "skipped"
+    assert result.assembly.metadata["subtitle_cue_count"] == 0
+    assert result.artifacts["subtitles"]["reason"] == "no_subtitle_cues"
+    report = json.loads((context.project.root / "cache" / "reviews" / "subtitles.json").read_text(encoding="utf-8"))
+    assert report["status"] == "skipped"
+    assert report["skip_reason"] == "no_subtitle_cues"
 
 
 def test_v2_human_approval_records_publishable_final(tmp_path: Path) -> None:
@@ -7210,6 +8377,65 @@ def test_v2_production_pipeline_preset_can_execute_render_jobs(tmp_path: Path) -
     assert (context.project.root / result.assembly.segment_paths[0]).exists()
 
 
+def test_v2_assembly_stage_rebuilds_stale_final_when_segments_are_newer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from obify.pipeline.stages.render import assembly_stage as assembly_module
+
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    segment = context.project.root / "cache" / "renders" / "scene-001.ffmpeg.mp4"
+    segment.parent.mkdir(parents=True, exist_ok=True)
+    segment.write_bytes(b"fresh-scene")
+    final = context.project.root / "dist" / "final.mp4"
+    final.parent.mkdir(parents=True, exist_ok=True)
+    final.write_bytes(b"stale-final")
+    old_time = time.time() - 100
+    new_time = time.time()
+    os.utime(final, (old_time, old_time))
+    os.utime(segment, (new_time, new_time))
+    calls: list[tuple[str, ...]] = []
+
+    def _fake_assemble_final_output(
+        fake_context: PipelineContext,
+        *,
+        jobs: tuple[RenderJob, ...],
+        output_path: Path,
+        ffmpeg_exe: str,
+    ) -> tuple[str, str | None]:
+        calls.append(tuple(job.output_path for job in jobs))
+        output_path.write_bytes(b"rebuilt-final")
+        return "assembled", None
+
+    monkeypatch.setattr(assembly_module, "_assemble_final_output", _fake_assemble_final_output)
+    state = PipelineState(
+        render=RenderPlan(
+            jobs=(
+                RenderJob(
+                    job_id="render-scene-001",
+                    renderer="ffmpeg",
+                    scene_id="scene-001",
+                    output_path="cache/renders/scene-001.ffmpeg.mp4",
+                    duration_sec=3.0,
+                    status="rendered",
+                ),
+            )
+        ),
+        assembly=AssemblyPlan(
+            segment_paths=("cache/renders/scene-001.ffmpeg.mp4",),
+            output_path="dist/final.mp4",
+            metadata={"final_output_status": "assembled"},
+        ),
+    )
+
+    result = AssemblyStage(require_rendered=True).run(context, state)
+
+    assert calls == [("cache/renders/scene-001.ffmpeg.mp4",)]
+    assert final.read_bytes() == b"rebuilt-final"
+    assert result.assembly is not None
+    assert result.assembly.metadata["final_output_status"] == "assembled"
+
+
 def test_v2_agent_and_storage_boundaries_construct() -> None:
     result = AgentResult(intent={"tone": "cinematic"}, notes=("draft",))
     project = ProjectRef(root=Path("."), episode_id="ep-001")
@@ -7412,16 +8638,15 @@ def test_init_channel_and_episode_scaffold_motion_defaults(tmp_path: Path) -> No
         assert config["motion"]["provider"] == "depthflow"
         assert config["motion"]["keep_provider_raw"] is False
         assert config["motion"]["depthflow"]["exe"] is None
-        assert config["motion"]["depthflow"]["preset"] == "cinematic_push"
+        assert "preset" not in config["motion"]["depthflow"]
         assert config["motion"]["depthflow"]["estimator"] == "depth_anything_v2"
         assert config["motion"]["depthflow"]["fps"] == 30
         assert config["motion"]["depthflow"]["width"] == 1920
         assert config["motion"]["depthflow"]["height"] == 1080
         assert config["motion"]["depthflow"]["ssaa"] == 1.5
-        assert config["motion"]["depthflow"]["depth_anything_v3"]["python"] is None
-        assert config["motion"]["depthflow"]["depth_anything_v3"]["model"] == "depth-anything/DA3MONO-LARGE"
-        assert config["motion"]["depthflow"]["depth_anything_v3"]["device"] == "auto"
-        assert config["motion"]["depthflow"]["depth_anything_v3"]["timeout_sec"] == 1800
+        assert "depth_anything_v3" not in config["motion"]["depthflow"]
+        assert "scene_executable" not in config["motion"]["depthflow"]
+        assert "scene_python" not in config["motion"]["depthflow"]
         assert config["motion"]["fal"]["model"] == "fal-ai/kling-video/v2.1/master/image-to-video"
         assert config["motion"]["fal"]["negative_prompt"] == "distorted hands, extra fingers, text, watermark"
 
@@ -9725,7 +10950,6 @@ def test_v2_depthflow_command_builder_uses_chained_cli(tmp_path: Path) -> None:
         output_path=output.as_posix(),
         duration_sec=4.25,
         params={
-            "preset": "cinematic_push",
             "estimator": "depth_anything_v2",
             "fps": 30,
             "width": 1920,
@@ -9737,6 +10961,9 @@ def test_v2_depthflow_command_builder_uses_chained_cli(tmp_path: Path) -> None:
                 "offset_x": 0.04,
                 "offset_y": -0.02,
                 "steady": 0.8,
+                "focus": 0.42,
+                "height": 0.24,
+                "isometric": 0.45,
             },
         },
     )
@@ -9752,9 +10979,23 @@ def test_v2_depthflow_command_builder_uses_chained_cli(tmp_path: Path) -> None:
 
     assert command[:4] == ["depthflow", "input", "--image", source.as_posix()]
     assert command[command.index("--depth") + 1] == depth.as_posix()
-    assert "zoom" in command
+    height_index = command.index("height")
+    focus_index = command.index("focus")
+    isometric_index = command.index("isometric")
+    assert command[height_index - 2 : height_index + 3] == ["set", "--target", "height", "--value", "0.24"]
+    assert command[focus_index - 2 : focus_index + 3] == ["set", "--target", "focus", "--value", "0.42"]
+    assert command[isometric_index - 2 : isometric_index + 3] == ["set", "--target", "isometric", "--value", "0.45"]
+    assert "dolly" in command
     assert "horizontal" in command
     assert "vertical" in command
+    horizontal_segment = command[command.index("horizontal") : command.index("vertical")]
+    assert "--steady" in horizontal_segment
+    assert horizontal_segment[horizontal_segment.index("--steady") + 1] == "0.8"
+    assert "--isometric" in horizontal_segment
+    assert horizontal_segment[horizontal_segment.index("--isometric") + 1] == "0.45"
+    dolly_segment = command[command.index("dolly") : command.index("horizontal")]
+    assert "--focus" not in dolly_segment
+    assert "--isometric" in command
     assert "h264" in command
     assert "main" in command
     assert command[command.index("--time") + 1] == "4.250"
@@ -9763,6 +11004,207 @@ def test_v2_depthflow_command_builder_uses_chained_cli(tmp_path: Path) -> None:
     assert command[command.index("--height") + 1] == "1080"
     assert command[command.index("--fps") + 1] == "30"
     assert command[command.index("--ssaa") + 1] == "1.5"
+
+
+def test_v2_depthflow_command_builder_uses_production_safe_default_camera_motion(tmp_path: Path) -> None:
+    from obify.motion.providers import build_depthflow_command
+
+    source = tmp_path / "source.png"
+    output = tmp_path / "motion.mp4"
+    request = MotionProviderRequest(
+        request_id="motion-request-001",
+        clip_id="clip-001",
+        provider="depthflow",
+        source_path=source.as_posix(),
+        output_path=output.as_posix(),
+        duration_sec=4.25,
+        params={},
+    )
+
+    command = build_depthflow_command(
+        request,
+        source_path=source,
+        output_path=output,
+        executable="depthflow",
+        duration_sec=4.25,
+    )
+
+    dolly_index = command.index("dolly")
+    assert 0.18 <= float(command[dolly_index + 2]) <= 1.05
+    assert "horizontal" not in command
+    assert "vertical" not in command
+
+
+def test_v2_depthflow_command_builder_supports_raw_parallax_camera_values(tmp_path: Path) -> None:
+    from obify.motion.providers import build_depthflow_command
+
+    source = tmp_path / "source.png"
+    output = tmp_path / "motion.mp4"
+    request = MotionProviderRequest(
+        request_id="motion-request-001",
+        clip_id="clip-001",
+        provider="depthflow",
+        source_path=source.as_posix(),
+        output_path=output.as_posix(),
+        duration_sec=5.0,
+        params={
+            "camera": {
+                "zoom_start": 1.0,
+                "zoom_end": 1.1,
+                "offset_x": 0.02,
+                "offset_y": -0.02,
+                "steady": 0.6,
+                "focus": 0.44,
+                "height": 0.2,
+                "isometric": 0.5,
+            },
+        },
+    )
+
+    command = build_depthflow_command(
+        request,
+        source_path=source,
+        output_path=output,
+        executable="depthflow",
+        duration_sec=5.0,
+    )
+
+    assert "dolly" in command
+    assert "horizontal" in command
+    assert "vertical" in command
+    assert command[command.index("height") - 2 : command.index("height") + 3] == ["set", "--target", "height", "--value", "0.2"]
+    assert command[command.index("focus") - 2 : command.index("focus") + 3] == ["set", "--target", "focus", "--value", "0.44"]
+    assert command[command.index("isometric") - 2 : command.index("isometric") + 3] == ["set", "--target", "isometric", "--value", "0.5"]
+    horizontal_segment = command[command.index("horizontal") : command.index("vertical")]
+    assert "--isometric" in horizontal_segment
+    assert horizontal_segment[horizontal_segment.index("--isometric") + 1] == "0.5"
+    assert command[command.index("dolly") + 1] == "--intensity"
+    assert "--focus" not in command
+
+
+def test_v2_depthflow_scene_command_builder_uses_custom_depth_scene(tmp_path: Path) -> None:
+    from obify.motion.providers import build_depthflow_scene_command
+
+    source = tmp_path / "source.png"
+    depth = tmp_path / "source.depth.png"
+    output = tmp_path / "motion.mp4"
+    request = MotionProviderRequest(
+        request_id="motion-request-001",
+        clip_id="clip-001",
+        provider="depthflow",
+        source_path=source.as_posix(),
+        output_path=output.as_posix(),
+        duration_sec=5.0,
+        params={
+            "render": {"width": 1280, "height": 720, "fps": 30, "ssaa": 1.5, "quality": 0.65},
+            "depthflow_scene": "subject_focus_push",
+        },
+    )
+
+    command = build_depthflow_scene_command(
+        request,
+        source_path=source,
+        output_path=output,
+        executable="python",
+        scene_name="subject_focus_push",
+        duration_sec=5.0,
+        depth_path=depth,
+    )
+
+    assert command[0] == "python"
+    assert command[1].endswith("scene_renderer.py")
+    assert command[command.index("--image") + 1] == source.as_posix()
+    assert command[command.index("--depth") + 1] == depth.as_posix()
+    assert command[command.index("--output") + 1] == output.as_posix()
+    assert command[command.index("--scene") + 1] == "subject_focus_push"
+    assert command[command.index("--duration") + 1] == "5.000"
+    assert command[command.index("--width") + 1] == "1280"
+    assert command[command.index("--height") + 1] == "720"
+    assert command[command.index("--fps") + 1] == "30"
+    assert command[command.index("--ssaa") + 1] == "1.5"
+    assert command[command.index("--quality") + 1] == "0.65"
+
+
+def test_v2_depthflow_command_builder_uses_raw_offset_camera_values(tmp_path: Path) -> None:
+    from obify.motion.providers import build_depthflow_command
+
+    source = tmp_path / "source.png"
+    output = tmp_path / "motion.mp4"
+    request = MotionProviderRequest(
+        request_id="motion-request-001",
+        clip_id="clip-001",
+        provider="depthflow",
+        source_path=source.as_posix(),
+        output_path=output.as_posix(),
+        duration_sec=5.0,
+        params={
+            "camera": {
+                "zoom_start": 1.0,
+                "zoom_end": 1.0,
+                "offset_x": 0.02,
+                "steady": 0.85,
+                "focus": 0.5,
+                "isometric": 0.55,
+            }
+        },
+    )
+
+    command = build_depthflow_command(
+        request,
+        source_path=source,
+        output_path=output,
+        executable="depthflow",
+        duration_sec=5.0,
+    )
+
+    assert "horizontal" in command
+    assert "set" in command
+    assert command[command.index("focus") - 2 : command.index("focus") + 3] == ["set", "--target", "focus", "--value", "0.5"]
+    assert command[command.index("isometric") - 2 : command.index("isometric") + 3] == ["set", "--target", "isometric", "--value", "0.55"]
+    assert "dolly" not in command
+
+
+def test_v2_depthflow_command_builder_honors_raw_still_hold_camera_values(tmp_path: Path) -> None:
+    from obify.motion.providers import build_depthflow_command
+
+    source = tmp_path / "source.png"
+    output = tmp_path / "motion.mp4"
+    request = MotionProviderRequest(
+        request_id="motion-request-001",
+        clip_id="clip-001",
+        provider="depthflow",
+        source_path=source.as_posix(),
+        output_path=output.as_posix(),
+        duration_sec=5.0,
+        params={
+            "camera": {
+                "zoom_start": 1.0,
+                "zoom_end": 1.0,
+                "offset_x": 0.0,
+                "offset_y": 0.0,
+                "steady": 1.0,
+                "focus": 0.5,
+                "height": 0.0,
+                "isometric": 0.6,
+            }
+        },
+    )
+
+    command = build_depthflow_command(
+        request,
+        source_path=source,
+        output_path=output,
+        executable="depthflow",
+        duration_sec=5.0,
+    )
+
+    assert "dolly" not in command
+    assert "zoom" not in command
+    assert "horizontal" not in command
+    assert "vertical" not in command
+    assert command[command.index("height") - 2 : command.index("height") + 3] == ["set", "--target", "height", "--value", "0"]
+    assert command[command.index("focus") - 2 : command.index("focus") + 3] == ["set", "--target", "focus", "--value", "0.5"]
+    assert command[command.index("isometric") - 2 : command.index("isometric") + 3] == ["set", "--target", "isometric", "--value", "0.6"]
 
 
 def test_v2_depthflow_motion_provider_writes_output_and_report(tmp_path: Path) -> None:
@@ -9810,11 +11252,10 @@ def test_v2_depthflow_motion_provider_writes_output_and_report(tmp_path: Path) -
         output_path="cache/motion/clips/clip-001.motion.mp4",
         duration_sec=3.5,
         params={
-            "preset": "documentary_pullback",
             "fps": 24,
             "width": 1280,
             "height": 720,
-            "camera": {"zoom_start": 1.12, "zoom_end": 1.0},
+            "camera": {"zoom_start": 1.0, "zoom_end": 1.12},
         },
     )
 
@@ -9841,6 +11282,131 @@ def test_v2_depthflow_motion_provider_writes_output_and_report(tmp_path: Path) -
     assert not raw_output.exists()
     assert report["duration_fit"]["operation"] == "fake_fit"
     assert result.metadata["duration_adapter"] == "_FakeDurationAdapter"
+
+
+def test_v2_depthflow_motion_provider_routes_depth_scene_requests(tmp_path: Path) -> None:
+    from obify.motion.providers import DepthFlowCommandResult, DepthFlowMotionProvider
+
+    source = tmp_path / "cache" / "assets" / "image" / "visual-001.png"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"png")
+    scene_python = tmp_path / "python.exe"
+    scene_python.write_text("fake", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    class _FakeDepthFlowRunner:
+        def run(self, command: list[str], *, timeout_sec: float) -> DepthFlowCommandResult:
+            calls.append(command)
+            output_path = Path(command[command.index("--output") + 1])
+            output_path.write_bytes(b"scene-mp4")
+            return DepthFlowCommandResult(returncode=0, stdout="ok", stderr="", elapsed_sec=1.25)
+
+    request = MotionProviderRequest(
+        request_id="motion-request-001",
+        clip_id="clip-001",
+        provider="depthflow",
+        source_path="cache/assets/image/visual-001.png",
+        output_path="cache/motion/clips/clip-001.motion.mp4",
+        duration_sec=3.5,
+        params={
+            "depthflow_scene": "subject_focus_push",
+            "render": {"width": 1280, "height": 720},
+        },
+    )
+
+    result = DepthFlowMotionProvider(
+        root=tmp_path,
+        executable="missing-depthflow",
+        scene_executable=scene_python.as_posix(),
+        runner=_FakeDepthFlowRunner(),
+        duration_adapter=None,
+    ).render(request)
+
+    assert result.status == "rendered"
+    assert calls and calls[0][0] == scene_python.as_posix()
+    assert calls[0][1].endswith("scene_renderer.py")
+    assert calls[0][calls[0].index("--scene") + 1] == "subject_focus_push"
+    assert Path(result.output_path).read_bytes() == b"scene-mp4"
+    assert result.metadata["render_mode"] == "depth_scene"
+    report = json.loads(Path(result.report_path or "").read_text(encoding="utf-8"))
+    assert report["command"] == calls[0]
+
+
+def test_v2_depthflow_motion_provider_applies_safe_crop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from obify.motion.providers import DepthFlowCommandResult, DepthFlowMotionProvider
+
+    source = tmp_path / "cache" / "assets" / "image" / "visual-001.png"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"png")
+    executable = tmp_path / "depthflow.exe"
+    executable.write_text("fake", encoding="utf-8")
+    ffmpeg_calls: list[list[str]] = []
+    duration_sources: list[Path] = []
+
+    class _FakeDepthFlowRunner:
+        def run(self, command: list[str], *, timeout_sec: float) -> DepthFlowCommandResult:
+            output_path = Path(command[command.index("--output") + 1])
+            output_path.write_bytes(b"raw-mp4")
+            return DepthFlowCommandResult(returncode=0, stdout="ok", stderr="", elapsed_sec=1.0)
+
+    def _fake_ffmpeg_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        ffmpeg_calls.append(command)
+        Path(command[-1]).write_bytes(b"raw-mp4-crop")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    class _FakeDurationAdapter:
+        def fit_to_duration(self, source_path: Path, output_path: Path, *, target_duration_sec: float) -> MotionDurationFitResult:
+            duration_sources.append(source_path)
+            output_path.write_bytes(source_path.read_bytes() + b"-fit")
+            return MotionDurationFitResult(
+                output_path=output_path,
+                target_duration_sec=target_duration_sec,
+                source_duration_sec=3.0,
+                operation="fake_fit",
+                metadata={"operation": "fake_fit"},
+            )
+
+        def concat_segments(
+            self,
+            segment_paths: tuple[Path, ...],
+            output_path: Path,
+            *,
+            target_duration_sec: float,
+        ) -> MotionDurationFitResult:
+            raise AssertionError("DepthFlow provider should not split local renders in Phase 6")
+
+    monkeypatch.setattr("obify.motion.providers.depthflow.provider.subprocess.run", _fake_ffmpeg_run)
+    request = MotionProviderRequest(
+        request_id="motion-request-001",
+        clip_id="clip-001",
+        provider="depthflow",
+        source_path="cache/assets/image/visual-001.png",
+        output_path="cache/motion/clips/clip-001.motion.mp4",
+        duration_sec=3.5,
+        params={
+            "safe_crop": 1.16,
+            "render": {"width": 1280, "height": 720},
+            "camera": {"zoom_start": 1.0, "zoom_end": 1.06},
+        },
+    )
+
+    result = DepthFlowMotionProvider(
+        root=tmp_path,
+        executable=executable.as_posix(),
+        runner=_FakeDepthFlowRunner(),
+        duration_adapter=_FakeDurationAdapter(),
+    ).render(request)
+
+    assert Path(result.output_path).read_bytes() == b"raw-mp4-crop-fit"
+    assert duration_sources[0].name.endswith(".safe-crop.mp4")
+    assert not duration_sources[0].exists()
+    assert ffmpeg_calls and ffmpeg_calls[0][ffmpeg_calls[0].index("-vf") + 1] == (
+        "crop=iw/1.16:ih/1.16,scale=1280:720:flags=lanczos"
+    )
+    report = json.loads(Path(result.report_path or "").read_text(encoding="utf-8"))
+    assert report["safe_crop"] == 1.16
+    assert report["cropped_output_path"].endswith(".safe-crop.mp4")
+    assert report["duration_fit"]["operation"] == "fake_fit"
 
 
 def test_v2_depthflow_motion_provider_can_keep_raw_output_when_requested(tmp_path: Path) -> None:
@@ -9971,6 +11537,27 @@ def test_v2_depth_map_stage_attaches_cached_depth_anything_3_maps(tmp_path: Path
     assert episode.joinpath(updated.params["depth_path"]).exists()
     assert result.motion.metadata["depth_maps"]["rendered_count"] == 1
     assert second.motion.metadata["depth_maps"]["reused_count"] == 1
+
+
+def test_v2_depth_map_stage_shortens_long_depth_cache_names(tmp_path: Path) -> None:
+    from obify.pipeline.stages.render.depth_map_stage import _depth_cache_paths
+
+    request = MotionProviderRequest(
+        request_id="motion-request-001",
+        clip_id="clip-001-this-is-a-very-long-descriptive-scene-name-that-should-not-become-a-file-name",
+        provider="depthflow",
+        source_path="cache/assets/image/visual-001.png",
+        output_path="cache/motion/clips/clip-001.motion.mp4",
+        duration_sec=2.0,
+    )
+
+    output_path, report_path = _depth_cache_paths(tmp_path, request, "abcdef1234567890")
+
+    assert output_path.name.endswith(".abcdef123456.depth.png")
+    assert report_path.name.endswith(".abcdef123456.depth.json")
+    assert len(output_path.name) <= 55
+    assert len(report_path.name) <= 56
+    assert "should-not-become-a-file-name" not in output_path.name
 
 
 def test_v2_fal_motion_provider_writes_video_and_report(tmp_path: Path) -> None:
@@ -10467,6 +12054,8 @@ def test_v2_agent_registry_builds_configured_model_backed_roles() -> None:
                 "producer": {"model": "gpt-producer", "temperature": 0.1},
                 "visual_director": True,
                 "motion_director": True,
+                "timing_director": True,
+                "publisher": True,
                 "unknown_role": True,
             },
         }
@@ -10488,6 +12077,8 @@ def test_v2_agent_registry_builds_configured_model_backed_roles() -> None:
     assert visual.temperature == 0.25
     assert motion.model == "gpt-default"
     assert registry.get("story_editor") is None
+    assert registry.get("timing_director") is None
+    assert registry.get("publisher") is None
 
 
 def test_v2_agent_registry_builds_anthropic_provider_roles() -> None:

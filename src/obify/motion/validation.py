@@ -3,10 +3,20 @@ from __future__ import annotations
 from typing import Any
 
 from obify.motion.contracts import MotionProviderCapabilities
+from obify.motion.providers.depthflow.presets import DepthFlowPresetError, resolve_depthflow_preset
 
 
 class MotionDirectionValidationError(ValueError):
     """Raised when Motion Director output cannot be trusted."""
+
+
+DEPTHFLOW_CAMERA_LIMITS: dict[str, tuple[float, float]] = {
+    "zoom_start": (0.96, 1.04),
+    "zoom_end": (0.96, 1.14),
+    "offset_x": (-0.06, 0.06),
+    "offset_y": (-0.04, 0.04),
+    "steady": (0.65, 1.0),
+}
 
 
 def validate_motion_director_intent(
@@ -40,22 +50,47 @@ def validate_motion_director_intent(
             raise MotionDirectionValidationError(
                 f"motion_director clip {clip_id} provider must be {capabilities.provider_id}; got {item_provider!r}"
             )
-        _required_string(item, "motion_intent")
-        if capabilities.supports_prompts:
-            _required_string(item, "prompt")
+        reason = item.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            fallback_reason = item.get("camera_behavior") or item.get("motion_intent")
+            item["reason"] = str(fallback_reason).strip() if fallback_reason else "Provider-aware motion choice."
         if item.get("negative_prompt") is not None and not capabilities.supports_negative_prompts:
             raise MotionDirectionValidationError(
                 f"motion_director clip {clip_id} supplied a negative_prompt for provider {capabilities.provider_id}"
             )
-        _optional_string_list(item, "action_constraints", clip_id)
-        _optional_string_list(item, "continuity_notes", clip_id)
         provider_params = item.get("provider_params", {})
         if provider_params is not None and not isinstance(provider_params, dict):
             raise MotionDirectionValidationError(
                 f"motion_director clip {clip_id} provider_params must be a mapping"
             )
         if capabilities.provider_id == "depthflow":
-            _validate_depthflow_params(clip_id, provider_params if isinstance(provider_params, dict) else {})
+            if isinstance(provider_params, dict) and provider_params:
+                raise MotionDirectionValidationError(
+                    f"motion_director clip {clip_id} must not include provider_params for provider depthflow"
+                )
+            if item.get("camera") is not None:
+                raise MotionDirectionValidationError(
+                    f"motion_director clip {clip_id} must choose preset, not raw camera values"
+                )
+            preset = _required_string(item, "preset")
+            try:
+                resolved_preset = resolve_depthflow_preset(preset)
+            except DepthFlowPresetError as exc:
+                raise MotionDirectionValidationError(
+                    f"motion_director clip {clip_id} supplied invalid depthflow preset: {exc}"
+                ) from exc
+            item["preset"] = resolved_preset.name
+            item.pop("provider_params", None)
+        elif capabilities.provider_id == "fal":
+            _required_string(item, "prompt")
+            options = item.get("options")
+            if options is not None and not isinstance(options, dict):
+                raise MotionDirectionValidationError(
+                    f"motion_director clip {clip_id} options must be a mapping"
+                )
+            if isinstance(provider_params, dict) and provider_params:
+                item["options"] = {**provider_params, **(options if isinstance(options, dict) else {})}
+                item.pop("provider_params", None)
     if expected_clip_ids:
         missing = tuple(clip_id for clip_id in expected_clip_ids if clip_id not in seen)
         extra = tuple(clip_id for clip_id in seen if clip_id not in set(expected_clip_ids))
@@ -88,31 +123,49 @@ def _optional_string_list(mapping: dict[str, Any], key: str, clip_id: str) -> No
 
 
 def _validate_depthflow_params(clip_id: str, provider_params: dict[str, Any]) -> None:
-    preset = provider_params.get("preset")
-    if preset is not None and (not isinstance(preset, str) or not preset.strip()):
-        raise MotionDirectionValidationError(f"motion_director clip {clip_id} provider_params.preset must be a string")
+    unknown_params = sorted(set(provider_params) - {"camera"})
+    if unknown_params:
+        raise MotionDirectionValidationError(
+            f"motion_director clip {clip_id} provider_params has unsupported key(s): "
+            + ", ".join(unknown_params)
+        )
     camera = provider_params.get("camera")
     if camera is None:
-        return
+        raise MotionDirectionValidationError(f"motion_director clip {clip_id} must include camera")
     if not isinstance(camera, dict):
         raise MotionDirectionValidationError(f"motion_director clip {clip_id} provider_params.camera must be a mapping")
-    allowed = {"zoom_start", "zoom_end", "offset_x", "offset_y", "steady", "focus"}
+    allowed = {"zoom_start", "zoom_end", "offset_x", "offset_y", "steady"}
     unknown = sorted(set(camera) - allowed)
     if unknown:
         raise MotionDirectionValidationError(
             f"motion_director clip {clip_id} provider_params.camera has unsupported key(s): "
             + ", ".join(unknown)
         )
-    _optional_number(camera, "zoom_start", clip_id, minimum=0.5, maximum=2.0)
-    _optional_number(camera, "zoom_end", clip_id, minimum=0.5, maximum=2.0)
-    _optional_number(camera, "offset_x", clip_id, minimum=-1.0, maximum=1.0)
-    _optional_number(camera, "offset_y", clip_id, minimum=-1.0, maximum=1.0)
-    _optional_number(camera, "steady", clip_id, minimum=0.0, maximum=1.0)
-    focus = camera.get("focus")
-    if focus is not None and (not isinstance(focus, str) or not focus.strip()):
-        raise MotionDirectionValidationError(
-            f"motion_director clip {clip_id} provider_params.camera.focus must be a string"
-        )
+    for key, (minimum, maximum) in DEPTHFLOW_CAMERA_LIMITS.items():
+        _optional_number(camera, key, clip_id, minimum=minimum, maximum=maximum)
+
+
+def _normalize_depthflow_params(provider_params: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(provider_params)
+    raw_camera = normalized.get("camera")
+    camera = dict(raw_camera) if isinstance(raw_camera, dict) else None
+    for key in tuple(normalized):
+        if not key.startswith("camera."):
+            continue
+        camera_key = key.split(".", 1)[1]
+        if camera_key:
+            if camera is None:
+                camera = {}
+            camera[camera_key] = normalized.pop(key)
+    for key in tuple(normalized):
+        if key not in DEPTHFLOW_CAMERA_LIMITS:
+            continue
+        if camera is None:
+            camera = {}
+        camera[key] = normalized.pop(key)
+    if camera is not None:
+        normalized["camera"] = camera
+    return normalized
 
 
 def _optional_number(

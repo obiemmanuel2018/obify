@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from obify.agents.base import AgentRole
+from obify.motion.providers.depthflow.presets import DepthFlowPresetName
 
 
 class AgentMessageOutput(BaseModel):
@@ -173,18 +174,40 @@ class VisualDirectorIntentOutput(BaseModel):
     clip_directions: list[VisualDirectorClipDirectionOutput] = Field(default_factory=list)
 
 
+class CreativeDirectorIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    visual_strategy: str
+    reason: str
+    preferred_tags: list[str] = Field(default_factory=list)
+    renderer_preference: str | None = None
+    pacing_style: str | None = None
+    motion_language: str | None = None
+    image_direction: str | None = None
+    production_language: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
 class MotionDirectorClipDirectionOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     clip_id: str
     provider: Literal["depthflow", "fal"]
-    motion_intent: str
+    reason: str
+    preset: DepthFlowPresetName | None = None
+    options: dict[str, Any] = Field(default_factory=dict)
     prompt: str | None = None
     negative_prompt: str | None = None
-    camera_behavior: str | None = None
-    action_constraints: list[str] = Field(default_factory=list)
-    continuity_notes: list[str] = Field(default_factory=list)
-    provider_params: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_provider_shape(self) -> "MotionDirectorClipDirectionOutput":
+        if self.provider == "depthflow":
+            if not self.preset:
+                raise ValueError("DepthFlow motion direction must include preset")
+            from obify.motion.providers.depthflow.presets import resolve_depthflow_preset
+
+            self.preset = resolve_depthflow_preset(self.preset).name
+        return self
 
 
 class MotionDirectorIntentOutput(BaseModel):
@@ -218,6 +241,68 @@ class QualityReviewerIntentOutput(BaseModel):
     strengths: list[str] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
     findings: list[QualityReviewerFindingOutput] = Field(default_factory=list)
+
+
+class SoundDirectorMusicBedOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str
+    id: str | None = None
+    start_sec: float | None = None
+    end_sec: float | None = None
+    mood: str | None = None
+    duck_under_voiceover: bool = True
+    target_lufs: float = -24.0
+    required: bool = True
+
+
+class SoundDirectorAmbienceBedOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str
+    scene_id: str | None = None
+    start_sec: float | None = None
+    end_sec: float | None = None
+    mood: str | None = None
+    duck_under_voiceover: bool = True
+    target_lufs: float = -30.0
+    required: bool = False
+
+
+class SoundDirectorSfxMomentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str
+    scene_id: str | None = None
+    time_hint: str | None = None
+    anchor_text: str | None = None
+    start_sec: float | None = None
+    duration_sec: float | None = None
+    mood: str | None = None
+    intent: str | None = None
+    mix_priority: str | None = "accent"
+    duck_under_voiceover: bool = False
+    target_lufs: float = -19.0
+    required: bool = False
+
+
+class SoundDirectorMixNotesOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    voice_priority: str | None = None
+    music_lufs: float | None = None
+    ambience_lufs: float | None = None
+    sfx_lufs: float | None = None
+    avoid: list[str] = Field(default_factory=list)
+
+
+class SoundDirectorIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    music_beds: list[SoundDirectorMusicBedOutput] = Field(default_factory=list)
+    ambience_beds: list[SoundDirectorAmbienceBedOutput] = Field(default_factory=list)
+    sfx_moments: list[SoundDirectorSfxMomentOutput] = Field(default_factory=list)
+    mix_notes: SoundDirectorMixNotesOutput = Field(default_factory=SoundDirectorMixNotesOutput)
 
 
 class GenericIntentOutput(BaseModel):
@@ -272,12 +357,39 @@ class VoiceDirectorAgentOutput(AgentOutputBase):
     intent: VoiceDirectorIntentOutput
 
 
+class CreativeDirectorAgentOutput(AgentOutputBase):
+    intent: CreativeDirectorIntentOutput
+
+
 class VisualDirectorAgentOutput(AgentOutputBase):
     intent: VisualDirectorIntentOutput
 
 
 class MotionDirectorAgentOutput(AgentOutputBase):
     intent: MotionDirectorIntentOutput
+
+    @model_validator(mode="before")
+    @classmethod
+    def _wrap_unscoped_intent(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or "intent" in value:
+            return value
+        if "provider" not in value or "clip_directions" not in value:
+            return value
+        return {
+            "intent": {
+                "provider": value["provider"],
+                "clip_directions": value["clip_directions"],
+                **({"overall_direction": value["overall_direction"]} if "overall_direction" in value else {}),
+            },
+            "notes": value.get("notes", []),
+            "messages": value.get("messages", []),
+            "confidence": value.get("confidence"),
+            "metadata": value.get("metadata", {}),
+        }
+
+
+class SoundDirectorAgentOutput(AgentOutputBase):
+    intent: SoundDirectorIntentOutput
 
 
 class QualityReviewerAgentOutput(AgentOutputBase):
@@ -303,10 +415,14 @@ def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
         return SceneWriterAgentOutput
     if role == "voice_director":
         return VoiceDirectorAgentOutput
+    if role == "creative_director":
+        return CreativeDirectorAgentOutput
     if role == "visual_director":
         return VisualDirectorAgentOutput
     if role == "motion_director":
         return MotionDirectorAgentOutput
+    if role == "sound_director":
+        return SoundDirectorAgentOutput
     if role == "quality_reviewer":
         return QualityReviewerAgentOutput
     return None

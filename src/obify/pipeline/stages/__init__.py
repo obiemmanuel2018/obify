@@ -45,6 +45,7 @@ from obify.pipeline.stages.render.depth_map_stage import DepthMapStage, DepthMap
 from obify.pipeline.stages.render.motion_quality_stage import MotionQualityStage, MotionQualityStageError
 from obify.pipeline.stages.render.motion_render_stage import MotionProvider, MotionRenderStage, MotionRenderStageError
 from obify.pipeline.stages.render.render_stage import RenderStage
+from obify.pipeline.stages.render.subtitle_stage import SubtitleStage
 from obify.pipeline.stages.review.review_stage import ReviewStage
 
 __all__ = [
@@ -93,6 +94,7 @@ __all__ = [
     "ScriptQualityStage",
     "SourceGroundingRepairStage",
     "SoundStage",
+    "SubtitleStage",
     "TimingAlignmentError",
     "TimingStage",
     "VisualStage",

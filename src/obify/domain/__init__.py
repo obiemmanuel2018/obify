@@ -4,8 +4,10 @@ from obify.domain.approval import ApprovalRecord
 from obify.domain.assets import AssetPlan, AssetRef, AssetRequest
 from obify.domain.clips import Clip, ClipPlan, VoiceoverAlignment, VoiceoverAlignmentSegment
 from obify.domain.continuity import (
+    CharacterAppearance,
     CharacterProfile,
     CharacterRegistry,
+    CharacterReferenceSet,
     ContinuityBinding,
     ContinuityPlan,
 )
@@ -47,9 +49,11 @@ __all__ = [
     "AssetRef",
     "AssetRequest",
     "CharacterProfile",
+    "CharacterAppearance",
     "Clip",
     "ClipPlan",
     "CharacterRegistry",
+    "CharacterReferenceSet",
     "ContinuityBinding",
     "ContinuityPlan",
     "EditorialBeat",

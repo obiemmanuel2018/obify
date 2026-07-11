@@ -94,6 +94,11 @@ For live-provider acceptance and reliability checks, use the isolated
 [provider acceptance runbook](35-provider-acceptance-runbook.md). Keep those
 fixtures separate from production channels.
 
+For recurring audience avatars, documentary subjects, or generated episode
+characters, use the [character continuity guide](40-character-continuity.md).
+The production acceptance matrix includes a character-continuity proof so
+high-lock identities cannot reach generation without ready reference files.
+
 After provider acceptance is green, run one real channel episode through the
 [production channel pilot runbook](36-production-channel-pilot-runbook.md)
 before bulk production. After the pilot is healthy, use the

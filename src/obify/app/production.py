@@ -20,6 +20,7 @@ class ImageGenerationPolicy:
     reference_model: str | None = "openai/gpt-image-2/edit"
     reference_argument: str = "image_urls"
     reference_mode: str = "list"
+    max_reference_images: int = 4
 
 
 @dataclass(frozen=True)
@@ -115,6 +116,7 @@ def load_generation_policy(config: dict[str, Any]) -> GenerationPolicy:
             reference_model=_optional_text(image.get("reference_model")) or "openai/gpt-image-2/edit",
             reference_argument=_text(image.get("reference_argument"), "image_urls"),
             reference_mode=_reference_mode(image.get("reference_mode")),
+            max_reference_images=_max_reference_images(image.get("max_reference_images")),
         ),
         voice=_voice_policy(_voice_config(raw)),
         video_provider=_provider_name(raw, "video", "fal"),
@@ -293,6 +295,14 @@ def _reference_mode(value: object) -> str:
     if mode not in {"list", "single"}:
         raise GenerationPolicyError("generation.image.reference_mode must be list or single")
     return mode
+
+
+def _max_reference_images(value: object) -> int:
+    if value is None:
+        return 4
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1 or value > 16:
+        raise GenerationPolicyError("generation.image.max_reference_images must be an integer from 1 to 16")
+    return value
 
 
 def _text(value: object, default: str) -> str:

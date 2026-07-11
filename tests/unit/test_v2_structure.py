@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import importlib
 import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 import zipfile
 from dataclasses import replace
@@ -130,6 +128,7 @@ from obify.pipeline.stages import (
     BriefResearchStage,
     AudioMixStage,
     CharacterReferenceStage,
+    CharacterPlanningStage,
     ClipPlanningStage,
     DeterministicImageProvider,
     ImportedImageProvider,
@@ -6763,129 +6762,6 @@ def test_v2_depthflow_preset_camera_resolution_returns_empty_copy_for_depth_scen
     assert resolve_depthflow_preset("subject_focus_push").camera == {}
 
 
-def _load_depthflow_preset_scratch_module():
-    path = Path("scratch/depthflow-lab/depthflow_preset_tester.py")
-    spec = importlib.util.spec_from_file_location("depthflow_preset_tester_scratch", path)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_v2_depthflow_preset_scratch_builds_review_manifest_from_motion_plan(tmp_path: Path) -> None:
-    from obify.motion.providers.depthflow.depth import depth_cache_key
-
-    scratch = _load_depthflow_preset_scratch_module()
-    episode = tmp_path / "episode-001"
-    context = PipelineContext(project_root=episode, episode_id="episode-001")
-    context.ensure_structure()
-    image = episode / "cache" / "assets" / "image" / "visual-001.png"
-    image.parent.mkdir(parents=True, exist_ok=True)
-    image.write_bytes(b"png")
-    key = depth_cache_key(source_path=image, model="depth-anything/DA3MONO-LARGE")
-    depth = episode / "cache" / "motion" / "depth" / f"clip-001.{key[:12]}.depth.png"
-    depth.parent.mkdir(parents=True, exist_ok=True)
-    depth.write_bytes(b"depth")
-    motion_plan = {
-        "requests": [
-            {
-                "clip_id": "clip-001",
-                "provider": "depthflow",
-                "source_path": "cache/assets/image/visual-001.png",
-                "params": {},
-            }
-        ]
-    }
-    (episode / "cache" / "plans" / "motion-plan.json").write_text(json.dumps(motion_plan), encoding="utf-8")
-
-    run = scratch.run_depthflow_preset_scratch(
-        context,
-        options=scratch.DepthFlowPresetScratchOptions(
-            max_images=1,
-            presets=("subject_focus_push",),
-            output_name="scratch-review",
-        ),
-    )
-
-    manifest = json.loads(run.manifest_path.read_text(encoding="utf-8"))
-
-    assert run.executed is False
-    assert len(run.requests) == 1
-    assert run.requests[0].params["preset"] == "subject_focus_push"
-    assert run.requests[0].params["depth_path"] == "cache/motion/depth/clip-001." + key[:12] + ".depth.png"
-    assert run.requests[0].output_path == "cache/reviews/scratch-review/clip-001.subject_focus_push.mp4"
-    assert run.requests[0].params["depthflow_scene"] == "subject_focus_push"
-    assert "camera" not in run.requests[0].params
-    assert run.requests[0].params["render"]["quality"] == 0.65
-    assert manifest["kind"] == "obify.v2.depthflow_preset_scratch"
-    assert manifest["executed"] is False
-    assert manifest["sample_count"] == 1
-    assert manifest["preset_count"] == 1
-    assert manifest["requests"][0]["preset"] == "subject_focus_push"
-    assert manifest["requests"][0]["depth_path"] == run.requests[0].params["depth_path"]
-
-
-def test_v2_depthflow_preset_scratch_executes_with_injected_provider(tmp_path: Path) -> None:
-    scratch = _load_depthflow_preset_scratch_module()
-    episode = tmp_path / "episode-001"
-    context = PipelineContext(project_root=episode, episode_id="episode-001")
-    image = episode / "cache" / "assets" / "image" / "visual-001.png"
-    image.parent.mkdir(parents=True, exist_ok=True)
-    image.write_bytes(b"png")
-    calls: list[MotionProviderRequest] = []
-
-    class _FakeProvider:
-        def render(self, request: MotionProviderRequest) -> MotionProviderResult:
-            calls.append(request)
-            return MotionProviderResult(
-                request_id=request.request_id,
-                clip_id=request.clip_id,
-                provider=request.provider,
-                output_path=request.output_path,
-                status="rendered",
-                duration_sec=request.duration_sec,
-                report_path="cache/motion/provider/report.json",
-            )
-
-    run = scratch.run_depthflow_preset_scratch(
-        context,
-        options=scratch.DepthFlowPresetScratchOptions(
-            max_images=1,
-            presets=("subject_focus_push", "horizontal_parallax"),
-            execute=True,
-        ),
-        provider=_FakeProvider(),
-    )
-    manifest = json.loads(run.manifest_path.read_text(encoding="utf-8"))
-
-    assert len(calls) == 2
-    assert len(run.results) == 2
-    assert manifest["executed"] is True
-    assert [item["status"] for item in manifest["results"]] == ["rendered", "rendered"]
-
-
-def test_v2_depthflow_preset_scratch_rejects_removed_preset_names(tmp_path: Path) -> None:
-    from obify.motion.providers import DepthFlowPresetError
-
-    scratch = _load_depthflow_preset_scratch_module()
-    episode = tmp_path / "episode-001"
-    context = PipelineContext(project_root=episode, episode_id="episode-001")
-    image = episode / "cache" / "assets" / "image" / "visual-001.png"
-    image.parent.mkdir(parents=True, exist_ok=True)
-    image.write_bytes(b"png")
-
-    with pytest.raises(DepthFlowPresetError, match="must be one of"):
-        scratch.run_depthflow_preset_scratch(
-            context,
-            options=scratch.DepthFlowPresetScratchOptions(
-                max_images=1,
-                presets=("micro_parallax_left",),
-            ),
-        )
-
-
 def test_v2_motion_render_stage_supports_legacy_depthflow_executable_setting(tmp_path: Path) -> None:
     from obify.motion.providers import DepthFlowMotionProvider
     from obify.pipeline.stages.render.motion_render_stage import _providers_for_context
@@ -7601,6 +7477,42 @@ def test_v2_acceptance_release_bar_fails_known_failing_fixture(tmp_path: Path) -
     assert release_bar["status"] == "failed"
     assert "publish/ffmpeg" in {case["case_id"] for case in release_bar["failed_required_cases"]}
     assert release_bar["next_action"] == "Fix the failed required acceptance case(s), then rerun obify acceptance matrix."
+
+
+def test_v2_acceptance_matrix_includes_character_continuity_check(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
+    state = _review_ready_state(context.project.root)
+
+    matrix = build_production_acceptance_matrix(context, state)
+
+    draft_case = next(case for case in matrix["cases"] if case["profile"] == "draft")
+    continuity_check = next(check for check in draft_case["checks"] if check["id"] == "character_continuity")
+    assert continuity_check["status"] == "passed"
+    assert continuity_check["proof_status"] == "ready"
+    assert continuity_check["character_request_count"] == 0
+
+
+def test_v2_acceptance_matrix_fails_blocked_character_continuity(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
+    base = _review_ready_state(context.project.root)
+    assert base.assets is not None
+    request = replace(
+        base.assets.requests[0],
+        metadata={
+            **base.assets.requests[0].metadata,
+            "character_ids": ("elijah",),
+        },
+    )
+    state = base.with_assets(replace(base.assets, requests=(request,))).with_continuity(ContinuityPlan())
+
+    matrix = build_production_acceptance_matrix(context, state)
+
+    draft_case = next(case for case in matrix["cases"] if case["profile"] == "draft")
+    continuity_check = next(check for check in draft_case["checks"] if check["id"] == "character_continuity")
+    assert continuity_check["status"] == "failed"
+    assert continuity_check["proof_status"] == "blocked"
+    assert continuity_check["character_request_count"] == 1
+    assert "character_continuity" in {check["id"] for check in draft_case["failed_checks"]}
 
 
 def test_public_cli_acceptance_matrix_prints_release_bar(tmp_path: Path) -> None:
@@ -10925,7 +10837,7 @@ class _RecordingFalImageClient:
         return {"request_id": "fal-test-001"}
 
 
-def test_v2_continuity_stage_blocks_high_lock_without_approved_references(tmp_path: Path) -> None:
+def test_v2_continuity_stage_blocks_high_lock_without_ready_references(tmp_path: Path) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
@@ -10948,7 +10860,7 @@ def test_v2_continuity_stage_blocks_high_lock_without_approved_references(tmp_pa
         )
     )
 
-    with pytest.raises(ContinuityError, match="require approved reference_images"):
+    with pytest.raises(ContinuityError, match="require ready reference_images"):
         ContinuityStage().run(context, state)
 
 
@@ -10979,6 +10891,497 @@ def test_v2_character_registry_accepts_character_list_items_with_ids(tmp_path: P
 
     assert registry.characters[0].character_id == "elijah"
     assert registry.characters[0].traits == ("weathered face",)
+
+
+def test_v2_character_registry_accepts_phase_one_contract_fields(tmp_path: Path) -> None:
+    from obify.characters.registry import load_character_registry
+
+    reference = tmp_path / "viewer-front.png"
+    reference.write_bytes(b"reference")
+
+    registry = load_character_registry(
+        tmp_path,
+        {
+            "characters": {
+                "viewer": {
+                    "scope": "channel",
+                    "lock": "high",
+                    "status": "approved",
+                    "aliases": ["you", "the viewer", "audience avatar"],
+                    "reference_images": ["viewer-front.png"],
+                    "reference_set_id": "viewer-v1",
+                    "description": "Recurring audience avatar.",
+                    "traits": ["cross-border freelancer"],
+                    "source": "manual",
+                    "version": 2,
+                    "reference_count": 3,
+                    "reference_styles": ["front portrait", "three-quarter portrait"],
+                }
+            }
+        },
+    )
+
+    profile = registry.characters[0]
+    assert profile.character_id == "viewer"
+    assert profile.scope == "channel"
+    assert profile.status == "ready"
+    assert profile.aliases == ("you", "the viewer", "audience avatar")
+    assert profile.approved is True
+    assert profile.source == "manual"
+    assert profile.version == 2
+    assert profile.reference_images == (reference.resolve().as_posix(),)
+
+
+def test_v2_character_registry_infers_needs_reference_status_for_unapproved_locked_character(tmp_path: Path) -> None:
+    from obify.characters.registry import load_character_registry
+
+    registry = load_character_registry(tmp_path, {"characters": {"viewer": {"lock": "high"}}})
+
+    assert registry.characters[0].status == "needs_reference"
+    assert registry.characters[0].approved is False
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    (
+        ("scope", "global", "scope must be channel, episode, generated, or generic"),
+        ("status", "complete", "status must be draft, needs_reference, ready, or rejected"),
+        ("aliases", [""], "aliases must be a list of strings"),
+        ("version", 0, "version must be an integer >= 1"),
+    ),
+)
+def test_v2_character_registry_rejects_invalid_phase_one_contract_fields(
+    tmp_path: Path,
+    field: str,
+    value: object,
+    message: str,
+) -> None:
+    from obify.characters.registry import CharacterRegistryError, load_character_registry
+
+    with pytest.raises(CharacterRegistryError, match=message):
+        load_character_registry(tmp_path, {"characters": {"viewer": {field: value}}})
+
+
+def test_v2_character_registry_loads_scoped_channel_and_episode_characters(tmp_path: Path) -> None:
+    from obify.characters.registry import load_character_registry
+
+    channel = tmp_path / "channels" / "money-without-borders"
+    episode = channel / "videos" / "episode-001"
+    channel_reference = channel / "assets" / "characters" / "viewer" / "v1" / "front.png"
+    episode_reference = episode / "assets" / "characters" / "bank-clerk.png"
+    channel_reference.parent.mkdir(parents=True)
+    episode_reference.parent.mkdir(parents=True)
+    channel_reference.write_bytes(b"viewer")
+    episode_reference.write_bytes(b"bank")
+
+    registry = load_character_registry(
+        episode,
+        {
+            "characters": {
+                "channel": {
+                    "viewer": {
+                        "lock": "high",
+                        "reference_images": ["assets/characters/viewer/v1/front.png"],
+                        "aliases": ["you"],
+                    }
+                },
+                "episode": {
+                    "bank_clerk": {
+                        "lock": "soft",
+                        "reference_images": ["assets/characters/bank-clerk.png"],
+                    }
+                },
+            }
+        },
+    )
+
+    viewer = registry.get("viewer")
+    bank_clerk = registry.get("bank_clerk")
+    assert viewer is not None
+    assert viewer.scope == "channel"
+    assert viewer.reference_images == (channel_reference.resolve().as_posix(),)
+    assert viewer.aliases == ("you",)
+    assert bank_clerk is not None
+    assert bank_clerk.scope == "episode"
+    assert bank_clerk.reference_images == (episode_reference.resolve().as_posix(),)
+
+
+def test_v2_character_registry_rejects_scoped_character_id_collision(tmp_path: Path) -> None:
+    from obify.characters.registry import CharacterRegistryError, load_character_registry
+
+    with pytest.raises(CharacterRegistryError, match="defined in multiple scopes"):
+        load_character_registry(
+            tmp_path / "channels" / "money-without-borders" / "videos" / "episode-001",
+            {
+                "characters": {
+                    "channel": {"viewer": {"lock": "high"}},
+                    "episode": {"viewer": {"lock": "soft"}},
+                }
+            },
+        )
+
+
+def test_v2_character_registry_rejects_mixed_scoped_and_legacy_entries(tmp_path: Path) -> None:
+    from obify.characters.registry import CharacterRegistryError, load_character_registry
+
+    with pytest.raises(CharacterRegistryError, match="cannot mix scope groups with character ids"):
+        load_character_registry(
+            tmp_path,
+            {
+                "characters": {
+                    "channel": {"viewer": {"lock": "high"}},
+                    "bank_clerk": {"lock": "soft"},
+                }
+            },
+        )
+
+
+def test_v2_character_registry_rejects_missing_manual_reference_images(tmp_path: Path) -> None:
+    from obify.characters.registry import CharacterRegistryError, load_character_registry
+
+    with pytest.raises(CharacterRegistryError, match="missing reference image"):
+        load_character_registry(
+            tmp_path,
+            {
+                "characters": {
+                    "viewer": {
+                        "lock": "high",
+                        "source": "manual",
+                        "reference_images": ["missing-viewer.png"],
+                    }
+                }
+            },
+        )
+
+
+def test_v2_character_reference_stage_regenerates_deleted_generated_references(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={
+            "characters": {
+                "elijah": {
+                    "lock": "high",
+                    "scope": "generated",
+                    "status": "ready",
+                    "source": "generated_reference",
+                    "approved": True,
+                    "reference_count": 2,
+                    "reference_set_id": "elijah-generated-reference",
+                    "reference_images": (
+                        "cache/assets/characters/elijah/v1/reference-01.png",
+                        "cache/assets/characters/elijah/v1/reference-02.png",
+                    ),
+                }
+            }
+        },
+    )
+    existing = context.project.root / "cache" / "assets" / "characters" / "elijah" / "v1" / "reference-02.png"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"reference-02")
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    prompt="Elijah by a dry brook.",
+                    metadata={"character_ids": ("elijah",)},
+                ),
+            )
+        )
+    )
+
+    referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(context, state)
+
+    profile = next(
+        item
+        for item in referenced.artifacts["character_reference"]["character_ids"]
+        if item == "elijah"
+    )
+    assert profile == "elijah"
+    regenerated = context.project.root / "cache" / "assets" / "characters" / "elijah" / "v1" / "reference-01.png"
+    assert regenerated.exists()
+    assert existing.exists()
+    assert referenced.artifacts["character_reference"]["generated_character_ids"] == ("elijah",)
+    stored = context.settings["characters"]["characters"]["elijah"]
+    assert stored["status"] == "ready"
+    assert stored["reference_images"] == (regenerated.as_posix(), existing.as_posix())
+
+
+def test_v2_character_reference_stage_does_not_regenerate_rejected_character(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={
+            "characters": {
+                "elijah": {
+                    "lock": "high",
+                    "scope": "generated",
+                    "status": "rejected",
+                    "source": "generated_reference",
+                    "reference_count": 1,
+                }
+            }
+        },
+    )
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    prompt="Elijah by a dry brook.",
+                    metadata={"character_ids": ("elijah",)},
+                ),
+            )
+        )
+    )
+
+    referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(context, state)
+
+    assert referenced.artifacts["character_reference"]["generated_count"] == 0
+    assert not (context.project.root / "cache" / "assets" / "characters" / "elijah" / "v1" / "reference-01.png").exists()
+
+
+def test_v2_continuity_stage_prunes_deleted_references_from_cached_reference_plan(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
+    context.ensure_structure()
+    context.manifests.write_json(
+        context.cache.plan_artifact("character-reference-plan"),
+        {
+            "characters": (
+                {
+                    "character_id": "elijah",
+                    "scope": "generated",
+                    "lock": "high",
+                    "status": "ready",
+                    "source": "generated_reference",
+                    "approved": True,
+                    "reference_images": (
+                        (context.project.root / "cache" / "assets" / "characters" / "elijah" / "v1" / "reference-01.png").as_posix(),
+                    ),
+                    "reference_set_id": "elijah-generated-reference",
+                },
+            )
+        },
+    )
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    prompt="Elijah by a dry brook.",
+                    metadata={"character_ids": ("elijah",)},
+                ),
+            )
+        )
+    )
+
+    with pytest.raises(ContinuityError, match="require ready reference_images"):
+        ContinuityStage().run(context, state)
+
+
+def test_v2_character_planning_stage_detects_episode_cast_before_reference_generation(tmp_path: Path) -> None:
+    channel = tmp_path / "channels" / "money-without-borders"
+    episode = channel / "videos" / "episode-001"
+    viewer_reference = channel / "assets" / "characters" / "viewer" / "v1" / "front.png"
+    viewer_reference.parent.mkdir(parents=True)
+    viewer_reference.write_bytes(b"viewer")
+    context = PipelineContext(
+        project_root=episode,
+        episode_id="episode-001",
+        settings={
+            "characters": {
+                "channel": {
+                    "viewer": {
+                        "lock": "high",
+                        "reference_images": ["assets/characters/viewer/v1/front.png"],
+                        "reference_set_id": "viewer-v1",
+                    }
+                }
+            }
+        },
+    )
+    state = PipelineState(
+        script=ScriptPlan(
+            title="The Bank Visit",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="You meet the bank clerk.",
+                    metadata={
+                        "character_ids": ("viewer", "bank_clerk"),
+                        "visual_anchor": "Viewer at a bank counter with a clerk",
+                        "character_traits": ["procedural", "professional"],
+                    },
+                ),
+            ),
+        ),
+        clips=ClipPlan(
+            clips=(
+                Clip(
+                    clip_id="scene-001-clip-01",
+                    scene_id="scene-001",
+                    start_sec=0.0,
+                    end_sec=4.0,
+                    visual_brief="Viewer speaks to the bank clerk.",
+                    character_ids=("viewer", "bank_clerk"),
+                ),
+            )
+        ),
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    scene_id="scene-001",
+                    prompt="Viewer and bank clerk at a bank counter.",
+                    metadata={"clip_id": "scene-001-clip-01", "character_ids": ("viewer", "bank_clerk")},
+                ),
+            )
+        ),
+    )
+
+    planned = CharacterPlanningStage().run(context, state)
+    referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(context, planned)
+    guarded = ContinuityStage().run(context, referenced)
+
+    registry_payload = planned.artifacts["character_registry"]
+    characters = {item.character_id: item for item in registry_payload["characters"]}
+    assert characters["viewer"].scope == "channel"
+    assert characters["viewer"].reference_images == (viewer_reference.resolve().as_posix(),)
+    assert characters["bank_clerk"].scope == "generated"
+    assert characters["bank_clerk"].lock == "soft"
+    assert characters["bank_clerk"].status == "needs_reference"
+    assert registry_payload["metadata"]["detected_character_ids"] == ("bank_clerk",)
+    appearances = planned.artifacts["character_appearances"]["appearances"]
+    assert any(item.character_id == "bank_clerk" and item.request_id == "visual-001" for item in appearances)
+    assert (episode / "cache" / "plans" / "character-registry.json").exists()
+    assert (episode / "cache" / "plans" / "character-appearances.json").exists()
+    assert referenced.artifacts["character_reference"]["generated_character_ids"] == ("bank_clerk",)
+    request = guarded.assets.requests[0]  # type: ignore[union-attr]
+    assert request.metadata["reference_set_ids"] == ("viewer-v1", "bank_clerk-generated-reference")
+    assert len(request.metadata["reference_images"]) == 2
+
+
+def test_v2_character_reference_stage_skips_generic_detected_characters(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    scene_id="scene-001",
+                    prompt="A passerby crosses the frame.",
+                    metadata={"character_ids": ("passerby",)},
+                ),
+            )
+        )
+    )
+
+    planned = CharacterPlanningStage().run(context, state)
+    referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(context, planned)
+
+    registry_payload = planned.artifacts["character_registry"]
+    characters = {item.character_id: item for item in registry_payload["characters"]}
+    assert characters["passerby"].scope == "generic"
+    assert characters["passerby"].lock == "none"
+    assert referenced.artifacts["character_reference"]["generated_count"] == 0
+
+
+def test_v2_character_planning_stage_projects_clip_appearances_to_visual_requests(tmp_path: Path) -> None:
+    channel = tmp_path / "channels" / "money-without-borders"
+    episode = channel / "videos" / "episode-001"
+    viewer_reference = channel / "assets" / "characters" / "viewer" / "v1" / "front.png"
+    viewer_reference.parent.mkdir(parents=True)
+    viewer_reference.write_bytes(b"viewer")
+    context = PipelineContext(
+        project_root=episode,
+        episode_id="episode-001",
+        settings={
+            "characters": {
+                "channel": {
+                    "viewer": {
+                        "lock": "high",
+                        "reference_images": ["assets/characters/viewer/v1/front.png"],
+                        "reference_set_id": "viewer-v1",
+                    }
+                }
+            }
+        },
+    )
+    state = PipelineState(
+        script=ScriptPlan(
+            title="The Bank Visit",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="You meet the bank clerk.",
+                    metadata={
+                        "character_ids": ("viewer", "bank_clerk"),
+                        "visual_anchor": "Viewer at a bank counter with a clerk",
+                    },
+                ),
+            ),
+        ),
+        clips=ClipPlan(
+            clips=(
+                Clip(
+                    clip_id="scene-001-clip-01",
+                    scene_id="scene-001",
+                    start_sec=0.0,
+                    end_sec=4.0,
+                    visual_brief="Viewer speaks to the bank clerk.",
+                    character_ids=("viewer", "bank_clerk"),
+                    metadata={"face_visibility": "clear"},
+                ),
+            )
+        ),
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    scene_id="scene-001",
+                    prompt="Viewer and bank clerk at a bank counter.",
+                    metadata={"clip_id": "scene-001-clip-01"},
+                ),
+            )
+        ),
+    )
+
+    planned = CharacterPlanningStage().run(context, state)
+    referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(context, planned)
+    guarded = ContinuityStage().run(context, referenced)
+
+    planned_request = planned.assets.requests[0]  # type: ignore[union-attr]
+    assert planned_request.metadata["character_ids"] == ("viewer", "bank_clerk")
+    assert planned_request.metadata["visible_characters"] == ("viewer", "bank_clerk")
+    assert planned_request.metadata["character_prominence"] == {
+        "viewer": "primary",
+        "bank_clerk": "primary",
+    }
+    assert planned_request.metadata["character_face_visibility"] == {
+        "viewer": "clear",
+        "bank_clerk": "clear",
+    }
+    assert planned_request.metadata["character_appearance_sources"] == ("clip",)
+    assert referenced.artifacts["character_reference"]["generated_character_ids"] == ("bank_clerk",)
+    guarded_request = guarded.assets.requests[0]  # type: ignore[union-attr]
+    assert guarded_request.metadata["reference_set_ids"] == ("viewer-v1", "bank_clerk-generated-reference")
+    assert guarded_request.metadata["continuity_character_prominence"] == {
+        "viewer": "primary",
+        "bank_clerk": "primary",
+    }
+    assert guarded_request.metadata["continuity_face_visibility"] == {
+        "viewer": "clear",
+        "bank_clerk": "clear",
+    }
 
 
 def test_v2_continuity_stage_infers_character_plan_from_clips_and_binds_requests(tmp_path: Path) -> None:
@@ -11150,9 +11553,9 @@ def test_v2_character_reference_stage_generates_reference_before_continuity(tmp_
     referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(context, state)
     guarded = ContinuityStage().run(context, referenced)
 
-    assert (context.project.root / "cache" / "assets" / "characters" / "elijah-reference-01.png").exists()
-    assert (context.project.root / "cache" / "assets" / "characters" / "elijah-reference-02.png").exists()
-    assert (context.project.root / "cache" / "assets" / "characters" / "elijah-reference-03.png").exists()
+    assert (context.project.root / "cache" / "assets" / "characters" / "elijah" / "v1" / "reference-01.png").exists()
+    assert (context.project.root / "cache" / "assets" / "characters" / "elijah" / "v1" / "reference-02.png").exists()
+    assert (context.project.root / "cache" / "assets" / "characters" / "elijah" / "v1" / "reference-03.png").exists()
     assert (context.project.root / "cache" / "plans" / "character-reference-plan.json").exists()
     assert guarded.continuity is not None
     assert guarded.continuity.bindings[0].character_ids == ("elijah",)
@@ -11162,7 +11565,7 @@ def test_v2_character_reference_stage_generates_reference_before_continuity(tmp_
     proof = guarded.artifacts["continuity_proof"]
     assert proof["status"] == "ready"
     assert proof["required"] is True
-    assert proof["approved_reference_character_ids"] == ("elijah",)
+    assert proof["ready_reference_character_ids"] == ("elijah",)
     assert proof["requests"][0]["reference_count"] == 3
 
 
@@ -11210,11 +11613,19 @@ def test_v2_continuity_binds_multiple_characters_and_reference_images(tmp_path: 
     assert binding.reference_set_ids == ("elijah-v1", "widow-v1")
     assert binding.reference_images == (*elijah_refs, *widow_refs)
     assert guarded.assets.requests[0].metadata["reference_images"] == (*elijah_refs, *widow_refs)
+    assert guarded.assets.requests[0].metadata["character_reference_images"] == {
+        "elijah": tuple(elijah_refs),
+        "widow": tuple(widow_refs),
+    }
+    assert guarded.assets.requests[0].metadata["character_reference_set_ids"] == {
+        "elijah": "elijah-v1",
+        "widow": "widow-v1",
+    }
     assert guarded.artifacts["continuity_proof"]["status"] == "ready"
 
 
-def test_v2_continuity_stage_binds_references_and_fal_uses_reference_model(tmp_path: Path) -> None:
-    reference = tmp_path / "approved" / "elijah-v1.png"
+def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model(tmp_path: Path) -> None:
+    reference = tmp_path / "references" / "elijah-v1.png"
     reference.parent.mkdir(parents=True)
     reference.write_bytes(b"reference")
     context = PipelineContext(
@@ -11226,6 +11637,7 @@ def test_v2_continuity_stage_binds_references_and_fal_uses_reference_model(tmp_p
                     "lock": "high",
                     "reference_set_id": "elijah-v1",
                     "reference_images": (reference.as_posix(),),
+                    "approved": False,
                 }
             }
         },
@@ -11240,10 +11652,11 @@ def test_v2_continuity_stage_binds_references_and_fal_uses_reference_model(tmp_p
     guarded = ContinuityStage().run(context, PipelineState(assets=AssetPlan(requests=(request,))))
 
     assert guarded.continuity is not None
-    assert guarded.continuity.characters[0].approved is True
+    assert guarded.continuity.characters[0].status == "ready"
     assert guarded.continuity.bindings[0].lock == "high"
-    assert guarded.continuity.metadata["approved_reference_character_ids"] == ("elijah",)
+    assert guarded.continuity.metadata["ready_reference_character_ids"] == ("elijah",)
     assert guarded.artifacts["continuity_proof"]["high_lock_character_ids"] == ("elijah",)
+    assert guarded.artifacts["continuity_proof"]["ready_reference_character_ids"] == ("elijah",)
     assert guarded.artifacts["continuity_proof"]["status"] == "ready"
     bound_request = guarded.assets.requests[0]  # type: ignore[union-attr]
     client = _RecordingFalImageClient()
@@ -11258,6 +11671,79 @@ def test_v2_continuity_stage_binds_references_and_fal_uses_reference_model(tmp_p
     assert asset.metadata["reference_model_used"] is True
     assert asset.metadata["reference_set_ids"] == ("elijah-v1",)
     assert asset.metadata["continuity_lock"] == "high"
+
+
+def test_v2_fal_image_provider_routes_references_per_character_before_extra_angles(tmp_path: Path) -> None:
+    client = _RecordingFalImageClient()
+    request = AssetRequest(
+        request_id="visual-001",
+        kind="image",
+        prompt="Elijah meets the widow.",
+        metadata={
+            "character_ids": ("elijah", "widow"),
+            "reference_images": (
+                "elijah-front.png",
+                "elijah-profile.png",
+                "widow-front.png",
+                "widow-profile.png",
+            ),
+            "character_reference_images": {
+                "elijah": ("elijah-front.png", "elijah-profile.png"),
+                "widow": ("widow-front.png", "widow-profile.png"),
+            },
+            "reference_set_ids": ("elijah-v1", "widow-v1"),
+            "continuity_lock": "high",
+        },
+    )
+
+    asset = FalImageProvider(
+        client=client,
+        model="fal-ai/flux/dev",
+        reference_model="openai/gpt-image-2/edit",
+        max_reference_images=2,
+    ).generate(request, tmp_path / "generated.png")
+
+    assert client.calls[0]["model"] == "openai/gpt-image-2/edit"
+    assert client.calls[0]["reference_images"] == ("elijah-front.png", "widow-front.png")
+    assert asset.metadata["reference_image_count"] == 2
+    assert asset.metadata["reference_images_available_count"] == 4
+    assert asset.metadata["reference_images_dropped_count"] == 2
+    assert asset.metadata["reference_routing"]["selected_by_character"] == {
+        "elijah": ("elijah-front.png",),
+        "widow": ("widow-front.png",),
+    }
+    assert asset.metadata["reference_routing"]["dropped_reference_images"] == (
+        "elijah-profile.png",
+        "widow-profile.png",
+    )
+
+
+def test_v2_fal_image_provider_single_reference_mode_routes_one_reference(tmp_path: Path) -> None:
+    client = _RecordingFalImageClient()
+    request = AssetRequest(
+        request_id="visual-001",
+        kind="image",
+        prompt="Elijah meets the widow.",
+        metadata={
+            "character_ids": ("elijah", "widow"),
+            "character_reference_images": {
+                "elijah": ("elijah-front.png", "elijah-profile.png"),
+                "widow": ("widow-front.png",),
+            },
+        },
+    )
+
+    asset = FalImageProvider(
+        client=client,
+        model="fal-ai/flux/dev",
+        reference_model="openai/gpt-image-2/edit",
+        max_reference_images=4,
+        reference_mode="single",
+    ).generate(request, tmp_path / "generated.png")
+
+    assert client.calls[0]["reference_images"] == ("elijah-front.png",)
+    assert asset.metadata["reference_routing"]["effective_max_reference_images"] == 1
+    assert asset.metadata["reference_images_dropped_count"] == 2
 
 
 def test_v2_fal_sdk_client_sets_key_for_reference_uploads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -12247,6 +12733,7 @@ def test_v2_generation_policy_supports_fal_reference_arguments_and_elevenlabs_vo
                     "reference_model": "openai/gpt-image-2/edit",
                     "reference_argument": "image_urls",
                     "reference_mode": "list",
+                    "max_reference_images": 6,
                 },
                 "voice": {"enabled": True, "voice_id": "voice-123", "model": "eleven_multilingual_v2"},
                 "music": {"enabled": True},
@@ -12258,6 +12745,7 @@ def test_v2_generation_policy_supports_fal_reference_arguments_and_elevenlabs_vo
     assert policy.image.enabled is True
     assert policy.image.reference_argument == "image_urls"
     assert policy.image.reference_mode == "list"
+    assert policy.image.max_reference_images == 6
     assert policy.voice.enabled is True
     assert policy.voice.voice_id == "voice-123"
     assert policy.voice.model == "eleven_multilingual_v2"
@@ -12285,11 +12773,14 @@ def test_v2_generation_policy_defaults_to_live_generation_models() -> None:
     assert policy.image.enabled is True
     assert policy.image.model == "openai/gpt-image-2"
     assert policy.image.reference_model == "openai/gpt-image-2/edit"
+    assert policy.image.max_reference_images == 4
     assert policy.voice.enabled is True
     assert policy.voice.model == "eleven_v3"
 
     with pytest.raises(GenerationPolicyError, match="generation.image.enabled"):
         load_generation_policy({"generation": {"image": {"enabled": "yes"}}})
+    with pytest.raises(GenerationPolicyError, match="generation.image.max_reference_images"):
+        load_generation_policy({"generation": {"image": {"max_reference_images": 0}}})
     with pytest.raises(GenerationPolicyError, match="generation.voice.enabled"):
         load_generation_policy({"generation": {"voice": {"enabled": "yes"}}})
 

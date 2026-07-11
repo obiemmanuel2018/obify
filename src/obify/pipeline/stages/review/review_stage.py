@@ -641,8 +641,8 @@ def _check_continuity(state: PipelineState, findings: list[ReviewFinding]) -> No
                 ReviewFinding(
                     severity="warning",
                     category="visual",
-                    message=f"Soft-lock character(s) lack approved references: {', '.join(soft_without_refs)}.",
-                    fix_hint="Approve references for recurring characters when visual continuity matters.",
+                    message=f"Soft-lock character(s) lack ready references: {', '.join(soft_without_refs)}.",
+                    fix_hint="Generate references for recurring characters when visual continuity matters.",
                 )
             )
     if state.assets is not None:

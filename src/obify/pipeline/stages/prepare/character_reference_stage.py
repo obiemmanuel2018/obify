@@ -28,24 +28,31 @@ class CharacterReferenceStage:
             _write_plan(context, configured, generated=())
             return state.with_artifact("character_reference", {"generated_count": 0, "character_ids": ()})
 
-        profiles_by_id = {profile.character_id: profile for profile in configured.characters}
+        active_configured, lifecycle = _active_reference_registry(configured)
+        profiles_by_id = {profile.character_id: profile for profile in active_configured.characters}
         generated: list[CharacterProfile] = []
         for character_id in referenced_ids:
             profile = profiles_by_id.get(character_id)
-            if profile is None or len(profile.reference_images) >= profile.reference_count:
+            if (
+                profile is None
+                or profile.lock == "none"
+                or profile.scope == "generic"
+                or profile.status == "rejected"
+                or len(profile.reference_images) >= profile.reference_count
+            ):
                 continue
             generated.append(_generate_reference(context, profile, provider=self.provider))
 
         if generated:
             updated_profiles = {
                 profile.character_id: profile
-                for profile in configured.characters
+                for profile in active_configured.characters
             }
             updated_profiles.update({profile.character_id: profile for profile in generated})
             updated = CharacterRegistry(characters=tuple(updated_profiles[key] for key in sorted(updated_profiles)))
             _store_registry_in_settings(context, updated)
         else:
-            updated = configured
+            updated = active_configured
 
         _write_plan(context, updated, generated=tuple(generated))
         return state.with_artifact(
@@ -54,6 +61,7 @@ class CharacterReferenceStage:
                 "generated_count": len(generated),
                 "character_ids": tuple(profile.character_id for profile in updated.characters),
                 "generated_character_ids": tuple(profile.character_id for profile in generated),
+                **lifecycle,
             },
         )
 
@@ -65,7 +73,24 @@ def _referenced_character_ids(state: PipelineState) -> tuple[str, ...]:
             if request.kind not in {"image", "video"}:
                 continue
             ids.extend(_metadata_character_ids(request.metadata))
+    ids.extend(_artifact_character_ids(state.artifacts.get("character_appearances")))
     return tuple(dict.fromkeys(ids))
+
+
+def _artifact_character_ids(artifact: object) -> tuple[str, ...]:
+    if not isinstance(artifact, dict):
+        return ()
+    appearances = artifact.get("appearances")
+    if not isinstance(appearances, (list, tuple)):
+        return ()
+    ids: list[str] = []
+    for appearance in appearances:
+        character_id = getattr(appearance, "character_id", None)
+        if character_id is None and isinstance(appearance, dict):
+            character_id = appearance.get("character_id")
+        if isinstance(character_id, str) and character_id.strip():
+            ids.append(character_id.strip())
+    return tuple(ids)
 
 
 def _metadata_character_ids(metadata: dict[str, Any]) -> tuple[str, ...]:
@@ -77,10 +102,64 @@ def _metadata_character_ids(metadata: dict[str, Any]) -> tuple[str, ...]:
     return tuple(str(value).strip() for value in raw if str(value).strip())
 
 
+def _active_reference_registry(registry: CharacterRegistry) -> tuple[CharacterRegistry, dict[str, object]]:
+    profiles = tuple(_active_reference_profile(profile) for profile in registry.characters)
+    missing_counts = {
+        profile.character_id: len(profile.reference_images) - len(active.reference_images)
+        for profile, active in zip(registry.characters, profiles)
+        if len(profile.reference_images) != len(active.reference_images)
+    }
+    return CharacterRegistry(characters=profiles), {
+        "missing_generated_reference_count": sum(missing_counts.values()),
+        "missing_generated_reference_character_ids": tuple(missing_counts),
+    }
+
+
+def _active_reference_profile(profile: CharacterProfile) -> CharacterProfile:
+    if profile.source != "generated_reference" or profile.status == "rejected":
+        return profile
+    active = tuple(path for path in profile.reference_images if Path(path).is_file())
+    if active == profile.reference_images:
+        return profile
+    status = "needs_reference" if profile.lock in {"high", "soft"} else "draft"
+    return CharacterProfile(
+        character_id=profile.character_id,
+        scope=profile.scope,
+        lock=profile.lock,
+        status=status,
+        aliases=profile.aliases,
+        reference_images=active,
+        reference_set_id=profile.reference_set_id,
+        description=profile.description,
+        traits=profile.traits,
+        wardrobe=profile.wardrobe,
+        age=profile.age,
+        setting=profile.setting,
+        approved=False,
+        source=profile.source,
+        version=profile.version,
+        reference_count=profile.reference_count,
+        reference_styles=profile.reference_styles,
+    )
+
+
 def _generate_reference(context: PipelineContext, profile: CharacterProfile, *, provider: AssetProvider) -> CharacterProfile:
-    reference_paths = list(profile.reference_images)
     target_count = max(1, profile.reference_count)
-    for reference_index in range(len(reference_paths) + 1, target_count + 1):
+    reference_paths: list[str] = []
+    indexed_references = _indexed_reference_paths(profile.reference_images)
+    unindexed_references = [
+        path
+        for path in profile.reference_images
+        if path not in indexed_references.values() and Path(path).is_file()
+    ]
+    for reference_index in range(1, target_count + 1):
+        indexed_reference = indexed_references.get(reference_index)
+        if indexed_reference is not None:
+            reference_paths.append(indexed_reference)
+            continue
+        if reference_index <= len(unindexed_references):
+            reference_paths.append(unindexed_references[reference_index - 1])
+            continue
         request = AssetRequest(
             request_id=f"character-reference-{profile.character_id}-{reference_index:02d}",
             kind="image",
@@ -98,7 +177,7 @@ def _generate_reference(context: PipelineContext, profile: CharacterProfile, *, 
         suffix = provider.output_suffix(request)
         output_path = context.cache.asset_artifact(
             "characters",
-            f"{profile.character_id}-reference-{reference_index:02d}{suffix}",
+            f"{profile.character_id}/v{profile.version}/reference-{reference_index:02d}{suffix}",
         )
         if output_path.exists() and output_path.stat().st_size > 0:
             reference_path = output_path
@@ -110,7 +189,10 @@ def _generate_reference(context: PipelineContext, profile: CharacterProfile, *, 
         reference_paths.append(reference_path.as_posix())
     return CharacterProfile(
         character_id=profile.character_id,
+        scope=profile.scope,
         lock=profile.lock,
+        status="ready",
+        aliases=profile.aliases,
         reference_images=tuple(reference_paths),
         reference_set_id=profile.reference_set_id or f"{profile.character_id}-generated-reference",
         description=profile.description,
@@ -120,9 +202,25 @@ def _generate_reference(context: PipelineContext, profile: CharacterProfile, *, 
         setting=profile.setting,
         approved=True,
         source="generated_reference",
+        version=profile.version,
         reference_count=target_count,
         reference_styles=profile.reference_styles,
     )
+
+
+def _indexed_reference_paths(paths: tuple[str, ...]) -> dict[int, str]:
+    indexed: dict[int, str] = {}
+    for path in paths:
+        item = Path(path)
+        if not item.is_file():
+            continue
+        stem = item.stem
+        if not stem.startswith("reference-"):
+            continue
+        raw_index = stem.removeprefix("reference-")
+        if raw_index.isdigit():
+            indexed[int(raw_index)] = path
+    return indexed
 
 
 def _reference_prompt(profile: CharacterProfile, *, reference_index: int) -> str:
@@ -152,6 +250,9 @@ def _store_registry_in_settings(context: PipelineContext, registry: CharacterReg
         "characters": {
             profile.character_id: {
                 "lock": profile.lock,
+                "scope": profile.scope,
+                "status": profile.status,
+                "aliases": profile.aliases,
                 "reference_images": profile.reference_images,
                 "reference_set_id": profile.reference_set_id,
                 "description": profile.description,
@@ -161,6 +262,7 @@ def _store_registry_in_settings(context: PipelineContext, registry: CharacterReg
                 "setting": profile.setting,
                 "approved": profile.approved,
                 "source": profile.source,
+                "version": profile.version,
                 "reference_count": profile.reference_count,
                 "reference_styles": profile.reference_styles,
             }

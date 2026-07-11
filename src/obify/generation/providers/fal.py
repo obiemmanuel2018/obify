@@ -130,6 +130,8 @@ class FalImageProvider:
     client: FalImageClient
     model: str
     reference_model: str | None = None
+    max_reference_images: int = 4
+    reference_mode: str = "list"
     name: str = "fal"
 
     def output_suffix(self, request: AssetRequest) -> str:
@@ -138,7 +140,8 @@ class FalImageProvider:
     def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
         if request.kind != "image":
             raise FalImageProviderError(f"FalImageProvider cannot generate {request.kind!r} assets")
-        references = _references(request)
+        route = _reference_route(request, max_reference_images=self._effective_max_reference_images())
+        references = route.reference_images
         model = self.reference_model if references else self.model
         if references and not model:
             raise FalImageProviderError(
@@ -167,6 +170,16 @@ class FalImageProvider:
                 "model": model,
                 "reference_model_used": bool(references),
                 "reference_image_count": len(references),
+                "reference_images_available_count": route.available_count,
+                "reference_images_dropped_count": route.dropped_count,
+                "reference_routing": {
+                    "provider": self.name,
+                    "max_reference_images": self.max_reference_images,
+                    "effective_max_reference_images": self._effective_max_reference_images(),
+                    "reference_mode": self.reference_mode,
+                    "selected_by_character": route.selected_by_character,
+                    "dropped_reference_images": route.dropped_reference_images,
+                },
                 "reference_set_ids": tuple(request.metadata.get("reference_set_ids", ())),
                 "character_ids": tuple(request.metadata.get("character_ids", ())),
                 "continuity_lock": request.metadata.get("continuity_lock", "none"),
@@ -174,6 +187,124 @@ class FalImageProvider:
                 "provider_response": response,
             },
         )
+
+    def _effective_max_reference_images(self) -> int:
+        if self.reference_mode == "single":
+            return 1
+        if self.reference_mode != "list":
+            raise FalImageProviderError("Fal reference_mode must be list or single")
+        return self.max_reference_images
+
+
+@dataclass(frozen=True)
+class ReferenceRoute:
+    reference_images: tuple[str, ...]
+    selected_by_character: dict[str, tuple[str, ...]]
+    dropped_reference_images: tuple[str, ...] = ()
+
+    @property
+    def available_count(self) -> int:
+        return len(self.reference_images) + len(self.dropped_reference_images)
+
+    @property
+    def dropped_count(self) -> int:
+        return len(self.dropped_reference_images)
+
+
+def _reference_route(request: AssetRequest, *, max_reference_images: int) -> ReferenceRoute:
+    if max_reference_images < 1:
+        raise FalImageProviderError("Fal max_reference_images must be at least 1")
+    by_character = _character_reference_images(request)
+    if by_character:
+        return _select_character_references(
+            request,
+            by_character,
+            max_reference_images=max_reference_images,
+        )
+    references = _references(request)
+    selected = references[:max_reference_images]
+    return ReferenceRoute(
+        reference_images=selected,
+        selected_by_character={},
+        dropped_reference_images=references[max_reference_images:],
+    )
+
+
+def _character_reference_images(request: AssetRequest) -> dict[str, tuple[str, ...]]:
+    raw = request.metadata.get("character_reference_images", {})
+    if raw in ({}, None):
+        return {}
+    if not isinstance(raw, dict):
+        raise FalImageProviderError(f"{request.request_id}: character_reference_images must be a mapping")
+    by_character: dict[str, tuple[str, ...]] = {}
+    for character_id, value in raw.items():
+        if not isinstance(character_id, str) or not character_id.strip():
+            raise FalImageProviderError(f"{request.request_id}: character_reference_images keys must be character ids")
+        if isinstance(value, str):
+            value = (value,)
+        if not isinstance(value, (list, tuple)) or not all(isinstance(path, str) and path.strip() for path in value):
+            raise FalImageProviderError(
+                f"{request.request_id}: character_reference_images.{character_id} must be a list of paths"
+            )
+        references = tuple(path for path in value if path.strip())
+        if references:
+            by_character[character_id.strip()] = references
+    return by_character
+
+
+def _select_character_references(
+    request: AssetRequest,
+    by_character: dict[str, tuple[str, ...]],
+    *,
+    max_reference_images: int,
+) -> ReferenceRoute:
+    ordered_ids = _request_character_ids(request)
+    ordered_ids = tuple(
+        dict.fromkeys(
+            (*ordered_ids, *(character_id for character_id in by_character if character_id not in ordered_ids))
+        )
+    )
+    selected: list[str] = []
+    selected_by_character: dict[str, list[str]] = {character_id: [] for character_id in ordered_ids}
+    dropped: list[str] = []
+
+    for character_id in ordered_ids:
+        references = by_character.get(character_id, ())
+        if not references:
+            continue
+        if len(selected) < max_reference_images:
+            selected.append(references[0])
+            selected_by_character[character_id].append(references[0])
+        else:
+            dropped.append(references[0])
+
+    for character_id in ordered_ids:
+        for reference in by_character.get(character_id, ())[1:]:
+            if len(selected) < max_reference_images:
+                selected.append(reference)
+                selected_by_character[character_id].append(reference)
+            else:
+                dropped.append(reference)
+
+    selected_by_character_tupled = {
+        character_id: tuple(references)
+        for character_id, references in selected_by_character.items()
+        if references
+    }
+    return ReferenceRoute(
+        reference_images=tuple(selected),
+        selected_by_character=selected_by_character_tupled,
+        dropped_reference_images=tuple(dropped),
+    )
+
+
+def _request_character_ids(request: AssetRequest) -> tuple[str, ...]:
+    raw = request.metadata.get("character_ids") or request.metadata.get("visible_characters") or ()
+    if isinstance(raw, str):
+        raw = (raw,)
+    if not isinstance(raw, (list, tuple)):
+        raise FalImageProviderError(f"{request.request_id}: character_ids must be a list of strings")
+    return tuple(dict.fromkeys(str(value).strip() for value in raw if str(value).strip()))
 
 
 def _references(request: AssetRequest) -> tuple[str, ...]:

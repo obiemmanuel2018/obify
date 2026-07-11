@@ -1,9 +1,10 @@
-"""Bind approved character references to planned visual asset requests."""
+"""Bind ready character references to planned visual asset requests."""
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 from obify.characters import load_character_registry
@@ -19,7 +20,7 @@ class ContinuityError(ValueError):
 
 @dataclass(frozen=True)
 class ContinuityStage:
-    """Enforce explicit approved references before any visual is generated."""
+    """Enforce explicit ready references before any high-lock visual is generated."""
 
     name: str = "continuity"
 
@@ -59,22 +60,22 @@ class ContinuityStage:
             for character_id in character_ids:
                 profile = registry.get(character_id)
                 if profile is None:
-                    raise ContinuityError(f"{request.request_id}: character {character_id!r} is not in the approved registry")
+                    raise ContinuityError(f"{request.request_id}: character {character_id!r} is not in the character registry")
                 profiles.append(profile)
             lock = _highest_lock(tuple(profile.lock for profile in profiles))
             reference_images = tuple(path for profile in profiles for path in profile.reference_images)
             reference_set_ids = tuple(
                 profile.reference_set_id for profile in profiles if profile.reference_set_id is not None
             )
-            unapproved_high_lock = tuple(
+            missing_high_lock = tuple(
                 profile.character_id
                 for profile in profiles
-                if profile.lock == "high" and (not profile.reference_images or not profile.approved)
+                if profile.lock == "high" and (not profile.reference_images or profile.status == "rejected")
             )
-            if unapproved_high_lock:
+            if missing_high_lock:
                 listed = ", ".join(character_ids)
                 raise ContinuityError(
-                    f"{request.request_id}: high-lock character(s) {listed} require approved reference_images"
+                    f"{request.request_id}: high-lock character(s) {listed} require ready reference_images"
                 )
             binding = ContinuityBinding(
                 request_id=request.request_id,
@@ -93,8 +94,23 @@ class ContinuityStage:
                         "continuity_lock": lock,
                         "reference_images": reference_images,
                         "reference_set_ids": reference_set_ids,
+                        "character_reference_images": {
+                            profile.character_id: profile.reference_images
+                            for profile in profiles
+                            if profile.reference_images
+                        },
+                        "character_reference_set_ids": {
+                            profile.character_id: profile.reference_set_id
+                            for profile in profiles
+                            if profile.reference_set_id is not None
+                        },
                         "continuity_profile_sources": tuple(profile.source for profile in profiles),
-                        "continuity_reference_approved": all(profile.approved for profile in profiles),
+                        "continuity_reference_ready": all(
+                            bool(profile.reference_images) and profile.status != "rejected"
+                            for profile in profiles
+                        ),
+                        "continuity_character_prominence": request.metadata.get("character_prominence", {}),
+                        "continuity_face_visibility": request.metadata.get("character_face_visibility", {}),
                     },
                 )
             )
@@ -226,7 +242,9 @@ def _inferred_profile(character_id: str, data: dict[str, Any]) -> CharacterProfi
     description = next((item for item in data["descriptions"] if item), None)
     return CharacterProfile(
         character_id=character_id,
+        scope="generated",
         lock=lock,
+        status="needs_reference" if lock in {"high", "soft"} else "draft",
         description=description,
         traits=tuple(sorted(data["traits"])),
         wardrobe=data["wardrobe"],
@@ -243,8 +261,8 @@ def _registry_metadata(registry: CharacterRegistry, configured: CharacterRegistr
     configured_ids = {profile.character_id for profile in configured.characters}
     inferred_ids = tuple(profile.character_id for profile in registry.characters if profile.character_id not in configured_ids)
     high_lock_ids = tuple(profile.character_id for profile in registry.characters if profile.lock == "high")
-    approved_reference_ids = tuple(
-        profile.character_id for profile in registry.characters if profile.reference_images and profile.approved
+    ready_reference_ids = tuple(
+        profile.character_id for profile in registry.characters if profile.reference_images and profile.status != "rejected"
     )
     low_lock_ids = tuple(profile.character_id for profile in registry.characters if profile.lock in {"none", "soft"})
     return {
@@ -252,7 +270,7 @@ def _registry_metadata(registry: CharacterRegistry, configured: CharacterRegistr
         "configured_character_count": len(configured.characters),
         "inferred_character_ids": inferred_ids,
         "high_lock_character_ids": high_lock_ids,
-        "approved_reference_character_ids": approved_reference_ids,
+        "ready_reference_character_ids": ready_reference_ids,
         "low_lock_character_ids": low_lock_ids,
     }
 
@@ -287,21 +305,30 @@ def _profile_from_character_reference_plan(raw: object) -> CharacterProfile | No
         references = (references,)
     if not isinstance(references, (list, tuple)):
         references = ()
+    references = tuple(str(path) for path in references if str(path).strip())
+    active_references = tuple(path for path in references if Path(path).is_file())
+    status = raw.get("status")
+    if len(active_references) != len(references) and status in {"approved", "ready"}:
+        status = None
     traits = raw.get("traits") or ()
     if isinstance(traits, str):
         traits = (traits,)
     return CharacterProfile(
         character_id=character_id.strip(),
+        scope=str(raw.get("scope") or "generated"),  # type: ignore[arg-type]
         lock=str(raw.get("lock") or "soft"),  # type: ignore[arg-type]
-        reference_images=tuple(str(path) for path in references if str(path).strip()),
+        status=_reference_status(status, active_references),  # type: ignore[arg-type]
+        aliases=tuple(str(value) for value in raw.get("aliases") or () if str(value).strip()),
+        reference_images=active_references,
         reference_set_id=str(raw["reference_set_id"]) if raw.get("reference_set_id") else None,
         description=str(raw["description"]) if raw.get("description") else None,
         traits=tuple(str(value) for value in traits if str(value).strip()),
         wardrobe=str(raw["wardrobe"]) if raw.get("wardrobe") else None,
         age=str(raw["age"]) if raw.get("age") else None,
         setting=str(raw["setting"]) if raw.get("setting") else None,
-        approved=bool(raw.get("approved")),
+        approved=bool(raw.get("approved") and active_references),
         source=str(raw.get("source") or "generated_reference"),
+        version=int(raw.get("version") or 1),
         reference_count=int(raw.get("reference_count") or 1),
         reference_styles=tuple(str(value) for value in raw.get("reference_styles") or () if str(value).strip()),
     )
@@ -320,6 +347,14 @@ def _continuity_review(bindings: list[ContinuityBinding], registry: CharacterReg
         "soft_lock_without_reference_ids": unreferenced_soft_ids,
         "binding_count": len(bindings),
     }
+
+
+def _reference_status(status: object, references: object) -> str:
+    if status == "approved":
+        return "ready"
+    if isinstance(status, str) and status.strip():
+        return status.strip()
+    return "ready" if references else "needs_reference"
 
 
 def _write_continuity_proof(context: PipelineContext, proof: dict[str, Any]) -> None:

@@ -3551,6 +3551,8 @@ def _v2_asset_provider_for_settings(settings: dict, system_settings):
             ),
             model=policy.image.model,
             reference_model=policy.image.reference_model,
+            max_reference_images=policy.image.max_reference_images,
+            reference_mode=policy.image.reference_mode,
         )
     if settings.get("visual_sources") or settings.get("media_sources"):
         fallback = image_provider if image_provider is not None else ImportedImageProvider()

@@ -17,6 +17,7 @@ from obify.pipeline.stages.prepare.asset_stage import (
     VideoAssetProvider,
 )
 from obify.pipeline.stages.prepare.asset_decision_stage import AssetDecisionError, AssetDecisionStage
+from obify.pipeline.stages.prepare.character_planning_stage import CharacterPlanningStage
 from obify.pipeline.stages.prepare.character_reference_stage import CharacterReferenceStage
 from obify.pipeline.stages.prepare.clip_planning_stage import ClipPlanningStage
 from obify.pipeline.stages.prepare.continuity_stage import ContinuityError, ContinuityStage
@@ -57,6 +58,7 @@ __all__ = [
     "AudioMixStage",
     "AssemblyStage",
     "BriefResearchStage",
+    "CharacterPlanningStage",
     "CharacterReferenceStage",
     "ClipPlanningStage",
     "ContinuityError",

@@ -8,6 +8,9 @@ Obify has one supported architecture: the V2 production pipeline.
 - [Provider acceptance runbook](35-provider-acceptance-runbook.md)
 - [Production channel pilot runbook](36-production-channel-pilot-runbook.md)
 - [Real channel release candidate runbook](39-real-channel-release-candidate-runbook.md)
+- [Character continuity](40-character-continuity.md)
 
 The runbook covers the supported FFmpeg layout renderer, recovery, review, and
-explicit human approval.
+explicit human approval. Character continuity covers recurring audience
+avatars, episode characters, generated references, and provider reference
+routing.

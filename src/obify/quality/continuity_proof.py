@@ -50,12 +50,15 @@ def build_continuity_proof_report(state: PipelineState) -> dict[str, Any]:
                     "bound": False,
                     "lock": None,
                     "reference_count": 0,
-                    "approved": False,
+                    "ready": False,
                 }
             )
             continue
         bound_profiles = tuple(profiles.get(character_id) for character_id in binding.character_ids)
-        approved = all(profile is not None and profile.approved for profile in bound_profiles)
+        ready = all(
+            profile is not None and profile.reference_images and profile.status != "rejected"
+            for profile in bound_profiles
+        )
         reference_count = len(binding.reference_images)
         request_reports.append(
             {
@@ -67,16 +70,16 @@ def build_continuity_proof_report(state: PipelineState) -> dict[str, Any]:
                 "lock": binding.lock,
                 "reference_count": reference_count,
                 "reference_set_ids": binding.reference_set_ids,
-                "approved": approved,
+                "ready": ready,
             }
         )
-        if binding.lock == "high" and (reference_count == 0 or not approved):
+        if binding.lock == "high" and (reference_count == 0 or not ready):
             issues.append(
                 _issue(
                     "error",
-                    "high_lock_unapproved",
-                    f"{request_id} uses high-lock character(s) without approved references.",
-                    "Approve reference images before generating this visual.",
+                    "high_lock_without_ready_reference",
+                    f"{request_id} uses high-lock character(s) without ready references.",
+                    "Generate reference images before generating this visual.",
                     request_id=request_id,
                     character_ids=binding.character_ids,
                 )
@@ -87,7 +90,7 @@ def build_continuity_proof_report(state: PipelineState) -> dict[str, Any]:
                     "warning",
                     "soft_lock_without_reference",
                     f"{request_id} uses soft-lock character(s) without reference images.",
-                    "Generate or approve reference images when visual continuity matters.",
+                    "Generate reference images when visual continuity matters.",
                     request_id=request_id,
                     character_ids=binding.character_ids,
                 )
@@ -124,8 +127,10 @@ def build_continuity_proof_report(state: PipelineState) -> dict[str, Any]:
         "high_lock_character_ids": tuple(
             profile.character_id for profile in profiles.values() if profile.lock == "high"
         ),
-        "approved_reference_character_ids": tuple(
-            profile.character_id for profile in profiles.values() if profile.approved and profile.reference_images
+        "ready_reference_character_ids": tuple(
+            profile.character_id
+            for profile in profiles.values()
+            if profile.reference_images and profile.status != "rejected"
         ),
         "issue_count": len(issues),
         "issues": tuple(issues),

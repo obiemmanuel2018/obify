@@ -39,6 +39,7 @@ from obify.pipeline.stages.plan.scene_stage import SceneStage
 from obify.pipeline.stages.plan.script_quality_stage import ScriptQualityStage
 from obify.pipeline.stages.plan.script_stage import ScriptStage
 from obify.pipeline.stages.plan.source_grounding_repair_stage import SourceGroundingRepairStage
+from obify.pipeline.stages.plan.upload_package_stage import UploadPackageStage
 from obify.pipeline.stages.render.assembly_stage import AssemblyStage
 from obify.pipeline.stages.render.audio_mix_stage import AudioMixStage
 from obify.pipeline.stages.render.depth_map_stage import DepthMapStage, DepthMapStageError
@@ -97,6 +98,7 @@ __all__ = [
     "SubtitleStage",
     "TimingAlignmentError",
     "TimingStage",
+    "UploadPackageStage",
     "VisualStage",
     "VisualStageError",
     "VisualQualityError",

@@ -371,6 +371,7 @@ def _media_summary(state: PipelineState | None) -> dict[str, Any]:
         asset
         for asset in (state.assets.assets if state is not None and state.assets is not None else ())
         if asset.kind in {"image", "video"}
+        and asset.metadata.get("publish_thumbnail") is not True
     )
     placeholder_count = sum(1 for asset in visual_assets if asset.metadata.get("placeholder") is True)
     imported_count = sum(1 for asset in visual_assets if asset.metadata.get("imported") is True)

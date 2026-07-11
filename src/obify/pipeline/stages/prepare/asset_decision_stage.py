@@ -9,6 +9,7 @@ from typing import Any
 from obify.domain import AssetDecision, AssetDecisionPlan, AssetPlan, AssetRequest
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
+from obify.quality.thumbnails import thumbnail_asset_requests
 
 
 class AssetDecisionError(ValueError):
@@ -22,6 +23,7 @@ class AssetDecisionStage:
     name: str = "asset_decisions"
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        state = _with_prepare_thumbnail_requests(context, state, stage_name=self.name)
         if state.asset_decisions is not None and _covers_requests(state):
             return state
         if state.assets is None or not state.assets.requests:
@@ -78,6 +80,38 @@ class AssetDecisionStage:
             },
         )
         return state.with_assets(assets).with_asset_decisions(plan)
+
+
+def _with_prepare_thumbnail_requests(
+    context: PipelineContext,
+    state: PipelineState,
+    *,
+    stage_name: str,
+) -> PipelineState:
+    if state.publish_package is None:
+        return state
+    thumbnail_requests = thumbnail_asset_requests(state.publish_package, settings=context.settings)
+    existing = state.assets or AssetPlan()
+    plan = AssetPlan(
+        requests=(
+            *(request for request in existing.requests if request.metadata.get("stage") != "thumbnail"),
+            *thumbnail_requests,
+        ),
+        assets=existing.assets,
+        metadata={
+            **existing.metadata,
+            "upload_package_source": "plan",
+            "publish_thumbnail_request_count": len(thumbnail_requests),
+        },
+    )
+    return state.with_assets(plan).with_artifact(
+        "thumbnail_assets",
+        {
+            "stage": stage_name,
+            "source_manifest_path": "cache/plans/publish-package.json",
+            "thumbnail_request_count": len(thumbnail_requests),
+        },
+    )
 
 
 def _covers_requests(state: PipelineState) -> bool:
@@ -212,6 +246,12 @@ def _decision(
     estimated_cost: float | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> AssetDecision:
+    request_metadata = {
+        key: request.metadata[key]
+        for key in ("stage", "publish_thumbnail", "concept_id")
+        if key in request.metadata
+    }
+    merged_metadata = {**request_metadata, **(metadata or {})}
     return AssetDecision(
         decision_id=f"asset-decision-{index:03d}",
         request_id=request.request_id,
@@ -223,7 +263,7 @@ def _decision(
         source_path=source_path,
         provider=provider,
         estimated_cost=estimated_cost,
-        metadata=metadata or {},
+        metadata=merged_metadata,
     )
 
 

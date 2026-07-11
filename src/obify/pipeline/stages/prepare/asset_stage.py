@@ -10,6 +10,7 @@ from typing import Protocol
 from obify.domain import AssetRef, AssetRequest
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
+from obify.quality.thumbnails import publish_package_with_thumbnail_assets
 from obify.storage import ArtifactRef
 
 
@@ -332,7 +333,12 @@ class AssetStage:
                 **_provider_metadata(self.provider),
             },
         )
-        return updated.with_assets(plan)
+        updated = updated.with_assets(plan)
+        if updated.publish_package is not None:
+            updated = updated.with_publish_package(
+                publish_package_with_thumbnail_assets(context, updated.publish_package, plan.assets)
+            )
+        return updated
 
 
 def _placeholder_asset_count(assets: tuple[AssetRef, ...]) -> int:
@@ -480,6 +486,15 @@ def _asset_with_decision(asset: AssetRef, decision: object | None, request: Asse
 
 def _request_metadata_for_asset(request: AssetRequest) -> dict[str, object]:
     preserved_keys = (
+        "stage",
+        "publish_thumbnail",
+        "title",
+        "concept_id",
+        "overlay_text",
+        "source_hint",
+        "width",
+        "height",
+        "aspect_ratio",
         "clip_id",
         "character_ids",
         "visible_characters",

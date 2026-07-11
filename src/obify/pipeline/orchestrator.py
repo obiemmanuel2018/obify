@@ -33,6 +33,13 @@ class CacheAwarePipelineStage(PipelineStage, Protocol):
         """Return a cache fingerprint for this stage and input state."""
 
 
+class CacheMaterializingPipelineStage(PipelineStage, Protocol):
+    """Optional stage extension for restoring file side effects after cache reuse."""
+
+    def materialize_cached_outputs(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        """Rewrite any output files implied by a cached state."""
+
+
 class PipelineOrchestrator:
     """Small stage runner; real creative logic belongs inside stages."""
 
@@ -67,7 +74,11 @@ class PipelineOrchestrator:
                     stage_name=stage.name,
                     input_fingerprint=input_fingerprint,
                 )
-                if not reused:
+                if reused:
+                    materialize_cached_outputs = getattr(stage, "materialize_cached_outputs", None)
+                    if callable(materialize_cached_outputs):
+                        current = materialize_cached_outputs(context, current)
+                else:
                     current = stage.run(context, current)
                     current = stamp_stage_cache_metadata(
                         current,

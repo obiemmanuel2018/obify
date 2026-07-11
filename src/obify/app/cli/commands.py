@@ -40,15 +40,12 @@ from obify.app.cli.root import project_settings
 from obify.app.cli.root import cli
 from obify.app.projects import load_project_config
 from obify.domain import (
-    AssetPlan,
-    AssetRef,
     EpisodePlan,
     ReviewFinding,
     SceneBeat,
     ScenePlan,
     TimingCue,
     TimingPlan,
-    VoiceoverPlan,
 )
 from obify.discovery import TavilyDiscoveryError, TavilyTopicDiscoveryProvider
 from obify.pipeline import (
@@ -64,7 +61,6 @@ from obify.pipeline import (
     load_state_from_plans,
     plan_resume_dry_run,
     production_stage_by_name,
-    production_policy_for_options,
     resume_option_flags_for_stage,
     run_production_pipeline,
 )
@@ -85,8 +81,6 @@ from obify.pipeline.stages import (
     TimingAlignmentError,
     VisualRepairError,
     VisualQualityError,
-    ClipPlanningStage,
-    TimingStage,
     VisualStage,
 )
 from obify.generation.providers import (
@@ -990,7 +984,9 @@ def _proof_assembly_dry_run_payload(
 
 def _dry_run_media_summary(state: PipelineState) -> dict:
     visual_assets = tuple(
-        asset for asset in (state.assets.assets if state.assets is not None else ()) if asset.kind in {"image", "video"}
+        asset
+        for asset in (state.assets.assets if state.assets is not None else ())
+        if asset.kind in {"image", "video"} and asset.metadata.get("publish_thumbnail") is not True
     )
     imported_count = sum(1 for asset in visual_assets if asset.metadata.get("imported") is True)
     cached_count = sum(1 for asset in visual_assets if asset.metadata.get("cached") is True)
@@ -1006,7 +1002,11 @@ def _dry_run_media_summary(state: PipelineState) -> dict:
 
 def _dry_run_asset_decision_summary(state: PipelineState) -> dict:
     all_decisions = state.asset_decisions.decisions if state.asset_decisions is not None else ()
-    decisions = tuple(decision for decision in all_decisions if decision.asset_kind in {"image", "video"})
+    decisions = tuple(
+        decision
+        for decision in all_decisions
+        if decision.asset_kind in {"image", "video"} and decision.metadata.get("publish_thumbnail") is not True
+    )
     return {
         "total_decision_count": len(all_decisions),
         "decision_count": len(decisions),
@@ -1085,11 +1085,11 @@ def v2_plan_cmd(
         execute_render=False,
         require_rendered_assembly=False,
         include_review=False,
-        stop_after="plan_quality",
+        stop_after="upload_package",
     )
     _print_command_start("plan", episode, production_mode=str(context.settings["production_mode"]))
     try:
-        result = _run_guided_until(context, options=options, stop_after="plan_quality", label="plan")
+        result = _run_guided_until(context, options=options, stop_after="upload_package", label="plan")
     except Exception:
         _write_partial_plan_cost_report(context)
         _print_plan_cost_command_summary(context)
@@ -1102,6 +1102,7 @@ def v2_plan_cmd(
     _print_plan_quality_command_summary(plan_quality)
     _print_plan_cost_command_summary(context, plan_cost if isinstance(plan_cost, dict) else None)
     _print_agent_latency_command_summary(context)
+    _print_upload_package_summary(context, result.publish_package)
     if plan_quality.get("status") == "approved":
         _print_command_next("prepare", episode)
     else:
@@ -1137,13 +1138,14 @@ def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | Non
         stop_after="motion",
         label="prepare",
         initial_state=initial_state,
-        start_after="plan_quality",
+        start_after="upload_package",
     )
     asset_count = len(result.assets.assets) if result.assets else 0
     _print_command_result_header("prepared")
     click.echo(f"voiceover: {result.timing.voiceover.provider if result.timing and result.timing.voiceover else '-'}")
     click.echo(f"duration: {result.timing.duration_sec:.1f}s" if result.timing else "duration: -")
     click.echo(f"assets: {asset_count}")
+    _print_upload_package_summary(context, result.publish_package)
     _print_motion_prepare_command_summary(result)
     _print_command_next("render", episode)
 
@@ -1429,6 +1431,7 @@ def v2_review_summary_cmd(ctx: click.Context, episode: Path) -> None:
     click.echo(f"review: {review.summary if review else '-'}")
     actions_payload = build_creator_review_actions(episode)
     click.echo(f"final: {actions_payload.get('final_output_path') or '-'}")
+    _print_upload_package_summary(context, result.publish_package)
     click.echo(f"unresolved issues: {actions_payload['unresolved_issue_count']}")
     click.echo("actions:")
     for action in actions_payload["actions"]:
@@ -1448,6 +1451,8 @@ def v2_review_actions_cmd(episode: Path) -> None:
     click.secho(f"creator review: {episode.name}", fg="green")
     click.echo(f"status: {actions_payload['status']}")
     click.echo(f"final video: {actions_payload.get('final_output_path') or '-'}")
+    context = PipelineContext(project_root=episode, episode_id=episode.name, settings=_v2_project_settings(episode))
+    _print_upload_package_summary(context)
     click.echo(f"unresolved issues: {actions_payload['unresolved_issue_count']}")
     click.echo("actions:")
     for action in actions_payload["actions"]:
@@ -1868,7 +1873,11 @@ def v2_media_inspect_cmd(project: Path, strict: bool) -> None:
             "retention",
             "editorial",
             "script",
+            "script_quality",
             "scene",
+            "evidence_binder",
+            "plan_quality",
+            "upload_package",
             "voiceover",
             "timing",
             "clip_planning",
@@ -1974,7 +1983,7 @@ def v2_run_cmd(
     click.secho(f"Obify complete: {episode.name}", fg="green")
     click.echo(
         "pipeline: research -> production_brief -> retention -> editorial -> script -> scene -> voiceover_direction -> voiceover -> timing -> clip_planning -> visual -> character_reference -> continuity -> sound "
-        "-> asset_decisions -> assets -> visual_quality -> visual_repair -> render -> assembly -> audio_mix"
+        "-> asset_decisions -> assets -> visual_quality -> visual_repair -> render -> assembly -> audio_mix -> review"
     )
     click.echo(f"production mode: {production_mode}")
     if stop_after is not None:
@@ -2118,6 +2127,16 @@ def _channel_yaml_template(data: dict) -> str:
     motion = data.get("motion") if isinstance(data.get("motion"), dict) else {}
     depthflow_motion = motion.get("depthflow") if isinstance(motion.get("depthflow"), dict) else {}
     fal_motion = motion.get("fal") if isinstance(motion.get("fal"), dict) else {}
+    captions = data.get("captions") if isinstance(data.get("captions"), dict) else {}
+    caption_highlight = captions.get("highlight") if isinstance(captions.get("highlight"), dict) else {}
+    publish = data.get("publish") if isinstance(data.get("publish"), dict) else {}
+    publish_thumbnail = publish.get("thumbnail") if isinstance(publish.get("thumbnail"), dict) else {}
+    publish_title_style = publish.get("title_style") if isinstance(publish.get("title_style"), dict) else {}
+    publish_thumbnail_style = publish.get("thumbnail_style") if isinstance(publish.get("thumbnail_style"), dict) else {}
+    publish_description = publish.get("description_template") if isinstance(publish.get("description_template"), dict) else {}
+    publish_pinned_comment = (
+        publish.get("pinned_comment_style") if isinstance(publish.get("pinned_comment_style"), dict) else {}
+    )
     voiceover = data.get("voiceover") if isinstance(data.get("voiceover"), dict) else {}
     voiceover_chunking = voiceover.get("chunking") if isinstance(voiceover.get("chunking"), dict) else {}
     voiceover_assembly = voiceover.get("assembly") if isinstance(voiceover.get("assembly"), dict) else {}
@@ -2241,6 +2260,7 @@ agents:
     motion_director: {_yaml_value(roles.get("motion_director"))}
     sound_director: {_yaml_value(roles.get("sound_director"))}
     quality_reviewer: {_yaml_value(roles.get("quality_reviewer"))}
+    publisher: {_yaml_value(roles.get("publisher"))}
 
     # Advanced fallback roles. Usually leave false when plan_director is enabled.
     producer: {_yaml_value(roles.get("producer"))}
@@ -2279,6 +2299,49 @@ motion:
   fal:
     model: {_yaml_value(fal_motion.get("model"))}
     negative_prompt: {_yaml_value(fal_motion.get("negative_prompt"))}
+
+# ============================================================
+# Captions
+# ============================================================
+
+captions:
+  enabled: {_yaml_value(captions.get("enabled"))}
+  highlight:
+    enabled: {_yaml_value(caption_highlight.get("enabled"))}
+    color: {_yaml_value(caption_highlight.get("color"))} # hex color used for active spoken words
+    min_duration_sec: {_yaml_value(caption_highlight.get("min_duration_sec"))}
+    fade_ms: {_yaml_value(caption_highlight.get("fade_ms"))}
+    mode: {_yaml_value(caption_highlight.get("mode"))} # smart | all | none
+
+# ============================================================
+# Publishing
+# ============================================================
+
+publish:
+  platform: {_yaml_value(publish.get("platform"))} # youtube
+  thumbnail:
+    candidate_count: {_yaml_value(publish_thumbnail.get("candidate_count"))} # number of candidates to generate
+    selected_candidate: {_yaml_value(publish_thumbnail.get("selected_candidate"))} # selected in publish package
+    width: {_yaml_value(publish_thumbnail.get("width"))}
+    height: {_yaml_value(publish_thumbnail.get("height"))}
+  title_style:
+    max_length: {_yaml_value(publish_title_style.get("max_length"))}
+    pattern: {_yaml_value(publish_title_style.get("pattern"))} # curiosity_with_clear_subject
+    avoid: {_yaml_value(publish_title_style.get("avoid", []))}
+  thumbnail_style:
+    overlay_words: {_yaml_value(publish_thumbnail_style.get("overlay_words"))}
+    mood: {_yaml_value(publish_thumbnail_style.get("mood"))}
+    avoid: {_yaml_value(publish_thumbnail_style.get("avoid", []))}
+  description_template:
+    opening: {_yaml_value(publish_description.get("opening"))}
+    include_chapters: {_yaml_value(publish_description.get("include_chapters"))}
+    include_sources: {_yaml_value(publish_description.get("include_sources"))}
+    closing: {_yaml_value(publish_description.get("closing"))}
+  default_links: {_yaml_value(publish.get("default_links", []))}
+  default_hashtags: {_yaml_value(publish.get("default_hashtags", []))}
+  pinned_comment_style:
+    template: {_yaml_value(publish_pinned_comment.get("template"))}
+  recurring_cta: {_yaml_value(publish.get("recurring_cta"))}
 
 # ============================================================
 # Voiceover
@@ -2343,22 +2406,6 @@ stage_cache:
 
 def _episode_yaml_template(data: dict) -> str:
     research = data.get("research") if isinstance(data.get("research"), dict) else {}
-    inputs = data.get("inputs") if isinstance(data.get("inputs"), dict) else {}
-    media_library = data.get("media_library") if isinstance(data.get("media_library"), dict) else {}
-    clip_planning = data.get("clip_planning") if isinstance(data.get("clip_planning"), dict) else {}
-    characters = data.get("characters") if isinstance(data.get("characters"), dict) else {}
-    motion = data.get("motion") if isinstance(data.get("motion"), dict) else {}
-    depthflow_motion = motion.get("depthflow") if isinstance(motion.get("depthflow"), dict) else {}
-    fal_motion = motion.get("fal") if isinstance(motion.get("fal"), dict) else {}
-    generation = data.get("generation") if isinstance(data.get("generation"), dict) else {}
-    image = generation.get("image") if isinstance(generation.get("image"), dict) else {}
-    voice = generation.get("voice") if isinstance(generation.get("voice"), dict) else {}
-    music = generation.get("music") if isinstance(generation.get("music"), dict) else {}
-    sfx = generation.get("sfx") if isinstance(generation.get("sfx"), dict) else {}
-    quality = data.get("quality") if isinstance(data.get("quality"), dict) else {}
-    visual_quality = quality.get("visual") if isinstance(quality.get("visual"), dict) else {}
-    readiness = data.get("readiness") if isinstance(data.get("readiness"), dict) else {}
-    stage_cache = data.get("stage_cache") if isinstance(data.get("stage_cache"), dict) else {}
     return f"""# ============================================================
 # Episode Identity
 # ============================================================
@@ -2376,6 +2423,7 @@ production_mode: {_yaml_value(data.get("production_mode"))} # ffmpeg
 target_duration_sec: {_yaml_value(data.get("target_duration_sec"))}
 research_need: {_yaml_value(data.get("research_need"))} # auto | always | never
 format: {_yaml_value(data.get("format"))} # documentary explainer | news explainer | history documentary | story documentary
+layout_strategy: {_yaml_value(data.get("layout_strategy"))} # inherit | channel-defined strategy
 
 # ============================================================
 # Research Overrides
@@ -2385,81 +2433,9 @@ research:
   query: {_yaml_value(research.get("query"))}
   missing_policy: {_yaml_value(research.get("missing_policy"))} # inherit | placeholder | block
 
-# ============================================================
-# Visuals And Media
-# ============================================================
-
-inputs:
-  inherit_channel_existing_assets: {_yaml_value(inputs.get("inherit_channel_existing_assets"))}
-
-media_library:
-  scan: {_yaml_value(media_library.get("scan"))}
-
-clip_planning:
-  max_clip_duration_sec: {_yaml_value(clip_planning.get("max_clip_duration_sec"))}
-  min_clip_duration_sec: {_yaml_value(clip_planning.get("min_clip_duration_sec"))}
-
-characters:
-  characters: {_yaml_value(characters.get("characters", []))}
-
-# ============================================================
-# Motion Overrides
-# ============================================================
-
-motion:
-  enabled: {_yaml_value(motion.get("enabled"))}
-  provider: {_yaml_value(motion.get("provider"))} # depthflow | fal
-  keep_provider_raw: {_yaml_value(motion.get("keep_provider_raw"))} # false keeps cache clean; true keeps provider debug videos
-  depthflow:
-    exe: {_yaml_value(depthflow_motion.get("exe"))} # null auto-detects depthflow on PATH or ~/.local/bin/depthflow.exe
-    estimator: {_yaml_value(depthflow_motion.get("estimator"))} # default local depth estimator
-    fps: {_yaml_value(depthflow_motion.get("fps"))}
-    width: {_yaml_value(depthflow_motion.get("width"))}
-    height: {_yaml_value(depthflow_motion.get("height"))}
-    ssaa: {_yaml_value(depthflow_motion.get("ssaa"))}
-  fal:
-    model: {_yaml_value(fal_motion.get("model"))}
-    negative_prompt: {_yaml_value(fal_motion.get("negative_prompt"))}
-
-# ============================================================
-# Generation Overrides
-# ============================================================
-
-generation:
-  image:
-    enabled: {_yaml_value(image.get("enabled"))}
-    provider: {_yaml_value(image.get("provider"))} # fal | none
-    model: {_yaml_value(image.get("model"))}
-    reference_model: {_yaml_value(image.get("reference_model"))}
-    reference_argument: {_yaml_value(image.get("reference_argument"))} # image_urls | image_url
-    reference_mode: {_yaml_value(image.get("reference_mode"))} # list | single
-  voice:
-    enabled: {_yaml_value(voice.get("enabled"))}
-    provider: {_yaml_value(voice.get("provider"))} # elevenlabs | none
-    voice_id: {_yaml_value(voice.get("voice_id"))}
-    model: {_yaml_value(voice.get("model"))}
-  music:
-    enabled: {_yaml_value(music.get("enabled"))}
-    provider: {_yaml_value(music.get("provider"))} # elevenlabs | none
-  sfx:
-    enabled: {_yaml_value(sfx.get("enabled"))}
-    provider: {_yaml_value(sfx.get("provider"))} # elevenlabs | none
-
-# ============================================================
-# Quality And Cache
-# ============================================================
-
-quality:
-  visual:
-    enabled: {_yaml_value(visual_quality.get("enabled"))}
-    enforce: {_yaml_value(visual_quality.get("enforce"))}
-    max_repair_attempts: {_yaml_value(visual_quality.get("max_repair_attempts"))}
-
-readiness:
-  profile: {_yaml_value(readiness.get("profile"))} # draft | pilot | publish
-
-stage_cache:
-  enabled: {_yaml_value(stage_cache.get("enabled"))}
+# Episode files should stay lean. Add motion, captions, generation,
+# quality, cache, clip_planning, or media_library here only when this
+# episode needs to override the channel defaults.
 """
 
 
@@ -2688,6 +2664,55 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                 "negative_prompt": "distorted hands, extra fingers, text, watermark",
             },
         },
+        "captions": {
+            "enabled": True,
+            "highlight": {
+                "enabled": True,
+                "color": "#FFBF5A",
+                "min_duration_sec": 0.24,
+                "fade_ms": 60,
+                "mode": "smart",
+            },
+        },
+        "publish": {
+            "platform": "youtube",
+            "thumbnail": {
+                "candidate_count": 3,
+                "selected_candidate": 1,
+                "width": 1280,
+                "height": 720,
+            },
+            "title_style": {
+                "max_length": 72,
+                "pattern": "curiosity_with_clear_subject",
+                "avoid": [
+                    "shocking",
+                    "you won't believe",
+                    "gone wrong",
+                ],
+            },
+            "thumbnail_style": {
+                "overlay_words": "2-5",
+                "mood": "cinematic, high contrast, emotionally clear",
+                "avoid": [
+                    "tiny text",
+                    "busy background",
+                    "misleading faces or objects",
+                ],
+            },
+            "description_template": {
+                "opening": "{hook}\n\n{summary}",
+                "include_chapters": True,
+                "include_sources": True,
+                "closing": "Subscribe for more cinematic story-driven videos.",
+            },
+            "default_links": [],
+            "default_hashtags": [],
+            "pinned_comment_style": {
+                "template": "What part of this story stayed with you most?",
+            },
+            "recurring_cta": "Subscribe for more cinematic documentary stories.",
+        },
         "voiceover": {
             "mode": "chunked",
             "chunking": {
@@ -2721,6 +2746,7 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                 "motion_director": True,
                 "sound_director": True,
                 "quality_reviewer": False,
+                "publisher": True,
                 "producer": False,
                 "story_editor": False,
                 "retention_director": False,
@@ -2781,76 +2807,10 @@ def _episode_config(
         "target_duration_sec": 480,
         "research_need": "auto",
         "format": "documentary explainer",
+        "layout_strategy": "inherit",
         "research": {
             "query": None,
             "missing_policy": "placeholder",
-        },
-        "inputs": {
-            "inherit_channel_existing_assets": True,
-        },
-        "media_library": {
-            "scan": True,
-        },
-        "clip_planning": {
-            "max_clip_duration_sec": 7.0,
-            "min_clip_duration_sec": 2.0,
-        },
-        "characters": {
-            "characters": [],
-        },
-        "motion": {
-            "enabled": True,
-            "provider": "depthflow",
-            "keep_provider_raw": False,
-            "depthflow": {
-                "exe": None,
-                "estimator": "depth_anything_v2",
-                "fps": 30,
-                "width": 1920,
-                "height": 1080,
-                "ssaa": 1.5,
-            },
-            "fal": {
-                "model": "fal-ai/kling-video/v2.1/master/image-to-video",
-                "negative_prompt": "distorted hands, extra fingers, text, watermark",
-            },
-        },
-        "generation": {
-            "image": {
-                "enabled": True,
-                "provider": "fal",
-                "model": "openai/gpt-image-2",
-                "reference_model": "openai/gpt-image-2/edit",
-                "reference_argument": "image_urls",
-                "reference_mode": "list",
-            },
-            "voice": {
-                "enabled": True,
-                "provider": "elevenlabs",
-                "voice_id": None,
-                "model": "eleven_v3",
-            },
-            "music": {
-                "provider": "elevenlabs",
-                "enabled": True,
-            },
-            "sfx": {
-                "provider": "elevenlabs",
-                "enabled": True,
-            },
-        },
-        "quality": {
-            "visual": {
-                "enabled": False,
-                "enforce": False,
-                "max_repair_attempts": 1,
-            },
-        },
-        "readiness": {
-            "profile": "draft",
-        },
-        "stage_cache": {
-            "enabled": True,
         },
     }
 
@@ -2923,7 +2883,7 @@ notepad videos/the-hidden-cost/obify.yaml
 
 Use `input.md` for the actual idea, story, article, brief, notes, or script.
 
-Use `obify.yaml` for settings such as duration, research depth, renderer mode, visual style, and generation options.
+Use `obify.yaml` for episode-specific overrides such as title, duration, research need, or a one-off production setting. Keep shared defaults in `channel.yaml`.
 
 Example:
 
@@ -2932,12 +2892,12 @@ title: The Hidden Cost
 source_file: input.md
 target_duration_sec: 480
 production_mode: ffmpeg
-research_need: standard
+research_need: auto
 ```
 
 For allowed setting values, read the comments inside `channel.yaml` and each episode's `obify.yaml`.
 
-Motion is controlled in `channel.yaml` under `motion`. New channels use DepthFlow by default, which turns still images into local cinematic camera motion. You can switch `motion.provider` to `fal` when a video needs premium cloud image-to-video movement. Obify uses the voiceover timing and clip plan to decide how long each motion clip should be, so do not set fixed motion durations manually.
+Motion, captions, provider defaults, quality settings, and cache behavior are controlled in `channel.yaml` unless a specific episode needs to override them. New channels use DepthFlow by default, which turns still images into local cinematic camera motion. You can switch `motion.provider` to `fal` when a video needs premium cloud image-to-video movement. Obify uses the voiceover timing and clip plan to decide how long each motion clip should be, so do not set fixed motion durations manually.
 
 ## Step 3: Add Any Media You Already Have
 
@@ -2983,8 +2943,8 @@ obify review videos/the-hidden-cost
 What those commands mean:
 
 ```text
-plan     Think through the video: deep research, brief, script, scenes, and plan quality.
-prepare  Build the production plan: voice timing, visuals, sound, motion, and assets.
+plan     Think through the video: deep research, brief, script, scenes, upload copy, and thumbnail prompts.
+prepare  Build the production plan: voice timing, visuals, sound, thumbnail candidates, and assets.
 render   Create the final video files.
 review   Check the result and show approval or revision actions.
 ```
@@ -3185,8 +3145,8 @@ obify review .
 What those commands mean:
 
 ```text
-plan     Think through the video: deep research, brief, script, scenes, and plan quality.
-prepare  Build the production plan: voice timing, visuals, sound, motion, and assets.
+plan     Think through the video: deep research, brief, script, scenes, upload copy, and thumbnail prompts.
+prepare  Build the production plan: voice timing, visuals, sound, thumbnail candidates, and assets.
 render   Create the final video files.
 review   Check the result and show approval or revision actions.
 ```
@@ -3383,6 +3343,9 @@ def _v2_project_settings(
         "clip_planning",
         "voiceover",
         "motion",
+        "captions",
+        "publish",
+        "layout_strategy",
     ):
         value = v2_config.get(key) if key in v2_config else config.get(key)
         if value is not None:
@@ -3622,8 +3585,6 @@ def _v2_research_provider_for_settings(settings: dict, system_settings):
     research_limits = research.get("limits") if isinstance(research, dict) and isinstance(research.get("limits"), dict) else {}
     provider = None
     query = None
-    max_results = 8
-    search_depth = "advanced"
     report_type = "deep"
     tone = None
     custom_prompt = None
@@ -3671,12 +3632,6 @@ def _v2_research_provider_for_settings(settings: dict, system_settings):
             research, "deep_research_concurrency", minimum=1, maximum=8
         )
         total_words = _bounded_int_setting(research, "total_words", minimum=500, maximum=10000)
-        raw_max = research.get("max_results")
-        if isinstance(raw_max, int) and 1 <= raw_max <= 20:
-            max_results = raw_max
-        depth = _string_or_none(research.get("search_depth"))
-        if depth in {"basic", "advanced"}:
-            search_depth = depth
     provider = provider or _string_or_none(settings.get("research_provider"))
     if provider is None or provider in {"manual", "none", "off", "disabled"}:
         return None
@@ -3758,6 +3713,7 @@ def _stop_after_reaches_stage(stop_after: str | None, stage_name: str) -> bool:
         "scene",
         "evidence_binder",
         "plan_quality",
+        "upload_package",
         "voiceover_direction",
         "voiceover",
         "timing",
@@ -4389,6 +4345,7 @@ MODEL_BACKED_AGENT_ROLES = {
     "motion_director",
     "sound_director",
     "quality_reviewer",
+    "publisher",
 }
 
 
@@ -4696,6 +4653,8 @@ def _load_required_pipeline_state(context: PipelineContext, *, command: str, epi
         missing.append("script-plan.json")
     if not state.scenes:
         missing.append("scene-plan.json")
+    if command in {"prepare", "render"} and state.publish_package is None:
+        missing.append("publish-package.json")
     if missing:
         raise click.ClickException(
             f"{command} requires a completed plan; missing {', '.join(missing)}. Run: obify plan {episode}"
@@ -5072,6 +5031,7 @@ def v2_inspect_cmd(project: Path) -> None:
     _print_plan_summary(context, "assembly-plan", label="assembly")
     _print_audio_mix_summary(context)
     _print_plan_summary(context, "review-report", label="review")
+    _print_upload_package_summary(context)
     _print_publish_gate_summary(context)
     try:
         typed_state = load_state_from_plans(context)
@@ -5289,6 +5249,61 @@ def _print_plan_summary(context: PipelineContext, plan_name: str, *, label: str)
     elif plan_name == "review-report":
         status = "passed" if data.get("passed") else "failed"
         click.echo(f"{label}: {status} - {data.get('summary', '')}")
+
+
+def _print_upload_package_summary(context: PipelineContext, package: object | None = None) -> None:
+    payload = _upload_package_payload(context, package)
+    if not payload:
+        return
+    package_path = context.cache.plan_artifact("publish-package")
+    title = str(payload.get("title") or "-")
+    description = str(payload.get("description") or "").strip()
+    tags = payload.get("tags") if isinstance(payload.get("tags"), list) else []
+    chapters = payload.get("chapters") if isinstance(payload.get("chapters"), list) else []
+    candidates = payload.get("thumbnail_candidates") if isinstance(payload.get("thumbnail_candidates"), list) else []
+    selected_thumbnail = _upload_thumbnail_summary_path(context) or str(
+        payload.get("selected_thumbnail_path") or _selected_thumbnail_from_candidates(candidates) or "-"
+    )
+    metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+    publisher_status = metadata.get("publisher_status") or "-"
+    click.echo(f"upload package: ready - {context.project.relative_path(package_path)}")
+    handoff_path = context.project.dist_dir / "upload" / "publish.md"
+    if handoff_path.exists():
+        click.echo(f"upload handoff: {context.project.relative_path(handoff_path)}")
+    click.echo(f"upload title: {title}")
+    click.echo(
+        "upload description: "
+        f"{len(description)} chars, chapters={len(chapters)}, tags={len(tags)}, publisher={publisher_status}"
+    )
+    click.echo(f"thumbnail: {selected_thumbnail} ({len(candidates)} candidate(s))")
+
+
+def _upload_package_payload(context: PipelineContext, package: object | None = None) -> dict | None:
+    if package is not None:
+        try:
+            return asdict(package)
+        except TypeError:
+            if isinstance(package, dict):
+                return package
+    path = context.cache.plan_artifact("publish-package")
+    if not path.exists():
+        return None
+    data = _read_json(path)
+    return data if isinstance(data, dict) else None
+
+
+def _selected_thumbnail_from_candidates(candidates: list) -> str | None:
+    for candidate in candidates:
+        if isinstance(candidate, dict) and candidate.get("selected") is True and candidate.get("path"):
+            return str(candidate.get("path"))
+    return None
+
+
+def _upload_thumbnail_summary_path(context: PipelineContext) -> str | None:
+    path = context.project.dist_dir / "upload" / "thumbnail.png"
+    if path.exists():
+        return context.project.relative_path(path)
+    return None
 
 
 def _print_plan_quality_command_summary(plan_quality: dict, *, label: str = "plan quality") -> None:
@@ -5684,6 +5699,7 @@ def _missing_expected_plan_names(snapshot) -> tuple[str, ...]:
         "scene": "scene-plan.json",
         "evidence_binder": "evidence-binder.json",
         "plan_quality": "plan-quality.json",
+        "upload_package": "publish-package.json",
         "voiceover": "timing-plan.json",
         "timing": "timing-plan.json",
         "clip_planning": "clip-plan.json",

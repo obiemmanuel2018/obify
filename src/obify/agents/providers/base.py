@@ -324,6 +324,20 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "findings": "array of {severity, category, message, fix_hint, scene_id, artifact_id}",
             "finding_categories": ("editorial", "timing", "visual", "audio", "render", "publishability"),
         }
+    if role == "publisher":
+        return {
+            "required_intent_fields": ("title", "description", "thumbnail_concepts"),
+            "alternate_titles": "array of paste-ready YouTube titles",
+            "thumbnail_concepts": (
+                "non-empty array of {concept_id, overlay_text, visual_direction, source_hint, rationale}; "
+                "overlay_text should usually be 2 to 5 words"
+            ),
+            "optional_fields": ("hashtags", "tags", "pinned_comment", "packaging_rationale", "warnings"),
+            "quality_bar": (
+                "Package the finished episode with a truthful click promise, a strong first two description lines, "
+                "mobile-readable thumbnail concepts, and channel-safe language. Do not invent facts or visual moments."
+            ),
+        }
     return {"required_intent_fields": ()}
 
 

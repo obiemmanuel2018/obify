@@ -159,6 +159,7 @@ from obify.pipeline.stages import (
     EditorialStage,
     TimingAlignmentError,
     TimingStage,
+    UploadPackageStage,
     VisualStage,
     VisualQualityError,
     VisualQualityStage,
@@ -176,7 +177,6 @@ from obify.quality.approval import (
 )
 from obify.quality.acceptance import build_production_acceptance_matrix, evaluate_acceptance_release_bar
 from obify.quality.fixtures import create_publish_profile_fixtures
-from obify.quality.publisher import build_publish_package, write_publish_package
 from obify.quality.proof import evaluate_proof_video_gate
 from obify.research import (
     GPTResearcherProvider,
@@ -816,6 +816,8 @@ def test_v2_creative_and_sound_director_structured_output_schemas_are_registered
     creative_schema = output_schema_for_role("creative_director")
     sound_model = output_model_for_role("sound_director")
     sound_schema = output_schema_for_role("sound_director")
+    publisher_model = output_model_for_role("publisher")
+    publisher_schema = output_schema_for_role("publisher")
 
     assert creative_model is not None
     assert creative_model.__name__ == "CreativeDirectorAgentOutput"
@@ -828,6 +830,20 @@ def test_v2_creative_and_sound_director_structured_output_schemas_are_registered
     assert sound_schema is not None
     sound_props = sound_schema["$defs"]["SoundDirectorIntentOutput"]["properties"]
     assert {"music_beds", "ambience_beds", "sfx_moments", "mix_notes"}.issubset(sound_props)
+
+    assert publisher_model is not None
+    assert publisher_model.__name__ == "PublisherAgentOutput"
+    assert publisher_schema is not None
+    publisher_props = publisher_schema["$defs"]["PublisherIntentOutput"]["properties"]
+    assert {"title", "description", "thumbnail_concepts", "alternate_titles"}.issubset(publisher_props)
+
+
+def test_v2_publisher_prompt_defines_upload_packaging_boundary() -> None:
+    prompt = (Path("src/obify/agents/prompts/publisher.md")).read_text(encoding="utf-8")
+
+    assert "title, description, thumbnail concepts" in prompt
+    assert "Do not generate image files" in prompt
+    assert "Do not invent facts" in prompt
 
 
 def test_v2_motion_director_prompt_is_provider_neutral() -> None:
@@ -1528,6 +1544,7 @@ def test_v2_standard_pipeline_runs_motion_after_visual_repair() -> None:
     assert names.index("assets") < names.index("visual_quality") < names.index("visual_repair") < names.index("motion")
     assert names.index("motion") < names.index("depth_maps") < names.index("motion_render")
     assert names.index("assembly") < names.index("audio_mix") < names.index("subtitles") < names.index("review")
+    assert names[-1] == "review"
 
 
 def test_v2_pipeline_orchestrator_persists_stage_snapshots(tmp_path: Path) -> None:
@@ -3920,6 +3937,50 @@ def test_v2_subtitle_cues_prefer_word_alignment() -> None:
     ]
 
 
+def test_v2_subtitle_cues_keep_sentence_ending_words_with_the_sentence() -> None:
+    words = (
+        ("Maybe", 0.0, 0.2),
+        ("you", 0.2, 0.35),
+        ("just", 0.35, 0.5),
+        ("checked", 0.5, 0.7),
+        ("it", 0.7, 0.82),
+        ("a", 0.82, 0.9),
+        ("minute", 0.9, 1.1),
+        ("ago.", 1.1, 1.25),
+        ("You", 1.45, 1.6),
+        ("know", 1.6, 1.8),
+        ("nothing", 1.8, 2.05),
+        ("urgent", 2.05, 2.25),
+        ("waits.", 2.25, 2.5),
+    )
+    alignment = VoiceoverAlignment(
+        voiceover_asset_id="voiceover-main",
+        duration_sec=2.5,
+        source="elevenlabs_forced_alignment",
+        segments=(
+            VoiceoverAlignmentSegment(
+                segment_id="alignment-001",
+                scene_id="scene-001",
+                script_segment_id="seg-001",
+                start_sec=0.0,
+                end_sec=2.5,
+                text="Maybe you just checked it a minute ago. You know nothing urgent waits.",
+                metadata={
+                    "word_timings": tuple(
+                        {"text": text, "start_sec": start_sec, "end_sec": end_sec}
+                        for text, start_sec, end_sec in words
+                    )
+                },
+            ),
+        ),
+    )
+
+    cues = build_subtitle_cues(voiceover_alignment=alignment, max_words_per_cue=7, max_duration_sec=3.0)
+
+    assert cues[0].text == "Maybe you just checked it a minute ago."
+    assert cues[1].text == "You know nothing urgent waits."
+
+
 def test_v2_subtitle_cues_fall_back_to_segment_alignment() -> None:
     alignment = VoiceoverAlignment(
         voiceover_asset_id="voiceover-main",
@@ -4042,7 +4103,46 @@ def test_v2_subtitle_ass_formatter_outputs_dynamic_word_highlights() -> None:
 
     assert "Dialogue: 0,0:00:00.00,0:00:01.70,ObifyCaption" in output
     assert "Dialogue: 1,0:00:00.45,0:00:00.90,ObifyCaption" in output
-    assert r"{\alpha&H00&\1c&H0047C2FF&\bord5}rewards{\alpha&HFF&}" in output
+    assert "Dialogue: 1,0:00:00.00,0:00:00.12,ObifyCaption" not in output
+    assert "Dialogue: 1,0:00:00.90,0:00:01.25,ObifyCaption" not in output
+    assert r"{\fad(60,60)\alpha&H00&\1c&H005ABFFF&\bord5}rewards{\alpha&HFF&}" in output
+
+
+def test_v2_subtitle_ass_formatter_uses_caption_highlight_settings() -> None:
+    cues = (
+        SubtitleCue(
+            cue_id="subtitle-001",
+            start_sec=0.0,
+            end_sec=1.0,
+            text="tiny reward now",
+            source="word_alignment",
+            metadata={
+                "word_timings": [
+                    {"text": "tiny", "start_sec": 0.0, "end_sec": 0.1},
+                    {"text": "reward", "start_sec": 0.2, "end_sec": 0.3},
+                    {"text": "now", "start_sec": 0.7, "end_sec": 0.8},
+                ]
+            },
+        ),
+    )
+
+    output = format_ass(
+        cues,
+        caption_settings={
+            "enabled": True,
+            "highlight": {
+                "enabled": True,
+                "color": "#112233",
+                "min_duration_sec": 0.4,
+                "fade_ms": 90,
+                "mode": "all",
+            },
+        },
+    )
+
+    assert "Dialogue: 1,0:00:00.00,0:00:00.20,ObifyCaption" in output
+    assert "Dialogue: 1,0:00:00.20,0:00:00.60,ObifyCaption" in output
+    assert r"{\fad(90,90)\alpha&H00&\1c&H00332211&\bord5}reward{\alpha&HFF&}" in output
 
 
 def test_v2_subtitle_file_writer_creates_srt_and_ass(tmp_path: Path) -> None:
@@ -7944,6 +8044,144 @@ def test_v2_review_stage_reuses_cached_report_when_inputs_match(tmp_path: Path) 
     assert reused.artifacts["review_stage_cache"]["status"] == "reused"
 
 
+def test_v2_plan_upload_package_uses_publisher_agent(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={"publish": {"thumbnail": {"candidate_count": 1, "width": 1280, "height": 720}}},
+    )
+    state = _review_ready_state(context.project.root)
+
+    class _FakePublisher:
+        name = "fake_publisher"
+        role = "publisher"
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            assert inputs.role == "publisher"
+            return AgentResult(confidence=0.92).with_intent(
+                title="Why The Brook Went Dry",
+                description="A dry brook becomes the test Elijah did not expect.",
+                thumbnail_concepts=(
+                    {
+                        "overlay_text": "BROOK WENT DRY",
+                        "visual_direction": "Elijah beside cracked earth with a bright line of light.",
+                        "rationale": "A single visual question for mobile viewers.",
+                    },
+                ),
+            )
+
+    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(context, state)
+
+    assert result.publish_package is not None
+    assert result.publish_package.title == "Why The Brook Went Dry"
+    assert result.publish_package.metadata["publisher_status"] == "applied"
+    assert result.artifacts["upload_package"]["thumbnail_concept_count"] == 1
+
+
+def test_v2_prepare_asset_decisions_add_planned_thumbnail_requests(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={"publish": {"thumbnail": {"candidate_count": 1, "width": 1280, "height": 720}}},
+    )
+    state = UploadPackageStage().run(context, _review_ready_state(context.project.root))
+
+    result = AssetDecisionStage().run(context, state)
+
+    thumbnail_requests = tuple(
+        request
+        for request in result.assets.requests
+        if request.metadata.get("stage") == "thumbnail" and request.metadata.get("publish_thumbnail") is True
+    )
+    assert len(thumbnail_requests) == 1
+    assert thumbnail_requests[0].request_id == "thumbnail-01"
+    assert "Create a high-retention YouTube thumbnail image." in (thumbnail_requests[0].prompt or "")
+    thumbnail_decision = next(decision for decision in result.asset_decisions.decisions if decision.request_id == "thumbnail-01")
+    assert thumbnail_decision.kind == "generate"
+    assert thumbnail_decision.metadata["publish_thumbnail"] is True
+
+
+def test_v2_prepare_assets_attach_generated_thumbnail_to_publish_package(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={"publish": {"thumbnail": {"candidate_count": 1, "selected_candidate": 1, "width": 1280, "height": 720}}},
+    )
+    state = AssetDecisionStage().run(context, UploadPackageStage().run(context, _review_ready_state(context.project.root)))
+
+    class _FakeImageProvider:
+        name = "fake_imagegen"
+
+        def output_suffix(self, request: AssetRequest) -> str:
+            return ".png"
+
+        def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(b"fake-thumbnail")
+            return AssetRef(
+                asset_id=request.request_id,
+                kind=request.kind,
+                path=output_path.as_posix(),
+                width=1280,
+                height=720,
+                metadata={"provider": self.name},
+            )
+
+    result = AssetStage(provider=_FakeImageProvider()).run(context, state)
+
+    assert result.publish_package is not None
+    assert result.publish_package.thumbnail_candidates[0].candidate_id == "thumbnail-01"
+    assert result.publish_package.thumbnail_candidates[0].path == "cache/assets/image/thumbnail-01.png"
+    assert result.publish_package.selected_thumbnail_path == "cache/assets/image/thumbnail-01.png"
+    assert result.publish_package.metadata["thumbnail_generation_provider"] == "fake_imagegen"
+    assert (context.project.root / "cache" / "assets" / "image" / "thumbnail-01.png").exists()
+
+
+def test_v2_publish_handoff_exports_upload_bundle_from_cached_thumbnail(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={"publish": {"thumbnail": {"candidate_count": 1, "selected_candidate": 1, "width": 1280, "height": 720}}},
+    )
+    state = AssetDecisionStage().run(context, UploadPackageStage().run(context, _review_ready_state(context.project.root)))
+
+    class _FakeImageProvider:
+        name = "fake_imagegen"
+
+        def output_suffix(self, request: AssetRequest) -> str:
+            return ".png"
+
+        def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(b"fake-thumbnail")
+            return AssetRef(
+                asset_id=request.request_id,
+                kind=request.kind,
+                path=output_path.as_posix(),
+                width=1280,
+                height=720,
+                metadata={"provider": self.name},
+            )
+
+    result = AssetStage(provider=_FakeImageProvider()).run(context, state)
+
+    PipelineStatePersistence().persist(context, result, stage_name="assets")
+
+    publish_package = context.project.root / "cache" / "plans" / "publish-package.json"
+    cached_thumbnail = context.project.root / "cache" / "assets" / "image" / "thumbnail-01.png"
+    upload_thumbnail = context.project.root / "dist" / "upload" / "thumbnail.png"
+    upload_markdown = context.project.root / "dist" / "upload" / "publish.md"
+    upload_handoff = context.project.root / "dist" / "upload" / "upload-handoff.json"
+    assert publish_package.exists()
+    assert cached_thumbnail.exists()
+    assert upload_thumbnail.read_bytes() == b"fake-thumbnail"
+    assert "Selected: dist/upload/thumbnail.png" in upload_markdown.read_text(encoding="utf-8")
+    assert "cache/assets/image/thumbnail-01.png" in upload_markdown.read_text(encoding="utf-8")
+    handoff = json.loads(upload_handoff.read_text(encoding="utf-8"))
+    assert handoff["assets"]["thumbnail_path"] == "dist/upload/thumbnail.png"
+    assert handoff["metadata"]["source_manifest"] == "cache/plans/publish-package.json"
+
+
 def _review_ready_state(project_root: Path) -> PipelineState:
     (project_root / "cache" / "assets" / "image").mkdir(parents=True)
     (project_root / "cache" / "rendered").mkdir(parents=True)
@@ -8614,7 +8852,7 @@ def test_init_episode_requires_an_existing_channel(tmp_path: Path) -> None:
     assert "Run: obify init channel missing-channel" in result.output
 
 
-def test_init_channel_and_episode_scaffold_motion_defaults(tmp_path: Path) -> None:
+def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: Path) -> None:
     runner = CliRunner()
 
     channel_result = runner.invoke(public_cli, ["--content-root", str(tmp_path), "init", "channel", "hidden-cost"])
@@ -8633,26 +8871,71 @@ def test_init_channel_and_episode_scaffold_motion_defaults(tmp_path: Path) -> No
     channel_readme = (channel / "README.md").read_text(encoding="utf-8")
     episode_readme = (episode / "README.md").read_text(encoding="utf-8")
 
-    for config in (channel_config, episode_config):
-        assert config["motion"]["enabled"] is True
-        assert config["motion"]["provider"] == "depthflow"
-        assert config["motion"]["keep_provider_raw"] is False
-        assert config["motion"]["depthflow"]["exe"] is None
-        assert "preset" not in config["motion"]["depthflow"]
-        assert config["motion"]["depthflow"]["estimator"] == "depth_anything_v2"
-        assert config["motion"]["depthflow"]["fps"] == 30
-        assert config["motion"]["depthflow"]["width"] == 1920
-        assert config["motion"]["depthflow"]["height"] == 1080
-        assert config["motion"]["depthflow"]["ssaa"] == 1.5
-        assert "depth_anything_v3" not in config["motion"]["depthflow"]
-        assert "scene_executable" not in config["motion"]["depthflow"]
-        assert "scene_python" not in config["motion"]["depthflow"]
-        assert config["motion"]["fal"]["model"] == "fal-ai/kling-video/v2.1/master/image-to-video"
-        assert config["motion"]["fal"]["negative_prompt"] == "distorted hands, extra fingers, text, watermark"
+    assert channel_config["motion"]["enabled"] is True
+    assert channel_config["motion"]["provider"] == "depthflow"
+    assert channel_config["motion"]["keep_provider_raw"] is False
+    assert channel_config["motion"]["depthflow"]["exe"] is None
+    assert "preset" not in channel_config["motion"]["depthflow"]
+    assert channel_config["motion"]["depthflow"]["estimator"] == "depth_anything_v2"
+    assert channel_config["motion"]["depthflow"]["fps"] == 30
+    assert channel_config["motion"]["depthflow"]["width"] == 1920
+    assert channel_config["motion"]["depthflow"]["height"] == 1080
+    assert channel_config["motion"]["depthflow"]["ssaa"] == 1.5
+    assert "depth_anything_v3" not in channel_config["motion"]["depthflow"]
+    assert "scene_executable" not in channel_config["motion"]["depthflow"]
+    assert "scene_python" not in channel_config["motion"]["depthflow"]
+    assert channel_config["motion"]["fal"]["model"] == "fal-ai/kling-video/v2.1/master/image-to-video"
+    assert channel_config["motion"]["fal"]["negative_prompt"] == "distorted hands, extra fingers, text, watermark"
+    assert channel_config["captions"]["enabled"] is True
+    assert channel_config["captions"]["highlight"] == {
+        "enabled": True,
+        "color": "#FFBF5A",
+        "min_duration_sec": 0.24,
+        "fade_ms": 60,
+        "mode": "smart",
+    }
+    assert channel_config["publish"]["thumbnail"] == {
+        "candidate_count": 3,
+        "selected_candidate": 1,
+        "width": 1280,
+        "height": 720,
+    }
+    assert channel_config["publish"]["platform"] == "youtube"
+    assert channel_config["publish"]["title_style"]["max_length"] == 72
+    assert channel_config["publish"]["title_style"]["pattern"] == "curiosity_with_clear_subject"
+    assert "you won't believe" in channel_config["publish"]["title_style"]["avoid"]
+    assert channel_config["publish"]["thumbnail_style"]["overlay_words"] == "2-5"
+    assert channel_config["publish"]["description_template"]["include_chapters"] is True
+    assert channel_config["publish"]["description_template"]["include_sources"] is True
+    assert channel_config["publish"]["default_links"] == []
+    assert channel_config["publish"]["default_hashtags"] == []
+    assert channel_config["publish"]["pinned_comment_style"]["template"] == "What part of this story stayed with you most?"
+    assert channel_config["publish"]["recurring_cta"] == "Subscribe for more cinematic documentary stories."
+
+    assert episode_config["channel_id"] == "hidden-cost"
+    assert episode_config["episode_id"] == "why-we-scroll"
+    assert episode_config["source_file"] == "input.md"
+    assert episode_config["layout_strategy"] == "inherit"
+    assert "motion" not in episode_config
+    assert "captions" not in episode_config
+    assert "generation" not in episode_config
+    assert "quality" not in episode_config
+    assert "stage_cache" not in episode_config
+    assert "clip_planning" not in episode_config
+    assert "media_library" not in episode_config
+    assert "inputs" not in episode_config
+    assert "publish" not in episode_config
 
     assert channel_config["agents"]["roles"]["motion_director"] is True
-    assert "motion, and assets" in channel_readme
+    assert channel_config["agents"]["roles"]["publisher"] is True
+    assert "upload copy, and thumbnail prompts" in channel_readme
+    assert "Make The Video In Four Clear Steps" in channel_readme
+    assert "obify publish videos/the-hidden-cost" not in channel_readme
+    assert "upload-handoff.json" not in channel_readme
     assert "New channels use DepthFlow by default" in channel_readme
+    assert "Make The Video In Four Clear Steps" in episode_readme
+    assert "obify publish ." not in episode_readme
+    assert "upload-handoff.json" not in episode_readme
     assert "Motion clip duration follows the voiceover timing" in episode_readme
     assert "New channels use DepthFlow by default" in episode_readme
 
@@ -8684,8 +8967,79 @@ def test_v2_project_settings_expose_motion_config(tmp_path: Path) -> None:
     assert settings["motion"]["enabled"] is True
     assert settings["motion"]["provider"] == "fal"
     assert settings["motion"]["fal"]["model"] == "fal-ai/kling-video/v2.1/master/image-to-video"
+    assert "captions" not in settings
     assert settings["motion_capabilities"].provider_id == "fal"
     assert settings["motion_capabilities"].supports_prompts is True
+
+
+def test_v2_project_settings_expose_caption_config(tmp_path: Path) -> None:
+    from obify.app.cli import commands as commands_module
+
+    channel = tmp_path / "channels" / "hidden-cost"
+    episode = channel / "videos" / "episode-001"
+    episode.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "\n".join(
+            (
+                "captions:",
+                "  enabled: true",
+                "  highlight:",
+                "    enabled: true",
+                "    color: '#11AAEE'",
+                "    min_duration_sec: 0.35",
+                "    fade_ms: 90",
+                "    mode: all",
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (episode / "obify.yaml").write_text("title: Proof\n", encoding="utf-8")
+
+    settings = commands_module._v2_project_settings(episode)
+
+    assert settings["captions"]["highlight"]["color"] == "#11AAEE"
+    assert settings["captions"]["highlight"]["min_duration_sec"] == 0.35
+    assert settings["captions"]["highlight"]["fade_ms"] == 90
+    assert settings["captions"]["highlight"]["mode"] == "all"
+
+
+def test_v2_project_settings_expose_publish_thumbnail_config(tmp_path: Path) -> None:
+    from obify.app.cli import commands as commands_module
+
+    channel = tmp_path / "channels" / "hidden-cost"
+    episode = channel / "videos" / "episode-001"
+    episode.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "\n".join(
+            (
+                "publish:",
+                "  thumbnail:",
+                "    candidate_count: 4",
+                "    selected_candidate: 2",
+                "    width: 1280",
+                "    height: 720",
+                "  title_style:",
+                "    max_length: 70",
+                "  default_hashtags:",
+                "    - '#BibleHistory'",
+                "  recurring_cta: Subscribe for more.",
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (episode / "obify.yaml").write_text("title: Proof\n", encoding="utf-8")
+
+    settings = commands_module._v2_project_settings(episode)
+
+    assert settings["publish"]["thumbnail"]["candidate_count"] == 4
+    assert settings["publish"]["thumbnail"]["selected_candidate"] == 2
+    assert settings["publish"]["thumbnail"]["width"] == 1280
+    assert settings["publish"]["thumbnail"]["height"] == 720
+    assert settings["publish"]["title_style"]["max_length"] == 70
+    assert settings["publish"]["default_hashtags"] == ["#BibleHistory"]
+    assert settings["publish"]["recurring_cta"] == "Subscribe for more."
 
 
 def test_v2_project_settings_defaults_motion_block_to_depthflow(tmp_path: Path) -> None:
@@ -8796,11 +9150,40 @@ def test_public_cli_review_actions_show_creator_commands(tmp_path: Path) -> None
         + "\n",
         encoding="utf-8",
     )
+    package_dir = episode / "cache" / "plans"
+    package_dir.mkdir(parents=True, exist_ok=True)
+    (package_dir / "publish-package.json").write_text(
+        json.dumps(
+            {
+                "episode_id": "episode-001",
+                "title": "Why The Brook Went Dry",
+                "description": "A copy-ready upload description.",
+                "tags": ["elijah", "dry brook"],
+                "chapters": [{"start_sec": 0.0, "label": "The dry brook"}],
+                "thumbnail_candidates": [
+                    {
+                        "candidate_id": "thumbnail-01",
+                        "path": "cache/assets/image/thumbnail-01.png",
+                        "width": 1280,
+                        "height": 720,
+                        "selected": True,
+                    }
+                ],
+                "selected_thumbnail_path": "cache/assets/image/thumbnail-01.png",
+                "metadata": {"publisher_status": "applied"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     result = CliRunner().invoke(public_cli, ["review", "actions", str(episode)])
 
     assert result.exit_code == 0, result.output
     assert "creator review: episode-001" in result.output
+    assert "upload package: ready - cache/plans/publish-package.json" in result.output
+    assert "upload title: Why The Brook Went Dry" in result.output
+    assert "thumbnail: cache/assets/image/thumbnail-01.png (1 candidate(s))" in result.output
     assert "approve: ready" in result.output
     assert "request_revision: ready" in result.output
     assert "repair_visuals: not now" in result.output
@@ -9830,6 +10213,27 @@ def test_public_cli_inspect_summarizes_provider_acceptance_status(tmp_path: Path
         },
     )
     context.manifests.write_json(
+        context.cache.plan_artifact("publish-package"),
+        {
+            "episode_id": "episode-004",
+            "title": "Provider Acceptance Upload",
+            "description": "Ready-to-copy description.",
+            "tags": ["provider", "acceptance"],
+            "chapters": [{"start_sec": 0.0, "label": "Open"}],
+            "thumbnail_candidates": [
+                {
+                    "candidate_id": "thumbnail-01",
+                    "path": "cache/assets/image/thumbnail-01.png",
+                    "width": 1280,
+                    "height": 720,
+                    "selected": True,
+                }
+            ],
+            "selected_thumbnail_path": "cache/assets/image/thumbnail-01.png",
+            "metadata": {"publisher_status": "applied"},
+        },
+    )
+    context.manifests.write_json(
         context.cache.review_artifact("human-approval"),
         {
             "decision": "approve_with_notes",
@@ -9852,6 +10256,8 @@ def test_public_cli_inspect_summarizes_provider_acceptance_status(tmp_path: Path
     assert "motion quality: status=passed checked=1 failed=0 issues=-" in result.output
     assert "audio mix: status=mixed inputs=3 kinds=music=1, sfx=1, voiceover=1" in result.output
     assert "review: passed - Review passed with 0 warning(s)." in result.output
+    assert "upload package: ready - cache/plans/publish-package.json" in result.output
+    assert "upload title: Provider Acceptance Upload" in result.output
     assert "publish gate: status=publish_approved final=publish_ready technical=true creative=true publishable=true" in result.output
 
 
@@ -12068,17 +12474,19 @@ def test_v2_agent_registry_builds_configured_model_backed_roles() -> None:
     producer = registry.get("producer")
     visual = registry.get("visual_director")
     motion = registry.get("motion_director")
+    publisher = registry.get("publisher")
     assert isinstance(producer, OpenAICreativeAgent)
     assert isinstance(visual, OpenAICreativeAgent)
     assert isinstance(motion, OpenAICreativeAgent)
+    assert isinstance(publisher, OpenAICreativeAgent)
     assert producer.model == "gpt-producer"
     assert producer.temperature == 0.1
     assert visual.model == "gpt-default"
     assert visual.temperature == 0.25
     assert motion.model == "gpt-default"
+    assert publisher.model == "gpt-default"
     assert registry.get("story_editor") is None
     assert registry.get("timing_director") is None
-    assert registry.get("publisher") is None
 
 
 def test_v2_agent_registry_builds_anthropic_provider_roles() -> None:

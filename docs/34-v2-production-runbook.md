@@ -1,9 +1,10 @@
 # Obify Production Runbook
 
 This is the supported operator path for producing a finished Obify episode.
-Obify keeps the creative work, layout planning, rendering, assembly, review, and
-human sign-off in one persisted pipeline. FFmpeg is the supported renderer;
-scene layouts are native Obify structures rendered into the final MP4.
+Obify keeps the creative work, layout planning, upload packaging, rendering,
+assembly, review, and human sign-off in one persisted pipeline. FFmpeg is the
+supported renderer; scene layouts are native Obify structures rendered into the
+final MP4.
 
 ## Supported Mode
 

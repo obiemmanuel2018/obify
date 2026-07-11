@@ -21,6 +21,13 @@ from obify.domain.motion import (
     MotionSegment,
 )
 from obify.domain.production import ProductionBrief
+from obify.domain.publish import (
+    PublishChapter,
+    PublishPackage,
+    ThumbnailCandidate,
+    ThumbnailConcept,
+    UploadChecklistItem,
+)
 from obify.domain.research import ResearchClaim, ResearchDossier, ResearchEvidencePacket, ResearchSource
 from obify.domain.retention import RetentionPlan, RetentionSceneBeat
 from obify.domain.render import AssemblyPlan, RenderJob, RenderPlan
@@ -55,6 +62,9 @@ __all__ = [
     "MotionQualityReport",
     "MotionSegment",
     "ProductionBrief",
+    "PublishChapter",
+    "PublishPackage",
+    "ThumbnailCandidate",
     "ResearchClaim",
     "ResearchDossier",
     "ResearchEvidencePacket",
@@ -71,6 +81,8 @@ __all__ = [
     "ScriptSegment",
     "TimingCue",
     "TimingPlan",
+    "ThumbnailConcept",
+    "UploadChecklistItem",
     "VoiceoverAlignment",
     "VoiceoverAlignmentSegment",
     "VoiceoverChunk",

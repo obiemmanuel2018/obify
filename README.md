@@ -2,7 +2,7 @@
 
 Obify helps you turn an idea into a finished YouTube-style video.
 
-You give Obify the idea. Obify helps plan the story, write the script, create or reuse media, make voiceover timing, add motion, render the video, and prepare it for review.
+You give Obify the idea. Obify helps plan the story, write the script, prepare upload copy and thumbnail prompts, create or reuse media, generate thumbnail candidates, make voiceover timing, add motion, render the video, and review it.
 
 The normal user flow is:
 
@@ -130,8 +130,8 @@ Use the path that Obify prints when it creates your episode. It may be different
 What each command means:
 
 ```text
-plan     Obify thinks through the idea and writes the script plan.
-prepare  Obify creates voice timing, visuals, sound plans, and assets.
+plan     Obify thinks through the idea, writes the script plan, and prepares upload copy plus thumbnail prompts.
+prepare  Obify creates voice timing, visuals, sound plans, thumbnail candidates, and assets.
 render   Obify builds the video file.
 review   Obify checks what was made and tells you what to inspect.
 ```
@@ -140,6 +140,18 @@ The final video is usually written under:
 
 ```text
 videos/<your-video>/dist/final.audio.mp4
+```
+
+Upload-ready copy and thumbnail files are split like this:
+
+```text
+cache/plans/publish-package.json      structured title, description, tags, chapters, pinned comment, and thumbnail concepts
+cache/assets/image/thumbnail-01.png   generated thumbnail candidates
+cache/assets/image/thumbnail-02.png
+cache/assets/image/thumbnail-03.png
+dist/upload/publish.md                copy-and-paste upload notes
+dist/upload/upload-handoff.json       machine-readable upload handoff
+dist/upload/thumbnail.png             selected thumbnail copied from the cache
 ```
 
 ## Optional Motion Setup

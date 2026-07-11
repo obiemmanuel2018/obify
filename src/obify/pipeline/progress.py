@@ -515,6 +515,7 @@ _STAGE_DISPLAYS: dict[str, StageDisplay] = {
     "source_grounding_repair": StageDisplay("Source Grounding", "Repairing or softening unsupported factual handoffs.", "Planning"),
     "evidence_binder": StageDisplay("Evidence Binder", "Aligning claims and sources with script scenes.", "Planning"),
     "plan_quality": StageDisplay("Plan Quality", "Checking readiness before media preparation.", "Planning"),
+    "upload_package": StageDisplay("Upload Package", "Planning title, description, chapters, tags, and thumbnail concepts.", "Planning"),
     "voiceover_direction": StageDisplay("Voice Director", "Preparing performed narration for voice generation.", "Preparation"),
     "voiceover": StageDisplay("Voiceover", "Generating narration and provider timing metadata.", "Preparation"),
     "timing": StageDisplay("Timing", "Aligning scenes and narration to voice timing.", "Preparation"),

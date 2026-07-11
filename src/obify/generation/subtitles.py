@@ -46,7 +46,50 @@ class _TimedWord:
 
 _WORD_RE = re.compile(r"\S+")
 _SENTENCE_END_RE = re.compile(r"[.!?][\"')\]]*$")
-_ASS_HIGHLIGHT_COLOUR = r"&H0047C2FF&"
+_ASS_HIGHLIGHT_COLOUR = r"&H005ABFFF&"
+_ASS_HIGHLIGHT_MIN_DURATION_SEC = 0.24
+_ASS_HIGHLIGHT_FADE_MS = 60
+_HIGHLIGHT_STOPWORDS = frozenset(
+    {
+        "a",
+        "again",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "but",
+        "for",
+        "from",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "just",
+        "maybe",
+        "of",
+        "on",
+        "or",
+        "our",
+        "that",
+        "there",
+        "theres",
+        "the",
+        "their",
+        "this",
+        "to",
+        "up",
+        "was",
+        "we",
+        "when",
+        "with",
+        "without",
+        "you",
+        "your",
+    }
+)
 
 
 def build_subtitle_cues(
@@ -117,9 +160,10 @@ def format_srt(cues: tuple[SubtitleCue, ...]) -> str:
     return "\n\n".join(blocks) + ("\n" if blocks else "")
 
 
-def format_ass(cues: tuple[SubtitleCue, ...]) -> str:
+def format_ass(cues: tuple[SubtitleCue, ...], *, caption_settings: dict[str, Any] | None = None) -> str:
     """Render cues as Advanced SubStation Alpha text for styled captions."""
 
+    highlight = _caption_highlight_settings(caption_settings)
     lines = [
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -144,7 +188,7 @@ def format_ass(cues: tuple[SubtitleCue, ...]) -> str:
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     for cue in _valid_cues(cues):
-        lines.extend(_ass_dialogue_lines(cue))
+        lines.extend(_ass_dialogue_lines(cue, highlight=highlight))
     return "\n".join(lines) + "\n"
 
 
@@ -153,13 +197,14 @@ def write_subtitle_files(
     *,
     srt_path: Path,
     ass_path: Path,
+    caption_settings: dict[str, Any] | None = None,
 ) -> SubtitleFileSet:
     """Write SRT and ASS subtitle sidecars for the same cues."""
 
     srt_path.parent.mkdir(parents=True, exist_ok=True)
     ass_path.parent.mkdir(parents=True, exist_ok=True)
     srt_path.write_text(format_srt(cues), encoding="utf-8")
-    ass_path.write_text(format_ass(cues), encoding="utf-8")
+    ass_path.write_text(format_ass(cues, caption_settings=caption_settings), encoding="utf-8")
     return SubtitleFileSet(srt_path=srt_path, ass_path=ass_path, cue_count=len(_valid_cues(cues)))
 
 
@@ -205,13 +250,17 @@ def _word_alignment_cues(
             )
         )
 
-    for word in words:
+    for index, word in enumerate(words):
         current.append(word)
         text = " ".join(item.text for item in current)
         duration_sec = current[-1].end_sec - current[0].start_sec
+        next_word = words[index + 1] if index + 1 < len(words) else None
         enough_words = len(current) >= max(1, min_words_per_cue)
+        reached_word_limit = len(current) >= max_words_per_cue
+        if reached_word_limit and _next_word_closes_sentence(current, next_word, max_chars=max_chars):
+            reached_word_limit = False
         should_flush = (
-            len(current) >= max_words_per_cue
+            reached_word_limit
             or duration_sec >= max_duration_sec
             or len(text) >= max_chars
             or (enough_words and _SENTENCE_END_RE.search(word.text) is not None)
@@ -409,10 +458,14 @@ def _split_timed_text(
 def _word_chunks(words: list[str], *, max_words_per_cue: int, max_chars: int) -> list[list[str]]:
     chunks: list[list[str]] = []
     current: list[str] = []
-    for word in words:
+    for index, word in enumerate(words):
         candidate = [*current, word]
         candidate_text = " ".join(candidate)
-        if current and (len(candidate) > max_words_per_cue or len(candidate_text) > max_chars):
+        next_word = words[index + 1] if index + 1 < len(words) else None
+        reached_word_limit = len(candidate) > max_words_per_cue
+        if reached_word_limit and _next_word_text_closes_sentence(candidate, next_word, max_chars=max_chars):
+            reached_word_limit = False
+        if current and (reached_word_limit or len(candidate_text) > max_chars):
             chunks.append(current)
             current = [word]
         else:
@@ -423,6 +476,18 @@ def _word_chunks(words: list[str], *, max_words_per_cue: int, max_chars: int) ->
     if current:
         chunks.append(current)
     return chunks
+
+
+def _next_word_closes_sentence(current: list[_TimedWord], next_word: _TimedWord | None, *, max_chars: int) -> bool:
+    if next_word is None or _SENTENCE_END_RE.search(next_word.text) is None:
+        return False
+    return len(" ".join([*[word.text for word in current], next_word.text])) <= max_chars
+
+
+def _next_word_text_closes_sentence(current: list[str], next_word: str | None, *, max_chars: int) -> bool:
+    if next_word is None or _SENTENCE_END_RE.search(next_word) is None:
+        return False
+    return len(" ".join([*current, next_word])) <= max_chars
 
 
 def _caption_text(words: list[str], *, max_chars_per_line: int) -> str:
@@ -462,7 +527,21 @@ def _valid_cues(cues: tuple[SubtitleCue, ...]) -> tuple[SubtitleCue, ...]:
     return tuple(cue for cue in cues if cue.text.strip() and cue.end_sec > cue.start_sec)
 
 
-def _ass_dialogue_lines(cue: SubtitleCue) -> list[str]:
+def _caption_highlight_settings(caption_settings: dict[str, Any] | None) -> dict[str, Any]:
+    captions = caption_settings if isinstance(caption_settings, dict) else {}
+    highlight = captions.get("highlight") if isinstance(captions.get("highlight"), dict) else {}
+    enabled = highlight.get("enabled")
+    mode = str(highlight.get("mode") or "smart").strip().lower()
+    return {
+        "enabled": enabled is not False and captions.get("enabled") is not False,
+        "color": _ass_colour_from_hex(str(highlight.get("color") or "#FFBF5A")),
+        "min_duration_sec": _positive_float(highlight.get("min_duration_sec"), _ASS_HIGHLIGHT_MIN_DURATION_SEC),
+        "fade_ms": _non_negative_int(highlight.get("fade_ms"), _ASS_HIGHLIGHT_FADE_MS),
+        "mode": mode if mode in {"all", "smart", "none"} else "smart",
+    }
+
+
+def _ass_dialogue_lines(cue: SubtitleCue, *, highlight: dict[str, Any]) -> list[str]:
     lines = [
         _ass_dialogue_line(
             layer=0,
@@ -471,20 +550,23 @@ def _ass_dialogue_lines(cue: SubtitleCue) -> list[str]:
             text=_ass_text(cue.text),
         )
     ]
+    if not highlight["enabled"] or highlight["mode"] == "none":
+        return lines
     timed_words = _cue_word_timings(cue)
     if not timed_words:
         return lines
-    for index, word in enumerate(timed_words):
-        start_sec = max(cue.start_sec, word.start_sec)
-        end_sec = min(cue.end_sec, word.end_sec)
-        if end_sec <= start_sec:
-            continue
+    for index, start_sec, end_sec in _ass_highlight_events(cue, timed_words, highlight=highlight):
         lines.append(
             _ass_dialogue_line(
                 layer=1,
                 start_sec=start_sec,
                 end_sec=end_sec,
-                text=_ass_highlighted_text(cue.text, index),
+                text=_ass_highlighted_text(
+                    cue.text,
+                    index,
+                    colour=highlight["color"],
+                    fade_ms=highlight["fade_ms"],
+                ),
             )
         )
     return lines
@@ -510,6 +592,49 @@ def _ass_dialogue_line(*, layer: int, start_sec: float, end_sec: float, text: st
     )
 
 
+def _ass_highlight_events(
+    cue: SubtitleCue,
+    timed_words: tuple[_TimedWord, ...],
+    *,
+    highlight: dict[str, Any],
+) -> tuple[tuple[int, float, float], ...]:
+    candidates = [
+        (index, word)
+        for index, word in enumerate(timed_words)
+        if _should_highlight_word(word.text, mode=highlight["mode"])
+    ]
+    events: list[tuple[int, float, float]] = []
+    for candidate_index, (word_index, word) in enumerate(candidates):
+        start_sec = max(cue.start_sec, word.start_sec)
+        natural_end_sec = min(cue.end_sec, word.end_sec)
+        end_sec = max(natural_end_sec, start_sec + float(highlight["min_duration_sec"]))
+        if candidate_index + 1 < len(candidates):
+            next_word = candidates[candidate_index + 1][1]
+            end_sec = min(end_sec, max(cue.start_sec, next_word.start_sec))
+        end_sec = min(cue.end_sec, end_sec)
+        if end_sec > start_sec:
+            events.append((word_index, start_sec, end_sec))
+    return tuple(events)
+
+
+def _should_highlight_word(value: str, *, mode: str) -> bool:
+    if mode == "all":
+        return bool(_normalized_caption_word(value))
+    word = _normalized_caption_word(value)
+    if not word:
+        return False
+    if word in {"ai", "why"}:
+        return True
+    if len(word) < 4:
+        return False
+    return word not in _HIGHLIGHT_STOPWORDS
+
+
+def _normalized_caption_word(value: str) -> str:
+    word = re.sub(r"^[^\w]+|[^\w]+$", "", value.lower())
+    return word.replace("'", "").replace("’", "")
+
+
 def _cue_word_timings(cue: SubtitleCue) -> tuple[_TimedWord, ...]:
     raw_timings = cue.metadata.get("word_timings")
     if not isinstance(raw_timings, (list, tuple)):
@@ -529,7 +654,7 @@ def _cue_word_timings(cue: SubtitleCue) -> tuple[_TimedWord, ...]:
     return tuple(words)
 
 
-def _ass_highlighted_text(value: str, active_word_index: int) -> str:
+def _ass_highlighted_text(value: str, active_word_index: int, *, colour: str, fade_ms: int) -> str:
     parts: list[str] = [r"{\alpha&HFF&}"]
     word_index = -1
     for token in re.split(r"(\s+)", value):
@@ -541,7 +666,17 @@ def _ass_highlighted_text(value: str, active_word_index: int) -> str:
         word_index += 1
         escaped = _ass_escape_fragment(token)
         if word_index == active_word_index:
-            parts.append(r"{\alpha&H00&\1c" + _ASS_HIGHLIGHT_COLOUR + r"\bord5}" + escaped + r"{\alpha&HFF&}")
+            parts.append(
+                r"{\fad("
+                + str(fade_ms)
+                + ","
+                + str(fade_ms)
+                + r")\alpha&H00&\1c"
+                + colour
+                + r"\bord5}"
+                + escaped
+                + r"{\alpha&HFF&}"
+            )
         else:
             parts.append(escaped)
     return "".join(parts)
@@ -574,3 +709,30 @@ def _ass_text(value: str) -> str:
 
 def _ass_escape_fragment(value: str) -> str:
     return value.replace("\r", "").replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\n", r"\N")
+
+
+def _ass_colour_from_hex(value: str) -> str:
+    match = re.fullmatch(r"#?([0-9A-Fa-f]{6})", value.strip())
+    if match is None:
+        return _ASS_HIGHLIGHT_COLOUR
+    hex_value = match.group(1)
+    red = hex_value[0:2]
+    green = hex_value[2:4]
+    blue = hex_value[4:6]
+    return f"&H00{blue}{green}{red}&".upper()
+
+
+def _positive_float(value: Any, fallback: float) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    return parsed if parsed > 0 else fallback
+
+
+def _non_negative_int(value: Any, fallback: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return fallback
+    return parsed if parsed >= 0 else fallback

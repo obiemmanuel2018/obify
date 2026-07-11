@@ -18,6 +18,7 @@ from obify.domain import (
     EpisodePlan,
     MotionPlan,
     ProductionBrief,
+    PublishPackage,
     ResearchDossier,
     RetentionPlan,
     RenderPlan,
@@ -55,6 +56,7 @@ PLAN_ATTRS: tuple[tuple[str, str], ...] = (
     ("assembly", "assembly-plan"),
     ("review", "review-report"),
     ("approval", "approval-record"),
+    ("publish_package", "publish-package"),
 )
 
 
@@ -78,6 +80,7 @@ PLAN_LOADERS: tuple[tuple[str, str, type[Any]], ...] = (
     ("assembly", "assembly-plan", AssemblyPlan),
     ("review", "review-report", ReviewReport),
     ("approval", "approval-record", ApprovalRecord),
+    ("publish_package", "publish-package", PublishPackage),
 )
 
 
@@ -195,6 +198,10 @@ def _write_plan_snapshots(context: PipelineContext, state: PipelineState, *, pru
                 _write_script_markdown(context, value)
             if attr == "research":
                 _write_research_sources_markdown(context, value)
+            if attr == "publish_package":
+                from obify.quality.publisher import write_publish_handoff
+
+                write_publish_handoff(context, value)
         elif prune_missing and path.exists():
             path.unlink()
             if attr == "script":
@@ -544,6 +551,7 @@ def _state_index(state: PipelineState) -> dict[str, Any]:
         "assembly": state.assembly is not None,
         "review": state.review is not None,
         "approval": state.approval is not None,
+        "publish_package": state.publish_package is not None,
         "artifact_count": len(state.artifact_registry.artifacts),
         "artifact_keys": sorted(state.artifacts.keys()),
     }
@@ -611,6 +619,8 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_review(value)
     if attr == "approval":
         return state.with_approval(value)
+    if attr == "publish_package":
+        return state.with_publish_package(value)
     raise PipelineRehydrationError(f"Unsupported pipeline state attribute {attr!r}.")
 
 

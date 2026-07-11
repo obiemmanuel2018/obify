@@ -60,7 +60,12 @@ class SubtitleStage:
                 },
             )
 
-        files = write_subtitle_files(cues, srt_path=srt_path, ass_path=ass_path)
+        files = write_subtitle_files(
+            cues,
+            srt_path=srt_path,
+            ass_path=ass_path,
+            caption_settings=_caption_settings(context.settings),
+        )
         source_path = context.project.resolve(state.assembly.output_path)
         captioned_path: Path | None = None
         burn_status = "skipped"
@@ -255,6 +260,11 @@ def _primary_source(cues: tuple[SubtitleCue, ...]) -> str | None:
     if not cues:
         return None
     return Counter(cue.source for cue in cues).most_common(1)[0][0]
+
+
+def _caption_settings(settings: dict) -> dict:
+    captions = settings.get("captions")
+    return captions if isinstance(captions, dict) else {}
 
 
 def _captioned_output_path(source_path: Path) -> Path:

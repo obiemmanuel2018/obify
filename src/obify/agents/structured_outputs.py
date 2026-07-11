@@ -243,6 +243,30 @@ class QualityReviewerIntentOutput(BaseModel):
     findings: list[QualityReviewerFindingOutput] = Field(default_factory=list)
 
 
+class PublisherThumbnailConceptOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    concept_id: str | None = None
+    overlay_text: str
+    visual_direction: str
+    source_hint: str | None = None
+    rationale: str | None = None
+
+
+class PublisherIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str
+    description: str
+    thumbnail_concepts: list[PublisherThumbnailConceptOutput] = Field(min_length=1)
+    alternate_titles: list[str] = Field(default_factory=list)
+    hashtags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    pinned_comment: str | None = None
+    packaging_rationale: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
 class SoundDirectorMusicBedOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -396,6 +420,10 @@ class QualityReviewerAgentOutput(AgentOutputBase):
     intent: QualityReviewerIntentOutput
 
 
+class PublisherAgentOutput(AgentOutputBase):
+    intent: PublisherIntentOutput
+
+
 class GenericAgentOutput(AgentOutputBase):
     intent: dict[str, Any] = Field(default_factory=dict)
 
@@ -425,6 +453,8 @@ def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
         return SoundDirectorAgentOutput
     if role == "quality_reviewer":
         return QualityReviewerAgentOutput
+    if role == "publisher":
+        return PublisherAgentOutput
     return None
 
 

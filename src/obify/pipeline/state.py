@@ -14,6 +14,7 @@ from obify.domain import (
     EpisodePlan,
     MotionPlan,
     ProductionBrief,
+    PublishPackage,
     ResearchDossier,
     RetentionPlan,
     RenderPlan,
@@ -52,6 +53,7 @@ class PipelineState:
     assembly: AssemblyPlan | None = None
     review: ReviewReport | None = None
     approval: ApprovalRecord | None = None
+    publish_package: PublishPackage | None = None
     artifact_registry: ArtifactRegistry = field(default_factory=ArtifactRegistry)
     artifacts: dict[str, Any] = field(default_factory=dict)
 
@@ -119,6 +121,9 @@ class PipelineState:
 
     def with_approval(self, approval: ApprovalRecord) -> "PipelineState":
         return replace(self, approval=approval)
+
+    def with_publish_package(self, publish_package: PublishPackage) -> "PipelineState":
+        return replace(self, publish_package=publish_package)
 
     def with_registered_artifact(self, artifact: ArtifactRef) -> "PipelineState":
         return replace(self, artifact_registry=self.artifact_registry.add(artifact))

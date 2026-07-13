@@ -19,13 +19,12 @@ class ContinuityError(ValueError):
 
 
 IDENTITY_ONLY_REFERENCE_RULE = (
-    "Character reference rule: use supplied character reference image(s) only for identity continuity: "
-    "face structure, hair, age, and distinctive visual traits. Treat clothing in the reference as "
-    "non-binding context unless the prompt explicitly says to preserve that exact outfit. Choose wardrobe, "
-    "fabric, wear, and accessories that fit this scene's era, setting, weather, activity, and emotion. "
-    "Do not copy the reference pose, facial expression, gaze direction, stance, lighting, background, "
-    "framing, or outfit by default. The character's expression, posture, hands, camera angle, focus, "
-    "and clothing must be newly composed for this scene and must match the clip emotion."
+    "Character reference rule: use reference image(s) only for identity continuity "
+    "(face, hair, age, distinctive traits). Do not copy the reference outfit, outfit color, "
+    "pose, expression, gaze, lighting, background, or framing unless the prompt explicitly asks "
+    "for the exact outfit or same-moment continuity. Compose wardrobe, posture, hands, camera, "
+    "and emotion for this scene. Never show, redraw, collage, panel, grid, or pin the reference "
+    "image/sheet itself; panel/grid scenes may contain only requested scene content or abstract UI."
 )
 
 
@@ -223,19 +222,32 @@ def _highest_lock(locks: tuple[str, ...]) -> str:
 def _prompt_with_identity_reference_rule(prompt: str | None, *, reference_images: tuple[str, ...]) -> str | None:
     if not prompt or not reference_images:
         return prompt
-    if _has_identity_reference_rule(prompt):
-        return prompt
-    return f"{prompt}\n\n{IDENTITY_ONLY_REFERENCE_RULE}"
+    scene_prompt = _scene_prompt_without_reference_rules(prompt)
+    if not scene_prompt:
+        return f"## Character Reference Rules\n{IDENTITY_ONLY_REFERENCE_RULE}"
+    return f"## Scene Prompt\n{scene_prompt}\n\n## Character Reference Rules\n{IDENTITY_ONLY_REFERENCE_RULE}"
 
 
-def _has_identity_reference_rule(prompt: str) -> bool:
-    lowered = prompt.lower()
-    return (
-        "character reference rule:" in lowered
-        and "identity continuity" in lowered
-        and "non-binding context" in lowered
-        and "clothing must be newly composed" in lowered
+def _scene_prompt_without_reference_rules(prompt: str) -> str:
+    cleaned = prompt.strip()
+    lowered = cleaned.lower()
+    starts = tuple(
+        index
+        for marker in (
+            "## character reference rules",
+            "### character reference rules",
+            "character reference rules:",
+            "character reference rule:",
+        )
+        if (index := lowered.find(marker)) >= 0
     )
+    if starts:
+        cleaned = cleaned[: min(starts)].strip()
+        lowered = cleaned.lower()
+    for marker in ("## scene prompt", "### scene prompt", "scene prompt:"):
+        if lowered.startswith(marker):
+            return cleaned[len(marker) :].lstrip(" \t\r\n:-")
+    return cleaned
 
 
 def _identity_reference_metadata(reference_images: tuple[str, ...]) -> dict[str, str]:

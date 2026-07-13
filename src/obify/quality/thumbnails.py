@@ -33,6 +33,7 @@ class ThumbnailSettings:
     selected_candidate: int = 1
     width: int = DEFAULT_THUMBNAIL_WIDTH
     height: int = DEFAULT_THUMBNAIL_HEIGHT
+    quality: str | None = None
 
     @property
     def aspect_ratio(self) -> str:
@@ -64,11 +65,13 @@ def resolve_thumbnail_settings(settings: dict[str, Any]) -> ThumbnailSettings:
     if width * 9 != height * 16:
         width = DEFAULT_THUMBNAIL_WIDTH
         height = DEFAULT_THUMBNAIL_HEIGHT
+    quality = _thumbnail_quality(thumbnail.get("quality"))
     return ThumbnailSettings(
         candidate_count=candidate_count,
         selected_candidate=selected_candidate,
         width=width,
         height=height,
+        quality=quality,
     )
 
 
@@ -274,6 +277,7 @@ def _thumbnail_asset_request(
             "thumbnail_style_lock": "match_episode_visual_director_style",
             "visual_director_prompt": source_context.source_prompt,
             "visual_director_negative_prompt": source_context.negative_prompt,
+            "generation_arguments": _thumbnail_generation_arguments(settings),
             "width": settings.width,
             "height": settings.height,
             "aspect_ratio": settings.aspect_ratio,
@@ -732,6 +736,22 @@ def _positive_int(value: Any, *, default: int) -> int:
         parsed = int(value.strip())
         return parsed if parsed > 0 else default
     return default
+
+
+def _thumbnail_quality(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().lower()
+    return normalized if normalized in {"low", "medium", "high"} else None
+
+
+def _thumbnail_generation_arguments(settings: ThumbnailSettings) -> dict[str, Any]:
+    arguments: dict[str, Any] = {
+        "image_size": {"width": settings.width, "height": settings.height},
+    }
+    if settings.quality:
+        arguments["quality"] = settings.quality
+    return arguments
 
 
 _FONT: dict[str, tuple[str, ...]] = {

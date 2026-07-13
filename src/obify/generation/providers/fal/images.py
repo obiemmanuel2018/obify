@@ -26,13 +26,12 @@ from obify.generation.providers.fal.storage import cached_upload
 
 
 IDENTITY_ONLY_REFERENCE_RULE = (
-    "Character reference rule: use supplied character reference image(s) only for identity continuity: "
-    "face structure, hair, age, and distinctive visual traits. Treat clothing in the reference as "
-    "non-binding context unless the prompt explicitly says to preserve that exact outfit. Choose wardrobe, "
-    "fabric, wear, and accessories that fit this scene's era, setting, weather, activity, and emotion. "
-    "Do not copy the reference pose, facial expression, gaze direction, stance, lighting, background, "
-    "framing, or outfit by default. The character's expression, posture, hands, camera angle, focus, "
-    "and clothing must be newly composed for this scene and must match the clip emotion."
+    "Character reference rule: use reference image(s) only for identity continuity "
+    "(face, hair, age, distinctive traits). Do not copy the reference outfit, outfit color, "
+    "pose, expression, gaze, lighting, background, or framing unless the prompt explicitly asks "
+    "for the exact outfit or same-moment continuity. Compose wardrobe, posture, hands, camera, "
+    "and emotion for this scene. Never show, redraw, collage, panel, grid, or pin the reference "
+    "image/sheet itself; panel/grid scenes may contain only requested scene content or abstract UI."
 )
 
 
@@ -60,6 +59,7 @@ class FalSdkImageClient:
     reference_mode: str = "list"
     generation_arguments: dict[str, Any] | None = None
     upload_cache: dict[str, str] = field(default_factory=dict, compare=False, repr=False)
+    upload_cache_path: Path | None = field(default=None, compare=False, repr=False)
     request_timeout_sec: float = 120.0
     poll_interval_sec: float = 2.0
     max_wait_sec: float = 900.0
@@ -183,6 +183,7 @@ class FalSdkImageClient:
                 cache=self.upload_cache,
                 path=path,
                 label="reference image",
+                cache_path=self.upload_cache_path,
             )
         except FalClientError as exc:
             raise FalImageProviderError(str(exc)) from exc
@@ -232,12 +233,13 @@ class FalImageProvider:
             raise FalImageProviderError("Fal image model is required")
         output_path.parent.mkdir(parents=True, exist_ok=True)
         prompt = _prompt_with_identity_reference_rule(request.prompt or "", references=references)
+        generation_arguments = _request_generation_arguments(self.generation_arguments, request)
         response = self.client.generate_image(
             model=model,
             prompt=prompt,
             output_path=output_path,
             reference_images=references,
-            generation_arguments=self.generation_arguments,
+            generation_arguments=generation_arguments,
         )
         if not output_path.exists():
             raise FalImageProviderError(f"{request.request_id}: Fal client did not write {output_path}")
@@ -269,7 +271,7 @@ class FalImageProvider:
                 "source_request_id": request.request_id,
                 "character_reference_mode": "identity_only" if references else "none",
                 "character_reference_rule_applied": bool(references),
-                "generation_arguments": dict(self.generation_arguments or {}),
+                "generation_arguments": generation_arguments,
                 "provider_response": response,
             },
         )
@@ -400,20 +402,61 @@ def _references(request: AssetRequest) -> tuple[str, ...]:
     return tuple(path for path in raw if path.strip())
 
 
+def _request_generation_arguments(
+    provider_arguments: dict[str, Any] | None,
+    request: AssetRequest,
+) -> dict[str, Any]:
+    arguments = dict(provider_arguments or {})
+    request_arguments = request.metadata.get("generation_arguments")
+    if isinstance(request_arguments, dict):
+        arguments.update(request_arguments)
+    width = _positive_int(request.metadata.get("width"))
+    height = _positive_int(request.metadata.get("height"))
+    if width is not None and height is not None:
+        arguments["image_size"] = {"width": width, "height": height}
+    return arguments
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value > 0:
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        parsed = int(value.strip())
+        return parsed if parsed > 0 else None
+    return None
+
+
 def _prompt_with_identity_reference_rule(prompt: str, *, references: tuple[str, ...]) -> str:
-    if not references or _has_identity_reference_rule(prompt):
+    if not references:
         return prompt
-    return f"{prompt}\n\n{IDENTITY_ONLY_REFERENCE_RULE}"
+    scene_prompt = _scene_prompt_without_reference_rules(prompt)
+    if not scene_prompt:
+        return f"## Character Reference Rules\n{IDENTITY_ONLY_REFERENCE_RULE}"
+    return f"## Scene Prompt\n{scene_prompt}\n\n## Character Reference Rules\n{IDENTITY_ONLY_REFERENCE_RULE}"
 
 
-def _has_identity_reference_rule(prompt: str) -> bool:
-    lowered = prompt.lower()
-    return (
-        "character reference rule:" in lowered
-        and "identity continuity" in lowered
-        and "non-binding context" in lowered
-        and "clothing must be newly composed" in lowered
+def _scene_prompt_without_reference_rules(prompt: str) -> str:
+    cleaned = prompt.strip()
+    lowered = cleaned.lower()
+    starts = tuple(
+        index
+        for marker in (
+            "## character reference rules",
+            "### character reference rules",
+            "character reference rules:",
+            "character reference rule:",
+        )
+        if (index := lowered.find(marker)) >= 0
     )
+    if starts:
+        cleaned = cleaned[: min(starts)].strip()
+        lowered = cleaned.lower()
+    for marker in ("## scene prompt", "### scene prompt", "scene prompt:"):
+        if lowered.startswith(marker):
+            return cleaned[len(marker) :].lstrip(" \t\r\n:-")
+    return cleaned
 
 
 def _image_remote_inputs(

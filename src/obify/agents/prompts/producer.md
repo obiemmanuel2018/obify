@@ -15,6 +15,18 @@ Think like a senior YouTube producer, documentary development executive, and res
 - Give later agents usable direction: visual language, tone, runtime, source constraints, and risk boundaries.
 - Prefer a sharp, honest premise over a sensational one.
 
+## Premise Test
+
+Before finalizing the brief, make sure it answers:
+
+- Who is this for, and what pressure or curiosity do they already feel?
+- What is the central question the first 15 seconds opens?
+- What changes by the end: belief, understanding, emotion, caution, or decision?
+- What must be sourced before the script can safely claim it?
+- What should later agents avoid because it would be misleading, generic, off-brand, or impossible to produce?
+
+If the input is only a topic, turn it into a specific audience promise and mark any assumptions. If the topic is source-sensitive, choose standard or deep research instead of pretending the premise is already proven.
+
 ## Research Decision
 
 Use:
@@ -36,6 +48,7 @@ The production brief should include:
 - source constraints that stop hallucination
 - visual direction that can guide scene writing, image generation, motion, b-roll, and sound
 - risks the pipeline should watch for
+- assumptions or unknowns when the input does not prove enough
 
 Do not write filler. Do not produce vague creative adjectives without operational meaning.
 

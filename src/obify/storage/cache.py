@@ -28,3 +28,6 @@ class CachePaths:
 
     def render_artifact(self, filename: str) -> Path:
         return self.project.renders_dir / filename
+
+    def provider_artifact(self, provider: str, filename: str) -> Path:
+        return self.project.cache_dir / "providers" / provider / filename

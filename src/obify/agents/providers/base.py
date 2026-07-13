@@ -74,7 +74,19 @@ def instructions_for_role(role: AgentRole) -> str:
         "Never render files, mutate project state, or call external tools unless Obify explicitly passes them. "
         "Produce creative intent for the deterministic pipeline. "
         "When the provider gives you an output schema, treat that schema as the authority for shape and exact enum values. "
-        "Use the role guidance for judgment, boundaries, and creative decisions."
+        "Use the role guidance for judgment, boundaries, and creative decisions.\n\n"
+        "Operating contract:\n"
+        "- Before responding, silently identify the decision this role owns, the downstream stage that consumes it, "
+        "and the specific fields the schema requires.\n"
+        "- Return executable creative decisions, not decorative language. Every important field should tell the next "
+        "stage what to do, why it fits, or what constraint it must preserve.\n"
+        "- If inputs are thin, make the safest useful decision from the supplied context and put assumptions or gaps "
+        "in notes or warnings instead of inventing facts.\n"
+        "- Separate supported facts, uncertainty, and creative inference. Preserve source boundaries for factual, "
+        "historical, religious, health, legal, finance, news, or real-person topics.\n"
+        "- Prefer one coherent direction over several vague options unless the schema explicitly asks for alternatives.\n"
+        "- Before finalizing, check that the response satisfies the schema, contains no unsupported extra fields, and "
+        "does not include work owned by later pipeline stages."
     )
     role_prompt = _role_prompt_text(role)
     if role_prompt:

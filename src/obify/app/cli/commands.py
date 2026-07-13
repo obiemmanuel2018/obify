@@ -98,6 +98,7 @@ from obify.generation.providers.elevenlabs import (
     ElevenLabsProviderError,
 )
 from obify.generation.providers.fal import FalImageProviderError
+from obify.generation.providers.fal.storage import load_upload_cache
 from obify.generation.providers.openai_vision import OpenAIVisionReviewError
 from obify.motion import (
     MotionProviderRegistryError,
@@ -1346,9 +1347,9 @@ def v2_produce_cmd(
         require_rendered_assembly=True,
         include_review=True,
         research_provider=_v2_research_provider_for_settings(settings, system_settings),
-        asset_provider=_v2_asset_provider_for_settings(settings, system_settings),
+        asset_provider=_v2_asset_provider_for_settings(settings, system_settings, context=context),
         voiceover_provider=_v2_voiceover_provider_for_settings(settings, system_settings),
-        motion_providers=_v2_motion_providers_for_settings(system_settings, episode),
+        motion_providers=_v2_motion_providers_for_settings(system_settings, episode, context=context),
         visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(settings, system_settings, episode),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
@@ -1946,13 +1947,13 @@ def v2_run_cmd(
         execute_render=execute_render,
         require_rendered_assembly=require_rendered_assembly,
         include_review=not skip_review,
-        asset_provider=_v2_asset_provider_for_settings(settings, system_settings),
+        asset_provider=_v2_asset_provider_for_settings(settings, system_settings, context=context),
         voiceover_provider=_v2_voiceover_provider_for_settings(
             settings,
             system_settings,
             require_configured=_stop_after_reaches_stage(stop_after, "voiceover"),
         ),
-        motion_providers=_v2_motion_providers_for_settings(system_settings, episode),
+        motion_providers=_v2_motion_providers_for_settings(system_settings, episode, context=context),
         visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(settings, system_settings, episode),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings),
@@ -2384,6 +2385,7 @@ generation:
     max_reference_images: {_yaml_value(image.get("max_reference_images"))}
     arguments:
       image_size: {_yaml_value(image_arguments.get("image_size"))}
+      quality: {_yaml_value(image_arguments.get("quality"))} # low | medium | high
       output_format: {_yaml_value(image_arguments.get("output_format"))}
       num_images: {_yaml_value(image_arguments.get("num_images"))}
       num_inference_steps: {_yaml_value(image_arguments.get("num_inference_steps"))}
@@ -2780,9 +2782,10 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                 "reference_model": "openai/gpt-image-2/edit",
                 "reference_argument": "image_urls",
                 "reference_mode": "list",
-                "max_reference_images": 4,
+                "max_reference_images": 3,
                 "arguments": {
-                    "image_size": {"width": 1536, "height": 1024},
+                    "image_size": {"width": 1920, "height": 1080},
+                    "quality": "medium",
                     "output_format": "png",
                     "num_images": 1,
                     "num_inference_steps": 4,
@@ -3564,17 +3567,20 @@ def _media_policy_source(settings: dict) -> str:
     return source if isinstance(source, str) and source else "default"
 
 
-def _v2_asset_provider_for_settings(settings: dict, system_settings):
+def _v2_asset_provider_for_settings(settings: dict, system_settings, context: PipelineContext | None = None):
     policy = settings.get("generation_policy")
     image_provider = None
     if policy is not None and policy.image.enabled:
         if not policy.image.model:
             raise click.ClickException("generation.image.model is required when generation.image.enabled is true")
+        upload_cache_path = _fal_upload_cache_path(context)
         image_provider = FalImageProvider(
             client=FalSdkImageClient(
                 api_key=system_settings.providers.fal.api_key,
                 reference_argument=policy.image.reference_argument,
                 reference_mode=policy.image.reference_mode,
+                upload_cache=load_upload_cache(upload_cache_path) if upload_cache_path is not None else {},
+                upload_cache_path=upload_cache_path,
             ),
             model=policy.image.model,
             reference_model=policy.image.reference_model,
@@ -3607,13 +3613,28 @@ def _v2_asset_provider_for_settings(settings: dict, system_settings):
     return None
 
 
-def _v2_motion_providers_for_settings(system_settings, project: Path):
+def _v2_motion_providers_for_settings(
+    system_settings,
+    project: Path,
+    context: PipelineContext | None = None,
+):
+    upload_cache_path = _fal_upload_cache_path(context)
     return {
         "fal": FalMotionProvider(
-            client=FalSdkMotionClient(api_key=system_settings.providers.fal.api_key),
+            client=FalSdkMotionClient(
+                api_key=system_settings.providers.fal.api_key,
+                upload_cache=load_upload_cache(upload_cache_path) if upload_cache_path is not None else {},
+                upload_cache_path=upload_cache_path,
+            ),
             root=project,
         )
     }
+
+
+def _fal_upload_cache_path(context: PipelineContext | None) -> Path | None:
+    if context is None:
+        return None
+    return context.cache.provider_artifact("fal", "uploads.json")
 
 
 def _v2_research_provider_for_settings(settings: dict, system_settings):
@@ -4575,7 +4596,7 @@ def _guided_pipeline_context_and_options(
         require_rendered_assembly=require_rendered_assembly,
         include_review=include_review,
         research_provider=_v2_research_provider_for_settings(settings, system_settings),
-        asset_provider=_v2_asset_provider_for_settings(settings, system_settings),
+        asset_provider=_v2_asset_provider_for_settings(settings, system_settings, context=context),
         voiceover_provider=_v2_voiceover_provider_for_settings(
             settings,
             system_settings,
@@ -4585,7 +4606,7 @@ def _guided_pipeline_context_and_options(
                 else require_voiceover_provider
             ),
         ),
-        motion_providers=_v2_motion_providers_for_settings(system_settings, episode),
+        motion_providers=_v2_motion_providers_for_settings(system_settings, episode, context=context),
         visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(settings, system_settings, episode),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
@@ -4768,9 +4789,9 @@ def _run_pipeline_or_exit(
         execute_render=True,
         require_rendered_assembly=True,
         include_review=True,
-        asset_provider=_v2_asset_provider_for_settings(settings, system_settings),
+        asset_provider=_v2_asset_provider_for_settings(settings, system_settings, context=context),
         voiceover_provider=_v2_voiceover_provider_for_settings(settings, system_settings),
-        motion_providers=_v2_motion_providers_for_settings(system_settings, episode),
+        motion_providers=_v2_motion_providers_for_settings(system_settings, episode, context=context),
         visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(settings, system_settings, episode),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
@@ -5183,9 +5204,9 @@ def v2_resume_cmd(
         execute_render=execute_render,
         require_rendered_assembly=require_rendered_assembly or readiness_policy.require_rendered_assembly,
         research_provider=_v2_research_provider_for_settings(settings, system_settings),
-        asset_provider=_v2_asset_provider_for_settings(settings, system_settings),
+        asset_provider=_v2_asset_provider_for_settings(settings, system_settings, context=context),
         voiceover_provider=_v2_voiceover_provider_for_settings(settings, system_settings),
-        motion_providers=_v2_motion_providers_for_settings(system_settings, project),
+        motion_providers=_v2_motion_providers_for_settings(system_settings, project, context=context),
         visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(settings, system_settings, project),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)

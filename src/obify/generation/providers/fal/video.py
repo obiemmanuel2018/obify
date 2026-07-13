@@ -29,6 +29,7 @@ class FalSdkMotionClient:
 
     api_key: str | None = None
     upload_cache: dict[str, str] = field(default_factory=dict, compare=False, repr=False)
+    upload_cache_path: Path | None = field(default=None, compare=False, repr=False)
     request_timeout_sec: float = 120.0
     poll_interval_sec: float = 2.0
     max_wait_sec: float = 900.0
@@ -144,6 +145,7 @@ class FalSdkMotionClient:
                 cache=self.upload_cache,
                 path=path,
                 label="motion source image",
+                cache_path=self.upload_cache_path,
             )
         except FalClientError as exc:
             raise FalProviderError(str(exc)) from exc

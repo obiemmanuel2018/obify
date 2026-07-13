@@ -1670,10 +1670,14 @@ def test_v2_visual_director_prompt_treats_character_references_as_identity_ancho
     prompt = (Path("src/obify/agents/prompts/visual_director.md")).read_text(encoding="utf-8")
 
     assert "identity anchors only" in prompt
-    assert "do not copy the reference pose" in prompt.lower()
-    assert "Treat clothing in the reference as non-binding context" in prompt
-    assert "choose wardrobe, fabric, wear, and accessories that fit the scene's era" in prompt
-    assert "Expression, posture, hand position, gaze" in prompt
+    assert "Obify appends character-reference control rules separately under a dedicated heading" in prompt
+    assert "do not copy the reference outfit" in prompt.lower()
+    assert "pose, expression, gaze, lighting, background, or framing" in prompt
+    assert "Do not copy the reference outfit, outfit color, pose, expression, gaze" in prompt
+    assert "exact outfit or same-moment continuity" in prompt
+    assert "Compose wardrobe, posture, hands, camera, and emotion" in prompt
+    assert "Never show, redraw, collage, panel, grid, or pin the reference image/sheet itself" in prompt
+    assert "Panel or grid scenes may contain only requested scene content or abstract unreadable UI shapes" in prompt
 
 
 def test_v2_visual_director_prompt_contract_includes_prompt_hygiene_rules() -> None:
@@ -10060,12 +10064,43 @@ def test_v2_prepare_asset_decisions_add_planned_thumbnail_requests(tmp_path: Pat
     assert "no misspellings, no extra words" in (thumbnail_request.prompt or "")
     assert "Do not include extra readable text" in (thumbnail_request.prompt or "")
     assert thumbnail_request.metadata["thumbnail_style_lock"] == "match_episode_visual_director_style"
+    assert thumbnail_request.metadata["generation_arguments"] == {
+        "image_size": {"width": 1280, "height": 720},
+    }
     assert thumbnail_request.metadata["reference_images"] == (
         (context.project.root / "cache" / "assets" / "image" / "visual-001.png").as_posix(),
     )
     thumbnail_decision = next(decision for decision in result.asset_decisions.decisions if decision.request_id == "thumbnail-01")
     assert thumbnail_decision.kind == "generate"
     assert thumbnail_decision.metadata["publish_thumbnail"] is True
+
+
+def test_v2_thumbnail_requests_accept_generation_quality_override(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={
+            "publish": {
+                "thumbnail": {
+                    "candidate_count": 1,
+                    "width": 1280,
+                    "height": 720,
+                    "quality": "high",
+                }
+            }
+        },
+    )
+    state = UploadPackageStage().run(context, _review_ready_state(context.project.root))
+
+    result = AssetDecisionStage().run(context, state)
+
+    thumbnail_request = next(
+        request for request in result.assets.requests if request.metadata.get("stage") == "thumbnail"
+    )
+    assert thumbnail_request.metadata["generation_arguments"] == {
+        "image_size": {"width": 1280, "height": 720},
+        "quality": "high",
+    }
 
 
 def test_v2_prepare_assets_attach_generated_thumbnail_to_publish_package(tmp_path: Path) -> None:
@@ -14114,10 +14149,19 @@ def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model
     assert guarded.artifacts["continuity_proof"]["ready_reference_character_ids"] == ("elijah",)
     assert guarded.artifacts["continuity_proof"]["status"] == "ready"
     bound_request = guarded.assets.requests[0]  # type: ignore[union-attr]
+    assert (bound_request.prompt or "").startswith("## Scene Prompt\nElijah by a dry brook")
+    assert "\n\n## Character Reference Rules\n" in (bound_request.prompt or "")
     assert "Character reference rule:" in (bound_request.prompt or "")
-    assert "Do not copy the reference pose" in (bound_request.prompt or "")
-    assert "Treat clothing in the reference as non-binding context" in (bound_request.prompt or "")
-    assert "clothing must be newly composed for this scene" in (bound_request.prompt or "")
+    assert "only for identity continuity" in (bound_request.prompt or "")
+    assert "Do not copy the reference outfit, outfit color" in (bound_request.prompt or "")
+    assert "pose, expression, gaze, lighting, background, or framing" in (bound_request.prompt or "")
+    assert "exact outfit or same-moment continuity" in (bound_request.prompt or "")
+    assert "Never show, redraw, collage, panel, grid, or pin the reference image/sheet itself" in (
+        bound_request.prompt or ""
+    )
+    assert "panel/grid scenes may contain only requested scene content or abstract UI" in (
+        bound_request.prompt or ""
+    )
     assert bound_request.metadata["character_reference_mode"] == "identity_only"
     assert "identity continuity" in bound_request.metadata["character_reference_rule"]
     assert "exact outfit" in bound_request.metadata["character_reference_rule"]
@@ -14129,6 +14173,7 @@ def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model
     ).generate(bound_request, tmp_path / "generated.png")
 
     assert client.calls[0]["model"] == "openai/gpt-image-2/edit"
+    assert client.calls[0]["prompt"].startswith("## Scene Prompt\nElijah by a dry brook")
     assert "Character reference rule:" in client.calls[0]["prompt"]
     assert client.calls[0]["prompt"].count("Character reference rule:") == 1
     assert client.calls[0]["reference_images"] == (reference.as_posix(),)
@@ -14137,6 +14182,34 @@ def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model
     assert asset.metadata["continuity_lock"] == "high"
     assert asset.metadata["character_reference_mode"] == "identity_only"
     assert asset.metadata["character_reference_rule_applied"] is True
+
+
+def test_v2_fal_image_provider_normalizes_duplicate_character_reference_rules(tmp_path: Path) -> None:
+    client = _RecordingFalImageClient()
+    request = AssetRequest(
+        request_id="visual-001",
+        kind="image",
+        prompt=(
+            "Viewer compares sender tokens and recipient basket.\n\n"
+            "Character reference rule: old identity continuity wording with wardrobe palette.\n\n"
+            "Character reference rule: newer identity continuity wording with clothing color."
+        ),
+        metadata={"reference_images": ("viewer-reference-sheet.png",)},
+    )
+
+    FalImageProvider(
+        client=client,
+        model="fal-ai/flux/dev",
+        reference_model="openai/gpt-image-2/edit",
+    ).generate(request, tmp_path / "generated.png")
+
+    prompt = client.calls[0]["prompt"]
+    assert prompt.startswith("## Scene Prompt\nViewer compares sender tokens and recipient basket.")
+    assert "\n\n## Character Reference Rules\n" in prompt
+    assert prompt.count("Character reference rule:") == 1
+    assert "wardrobe palette" not in prompt
+    assert "Never show, redraw, collage, panel, grid, or pin the reference image/sheet itself" in prompt
+    assert "panel/grid scenes may contain only requested scene content or abstract UI" in prompt
 
 
 def test_v2_fal_image_provider_routes_references_per_character_before_extra_angles(tmp_path: Path) -> None:
@@ -14237,6 +14310,44 @@ def test_v2_fal_image_provider_passes_generation_arguments_for_referenced_images
     assert client.calls[0]["model"] == "fal-ai/gpt-image-1.5/edit"
     assert client.calls[0]["generation_arguments"] == arguments
     assert asset.metadata["generation_arguments"] == arguments
+
+
+def test_v2_fal_image_provider_uses_request_generation_arguments_for_thumbnails(tmp_path: Path) -> None:
+    client = _RecordingFalImageClient()
+    request = AssetRequest(
+        request_id="thumbnail-01",
+        kind="image",
+        prompt="Create a YouTube thumbnail.",
+        metadata={
+            "stage": "thumbnail",
+            "publish_thumbnail": True,
+            "width": 1280,
+            "height": 720,
+            "generation_arguments": {
+                "image_size": {"width": 1280, "height": 720},
+                "quality": "high",
+            },
+        },
+    )
+
+    asset = FalImageProvider(
+        client=client,
+        model="openai/gpt-image-2",
+        generation_arguments={
+            "image_size": {"width": 1920, "height": 1080},
+            "quality": "medium",
+            "output_format": "png",
+            "num_images": 1,
+        },
+    ).generate(request, tmp_path / "thumbnail.png")
+
+    assert client.calls[0]["generation_arguments"] == {
+        "image_size": {"width": 1280, "height": 720},
+        "quality": "high",
+        "output_format": "png",
+        "num_images": 1,
+    }
+    assert asset.metadata["generation_arguments"] == client.calls[0]["generation_arguments"]
 
 
 def test_v2_fal_sdk_client_sets_key_for_reference_uploads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -14580,6 +14691,113 @@ def test_v2_fal_safe_metadata_redacts_nested_sensitive_values() -> None:
         "nested": {"url": "https://fal.example/image.png"},
         "items": [{"kind": "image"}],
     }
+
+
+def test_v2_fal_cached_upload_retries_transient_storage_token_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from obify.generation.providers.fal import storage as fal_storage
+    from obify.generation.providers.fal.errors import FalClientError
+
+    source = tmp_path / "reference.png"
+    source.write_bytes(b"png")
+    sleeps: list[float] = []
+
+    class _FlakyUploadClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def upload_file(self, path: Path) -> str:
+            self.calls += 1
+            if self.calls == 1:
+                raise FalClientError(
+                    "could not upload Fal file reference.png: "
+                    "Client error '403 Forbidden' for url "
+                    "'https://rest.fal.ai/storage/auth/token?storage_type=fal-cdn-v3'"
+                )
+            return "https://fal.example/reference.png"
+
+    client = _FlakyUploadClient()
+    monkeypatch.setattr(fal_storage.time, "sleep", lambda delay: sleeps.append(delay))
+
+    uploaded = fal_storage.cached_upload(
+        client=client,  # type: ignore[arg-type]
+        cache={},
+        path=source,
+        label="reference image",
+    )
+
+    assert uploaded == "https://fal.example/reference.png"
+    assert client.calls == 2
+    assert sleeps == [1.0]
+
+
+def test_v2_fal_cached_upload_does_not_retry_missing_source(tmp_path: Path) -> None:
+    from obify.generation.providers.fal import storage as fal_storage
+    from obify.generation.providers.fal.errors import FalClientError, FalUploadError
+
+    source = tmp_path / "missing.png"
+
+    class _MissingSourceClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def upload_file(self, path: Path) -> str:
+            self.calls += 1
+            raise FalUploadError(f"Fal upload source does not exist: {path}")
+
+    client = _MissingSourceClient()
+
+    with pytest.raises(FalClientError, match="source does not exist"):
+        fal_storage.cached_upload(
+            client=client,  # type: ignore[arg-type]
+            cache={},
+            path=source,
+            label="reference image",
+        )
+
+    assert client.calls == 1
+
+
+def test_v2_fal_cached_upload_persists_and_reuses_uploaded_url(tmp_path: Path) -> None:
+    from obify.generation.providers.fal import storage as fal_storage
+
+    source = tmp_path / "reference.png"
+    source.write_bytes(b"png")
+    cache_path = tmp_path / "cache" / "providers" / "fal" / "uploads.json"
+
+    class _UploadClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def upload_file(self, path: Path) -> str:
+            self.calls += 1
+            return "https://fal.example/reference.png"
+
+    first_client = _UploadClient()
+    first_cache = fal_storage.load_upload_cache(cache_path)
+    uploaded = fal_storage.cached_upload(
+        client=first_client,  # type: ignore[arg-type]
+        cache=first_cache,
+        path=source,
+        label="reference image",
+        cache_path=cache_path,
+    )
+
+    second_client = _UploadClient()
+    second_cache = fal_storage.load_upload_cache(cache_path)
+    reused = fal_storage.cached_upload(
+        client=second_client,  # type: ignore[arg-type]
+        cache=second_cache,
+        path=source,
+        label="reference image",
+        cache_path=cache_path,
+    )
+
+    assert uploaded == "https://fal.example/reference.png"
+    assert reused == "https://fal.example/reference.png"
+    assert first_client.calls == 1
+    assert second_client.calls == 0
 
 
 def test_v2_fal_sdk_client_check_reference_upload_sets_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -15876,9 +16094,10 @@ def test_v2_generation_policy_defaults_to_live_generation_models() -> None:
     assert policy.image.reference_model == "openai/gpt-image-2/edit"
     assert policy.image.reference_argument == "image_urls"
     assert policy.image.reference_mode == "list"
-    assert policy.image.max_reference_images == 4
+    assert policy.image.max_reference_images == 3
     assert policy.image.arguments == {
-        "image_size": {"width": 1536, "height": 1024},
+        "image_size": {"width": 1920, "height": 1080},
+        "quality": "medium",
         "output_format": "png",
         "num_images": 1,
         "num_inference_steps": 4,

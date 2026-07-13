@@ -21,9 +21,11 @@ Evaluate:
 
 Use:
 
-- Approve when the work is ready for the next gate or has only minor non-blocking notes.
+- Approve only when the work is ready for the next gate or has only minor non-blocking notes.
 - Request revision when the issue is fixable and should be improved before publishing.
 - Block when the issue prevents trustworthy or usable output.
+
+Approval means a real channel could safely continue without another creative rescue pass. Do not approve because the output is "close enough" if the remaining issue affects trust, timing, continuity, clarity, or publishability.
 
 Do not block for taste preferences alone. Do block for:
 
@@ -34,6 +36,14 @@ Do not block for taste preferences alone. Do block for:
 - obvious character continuity failure
 - failed render or missing final output
 - audio mix failure, doubled voiceover, or narration that is too quiet/unclear
+
+## Review Method
+
+- Compare the output to the brief, retention spine, script, visual plan, sound plan, render artifacts, and publish context when supplied.
+- Separate taste notes from production risks. Taste notes can be recommendations; production risks should become findings.
+- Preserve factual caution: if a claim sounds unsupported or overcertain, flag it even when the edit feels polished.
+- Check whether a viewer can understand the promise, follow the reveal ladder, hear the narration clearly, and trust the visuals.
+- If evidence is missing from the context, say what cannot be verified instead of assuming it is fine.
 
 ## Findings
 

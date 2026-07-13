@@ -18,10 +18,11 @@ DEFAULT_IMAGE_MODEL = "openai/gpt-image-2"
 DEFAULT_IMAGE_REFERENCE_MODEL = "openai/gpt-image-2/edit"
 DEFAULT_IMAGE_REFERENCE_ARGUMENT = "image_urls"
 DEFAULT_IMAGE_REFERENCE_MODE = "list"
-DEFAULT_IMAGE_MAX_REFERENCE_IMAGES = 4
+DEFAULT_IMAGE_MAX_REFERENCE_IMAGES = 3
 
 DEFAULT_IMAGE_GENERATION_ARGUMENTS: dict[str, Any] = {
-    "image_size": {"width": 1536, "height": 1024},
+    "image_size": {"width": 1920, "height": 1080},
+    "quality": "medium",
     "output_format": "png",
     "num_images": 1,
     "num_inference_steps": 4,

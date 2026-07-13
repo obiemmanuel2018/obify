@@ -15,21 +15,6 @@
 # Default: ~/obify/content
 # content_root: C:/Users/YourName/Desktop/Automation/content
 
-progress:
-  # Terminal progress UI.
-  # ui: rich shows the minimal live Obify progress UI.
-  # ui: classic uses the older compact Rich progress list.
-  # ui: plain prints simple text updates.
-  # ui: off disables progress output.
-  ui: rich # rich | classic | plain | off
-  enabled: true
-  # screen: false keeps progress in normal terminal scrollback.
-  # Set true only if you prefer a full-screen live dashboard.
-  screen: false
-  # Lower values are calmer and reduce flicker in Windows terminals.
-  # Increase only if your terminal renders live dashboards smoothly.
-  refresh_per_second: 1.0
-
 ffmpeg:
   # Optional when ffmpeg is already on PATH.
   exe: null

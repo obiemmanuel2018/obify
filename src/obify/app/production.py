@@ -14,8 +14,8 @@ class GenerationPolicyError(ValueError):
     """Raised when channel generation policy is incomplete or ambiguous."""
 
 
-DEFAULT_IMAGE_MODEL = "fal-ai/flux-2"
-DEFAULT_IMAGE_REFERENCE_MODEL = "fal-ai/flux-pro/kontext/multi"
+DEFAULT_IMAGE_MODEL = "openai/gpt-image-2"
+DEFAULT_IMAGE_REFERENCE_MODEL = "openai/gpt-image-2/edit"
 DEFAULT_IMAGE_REFERENCE_ARGUMENT = "image_urls"
 DEFAULT_IMAGE_REFERENCE_MODE = "list"
 DEFAULT_IMAGE_MAX_REFERENCE_IMAGES = 4

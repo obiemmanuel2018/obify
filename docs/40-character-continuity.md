@@ -86,8 +86,8 @@ Fal reference routing is configured under generation settings:
 generation:
   image:
     provider: fal
-    model: fal-ai/flux-2
-    reference_model: fal-ai/flux-pro/kontext/multi
+    model: openai/gpt-image-2
+    reference_model: openai/gpt-image-2/edit
     reference_argument: image_urls
     reference_mode: list
     max_reference_images: 4

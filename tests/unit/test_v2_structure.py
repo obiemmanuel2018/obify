@@ -15619,8 +15619,8 @@ def test_v2_generation_policy_defaults_to_live_generation_models() -> None:
     policy = load_generation_policy({})
 
     assert policy.image.enabled is True
-    assert policy.image.model == "fal-ai/flux-2"
-    assert policy.image.reference_model == "fal-ai/flux-pro/kontext/multi"
+    assert policy.image.model == "openai/gpt-image-2"
+    assert policy.image.reference_model == "openai/gpt-image-2/edit"
     assert policy.image.reference_argument == "image_urls"
     assert policy.image.reference_mode == "list"
     assert policy.image.max_reference_images == 4

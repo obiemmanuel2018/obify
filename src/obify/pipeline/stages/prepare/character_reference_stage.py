@@ -4,11 +4,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from obify.characters import load_character_registry
+from obify.characters import character_registry_to_config, load_character_registry
 from obify.domain import AssetRequest, CharacterProfile, CharacterRegistry
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.stages.prepare.asset_stage import AssetProvider, PlaceholderAssetProvider
 from obify.pipeline.state import PipelineState
+
+
+DEFAULT_REFERENCE_STYLES = (
+    "2x2 face identity reference sheet",
+    "full-body wardrobe reference",
+)
 
 
 @dataclass(frozen=True)
@@ -228,47 +234,50 @@ def _reference_prompt(profile: CharacterProfile, *, reference_index: int) -> str
     parts = [
         f"Character reference portrait for {profile.character_id}.",
         f"Reference angle/style: {style}.",
+        _reference_style_instruction(style),
         profile.description,
         f"Traits: {', '.join(profile.traits)}." if profile.traits else None,
         f"Wardrobe: {profile.wardrobe}." if profile.wardrobe else None,
         f"Age: {profile.age}." if profile.age else None,
         f"Setting: {profile.setting}." if profile.setting else None,
-        "Single consistent subject, neutral cinematic lighting, no readable text, no modern objects.",
+        "Single consistent subject, neutral cinematic lighting, no readable text, no labels, no logos, no modern objects unless the character setting explicitly requires them.",
     ]
     return " ".join(part for part in parts if part)
+
+
+def _reference_style_instruction(style: str) -> str:
+    normalized = style.lower()
+    if "2x2" in normalized and "sheet" in normalized:
+        return (
+            "Create one clean 2x2 face identity reference sheet with four large panels. The same character must appear in every panel; "
+            "do not create four different people. Panel 1: front head-and-shoulders neutral face. Panel 2: three-quarter left "
+            "head-and-shoulders neutral face. Panel 3: three-quarter right head-and-shoulders neutral face. Panel 4: side profile "
+            "or slight profile head-and-shoulders neutral face. Keep all expressions neutral and focused, not sad, not happy, "
+            "not smiling, and not dramatic. Show only face, hair, neck, hoodie/jacket collar, and upper shoulders. No hands, no props, "
+            "no phone, no laptop, no papers, no activity poses, no labels, no readable text. Keep panels evenly spaced, plain neutral "
+            "background, consistent outfit collar, consistent age, consistent hair, consistent facial structure, and very readable face detail."
+        )
+    if "face" in normalized and "sheet" in normalized:
+        return (
+            "Create one clean face identity sheet with large readable head-and-shoulders views of the same character. "
+            "Prioritize facial structure, hair, age, and neutral identity; keep the outfit collar/shoulders consistent; no labels, no props, no hands."
+        )
+    if "full-body" in normalized or "wardrobe" in normalized:
+        return (
+            "Create one clean full-body wardrobe and silhouette reference of the same character. Use a neutral standing pose, "
+            "plain background, no props, no labels, no readable text, and no emotional acting."
+        )
+    return ""
 
 
 def _reference_style(profile: CharacterProfile, reference_index: int) -> str:
     if profile.reference_styles:
         return profile.reference_styles[(reference_index - 1) % len(profile.reference_styles)]
-    defaults = ("front portrait", "three-quarter portrait", "full body costume reference")
-    return defaults[(reference_index - 1) % len(defaults)]
+    return DEFAULT_REFERENCE_STYLES[(reference_index - 1) % len(DEFAULT_REFERENCE_STYLES)]
 
 
 def _store_registry_in_settings(context: PipelineContext, registry: CharacterRegistry) -> None:
-    context.settings["characters"] = {
-        "characters": {
-            profile.character_id: {
-                "lock": profile.lock,
-                "scope": profile.scope,
-                "status": profile.status,
-                "aliases": profile.aliases,
-                "reference_images": profile.reference_images,
-                "reference_set_id": profile.reference_set_id,
-                "description": profile.description,
-                "traits": profile.traits,
-                "wardrobe": profile.wardrobe,
-                "age": profile.age,
-                "setting": profile.setting,
-                "approved": profile.approved,
-                "source": profile.source,
-                "version": profile.version,
-                "reference_count": profile.reference_count,
-                "reference_styles": profile.reference_styles,
-            }
-            for profile in registry.characters
-        }
-    }
+    context.settings["characters"] = character_registry_to_config(registry)
 
 
 def _write_plan(context: PipelineContext, registry: CharacterRegistry, *, generated: tuple[CharacterProfile, ...]) -> None:

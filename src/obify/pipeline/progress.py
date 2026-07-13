@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
@@ -10,9 +11,13 @@ from obify.progress import (
     ProgressEvent,
     ProgressRunContext,
     ProgressStageSnapshot,
+    ProgressStateStore,
     RichProductionProgressReporter,
+    progress_theme,
     progress_event,
 )
+from obify.progress.state import ProductionProgressState, elapsed_seconds
+from obify.progress.catalog import stage_progress_copy
 
 
 @dataclass(frozen=True)
@@ -91,12 +96,21 @@ class PipelineProgressJournal:
     def elapsed_sec(self) -> float:
         return round(time.perf_counter() - self.started_at, 3)
 
-    def to_report(self, context: PipelineContext) -> dict[str, Any]:
+    def to_report(
+        self,
+        context: PipelineContext,
+        *,
+        state: ProductionProgressState | None = None,
+        stages: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        state_report = _progress_state_report(context, state, stages=stages) if state is not None else {}
         return {
             "kind": "obify.v2.pipeline_progress",
             "episode_id": context.episode_id,
             "label": self.label,
             "elapsed_sec": self.elapsed_sec,
+            "progress_log": context.project.relative_path(context.project.logs_dir / "progress.ndjson"),
+            **state_report,
             "stage_count": len(self.records),
             "completed_stage_count": sum(1 for item in self.records if item.status in {"done", "cached"}),
             "failed_stage_count": sum(1 for item in self.records if item.status == "failed"),
@@ -134,6 +148,7 @@ class CliProgressReporter:
         self.use_rich = use_rich
         self.event_reporter = event_reporter
         self.journal = PipelineProgressJournal(label=label)
+        self.state_store = ProgressStateStore()
         self._context: PipelineContext | None = None
         self._stages: tuple[str, ...] = ()
         self._status = None
@@ -149,6 +164,7 @@ class CliProgressReporter:
     def run_started(self, context: PipelineContext, stages: tuple[str, ...], *, label: str) -> None:
         self.label = label
         self.journal = PipelineProgressJournal(label=label)
+        self.state_store = ProgressStateStore()
         self._context = context
         self._stages = stages
         self.emit(
@@ -321,6 +337,9 @@ class CliProgressReporter:
 
     def emit(self, event: ProgressEvent) -> None:
         self.journal.emit(event)
+        self.state_store.apply(event)
+        self._append_event_log(event)
+        self._write_report()
         if self.event_reporter is not None:
             self.event_reporter.emit(event)
 
@@ -332,10 +351,23 @@ class CliProgressReporter:
     def _write_report(self) -> None:
         if self._context is None:
             return
+        self._context.ensure_structure()
         self._context.manifests.write_json(
             self._context.cache.plan_artifact("pipeline-progress"),
-            self.journal.to_report(self._context),
+            self.journal.to_report(
+                self._context,
+                state=self.state_store.state,
+                stages=self._stages,
+            ),
         )
+
+    def _append_event_log(self, event: ProgressEvent) -> None:
+        if self._context is None:
+            return
+        self._context.ensure_structure()
+        path = self._context.project.logs_dir / "progress.ndjson"
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(_event_report(event), ensure_ascii=False, sort_keys=True) + "\n")
 
 
 def create_cli_progress_reporter(
@@ -358,12 +390,14 @@ def create_cli_progress_reporter(
             live=True,
             refresh_per_second=_progress_refresh_per_second(settings or {}),
             screen=_progress_screen(settings or {}),
+            theme=progress_theme(_progress_theme(settings or {})),
         )
         return CliProgressReporter(label=label, enabled=False, event_reporter=rich_reporter)
     rich_reporter = RichProductionProgressReporter(
         live=True,
         refresh_per_second=_progress_refresh_per_second(settings or {}),
         screen=_progress_screen(settings or {}),
+        theme=progress_theme(_progress_theme(settings or {})),
     )
     return CliProgressReporter(label=label, enabled=False, event_reporter=rich_reporter)
 
@@ -400,15 +434,19 @@ def _progress_screen(settings: dict[str, Any]) -> bool:
     return False
 
 
+def _progress_theme(settings: dict[str, Any]) -> str:
+    raw = settings.get("progress")
+    if isinstance(raw, dict) and isinstance(raw.get("theme"), str):
+        return raw["theme"].strip().lower()
+    value = settings.get("progress_theme")
+    if isinstance(value, str):
+        return value.strip().lower()
+    return "pink"
+
+
 def stage_display(stage_name: str) -> StageDisplay:
-    return _STAGE_DISPLAYS.get(
-        stage_name,
-        StageDisplay(title=_titleize(stage_name), detail="Running production stage.", group="Pipeline"),
-    )
-
-
-def _titleize(value: str) -> str:
-    return " ".join(part.capitalize() for part in value.replace("_", " ").split())
+    copy = stage_progress_copy(stage_name)
+    return StageDisplay(title=copy.title, detail=copy.purpose, group=copy.group)
 
 
 def _run_context(
@@ -492,6 +530,162 @@ def _stage_snapshot_report(snapshot: ProgressStageSnapshot) -> dict[str, Any]:
     }
 
 
+def _progress_state_report(
+    context: PipelineContext,
+    state: ProductionProgressState,
+    *,
+    stages: tuple[str, ...],
+) -> dict[str, Any]:
+    latest = state.recent_events[-1] if state.recent_events else None
+    return {
+        "status": "failed" if state.failed else "finished" if state.finished else "running",
+        "command": state.command,
+        "current_stage": state.current_stage,
+        "resume_stage": _first_incomplete_stage(state, stages),
+        "remaining_stage_count": _remaining_stage_count(state, stages),
+        "run_stage_count": state.run.stage_count if state.run else len(stages),
+        "elapsed_wall_sec": round(elapsed_seconds(state) or 0.0, 3),
+        "current_work": _current_work_report(context, state),
+        "stage_activity": _stage_activity_report(state),
+        "asset_progress": _asset_progress_report(state),
+        "render_progress": _render_progress_report(state),
+        "files": _files_report(state),
+        "stage_snapshots": [
+            _stage_snapshot_report(snapshot)
+            for snapshot in sorted(state.stages.values(), key=lambda item: item.index or 999)
+        ],
+        "latest_event": _recent_event_report(latest) if latest else None,
+    }
+
+
+def _current_work_report(context: PipelineContext, state: ProductionProgressState) -> dict[str, Any]:
+    if state.current_stage == "assets" and state.assets.current_request_id:
+        asset = state.assets
+        return {
+            "kind": "asset",
+            "action": asset.current_action,
+            "request_id": asset.current_request_id,
+            "asset_kind": asset.current_kind,
+            "scene_id": asset.current_scene_id,
+            "clip_id": asset.current_clip_id,
+            "provider": asset.provider,
+            "output_path": asset.current_output_path,
+            "completed": asset.completed_requests,
+            "skipped": asset.skipped_requests,
+            "failed": asset.failed_requests,
+            "total": asset.total_requests,
+        }
+    if state.current_stage == "render" and state.render.current_job_id:
+        render = state.render
+        return {
+            "kind": "render",
+            "job_id": render.current_job_id,
+            "renderer": render.current_renderer,
+            "output_path": render.current_output_path,
+            "completed": render.completed_jobs,
+            "failed": render.failed_jobs,
+            "queued": render.queued_jobs,
+        }
+    if state.activity.stage:
+        return {
+            "kind": "stage_activity",
+            "stage": state.activity.stage,
+            "action": state.activity.action,
+            "subject": state.activity.subject,
+            "progress": state.activity.progress,
+            "detail": state.activity.detail,
+            "status": state.activity.status,
+        }
+    if state.current_stage and state.current_stage in state.stages:
+        snapshot = state.stages[state.current_stage]
+        return {
+            "kind": "stage",
+            "stage": snapshot.name,
+            "title": snapshot.title,
+            "detail": snapshot.detail,
+            "status": snapshot.status,
+        }
+    return {"kind": "idle", "project": context.project.relative_path(context.project.root)}
+
+
+def _stage_activity_report(state: ProductionProgressState) -> dict[str, Any]:
+    activity = state.activity
+    return {
+        "stage": activity.stage,
+        "action": activity.action,
+        "subject": activity.subject,
+        "progress": activity.progress,
+        "detail": activity.detail,
+        "status": activity.status,
+    }
+
+
+def _asset_progress_report(state: ProductionProgressState) -> dict[str, Any]:
+    asset = state.assets
+    return {
+        "current_request_id": asset.current_request_id,
+        "current_kind": asset.current_kind,
+        "current_action": asset.current_action,
+        "current_output_path": asset.current_output_path,
+        "current_scene_id": asset.current_scene_id,
+        "current_clip_id": asset.current_clip_id,
+        "provider": asset.provider,
+        "completed_requests": asset.completed_requests,
+        "skipped_requests": asset.skipped_requests,
+        "failed_requests": asset.failed_requests,
+        "total_requests": asset.total_requests,
+    }
+
+
+def _render_progress_report(state: ProductionProgressState) -> dict[str, Any]:
+    render = state.render
+    return {
+        "current_job_id": render.current_job_id,
+        "current_renderer": render.current_renderer,
+        "current_output_path": render.current_output_path,
+        "completed_jobs": render.completed_jobs,
+        "failed_jobs": render.failed_jobs,
+        "queued_jobs": render.queued_jobs,
+    }
+
+
+def _files_report(state: ProductionProgressState) -> dict[str, Any]:
+    files = state.files
+    return {
+        "project_path": files.project_path,
+        "log_path": files.log_path,
+        "output_path": files.output_path,
+        "handoff_path": files.handoff_path,
+    }
+
+
+def _recent_event_report(event: Any) -> dict[str, Any]:
+    return {
+        "event_type": event.event_type,
+        "message": event.message,
+        **({"stage": event.stage} if event.stage else {}),
+        **({"metadata": _jsonable_event_metadata(event.metadata)} if event.metadata else {}),
+    }
+
+
+def _first_incomplete_stage(state: ProductionProgressState, stages: tuple[str, ...]) -> str | None:
+    complete_statuses = {"done", "cached", "skipped"}
+    for stage in stages:
+        snapshot = state.stages.get(stage)
+        if snapshot is None or snapshot.status not in complete_statuses:
+            return stage
+    return None
+
+
+def _remaining_stage_count(state: ProductionProgressState, stages: tuple[str, ...]) -> int:
+    complete_statuses = {"done", "cached", "skipped"}
+    return sum(
+        1
+        for stage in stages
+        if state.stages.get(stage) is None or state.stages[stage].status not in complete_statuses
+    )
+
+
 def _jsonable_event_metadata(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(key): _jsonable_event_metadata(item) for key, item in value.items()}
@@ -500,40 +694,3 @@ def _jsonable_event_metadata(value: Any) -> Any:
     if isinstance(value, str | int | float | bool) or value is None:
         return value
     return str(value)
-
-
-_STAGE_DISPLAYS: dict[str, StageDisplay] = {
-    "research": StageDisplay("Research Setup", "Checking supplied research and source policy.", "Planning"),
-    "planning_bundle": StageDisplay("Plan Director", "Bundling producer, retention, and story structure in one call.", "Planning"),
-    "production_brief": StageDisplay("Producer", "Shaping the video promise, angle, and production constraints.", "Planning"),
-    "brief_research": StageDisplay("Deep Research", "Collecting or normalizing source-grounded research when required.", "Planning"),
-    "retention": StageDisplay("Retention Director", "Building hooks, tension, reveal ladder, and payoff.", "Planning"),
-    "editorial": StageDisplay("Story Editor", "Turning the idea into a structured episode progression.", "Planning"),
-    "script": StageDisplay("Scene Writer", "Writing the narrated script and visual anchors.", "Planning"),
-    "script_quality": StageDisplay("Script Review", "Checking pacing, target duration, hook strength, and clarity.", "Planning"),
-    "scene": StageDisplay("Scene Planner", "Converting the script into scenes and visual beats.", "Planning"),
-    "source_grounding_repair": StageDisplay("Source Grounding", "Repairing or softening unsupported factual handoffs.", "Planning"),
-    "evidence_binder": StageDisplay("Evidence Binder", "Aligning claims and sources with script scenes.", "Planning"),
-    "plan_quality": StageDisplay("Plan Quality", "Checking readiness before media preparation.", "Planning"),
-    "upload_package": StageDisplay("Upload Package", "Planning title, description, chapters, tags, and thumbnail concepts.", "Planning"),
-    "voiceover_direction": StageDisplay("Voice Director", "Preparing performed narration for voice generation.", "Preparation"),
-    "voiceover": StageDisplay("Voiceover", "Generating narration and provider timing metadata.", "Preparation"),
-    "timing": StageDisplay("Timing", "Aligning scenes and narration to voice timing.", "Preparation"),
-    "clip_planning": StageDisplay("Clip Planner", "Splitting timed scenes into visual beats.", "Preparation"),
-    "visual": StageDisplay("Visual Director", "Designing image/video prompts and media choices.", "Preparation"),
-    "character_reference": StageDisplay("Character References", "Creating or reusing continuity references.", "Preparation"),
-    "continuity": StageDisplay("Continuity", "Checking character and visual consistency.", "Preparation"),
-    "sound": StageDisplay("Sound Director", "Planning music, ambience, and sound effects.", "Preparation"),
-    "asset_decision": StageDisplay("Asset Decisions", "Choosing reuse, import, generation, or placeholders.", "Preparation"),
-    "asset": StageDisplay("Asset Generation", "Producing or loading media assets.", "Preparation"),
-    "visual_quality": StageDisplay("Visual Review", "Reviewing generated visuals against the brief.", "Preparation"),
-    "visual_repair": StageDisplay("Visual Repair", "Repairing visuals that miss the creative brief.", "Preparation"),
-    "depth_maps": StageDisplay("Depth Maps", "Preparing depth maps for local cinematic motion.", "Rendering"),
-    "motion_render": StageDisplay("Motion Render", "Rendering image clips into timed motion clips.", "Rendering"),
-    "motion_quality": StageDisplay("Motion Quality", "Checking motion clips before scene assembly.", "Rendering"),
-    "render": StageDisplay("Render Jobs", "Rendering scene segments.", "Rendering"),
-    "assembly": StageDisplay("Assembly", "Combining rendered segments into one video.", "Rendering"),
-    "audio_mix": StageDisplay("Audio Mix", "Balancing voiceover, music, ambience, and SFX.", "Rendering"),
-    "subtitles": StageDisplay("Subtitles", "Writing caption sidecars from voice timing.", "Rendering"),
-    "review": StageDisplay("Final Review", "Checking publish readiness and final quality.", "Review"),
-}

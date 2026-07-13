@@ -33,11 +33,14 @@ def main() -> int:
     try:
         import numpy as np
         from PIL import Image
+        import torch
         from depth_anything_3.api import DepthAnything3
 
+        device = _resolve_device(args.device, torch_module=torch)
+        report["device"] = device
         model = DepthAnything3.from_pretrained(args.model)
-        if args.device and args.device != "auto" and hasattr(model, "to"):
-            model = model.to(args.device)
+        if device and hasattr(model, "to"):
+            model = model.to(device)
         prediction = model.inference([image_path.as_posix()])
         depth = prediction.depth[0] if hasattr(prediction, "depth") else prediction["depth"][0]
         depth_array = np.asarray(depth, dtype=np.float32)
@@ -81,6 +84,21 @@ def main() -> int:
         report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         print(str(exc))
         return 1
+
+
+def _resolve_device(configured: str | None, *, torch_module) -> str:
+    value = (configured or "auto").strip().lower()
+    if value and value != "auto":
+        return value
+    try:
+        if torch_module.cuda.is_available():
+            return "cuda"
+        mps = getattr(torch_module.backends, "mps", None)
+        if mps is not None and mps.is_available():
+            return "mps"
+    except Exception:
+        pass
+    return "cpu"
 
 
 if __name__ == "__main__":

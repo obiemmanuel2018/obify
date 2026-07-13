@@ -21,6 +21,7 @@ class ImageGenerationPolicy:
     reference_argument: str = "image_urls"
     reference_mode: str = "list"
     max_reference_images: int = 4
+    arguments: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,7 @@ def load_generation_policy(config: dict[str, Any]) -> GenerationPolicy:
             reference_argument=_text(image.get("reference_argument"), "image_urls"),
             reference_mode=_reference_mode(image.get("reference_mode")),
             max_reference_images=_max_reference_images(image.get("max_reference_images")),
+            arguments=_provider_arguments(image.get("arguments"), "generation.image.arguments"),
         ),
         voice=_voice_policy(_voice_config(raw)),
         video_provider=_provider_name(raw, "video", "fal"),
@@ -303,6 +305,36 @@ def _max_reference_images(value: object) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 1 or value > 16:
         raise GenerationPolicyError("generation.image.max_reference_images must be an integer from 1 to 16")
     return value
+
+
+def _provider_arguments(value: object, field: str) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise GenerationPolicyError(f"{field} must be a mapping")
+    parsed: dict[str, Any] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not key.strip():
+            raise GenerationPolicyError(f"{field} keys must be non-empty strings")
+        parsed[key.strip()] = _provider_argument_value(item, f"{field}.{key}")
+    return parsed
+
+
+def _provider_argument_value(value: object, field: str) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, list):
+        return [_provider_argument_value(item, field) for item in value]
+    if isinstance(value, tuple):
+        return [_provider_argument_value(item, field) for item in value]
+    if isinstance(value, dict):
+        parsed: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str) or not key.strip():
+                raise GenerationPolicyError(f"{field} keys must be non-empty strings")
+            parsed[key.strip()] = _provider_argument_value(item, f"{field}.{key}")
+        return parsed
+    raise GenerationPolicyError(f"{field} must be JSON-compatible")
 
 
 def _text(value: object, default: str) -> str:

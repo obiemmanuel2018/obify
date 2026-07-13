@@ -8,6 +8,7 @@ from pathlib import Path
 
 from obify.domain import AssemblyPlan
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_activity import emit_file_written, emit_stage_activity
 from obify.pipeline.state import PipelineState
 from obify.storage import ArtifactRef
 
@@ -50,6 +51,14 @@ class AudioMixStage:
         inputs = _audio_inputs(context, state)
         if not source_path.exists() or not inputs:
             skip_reason = "missing_picture_source" if not source_path.exists() else "no_usable_audio_inputs"
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="skipping audio mix",
+                subject=skip_reason,
+                detail=f"inputs={len(inputs)}",
+                prefix="Audio Mix",
+            )
             _write_report(
                 report_path,
                 status="skipped",
@@ -58,14 +67,32 @@ class AudioMixStage:
                 inputs=inputs,
                 skip_reason=skip_reason,
             )
+            emit_file_written(context, stage=self.name, kind="log", path=report_path)
             assembly = _assembly_with_audio_mix_status(state.assembly, "skipped")
             return state.with_assembly(assembly).with_artifact(
                 "audio_mix", {"status": "skipped", "path": context.project.relative_path(report_path), "reason": skip_reason}
             )
 
         output_path = _audio_mix_output_path(source_path)
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="mixing audio",
+            subject=f"{len(inputs)} input(s)",
+            detail=context.project.relative_path(output_path),
+            prefix="Audio Mix",
+        )
         result = _mix_command(self.ffmpeg_exe, source_path=source_path, output_path=output_path, inputs=inputs)
         if result.returncode != 0 or not output_path.exists():
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="failed audio mix",
+                subject=context.project.relative_path(output_path),
+                detail=result.stderr.strip() or "ffmpeg audio mix did not create output",
+                status="failed",
+                prefix="Audio Mix",
+            )
             _write_report(
                 report_path,
                 status="failed",
@@ -74,6 +101,7 @@ class AudioMixStage:
                 inputs=inputs,
                 error=result.stderr.strip() or "ffmpeg audio mix did not create output",
             )
+            emit_file_written(context, stage=self.name, kind="log", path=report_path)
             assembly = _assembly_with_audio_mix_status(state.assembly, "failed")
             return state.with_assembly(assembly).with_artifact(
                 "audio_mix", {"status": "failed", "path": context.project.relative_path(report_path)}
@@ -85,6 +113,14 @@ class AudioMixStage:
             "mixed",
             measurements=measurements,
         )
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="mixed audio",
+            subject=context.project.relative_path(output_path),
+            detail=f"lufs={measurements.get('integrated_lufs', 'unknown')}",
+            prefix="Audio Mix",
+        )
         _write_report(
             report_path,
             status="mixed",
@@ -93,6 +129,7 @@ class AudioMixStage:
             inputs=inputs,
             measurements=measurements,
         )
+        emit_file_written(context, stage=self.name, kind="log", path=report_path)
         return (
             state.with_assembly(assembly)
             .with_artifact("audio_mix", {"status": "mixed", "path": context.project.relative_path(report_path)})

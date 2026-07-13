@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from obify.domain.motion import MotionPlan, MotionProviderRequest
+from obify.domain.motion import MotionProviderRequest
 from obify.motion.providers.depthflow.depth import (
     DepthAnything3Estimator,
     DepthMapError,
@@ -14,6 +14,7 @@ from obify.motion.providers.depthflow.depth import (
     depth_cache_key,
 )
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.state import PipelineState
 
 
@@ -34,8 +35,23 @@ class DepthMapStage:
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         if state.motion is None or not state.motion.requests:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="skipping depth maps",
+                subject="no motion requests",
+                prefix="Depth Maps",
+            )
             return state
         if not self.execute or not _motion_enabled(context.settings):
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="skipping depth maps",
+                subject="execution disabled",
+                detail=f"execute={self.execute}",
+                prefix="Depth Maps",
+            )
             return state
 
         estimator_settings = _depth_anything_3_settings(context.settings)
@@ -53,9 +69,26 @@ class DepthMapStage:
         for request in state.motion.requests:
             if not _request_uses_depth_anything_3(context.settings, request):
                 skipped_count += 1
+                emit_stage_activity(
+                    context,
+                    stage=self.name,
+                    action="skipping depth map",
+                    subject=request.clip_id,
+                    detail=f"provider={request.provider}",
+                    prefix="Depth Maps",
+                )
                 updated_requests.append(request)
                 continue
             try:
+                emit_stage_activity(
+                    context,
+                    stage=self.name,
+                    action="preparing depth map",
+                    subject=request.clip_id,
+                    progress=f"{reused_count + rendered_count + skipped_count + 1}/{len(state.motion.requests)}",
+                    detail=estimator.model,
+                    prefix="Depth Maps",
+                )
                 updated, reused = _request_with_depth_map(
                     context,
                     request,
@@ -66,8 +99,19 @@ class DepthMapStage:
                 raise DepthMapStageError(str(exc)) from exc
             if reused:
                 reused_count += 1
+                action = "reusing depth map"
             else:
                 rendered_count += 1
+                action = "rendered depth map"
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action=action,
+                subject=request.clip_id,
+                progress=f"{reused_count + rendered_count + skipped_count}/{len(state.motion.requests)}",
+                detail=updated.params.get("depth_path"),
+                prefix="Depth Maps",
+            )
             updated_requests.append(updated)
 
         motion = replace(
@@ -102,6 +146,7 @@ def _request_with_depth_map(
     if not reused:
         estimator.render(source_path=source_path, output_path=output_path, report_path=report_path)
     params = dict(request.params)
+    params["estimator"] = "depth_anything_v3"
     params["depth_path"] = context.project.relative_path(output_path)
     params["depth_estimator"] = "depth_anything_v3"
     params["depth_report_path"] = context.project.relative_path(report_path)
@@ -133,24 +178,64 @@ def _motion_enabled(settings: dict[str, Any]) -> bool:
 def _request_uses_depth_anything_3(settings: dict[str, Any], request: MotionProviderRequest) -> bool:
     if request.provider != "depthflow":
         return False
+    if _configured_depthflow_estimator(settings) == "depth_anything_v3":
+        return True
     estimator = request.params.get("estimator")
     if isinstance(estimator, str) and estimator.strip():
         return estimator.strip() == "depth_anything_v3"
+    return False
+
+
+def _configured_depthflow_estimator(settings: dict[str, Any]) -> str | None:
     motion = settings.get("motion") if isinstance(settings.get("motion"), dict) else {}
     depthflow = motion.get("depthflow") if isinstance(motion.get("depthflow"), dict) else {}
-    return depthflow.get("estimator") == "depth_anything_v3"
+    estimator = depthflow.get("estimator")
+    return estimator.strip() if isinstance(estimator, str) and estimator.strip() else None
 
 
 def _depth_anything_3_settings(settings: dict[str, Any]) -> dict[str, Any]:
     motion = settings.get("motion") if isinstance(settings.get("motion"), dict) else {}
     depthflow = motion.get("depthflow") if isinstance(motion.get("depthflow"), dict) else {}
     nested = depthflow.get("depth_anything_v3") if isinstance(depthflow.get("depth_anything_v3"), dict) else {}
-    return nested
+    flat = {key: depthflow[key] for key in ("model", "device", "timeout_sec", "python") if key in depthflow}
+    return {**flat, **nested}
 
 
 def _depth_anything_3_python(settings: dict[str, Any]) -> str:
     value = settings.get("python")
-    return value.strip() if isinstance(value, str) and value.strip() else "python"
+    return value.strip() if isinstance(value, str) and value.strip() else _default_depth_anything_3_python()
+
+
+def _default_depth_anything_3_python(*, roots: tuple[Path, ...] | None = None) -> str:
+    for root in roots or _default_depth_runtime_roots():
+        for candidate in _depth_runtime_python_candidates(root):
+            if candidate.exists():
+                return candidate.as_posix()
+    return "python"
+
+
+def _default_depth_runtime_roots() -> tuple[Path, ...]:
+    roots = [Path.cwd()]
+    try:
+        roots.append(Path(__file__).resolve().parents[5])
+    except IndexError:
+        pass
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for root in roots:
+        key = root.resolve().as_posix()
+        if key not in seen:
+            unique.append(root)
+            seen.add(key)
+    return tuple(unique)
+
+
+def _depth_runtime_python_candidates(root: Path) -> tuple[Path, ...]:
+    depth_venv = root / ".da3-venv"
+    return (
+        depth_venv / "Scripts" / "python.exe",
+        depth_venv / "bin" / "python",
+    )
 
 
 def _depth_anything_3_model(settings: dict[str, Any]) -> str:

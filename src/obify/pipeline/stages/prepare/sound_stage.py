@@ -15,17 +15,17 @@ from obify.agents import (
 from obify.domain import AssetPlan, AssetRequest, ScenePlan
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.stage_cache import (
-    asset_requests_match_stage_cache,
     asset_request_stage_cache_fingerprint,
     cached_asset_requests_for_stage,
     merge_cached_asset_requests_for_stage,
-    stage_cache_enabled,
     stamp_asset_requests_for_stage,
 )
+from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.state import PipelineState
 
 
 SFX_PROMPT_MAX_CHARS = 450
+SOUND_DIRECTOR_PLAN_NAME = "sound-director-plan"
 
 
 @dataclass(frozen=True)
@@ -44,10 +44,16 @@ class SoundStage:
         existing_stage_requests = tuple(
             request for request in existing.requests if request.metadata.get("stage") == self.name
         )
-        if existing_stage_requests and (
-            not stage_cache_enabled(context.settings)
-            or asset_requests_match_stage_cache(existing_stage_requests, input_fingerprint=input_fingerprint)
-        ):
+        if existing_stage_requests:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="reusing existing sound requests",
+                subject=f"{len(existing_stage_requests)} request(s)",
+                detail="sound requests already exist in the asset plan",
+                prefix="Sound Director",
+            )
+            _write_sound_director_plan_from_asset_metadata(context, state, self.name)
             return state
         cached_requests = cached_asset_requests_for_stage(
             context,
@@ -55,6 +61,14 @@ class SoundStage:
             input_fingerprint=input_fingerprint,
         )
         if cached_requests:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="reusing cached sound requests",
+                subject=f"{len(cached_requests)} request(s)",
+                detail="stage fingerprint matched",
+                prefix="Sound Director",
+            )
             plan = merge_cached_asset_requests_for_stage(
                 existing,
                 stage_name=self.name,
@@ -65,6 +79,7 @@ class SoundStage:
                     "sound_cache_status": "reused",
                 },
             )
+            _write_sound_director_plan_from_asset_metadata(context, state, self.name)
             return state.with_assets(plan).with_artifact(
                 "sound_stage_cache",
                 {
@@ -75,9 +90,47 @@ class SoundStage:
                 },
             )
 
-        design, diagnostic = self._sound_design(context, state)
+        design = _load_sound_director_plan(context)
+        diagnostic = None
+        sound_cache_status = "sound_director_plan_reused" if design is not None else None
+        if design is None:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="asking sound director",
+                subject="music and SFX plan",
+                detail=f"duration {timing.duration_sec:.1f}s",
+                prefix="Sound Director",
+            )
+            design, diagnostic = self._sound_design(context, state)
+            _write_sound_director_plan(
+                context,
+                design,
+                stage_name=self.name,
+                diagnostic=diagnostic,
+                include_music=self.include_music,
+                include_sfx=self.include_sfx,
+                timing_duration_sec=timing.duration_sec,
+            )
+        else:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="reusing sound director plan",
+                subject=SOUND_DIRECTOR_PLAN_NAME,
+                detail=f"duration {timing.duration_sec:.1f}s",
+                prefix="Sound Director",
+            )
         diagnostics = [diagnostic] if diagnostic else []
         requests = _requests_from_sound_design(state=state, design=design, include_music=self.include_music, include_sfx=self.include_sfx)
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="planned sound assets",
+            subject=f"{len(requests)} request(s)",
+            detail=f"music={self.include_music} sfx={self.include_sfx}",
+            prefix="Sound Director",
+        )
 
         plan = AssetPlan(
             requests=(
@@ -91,11 +144,23 @@ class SoundStage:
                 "sound_timing_duration_sec": timing.duration_sec,
                 "sound_design": design,
                 "sound_design_source": design.get("source"),
+                **({"sound_cache_status": sound_cache_status} if sound_cache_status else {}),
                 **({"agent_diagnostics": tuple(diagnostics)} if diagnostics else {}),
             },
         )
         plan = stamp_asset_requests_for_stage(plan, stage_name=self.name, input_fingerprint=input_fingerprint)
-        return state.with_assets(plan)
+        updated = state.with_assets(plan)
+        if sound_cache_status:
+            updated = updated.with_artifact(
+                "sound_director_plan",
+                {
+                    "status": "reused",
+                    "manifest_path": f"cache/plans/{SOUND_DIRECTOR_PLAN_NAME}.json",
+                    "source": design.get("source"),
+                    "request_count": len(requests),
+                },
+            )
+        return updated
 
     def _sound_design(self, context: PipelineContext, state: PipelineState) -> tuple[dict[str, Any], dict | None]:
         if self.agents is None or self.agents.get("sound_director") is None:
@@ -168,6 +233,73 @@ class SoundStage:
             )
         design["agent_trace"] = agent_trace_metadata(result, role="sound_director", source="sound_director_agent")
         return design, None
+
+
+def _load_sound_director_plan(context: PipelineContext) -> dict[str, Any] | None:
+    path = context.cache.plan_artifact(SOUND_DIRECTOR_PLAN_NAME)
+    if not path.exists():
+        return None
+    try:
+        data = context.manifests.read_json(path)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    design = data.get("design")
+    if not isinstance(design, dict):
+        return None
+    return dict(design)
+
+
+def _write_sound_director_plan(
+    context: PipelineContext,
+    design: dict[str, Any],
+    *,
+    stage_name: str,
+    diagnostic: dict | None,
+    include_music: bool,
+    include_sfx: bool,
+    timing_duration_sec: float,
+) -> None:
+    context.ensure_structure()
+    context.manifests.write_json(
+        context.cache.plan_artifact(SOUND_DIRECTOR_PLAN_NAME),
+        {
+            "kind": "obify.v2.sound_director_plan",
+            "stage": stage_name,
+            "source": design.get("source"),
+            "design": design,
+            "metadata": {
+                "include_music": include_music,
+                "include_sfx": include_sfx,
+                "timing_duration_sec": timing_duration_sec,
+                **({"diagnostic": diagnostic} if diagnostic else {}),
+            },
+        },
+    )
+
+
+def _write_sound_director_plan_from_asset_metadata(
+    context: PipelineContext,
+    state: PipelineState,
+    stage_name: str,
+) -> None:
+    if state.assets is None:
+        return
+    design = state.assets.metadata.get("sound_design")
+    if not isinstance(design, dict):
+        return
+    timing = state.timing
+    timing_duration_sec = timing.duration_sec if timing is not None else state.assets.metadata.get("sound_timing_duration_sec", 0.0)
+    _write_sound_director_plan(
+        context,
+        design,
+        stage_name=stage_name,
+        diagnostic=None,
+        include_music=any(request.kind == "music" and request.metadata.get("stage") == stage_name for request in state.assets.requests),
+        include_sfx=any(request.kind == "sfx" and request.metadata.get("stage") == stage_name for request in state.assets.requests),
+        timing_duration_sec=float(timing_duration_sec or 0.0),
+    )
 
 
 def _requests_from_sound_design(

@@ -67,6 +67,45 @@ def load_character_registry(
     return CharacterRegistry(characters=profiles)
 
 
+def character_registry_to_config(registry: CharacterRegistry) -> dict[str, dict[str, dict[str, Any]]]:
+    """Serialize a registry back into the scoped config shape accepted by the loader."""
+
+    grouped: dict[str, dict[str, dict[str, Any]]] = {
+        scope: {}
+        for scope in SCOPED_CHARACTER_GROUPS
+    }
+    for profile in registry.characters:
+        grouped.setdefault(profile.scope, {})[profile.character_id] = _profile_config(profile)
+    return {
+        "characters": {
+            scope: entries
+            for scope, entries in grouped.items()
+            if entries
+        }
+    }
+
+
+def _profile_config(profile: CharacterProfile) -> dict[str, Any]:
+    return {
+        "scope": profile.scope,
+        "lock": profile.lock,
+        "status": profile.status,
+        "aliases": profile.aliases,
+        "reference_images": profile.reference_images,
+        "reference_set_id": profile.reference_set_id,
+        "description": profile.description,
+        "traits": profile.traits,
+        "wardrobe": profile.wardrobe,
+        "age": profile.age,
+        "setting": profile.setting,
+        "approved": profile.approved,
+        "source": profile.source,
+        "version": profile.version,
+        "reference_count": profile.reference_count,
+        "reference_styles": profile.reference_styles,
+    }
+
+
 def _normalize_character_entries(
     raw: object,
     *,
@@ -74,7 +113,7 @@ def _normalize_character_entries(
     channel_root: Path | None,
     default_scope: str | None = None,
 ) -> tuple[_RegistryEntry, ...]:
-    if isinstance(raw, dict) and _is_scoped_character_mapping(raw):
+    if isinstance(raw, dict) and default_scope is None and _is_scoped_character_mapping(raw):
         return _normalize_scoped_character_entries(raw, episode_root=episode_root, channel_root=channel_root)
     if not isinstance(raw, list):
         if not isinstance(raw, dict):

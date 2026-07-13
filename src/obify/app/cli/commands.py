@@ -92,15 +92,18 @@ from obify.generation.providers import (
     OpenAIResponsesVisionClient,
     OpenAIVisionQualityReviewer,
 )
-from obify.generation.providers.elevenlabs import ElevenLabsProviderError
-from obify.generation.providers.elevenlabs import ElevenLabsHttpVoiceClient
-from obify.generation.providers.elevenlabs_audio import ElevenLabsAudioProviderError
+from obify.generation.providers.elevenlabs import (
+    ElevenLabsAudioProviderError,
+    ElevenLabsHttpVoiceClient,
+    ElevenLabsProviderError,
+)
 from obify.generation.providers.fal import FalImageProviderError
 from obify.generation.providers.openai_vision import OpenAIVisionReviewError
 from obify.motion import (
     MotionProviderRegistryError,
     motion_provider_capabilities_from_config,
 )
+from obify.motion.providers import FalMotionProvider, FalSdkMotionClient
 from obify.quality.acceptance import build_production_acceptance_matrix
 from obify.quality.approval import build_publish_readiness_report, write_human_approval
 from obify.quality.fixtures import create_publish_profile_fixtures
@@ -1160,7 +1163,7 @@ def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | Non
 )
 @click.pass_context
 def v2_render_cmd(ctx: click.Context, episode: Path, production_mode: str | None) -> None:
-    """Render the video: render jobs, assembly, and audio mix."""
+    """Render the video: render jobs, assembly, audio mix, and captions."""
 
     context, options = _guided_pipeline_context_and_options(
         ctx,
@@ -1169,14 +1172,14 @@ def v2_render_cmd(ctx: click.Context, episode: Path, production_mode: str | None
         execute_render=True,
         require_rendered_assembly=True,
         include_review=False,
-        stop_after="audio_mix",
+        stop_after="subtitles",
     )
     _print_command_start("render", episode, production_mode=str(context.settings["production_mode"]))
     initial_state = _load_required_pipeline_state(context, command="render", episode=episode)
     result = _run_guided_until(
         context,
         options=options,
-        stop_after="audio_mix",
+        stop_after="subtitles",
         label="render",
         initial_state=initial_state,
         start_after="visual_repair",
@@ -1193,6 +1196,7 @@ def v2_render_cmd(ctx: click.Context, episode: Path, production_mode: str | None
     click.echo(f"segments: {len(result.assembly.segment_paths) if result.assembly else 0}")
     _print_motion_render_command_summary(result)
     click.echo(f"audio mix: {result.assembly.metadata.get('audio_mix_status', '-') if result.assembly else '-'}")
+    click.echo(f"captions: {result.assembly.metadata.get('subtitle_status', '-') if result.assembly else '-'}")
     if failed_render_jobs:
         click.echo(f"failed render jobs: {len(failed_render_jobs)}")
         for job in failed_render_jobs[:3]:
@@ -1347,6 +1351,7 @@ def v2_produce_cmd(
         research_provider=_v2_research_provider_for_settings(settings, system_settings),
         asset_provider=_v2_asset_provider_for_settings(settings, system_settings),
         voiceover_provider=_v2_voiceover_provider_for_settings(settings, system_settings),
+        motion_providers=_v2_motion_providers_for_settings(system_settings, episode),
         visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(settings, system_settings, episode),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
@@ -1950,6 +1955,7 @@ def v2_run_cmd(
             system_settings,
             require_configured=_stop_after_reaches_stage(stop_after, "voiceover"),
         ),
+        motion_providers=_v2_motion_providers_for_settings(system_settings, episode),
         visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(settings, system_settings, episode),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings),
@@ -2292,6 +2298,7 @@ motion:
   depthflow:
     exe: {_yaml_value(depthflow_motion.get("exe"))} # null auto-detects depthflow on PATH or ~/.local/bin/depthflow.exe
     estimator: {_yaml_value(depthflow_motion.get("estimator"))} # default local depth estimator
+    model: {_yaml_value(depthflow_motion.get("model"))} # Depth Anything model when estimator is depth_anything_v3
     fps: {_yaml_value(depthflow_motion.get("fps"))}
     width: {_yaml_value(depthflow_motion.get("width"))}
     height: {_yaml_value(depthflow_motion.get("height"))}
@@ -2330,6 +2337,10 @@ publish:
     avoid: {_yaml_value(publish_title_style.get("avoid", []))}
   thumbnail_style:
     overlay_words: {_yaml_value(publish_thumbnail_style.get("overlay_words"))}
+    text_position: {_yaml_value(publish_thumbnail_style.get("text_position"))}
+    text_color: {_yaml_value(publish_thumbnail_style.get("text_color"))}
+    stroke_color: {_yaml_value(publish_thumbnail_style.get("stroke_color"))}
+    font: {_yaml_value(publish_thumbnail_style.get("font"))}
     mood: {_yaml_value(publish_thumbnail_style.get("mood"))}
     avoid: {_yaml_value(publish_thumbnail_style.get("avoid", []))}
   description_template:
@@ -2653,7 +2664,8 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
             "keep_provider_raw": False,
             "depthflow": {
                 "exe": None,
-                "estimator": "depth_anything_v2",
+                "estimator": "depth_anything_v3",
+                "model": "depth-anything/DA3MONO-LARGE",
                 "fps": 30,
                 "width": 1920,
                 "height": 1080,
@@ -2693,6 +2705,10 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
             },
             "thumbnail_style": {
                 "overlay_words": "2-5",
+                "text_position": "left side",
+                "text_color": "warm off-white",
+                "stroke_color": "dark charcoal",
+                "font": "bold condensed sans-serif",
                 "mood": "cinematic, high contrast, emotionally clear",
                 "avoid": [
                     "tiny text",
@@ -3553,6 +3569,7 @@ def _v2_asset_provider_for_settings(settings: dict, system_settings):
             reference_model=policy.image.reference_model,
             max_reference_images=policy.image.max_reference_images,
             reference_mode=policy.image.reference_mode,
+            generation_arguments=policy.image.arguments,
         )
     if settings.get("visual_sources") or settings.get("media_sources"):
         fallback = image_provider if image_provider is not None else ImportedImageProvider()
@@ -3577,6 +3594,15 @@ def _v2_asset_provider_for_settings(settings: dict, system_settings):
     if base is not None:
         return base
     return None
+
+
+def _v2_motion_providers_for_settings(system_settings, project: Path):
+    return {
+        "fal": FalMotionProvider(
+            client=FalSdkMotionClient(api_key=system_settings.providers.fal.api_key),
+            root=project,
+        )
+    }
 
 
 def _v2_research_provider_for_settings(settings: dict, system_settings):
@@ -4548,6 +4574,7 @@ def _guided_pipeline_context_and_options(
                 else require_voiceover_provider
             ),
         ),
+        motion_providers=_v2_motion_providers_for_settings(system_settings, episode),
         visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(settings, system_settings, episode),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
@@ -4732,6 +4759,7 @@ def _run_pipeline_or_exit(
         include_review=True,
         asset_provider=_v2_asset_provider_for_settings(settings, system_settings),
         voiceover_provider=_v2_voiceover_provider_for_settings(settings, system_settings),
+        motion_providers=_v2_motion_providers_for_settings(system_settings, episode),
         visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(settings, system_settings, episode),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
@@ -5138,21 +5166,23 @@ def v2_resume_cmd(
     dry_run = plan_resume_dry_run(typed_state)
     step_result = None
     run_result = None
+    system_settings = project_settings(ctx)
     resume_options = ProductionPipelineOptions(
         production_mode=production_mode,
         execute_render=execute_render,
         require_rendered_assembly=require_rendered_assembly or readiness_policy.require_rendered_assembly,
-        research_provider=_v2_research_provider_for_settings(settings, project_settings(ctx)),
-        asset_provider=_v2_asset_provider_for_settings(settings, project_settings(ctx)),
-        voiceover_provider=_v2_voiceover_provider_for_settings(settings, project_settings(ctx)),
-        visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(settings, project_settings(ctx), project),
+        research_provider=_v2_research_provider_for_settings(settings, system_settings),
+        asset_provider=_v2_asset_provider_for_settings(settings, system_settings),
+        voiceover_provider=_v2_voiceover_provider_for_settings(settings, system_settings),
+        motion_providers=_v2_motion_providers_for_settings(system_settings, project),
+        visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(settings, system_settings, project),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
         or readiness_policy.require_visual_quality_review,
         enforce_quality_reviewer=readiness_policy.enforce_quality_reviewer,
         readiness_policy=readiness_policy,
         visual_repair_max_attempts=_v2_visual_repair_max_attempts(settings),
-        agents=_v2_agent_registry_for_settings(settings, project_settings(ctx)),
+        agents=_v2_agent_registry_for_settings(settings, system_settings),
         renderers=_v2_renderers_for_cli(ctx),
     )
     stages_by_name = production_stage_by_name(resume_options)

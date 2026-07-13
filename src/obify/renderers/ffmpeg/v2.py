@@ -10,6 +10,8 @@ from obify.renderers.v2 import RenderJobRequest, RenderJobResult
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm"}
+TARGET_WIDTH = 1920
+TARGET_HEIGHT = 1080
 
 
 class FFmpegV2Renderer:
@@ -214,7 +216,10 @@ def _source_asset_path(request: RenderJobRequest) -> Path | None:
 
 
 def _visual_base_filter_chain(*, duration_sec: float, scene_fade: bool = True) -> str:
-    chain = "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    chain = (
+        f"scale={TARGET_WIDTH}:{TARGET_HEIGHT}:force_original_aspect_ratio=decrease,"
+        f"pad={TARGET_WIDTH}:{TARGET_HEIGHT}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    )
     if scene_fade:
         chain = _with_scene_fade(chain, max(0.1, float(duration_sec or 0.1)))
     return chain

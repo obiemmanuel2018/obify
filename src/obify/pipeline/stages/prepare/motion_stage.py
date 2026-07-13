@@ -19,6 +19,7 @@ from obify.motion import (
 from obify.motion.validation import MotionDirectionValidationError
 from obify.motion.providers.depthflow.presets import resolve_depthflow_preset
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.state import PipelineState
 
 
@@ -35,9 +36,25 @@ class MotionStage:
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         if state.motion is not None and state.motion.clips:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="reusing existing motion plan",
+                subject=f"{len(state.motion.clips)} clip(s)",
+                detail=f"provider={state.motion.provider}",
+                prefix="Motion Director",
+            )
             return state
         capabilities = motion_provider_capabilities_from_config(context.settings)
         if capabilities is None:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="skipping motion",
+                subject="motion provider disabled",
+                detail="no provider capabilities configured",
+                prefix="Motion Director",
+            )
             return state.with_motion(
                 MotionPlan(
                     provider="fal",
@@ -47,6 +64,14 @@ class MotionStage:
 
         clips = tuple(state.clips.clips if state.clips is not None else ())
         if not clips or state.assets is None:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="skipping motion",
+                subject="missing clips or assets",
+                detail=f"provider={capabilities.provider_id}",
+                prefix="Motion Director",
+            )
             return state.with_motion(
                 MotionPlan(
                     provider=capabilities.provider_id,
@@ -63,6 +88,15 @@ class MotionStage:
         assets_by_clip = _assets_by_clip(state.assets.assets)
         image_clips = tuple(clip for clip in clips if _asset_for_clip(clip, assets_by_clip, kind="image") is not None)
         skipped = tuple(_skip_payload(clip, assets_by_clip) for clip in clips if clip not in image_clips)
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="planning motion requests",
+            subject=f"{len(image_clips)} image clip(s)",
+            progress=f"{len(image_clips)}/{len(clips)}",
+            detail=f"provider={capabilities.provider_id} skipped={len(skipped)}",
+            prefix="Motion Director",
+        )
         directions = _motion_directions(
             context,
             self.agents,
@@ -134,6 +168,15 @@ class MotionStage:
                 )
             )
 
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="planned motion requests",
+            subject=f"{len(requests)} request(s)",
+            progress=f"{len(requests)}/{len(clips)}",
+            detail=f"provider={capabilities.provider_id}",
+            prefix="Motion Director",
+        )
         return state.with_motion(
             MotionPlan(
                 provider=capabilities.provider_id,
@@ -187,6 +230,8 @@ def _motion_directions(
         return {}
     directions: dict[str, dict[str, Any]] = {}
     pending: list[Clip] = []
+    exact_cache_hits = 0
+    stale_cache_hits = 0
     for clip in image_clips:
         cached = _load_cached_motion_direction(
             context,
@@ -198,6 +243,20 @@ def _motion_directions(
             pending.append(clip)
         else:
             directions[clip.clip_id] = cached
+            if cached.get("_cache_status") == "stale_reused":
+                stale_cache_hits += 1
+            else:
+                exact_cache_hits += 1
+    if exact_cache_hits or stale_cache_hits:
+        emit_stage_activity(
+            context,
+            stage="motion",
+            action="reused motion direction cache",
+            subject=f"{exact_cache_hits + stale_cache_hits} clip(s)",
+            progress=f"{exact_cache_hits + stale_cache_hits}/{len(image_clips)}",
+            detail=f"exact={exact_cache_hits} stale={stale_cache_hits} pending={len(pending)}",
+            prefix="Motion Director",
+        )
     batch_size = _motion_director_batch_size(context)
     for batch_index, batch in enumerate(_clip_batches(tuple(pending), batch_size), start=1):
         result = agents.run(
@@ -292,11 +351,38 @@ def _load_cached_motion_direction(
         assets_by_clip=assets_by_clip,
         capabilities=capabilities,
     ):
-        return None
+        return _stale_cached_motion_direction(data, clip=clip, capabilities=capabilities)
     direction = data.get("direction")
     if not isinstance(direction, dict) or direction.get("clip_id") != clip.clip_id:
         return None
     return {**direction, "_source": "motion_director"}
+
+
+def _stale_cached_motion_direction(
+    data: dict[str, Any],
+    *,
+    clip: Clip,
+    capabilities: MotionProviderCapabilities,
+) -> dict[str, Any] | None:
+    if capabilities.provider_id != "depthflow":
+        return None
+    if data.get("provider") != capabilities.provider_id:
+        return None
+    direction = data.get("direction")
+    if not isinstance(direction, dict) or direction.get("clip_id") != clip.clip_id:
+        return None
+    preset = direction.get("preset")
+    if not isinstance(preset, str) or not preset.strip():
+        return None
+    try:
+        resolve_depthflow_preset(preset)
+    except ValueError:
+        return None
+    return {
+        **direction,
+        "_source": "motion_director_stale_cache",
+        "_cache_status": "stale_reused",
+    }
 
 
 def _write_cached_motion_direction(
@@ -532,6 +618,8 @@ def _depthflow_motion_params(provider_config: dict[str, Any], direction: dict[st
     if preset.camera:
         params["camera"] = dict(preset.camera)
     params["preset_description"] = preset.description
+    if "safe_crop" not in params:
+        params["safe_crop"] = 1.1
     if preset.scene_name:
         params["depthflow_scene"] = preset.scene_name
     render_settings = preset.render_settings

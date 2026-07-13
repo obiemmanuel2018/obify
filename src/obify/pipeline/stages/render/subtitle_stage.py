@@ -9,6 +9,7 @@ from pathlib import Path
 from obify.domain import AssemblyPlan
 from obify.generation.subtitles import SubtitleCue, build_subtitle_cues, write_subtitle_files
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_activity import emit_file_written, emit_stage_activity
 from obify.pipeline.state import PipelineState
 from obify.storage import ArtifactRef
 
@@ -35,6 +36,13 @@ class SubtitleStage:
             script=state.script,
         )
         if not cues:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="skipping subtitles",
+                subject="no subtitle cues",
+                prefix="Subtitles",
+            )
             _write_report(
                 report_path,
                 status="skipped",
@@ -45,6 +53,7 @@ class SubtitleStage:
                 skip_reason="no_subtitle_cues",
                 context=context,
             )
+            emit_file_written(context, stage=self.name, kind="log", path=report_path)
             assembly = _assembly_with_subtitle_status(
                 state.assembly,
                 status="skipped",
@@ -60,6 +69,14 @@ class SubtitleStage:
                 },
             )
 
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="writing subtitle sidecars",
+            subject=f"{len(cues)} cue(s)",
+            detail="final.srt and final.ass",
+            prefix="Subtitles",
+        )
         files = write_subtitle_files(
             cues,
             srt_path=srt_path,
@@ -77,6 +94,14 @@ class SubtitleStage:
             burn_skip_reason = "missing_video_source"
         else:
             captioned_path = _captioned_output_path(source_path)
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="burning subtitles",
+                subject=context.project.relative_path(source_path),
+                detail=context.project.relative_path(captioned_path),
+                prefix="Subtitles",
+            )
             result = _burn_in_subtitles(
                 self.ffmpeg_exe,
                 source_path=source_path,
@@ -91,6 +116,15 @@ class SubtitleStage:
                 burn_status = "burned_in"
 
         status = "burned_in" if burn_status == "burned_in" else "written"
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="prepared subtitles",
+            subject=f"{files.cue_count} cue(s)",
+            detail=f"burn_status={burn_status}",
+            status=status,
+            prefix="Subtitles",
+        )
         _write_report(
             report_path,
             status=status,
@@ -105,6 +139,7 @@ class SubtitleStage:
             burn_error=burn_error,
             burn_skip_reason=burn_skip_reason,
         )
+        emit_file_written(context, stage=self.name, kind="log", path=report_path)
         assembly = _assembly_with_subtitle_status(
             state.assembly,
             status=status,

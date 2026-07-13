@@ -7,16 +7,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
 from obify.domain import AssetRef, AssetRequest
 
+from .config import DEFAULT_BASE_URL
+from .errors import ElevenLabsAudioProviderError
+from .http import Request, http_error_detail, urlopen
 
 AudioKind = Literal["music", "sfx"]
-
-
-class ElevenLabsAudioProviderError(RuntimeError):
-    """Raised when a requested music or SFX asset cannot be generated."""
 
 
 class ElevenLabsAudioClient(Protocol):
@@ -29,7 +27,8 @@ class ElevenLabsHttpAudioClient:
     """HTTP transport for the distinct ElevenLabs music and SFX endpoints."""
 
     api_key: str | None = None
-    base_url: str = "https://api.elevenlabs.io/v1"
+    base_url: str = DEFAULT_BASE_URL
+    timeout_sec: int = 180
 
     def generate(self, *, kind: AudioKind, prompt: str, duration_sec: float | None, output_path: Path) -> None:
         api_key = self.api_key
@@ -43,10 +42,10 @@ class ElevenLabsHttpAudioClient:
             method="POST",
         )
         try:
-            with urlopen(request, timeout=180) as response:  # noqa: S310 - configured official provider endpoint.
+            with urlopen(request, timeout=self.timeout_sec) as response:  # noqa: S310 - configured official endpoint.
                 output_path.write_bytes(response.read())
         except HTTPError as exc:
-            detail = _http_error_detail(exc)
+            detail = http_error_detail(exc)
             raise ElevenLabsAudioProviderError(
                 f"ElevenLabs {kind} request failed: HTTP {exc.code}{detail}"
             ) from exc
@@ -115,16 +114,3 @@ def _instrumental_music_prompt(prompt: str) -> str:
     if "instrumental" in lower and "no vocals" in lower and "no lyrics" in lower:
         return clean
     return f"{clean}. {policy}" if clean else policy
-
-
-def _http_error_detail(exc: HTTPError) -> str:
-    try:
-        body = exc.read().decode("utf-8", errors="replace").strip()
-    except Exception:
-        return ""
-    if not body:
-        return ""
-    single_line = " ".join(body.split())
-    if len(single_line) > 500:
-        single_line = f"{single_line[:497]}..."
-    return f" - {single_line}"

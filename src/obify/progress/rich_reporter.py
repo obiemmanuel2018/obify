@@ -4,17 +4,41 @@ from dataclasses import dataclass
 from typing import Any
 
 from obify.progress.events import ProgressEvent
-from obify.progress.state import ProductionProgressState, ProgressStateStore
+from obify.progress.catalog import command_progress_verb
+from obify.progress.state import ProductionProgressState, ProgressStateStore, elapsed_seconds
+
+_BAR_FILLED = "━"
+_BAR_EMPTY = "─"
 
 
 @dataclass(frozen=True)
 class RichProgressTheme:
-    title: str = "bold cyan"
-    good: str = "green"
+    title: str = "bold bright_magenta"
+    good: str = "bright_magenta"
     warning: str = "yellow"
-    error: str = "red"
+    error: str = "bright_red"
     muted: str = "dim"
-    value: str = "cyan"
+    value: str = "magenta"
+    bar_complete: str = "bright_magenta"
+    bar_empty: str = "dim"
+
+
+def progress_theme(name: str | None = None) -> RichProgressTheme:
+    value = (name or "pink").strip().lower()
+    if value in {"classic", "cyan", "blue"}:
+        return RichProgressTheme(
+            title="bold cyan",
+            good="green",
+            warning="yellow",
+            error="red",
+            muted="dim",
+            value="cyan",
+            bar_complete="cyan",
+            bar_empty="dim",
+        )
+    if value in {"red", "rose", "pink", "magenta", "reddish-pink", "reddish_pink"}:
+        return RichProgressTheme()
+    return RichProgressTheme()
 
 
 class RichProductionProgressReporter:
@@ -63,6 +87,7 @@ class RichProductionProgressReporter:
             return
         self._live.stop()
         self._live = None
+        self.console.print()
 
     def emit(self, event: ProgressEvent) -> None:
         self.store.apply(event)
@@ -79,12 +104,13 @@ class RichProductionProgressReporter:
         state = self.store.state
         current = _current_stage_snapshot(state)
         latest = _last_meaningful_event(state)
+        width = _display_width(self.console)
         return Group(
-            _title_line(state, self.theme),
-            self._progress_row(state, current),
-            _detail_line(state, current, self.theme),
-            _cache_line(state, self.theme),
-            _last_line(latest, self.theme),
+            _fit_line(_header_line(state, width), width),
+            _bar_text(state, current, width, self.theme),
+            _fit_line(_now_line(state, current), width),
+            _fit_line(_work_line(state, current), width),
+            _fit_line(_last_line(latest), width),
         )
 
     def _progress_row(self, state: ProductionProgressState, current: Any | None):
@@ -117,24 +143,112 @@ class RichProductionProgressReporter:
 
 
 def _title_line(state: ProductionProgressState, theme: RichProgressTheme) -> str:
-    command = _command_verb(state.command)
+    command = command_progress_verb(state.command)
     episode = state.run.episode_id if state.run else "episode"
     return f"[{theme.good}]{command}:[/{theme.good}] [{theme.value}]{episode}[/{theme.value}]"
 
 
-def _command_verb(command: str | None) -> str:
-    labels = {
-        "plan": "Planning",
-        "prepare": "Preparing",
-        "render": "Rendering",
-        "review": "Reviewing",
-        "produce": "Producing",
-    }
-    return labels.get(command or "", "Running")
+def _status_line(state: ProductionProgressState, current: Any | None) -> str:
+    command = command_progress_verb(state.command)
+    episode = state.run.episode_id if state.run else "episode"
+    completed = _completed_stage_count(state)
+    total = _total_stage_count(state)
+    percent = (completed / max(1, total)) * 100
+    elapsed = _format_duration(elapsed_seconds(state))
+    bar = _bar(completed, total, width=18)
+    status = "failed" if state.failed else "done" if state.finished else "running"
+    stage = current.title if current else "Starting"
+    return f"{command} {episode} | {status} | {completed}/{total} {percent:5.1f}% {bar} | {elapsed} | {stage}"
+
+
+def _header_line(state: ProductionProgressState, width: int) -> str:
+    command = command_progress_verb(state.command)
+    episode = state.run.episode_id if state.run else "episode"
+    completed = _completed_stage_count(state)
+    total = _total_stage_count(state)
+    percent = (completed / max(1, total)) * 100
+    elapsed = _format_duration(elapsed_seconds(state))
+    status = "failed" if state.failed else "done" if state.finished else "running"
+    metrics = f"{percent:5.1f}%  {completed}/{total}  {elapsed}  {status}"
+    episode_width = min(56, max(12, width - len(command) - len(metrics) - 4))
+    return f"{command}  {_stable_field(episode, episode_width)} {metrics}"
+
+
+def _bar_text(
+    state: ProductionProgressState,
+    current: Any | None,
+    width: int,
+    theme: RichProgressTheme,
+):
+    from rich.text import Text
+
+    completed = _completed_stage_count(state)
+    total = _total_stage_count(state)
+    stage = current.title if current else "Starting"
+    stage_width = min(32, max(10, width // 3))
+    bar_width = min(36, max(10, width - stage_width - 2))
+    filled, empty = _bar_segments(completed, total, width=bar_width)
+
+    text = Text(no_wrap=True, overflow="ellipsis")
+    text.append(_BAR_FILLED * filled, style=theme.bar_complete)
+    text.append(_BAR_EMPTY * empty, style=theme.bar_empty)
+    text.append(f"  {_stable_field(stage, stage_width).rstrip()}")
+    text.truncate(width, overflow="ellipsis")
+    return text
+
+
+def _now_line(state: ProductionProgressState, current: Any | None) -> str:
+    if current is None:
+        return "Now   Starting pipeline"
+    detail = current.detail or "-"
+    return f"Now   {detail}"
+
+
+def _work_line(state: ProductionProgressState, current: Any | None) -> str:
+    if state.current_stage == "assets" and state.assets.current_request_id:
+        asset = state.assets
+        subject = asset.current_request_id
+        if asset.current_kind:
+            subject = f"{subject} [{asset.current_kind}]"
+        done = asset.completed_requests + asset.skipped_requests + asset.failed_requests
+        total = asset.total_requests or 0
+        progress = f"{done}/{total}" if total else "-"
+        context = " ".join(
+            part
+            for part in (
+                f"scene={asset.current_scene_id}" if asset.current_scene_id else "",
+                f"clip={asset.current_clip_id}" if asset.current_clip_id else "",
+                f"provider={asset.provider}" if asset.provider else "",
+            )
+            if part
+        )
+        output = f" -> {_short_path(asset.current_output_path)}" if asset.current_output_path else ""
+        suffix = f" | {context}" if context else ""
+        return f"Work  asset {progress}: {asset.current_action or 'working'} {subject}{output}{suffix}"
+    if state.current_stage == "render" and state.render.current_job_id:
+        output = f" -> {_short_path(state.render.current_output_path)}" if state.render.current_output_path else ""
+        renderer = f" | renderer={state.render.current_renderer}" if state.render.current_renderer else ""
+        counts = f"done={state.render.completed_jobs} failed={state.render.failed_jobs} queued={state.render.queued_jobs}"
+        return f"Work  render {state.render.current_job_id}{output}{renderer} | {counts}"
+    if state.activity.stage:
+        activity = state.activity
+        stage = activity.stage or "stage"
+        action = activity.action or activity.status or "working"
+        parts = [f"{stage}: {action}"]
+        if activity.subject:
+            parts.append(activity.subject)
+        if activity.progress:
+            parts.append(f"({activity.progress})")
+        if activity.detail:
+            parts.append(f"- {activity.detail}")
+        return "Work  " + " ".join(parts)
+    if current is not None and current.detail:
+        return f"Work  {current.detail}"
+    return "Work  -"
 
 
 def _progress_description(state: ProductionProgressState, stage: str) -> str:
-    verb = _command_verb(state.command).lower()
+    verb = command_progress_verb(state.command).lower()
     return f"{verb} {stage}"
 
 
@@ -186,6 +300,28 @@ def _cache_line(state: ProductionProgressState, theme: RichProgressTheme) -> str
 
 
 def _detail_line(state: ProductionProgressState, current: Any | None, theme: RichProgressTheme) -> str:
+    if state.current_stage == "assets" and state.assets.current_request_id:
+        asset = state.assets
+        subject = asset.current_request_id
+        if asset.current_kind:
+            subject = f"{subject} [{asset.current_kind}]"
+        action = asset.current_action or "working"
+        progress = ""
+        if asset.total_requests:
+            done = asset.completed_requests + asset.skipped_requests + asset.failed_requests
+            progress = f" {done}/{asset.total_requests}"
+        context = " ".join(
+            part
+            for part in (
+                f"scene={asset.current_scene_id}" if asset.current_scene_id else "",
+                f"clip={asset.current_clip_id}" if asset.current_clip_id else "",
+                f"provider={asset.provider}" if asset.provider else "",
+            )
+            if part
+        )
+        output = f" -> {_short_path(asset.current_output_path)}" if asset.current_output_path else ""
+        suffix = f" | {context}" if context else ""
+        return f"[{theme.muted}]Asset[/{theme.muted}]  {_value(f'{action}{progress} {subject}{output}{suffix}', theme)}"
     if state.command == "render" and state.render.current_job_id:
         if state.render.current_output_path:
             return f"[{theme.muted}]Output[/{theme.muted}]  {_value(f'{state.render.current_job_id} -> {_short_path(state.render.current_output_path)}', theme)}"
@@ -197,16 +333,13 @@ def _detail_line(state: ProductionProgressState, current: Any | None, theme: Ric
     return f"[{theme.muted}]Detail[/{theme.muted}]  -"
 
 
-def _last_line(event: Any | None, theme: RichProgressTheme) -> str:
+def _last_line(event: Any | None) -> str:
     if event is None:
-        return f"[{theme.muted}]Last:[/{theme.muted}] {_value('Waiting for progress events', theme)}"
-    style = theme.good if event.event_type.endswith("finished") else theme.value
-    if event.event_type == "stage_failed":
-        style = theme.error
+        return "Last  Waiting for progress events"
     suffix = ""
     if event.event_type == "stage_finished":
         suffix = " (cache reused)" if event.metadata.get("cached") else " (ran fresh)"
-    return f"[{theme.muted}]Last:[/{theme.muted}] [{style}]{event.message}{suffix}[/{style}]"
+    return f"Last  {event.message}{suffix}"
 
 
 def _value(value: object, theme: RichProgressTheme) -> str:
@@ -219,3 +352,61 @@ def _short_path(path: str) -> str:
     if len(parts) <= 3:
         return normalized
     return "/".join(parts[-3:])
+
+
+def _stable_field(value: object, width: int, *, align: str = "left") -> str:
+    text = _inline_text(value)
+    if width <= 0:
+        return ""
+    if len(text) > width:
+        if width <= 3:
+            return text[:width]
+        return text[: width - 3] + "..."
+    if align == "right":
+        return text.rjust(width)
+    return text.ljust(width)
+
+
+def _inline_text(value: object) -> str:
+    text = str(value or "-")
+    return " ".join(text.split())
+
+
+def _display_width(console: Any) -> int:
+    try:
+        width = int(console.width)
+    except (TypeError, ValueError):
+        width = 100
+    return min(140, max(60, width))
+
+
+def _fit_line(value: str, width: int, *, style: str | None = None):
+    from rich.text import Text
+
+    text = Text(value, style=style, no_wrap=True, overflow="ellipsis")
+    text.truncate(width, overflow="ellipsis")
+    return text
+
+
+def _bar(completed: int, total: int, *, width: int) -> str:
+    filled, empty = _bar_segments(completed, total, width=width)
+    return "[" + _BAR_FILLED * filled + _BAR_EMPTY * empty + "]"
+
+
+def _bar_segments(completed: int, total: int, *, width: int) -> tuple[int, int]:
+    total = max(1, total)
+    filled = min(width, max(0, round((completed / total) * width)))
+    return filled, width - filled
+
+
+def _format_duration(value: float | None) -> str:
+    if value is None:
+        return "0s"
+    seconds = int(value)
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m"
+    if minutes:
+        return f"{minutes}m{seconds:02d}s"
+    return f"{seconds}s"

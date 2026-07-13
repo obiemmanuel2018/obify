@@ -1,4 +1,4 @@
-"""ElevenLabs narration adapter with real-duration verification."""
+"""ElevenLabs narration and forced-alignment providers."""
 
 from __future__ import annotations
 
@@ -10,13 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
 from obify.domain import ScriptPlan, VoiceoverPlan
 
-
-class ElevenLabsProviderError(RuntimeError):
-    """Raised when narration cannot be generated and measured reliably."""
+from .config import DEFAULT_BASE_URL, DEFAULT_VOICE_SETTINGS
+from .errors import ElevenLabsProviderError
+from .http import Request, http_error_detail, multipart_form_data, urlopen
 
 
 class ElevenLabsVoiceClient(Protocol):
@@ -30,13 +29,20 @@ class ElevenLabsVoiceClient(Protocol):
 @dataclass(frozen=True)
 class ElevenLabsHttpVoiceClient:
     api_key: str | None = None
-    base_url: str = "https://api.elevenlabs.io/v1"
+    base_url: str = DEFAULT_BASE_URL
+    timeout_sec: int = 120
 
     def synthesize(self, *, text: str, voice_id: str, model: str, output_path: Path) -> dict[str, object] | None:
         api_key = self.api_key
         if not api_key:
             raise ElevenLabsProviderError("missing ElevenLabs API key in settings.yaml")
-        payload = json.dumps({"text": text, "model_id": model}).encode("utf-8")
+        payload = json.dumps(
+            {
+                "text": text,
+                "model_id": model,
+                "voice_settings": DEFAULT_VOICE_SETTINGS,
+            }
+        ).encode("utf-8")
         request = Request(
             f"{self.base_url}/text-to-speech/{voice_id}/with-timestamps",
             data=payload,
@@ -44,10 +50,11 @@ class ElevenLabsHttpVoiceClient:
             method="POST",
         )
         try:
-            with urlopen(request, timeout=120) as response:  # noqa: S310 - configured official provider endpoint.
+            with urlopen(request, timeout=self.timeout_sec) as response:  # noqa: S310 - configured official endpoint.
                 raw = response.read()
         except HTTPError as exc:
-            raise ElevenLabsProviderError(f"ElevenLabs narration request failed: HTTP {exc.code}") from exc
+            detail = http_error_detail(exc)
+            raise ElevenLabsProviderError(f"ElevenLabs narration request failed: HTTP {exc.code}{detail}") from exc
         except URLError as exc:
             raise ElevenLabsProviderError(f"ElevenLabs narration request failed: {exc.reason}") from exc
         except TimeoutError as exc:
@@ -74,7 +81,7 @@ class ElevenLabsHttpVoiceClient:
         boundary = f"----obify-elevenlabs-{uuid.uuid4().hex}"
         request = Request(
             f"{self.base_url}/forced-alignment",
-            data=_multipart_form_data(
+            data=multipart_form_data(
                 boundary=boundary,
                 fields={"text": text},
                 files={"file": (audio_path.name, "audio/mpeg", audio_path.read_bytes())},
@@ -87,10 +94,11 @@ class ElevenLabsHttpVoiceClient:
             method="POST",
         )
         try:
-            with urlopen(request, timeout=120) as response:  # noqa: S310 - configured official provider endpoint.
+            with urlopen(request, timeout=self.timeout_sec) as response:  # noqa: S310 - configured official endpoint.
                 raw = response.read()
         except HTTPError as exc:
-            raise ElevenLabsProviderError(f"ElevenLabs forced alignment request failed: HTTP {exc.code}") from exc
+            detail = http_error_detail(exc)
+            raise ElevenLabsProviderError(f"ElevenLabs forced alignment request failed: HTTP {exc.code}{detail}") from exc
         except URLError as exc:
             raise ElevenLabsProviderError(f"ElevenLabs forced alignment request failed: {exc.reason}") from exc
         except TimeoutError as exc:
@@ -230,36 +238,3 @@ def _segment_voiceover_text(segment) -> str:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return segment.text
-
-
-def _multipart_form_data(
-    *,
-    boundary: str,
-    fields: dict[str, str],
-    files: dict[str, tuple[str, str, bytes]],
-) -> bytes:
-    chunks: list[bytes] = []
-    for name, value in fields.items():
-        chunks.extend(
-            [
-                f"--{boundary}\r\n".encode("utf-8"),
-                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"),
-                value.encode("utf-8"),
-                b"\r\n",
-            ]
-        )
-    for name, (filename, content_type, content) in files.items():
-        chunks.extend(
-            [
-                f"--{boundary}\r\n".encode("utf-8"),
-                (
-                    f'Content-Disposition: form-data; name="{name}"; '
-                    f'filename="{filename}"\r\n'
-                ).encode("utf-8"),
-                f"Content-Type: {content_type}\r\n\r\n".encode("utf-8"),
-                content,
-                b"\r\n",
-            ]
-        )
-    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
-    return b"".join(chunks)

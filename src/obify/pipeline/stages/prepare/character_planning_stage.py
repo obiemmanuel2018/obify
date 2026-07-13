@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any
 
-from obify.characters import load_character_registry
+from obify.characters import character_registry_to_config, load_character_registry
 from obify.domain import AssetPlan, AssetRequest, CharacterAppearance, CharacterProfile, CharacterRegistry
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
@@ -296,7 +296,22 @@ def _metadata_character_ids(metadata: dict[str, Any]) -> tuple[str, ...]:
         raw = (raw,)
     if not isinstance(raw, (list, tuple)):
         return ()
-    return tuple(dict.fromkeys(str(value).strip() for value in raw if str(value).strip()))
+    return tuple(
+        dict.fromkeys(
+            character_id
+            for value in raw
+            if (character_id := _normalize_character_id(value)) is not None
+        )
+    )
+
+
+def _normalize_character_id(value: object) -> str | None:
+    character_id = str(value).strip()
+    if not character_id:
+        return None
+    if character_id in {"channel", "episode", "generated", "generic"}:
+        return None
+    return character_id
 
 
 def _face_visibility(metadata: dict[str, Any]) -> str:
@@ -337,26 +352,4 @@ def _character_ids_for_scope(registry: CharacterRegistry, scope: str) -> tuple[s
 
 
 def _store_registry_in_settings(context: PipelineContext, registry: CharacterRegistry) -> None:
-    context.settings["characters"] = {
-        "characters": {
-            profile.character_id: {
-                "scope": profile.scope,
-                "lock": profile.lock,
-                "status": profile.status,
-                "aliases": profile.aliases,
-                "reference_images": profile.reference_images,
-                "reference_set_id": profile.reference_set_id,
-                "description": profile.description,
-                "traits": profile.traits,
-                "wardrobe": profile.wardrobe,
-                "age": profile.age,
-                "setting": profile.setting,
-                "approved": profile.approved,
-                "source": profile.source,
-                "version": profile.version,
-                "reference_count": profile.reference_count,
-                "reference_styles": profile.reference_styles,
-            }
-            for profile in registry.characters
-        }
-    }
+    context.settings["characters"] = character_registry_to_config(registry)

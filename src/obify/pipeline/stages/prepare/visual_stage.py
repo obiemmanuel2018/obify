@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, is_dataclass
 from dataclasses import dataclass
@@ -15,19 +14,94 @@ from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec, run_a
 from obify.domain import AssetPlan, AssetRequest, Clip, SceneBeat, ScenePlan
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.stage_cache import (
-    asset_requests_match_stage_cache,
     asset_request_stage_cache_fingerprint,
     cached_asset_requests_for_stage,
     merge_cached_asset_requests_for_stage,
-    stage_cache_enabled,
     stamp_asset_requests_for_stage,
 )
+from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.state import PipelineState
 from obify.research import evidence_packet_for_role
 
 
-_VISUAL_PROGRESS_LOCK = threading.Lock()
-_VISUAL_PROGRESS_CONSOLE = None
+_COMPACT_DOCUMENTARY_ILLUSTRATION_PREFIX = (
+    "Mature editorial documentary illustration: crisp ink outlines, muted blue/charcoal/currency-green "
+    "palette, soft shadow depth."
+)
+_VERBOSE_DOCUMENTARY_ILLUSTRATION_PREFIX_RE = re.compile(
+    r"^Mature editorial documentary illustration,\s*psychological explainer style:\s*stylized "
+    r"semi-realistic recurring viewer avatar,\s*crisp black ink outlines,\s*cinematic contrast,\s*"
+    r"soft shadow depth,\s*clean negative space,\s*muted blues,\s*charcoal,\s*warm skin tones,\s*"
+    r"restrained currency green and red accents\.\s*",
+    re.IGNORECASE,
+)
+_VERBOSE_AVOID_SENTENCE_RE = re.compile(
+    r"\bAvoid\s+photorealism,\s*anime,\s*childish cartoon,\s*fashion model poses,\s*glamour lighting,\s*"
+    r"luxury imagery,\s*and\s*cluttered readable text\.\s*",
+    re.IGNORECASE,
+)
+_VISUAL_STYLE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\brealistic documentary photo\b", re.IGNORECASE), "observational documentary-style illustration"),
+    (re.compile(r"\bdocumentary photo\b", re.IGNORECASE), "documentary-style illustration"),
+    (re.compile(r"\bphotorealistic\b", re.IGNORECASE), "high-detail illustrated"),
+    (re.compile(r"\bphotorealism\b", re.IGNORECASE), "live-action realism"),
+    (re.compile(r"\bphotographic\b", re.IGNORECASE), "illustrated"),
+)
+_READABLE_TEXT_RISK_RE = re.compile(
+    r"\b("
+    r"app|bank app|calendar|date|dates|document|form|invoice|label|map|numbers?|paper|passport|"
+    r"payslip|receipt|screen|salary|tax|text|ui"
+    r")\b",
+    re.IGNORECASE,
+)
+_READABLE_TEXT_GUARD_RE = re.compile(
+    r"\b("
+    r"abstract (?:icons?|marks)|blank (?:blocks|lines|shapes)|blurred (?:marks|text|ui)|"
+    r"no (?:legible|visible) (?:dates?|labels?|numbers?|ui)|"
+    r"non[- ]legible|unreadable"
+    r")\b",
+    re.IGNORECASE,
+)
+_READABLE_TEXT_GUARD = "all text, numbers, dates, labels, and UI are blank blocks or unreadable marks only"
+_ANATOMY_RISK_RE = re.compile(
+    r"\b("
+    r"adult|avatar|boy|character|child|face|father|finger|girl|hand|hands|man|mother|person|people|"
+    r"viewer|woman|wrist"
+    r")\b",
+    re.IGNORECASE,
+)
+_ANATOMY_GUARD_RE = re.compile(
+    r"\b("
+    r"anatomy guard|at most two visible hands|no more than two visible hands|no stray hands|"
+    r"no duplicate hands|disconnected hands|duplicated limbs|lower-left sleeve|third arm|two left hands|"
+    r"mirrored hands|distinct natural poses"
+    r")\b",
+    re.IGNORECASE,
+)
+_ANATOMY_GUARD = (
+    "Anatomy guard: each visible person has no more than two visible hands; every hand connects to a "
+    "believable wrist and arm; left/right handedness must match the attached arm; no mirrored duplicate "
+    "hands, two-left-hands errors, stray lower-frame hands, or extra limbs. If both hands are visible, give "
+    "them distinct natural poses instead of matching curls or mirrored grips."
+)
+_NEGATIVE_ANATOMY_GUARDS = (
+    "distorted hands",
+    "extra hands",
+    "extra fingers",
+    "duplicated limbs",
+    "stray hands",
+    "disconnected hands",
+    "third arm",
+    "lower-left sleeve",
+    "lower-left forearm",
+    "two left hands",
+    "two right hands",
+    "mirrored hands",
+    "backwards hands",
+    "unnatural hand pose",
+    "matching hand poses",
+    "mirrored grip",
+)
 
 
 class VisualStageError(RuntimeError):
@@ -47,10 +121,7 @@ class VisualStage:
         existing_stage_requests = tuple(
             request for request in existing.requests if request.metadata.get("stage") == self.name
         )
-        if existing_stage_requests and (
-            not stage_cache_enabled(context.settings)
-            or asset_requests_match_stage_cache(existing_stage_requests, input_fingerprint=input_fingerprint)
-        ):
+        if existing_stage_requests:
             _raise_if_agent_fallback_blocked(context.settings, _diagnostics_from_requests(existing_stage_requests))
             return state
         cached_requests = cached_asset_requests_for_stage(
@@ -186,6 +257,10 @@ class VisualStage:
                 "no readable text",
                 "match narration",
                 "fit scene timing",
+                "use compact style anchors; spend most prompt words on the clip-specific subject, framing, mood, and continuity",
+                "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
+                "keep one hero subject with two to four supporting props; move extra context to composition_notes",
+                "documents, calendars, maps, apps, receipts, and screens must be blank, abstract, or unreadable unless source text is required",
                 "choose reuse_existing or import only when source_path is concrete",
             ),
         )
@@ -363,6 +438,10 @@ class VisualStage:
                 constraints=(
                     "no readable text",
                     "match narration",
+                    "use compact style anchors; spend most prompt words on the clip-specific subject, framing, mood, and continuity",
+                    "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
+                    "keep one hero subject with two to four supporting props; move extra context to composition_notes",
+                    "documents, calendars, maps, apps, receipts, and screens must be blank, abstract, or unreadable unless source text is required",
                     "choose reuse_existing or import only when source_path is concrete",
                 ),
             )
@@ -428,6 +507,10 @@ def _run_scene_visual_batch(
             "use each clip's visual_beat_role and visual_beat_reason to decide what must be visible",
             "preserve semantic progression across the scene: hook, question, evidence, turn, consequence, payoff",
             "make all clip prompts feel like one coherent scene",
+            "use compact style anchors; spend most prompt words on the clip-specific subject, framing, mood, and continuity",
+            "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
+            "keep one hero subject with two to four supporting props; move extra context to composition_notes",
+            "documents, calendars, maps, apps, receipts, and screens must be blank, abstract, or unreadable unless source text is required",
             "choose reuse_existing or import only when source_path is concrete",
         ),
     )
@@ -491,8 +574,6 @@ def _load_cached_scene_visual_direction(
         data = context.manifests.read_json(path)
     except (OSError, json.JSONDecodeError, ValueError):
         return None
-    current_fingerprint = _scene_visual_cache_fingerprint(context, state, batch=batch)
-    fingerprint_matches = data.get("fingerprint") == current_fingerprint
     intents = data.get("intents")
     if not isinstance(intents, dict):
         return None
@@ -500,17 +581,12 @@ def _load_cached_scene_visual_direction(
     if set(intents) != clip_ids:
         return None
     cached_intents = {
-        str(clip_id): dict(intent)
+        str(clip_id): _visual_agent_metadata(intent)
         for clip_id, intent in intents.items()
         if isinstance(intent, dict)
     }
     if set(cached_intents) != clip_ids:
         return None
-    if fingerprint_matches:
-        return cached_intents
-    if not _scene_visual_cache_matches_persisted_requests(state, batch=batch, intents=cached_intents):
-        return None
-    _write_cached_scene_visual_direction(context, state, batch=batch, intents=cached_intents)
     return cached_intents
 
 
@@ -637,49 +713,29 @@ def _visual_subprogress(
     progress: str | None = None,
     detail: str | None = None,
 ) -> None:
-    del context
     status = status.upper()
-    parts = [
-        "[visual]",
-        f"{status:<5}",
-        subject,
-        f"({progress})" if progress else None,
-        f"- {detail}" if detail else None,
-    ]
-    line = "  " + " ".join(part for part in parts if part)
-    with _VISUAL_PROGRESS_LOCK:
-        console = _visual_progress_console()
-        if console is None:
-            print(line, flush=True)
-            return
-        console.print(_rich_visual_progress_line(status=status, subject=subject, progress=progress, detail=detail))
+    action = _visual_progress_action(status)
+    emit_stage_activity(
+        context,
+        stage="visual",
+        action=action,
+        subject=subject,
+        progress=progress,
+        detail=detail,
+        status=status.lower(),
+        prefix="Visual Director",
+    )
 
 
-def _visual_progress_console():
-    global _VISUAL_PROGRESS_CONSOLE
-    if _VISUAL_PROGRESS_CONSOLE is not None:
-        return _VISUAL_PROGRESS_CONSOLE
-    try:
-        from rich.console import Console
-    except Exception:
-        return None
-    _VISUAL_PROGRESS_CONSOLE = Console()
-    return _VISUAL_PROGRESS_CONSOLE
-
-
-def _rich_visual_progress_line(status: str, subject: str, progress: str | None, detail: str | None) -> str:
-    styles = {
-        "BATCH": "cyan",
-        "CACHE": "blue",
-        "RUN": "magenta",
-        "WAIT": "yellow",
-        "DONE": "green",
-        "FAIL": "red",
-    }
-    style = styles.get(status, "white")
-    progress_part = f" [dim]({progress})[/dim]" if progress else ""
-    detail_part = f" [dim]- {detail}[/dim]" if detail else ""
-    return f"  [bold cyan]VISUAL[/bold cyan] [{style}]{status:<5}[/{style}] {subject}{progress_part}{detail_part}"
+def _visual_progress_action(status: str) -> str:
+    return {
+        "BATCH": "batching scene directions",
+        "CACHE": "reusing cached direction",
+        "RUN": "asking visual director",
+        "WAIT": "waiting for scene batch",
+        "DONE": "saved visual direction",
+        "FAIL": "using fallback direction",
+    }.get(status, "working")
 
 
 def _nested_setting(settings: dict[str, Any], path: tuple[str, ...]) -> Any:
@@ -1089,11 +1145,13 @@ def _merge_scene_and_clip_visual_metadata(scene_metadata: dict[str, Any], clip_m
 
 def _visual_agent_metadata(intent: dict[str, Any]) -> dict[str, Any]:
     action = _string_or_none(intent.get("asset_action")) or "generate"
+    negative_prompt = _sanitize_visual_negative_prompt(_string_or_none(intent.get("negative_prompt")))
+    prompt = _sanitize_visual_prompt(_string_or_none(intent.get("prompt")))
     metadata = {
-        "prompt": _string_or_none(intent.get("prompt")),
+        "prompt": prompt,
         "asset_action": action,
         "source_path": _string_or_none(intent.get("source_path")),
-        "negative_prompt": _string_or_none(intent.get("negative_prompt")),
+        "negative_prompt": negative_prompt,
         "composition_notes": _string_tuple(intent.get("composition_notes")),
         "continuity_notes": _string_tuple(intent.get("continuity_notes")),
         "generation_priority": _string_or_none(intent.get("generation_priority")) or "normal",
@@ -1107,18 +1165,20 @@ def _visual_agent_metadata(intent: dict[str, Any]) -> dict[str, Any]:
 def _agent_prompt(intent: dict[str, Any] | None) -> str | None:
     if intent is None:
         return None
-    return _string_or_none(intent.get("prompt"))
+    return _sanitize_visual_prompt(_string_or_none(intent.get("prompt")))
 
 
 def _visual_agent_request_metadata(intent: dict[str, Any] | None) -> dict[str, Any]:
     if intent is None:
         return {}
     action = _string_or_none(intent.get("asset_action")) or "generate"
+    prompt = _sanitize_visual_prompt(_string_or_none(intent.get("prompt")))
+    negative_prompt = _sanitize_visual_negative_prompt(_string_or_none(intent.get("negative_prompt")))
     metadata: dict[str, Any] = {
         "visual_director_asset_action": action,
         "visual_director_generation_priority": intent.get("generation_priority", "normal"),
-        "visual_director_prompt": intent.get("prompt"),
-        "visual_director_negative_prompt": intent.get("negative_prompt"),
+        "visual_director_prompt": prompt,
+        "visual_director_negative_prompt": negative_prompt,
         "visual_director_composition_notes": intent.get("composition_notes"),
         "visual_director_continuity_notes": intent.get("continuity_notes"),
         "visual_director_provider_model": intent.get("provider_model"),
@@ -1130,6 +1190,59 @@ def _visual_agent_request_metadata(intent: dict[str, Any] | None) -> dict[str, A
         metadata["source_path"] = source_path
         metadata["source"] = "visual_director"
     return {key: value for key, value in metadata.items() if value not in (None, (), "")}
+
+
+def _sanitize_visual_prompt(prompt: str | None) -> str | None:
+    if prompt is None:
+        return None
+    sanitized = " ".join(prompt.split()).strip()
+    if not sanitized:
+        return None
+    needs_anatomy_guard = _ANATOMY_RISK_RE.search(sanitized) is not None
+    sanitized = _VERBOSE_DOCUMENTARY_ILLUSTRATION_PREFIX_RE.sub(
+        f"{_COMPACT_DOCUMENTARY_ILLUSTRATION_PREFIX} ",
+        sanitized,
+        count=1,
+    )
+    sanitized = _VERBOSE_AVOID_SENTENCE_RE.sub(
+        "No readable text, logos, branded UI, live-action realism, anime, childish cartoon, glamour lighting, luxury imagery. ",
+        sanitized,
+        count=1,
+    )
+    for pattern, replacement in _VISUAL_STYLE_REPLACEMENTS:
+        sanitized = pattern.sub(replacement, sanitized)
+    sanitized = re.sub(r"\s+([,.;:])", r"\1", sanitized)
+    sanitized = re.sub(r"\s{2,}", " ", sanitized).strip()
+    if _READABLE_TEXT_RISK_RE.search(sanitized) and not _READABLE_TEXT_GUARD_RE.search(sanitized):
+        guard = _READABLE_TEXT_GUARD
+        if sanitized.endswith((".", "!", "?")):
+            guard = guard[:1].upper() + guard[1:]
+            sanitized = f"{sanitized} {guard}."
+        else:
+            sanitized = f"{sanitized}, {guard}"
+    if needs_anatomy_guard and not _ANATOMY_GUARD_RE.search(sanitized):
+        if sanitized.endswith((".", "!", "?")):
+            sanitized = f"{sanitized} {_ANATOMY_GUARD}"
+        else:
+            sanitized = f"{sanitized}. {_ANATOMY_GUARD}"
+    return sanitized
+
+
+def _sanitize_visual_negative_prompt(prompt: str | None) -> str | None:
+    if prompt is None:
+        return None
+    sanitized = " ".join(prompt.split()).strip()
+    if not sanitized:
+        return None
+    sanitized = re.sub(r"\bphotorealism\b", "live-action realism", sanitized, flags=re.IGNORECASE)
+    sanitized = re.sub(r"\bphotorealistic\b", "live-action realistic", sanitized, flags=re.IGNORECASE)
+    parts = [part.strip() for part in sanitized.split(",") if part.strip()]
+    normalized = {part.lower() for part in parts}
+    for guard in _NEGATIVE_ANATOMY_GUARDS:
+        if guard.lower() not in normalized:
+            parts.append(guard)
+    sanitized = ", ".join(parts)
+    return sanitized
 
 
 def _configured_character_ids(settings: dict) -> tuple[str, ...]:
@@ -1147,6 +1260,20 @@ def _configured_character_ids(settings: dict) -> tuple[str, ...]:
         return tuple(dict.fromkeys(ids))
     if not isinstance(entries, dict):
         return ()
+    scoped_groups = ("channel", "episode", "generated", "generic")
+    if any(key in entries for key in scoped_groups):
+        ids = []
+        for scope in scoped_groups:
+            scoped = entries.get(scope)
+            if isinstance(scoped, dict):
+                ids.extend(str(key).strip() for key in scoped if str(key).strip())
+            elif isinstance(scoped, list):
+                for item in scoped:
+                    if isinstance(item, dict):
+                        value = item.get("id") or item.get("character_id")
+                        if isinstance(value, str) and value.strip():
+                            ids.append(value.strip())
+        return tuple(dict.fromkeys(ids))
     return tuple(str(key).strip() for key in entries if str(key).strip())
 
 

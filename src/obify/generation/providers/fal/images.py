@@ -3,18 +3,26 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import importlib
-import os
-import time
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.request import urlopen
 
 from obify.domain import AssetRef, AssetRequest
+from obify.generation.providers.fal.client import FalClient
+from obify.generation.providers.fal.config import FalClientConfig
+from obify.generation.providers.fal.errors import FalClientError, FalImageProviderError, FalModelResponseError
+from obify.generation.providers.fal.metadata import safe_response_metadata
+from obify.generation.providers.fal.models import image_arguments
+from obify.generation.providers.fal.responses import image_url
+from obify.generation.providers.fal.storage import cached_upload
 
 
-class FalImageProviderError(RuntimeError):
-    """Raised when Fal image generation cannot honour the requested policy."""
+IDENTITY_ONLY_REFERENCE_RULE = (
+    "Character reference rule: use supplied character reference image(s) only for identity continuity: "
+    "face structure, hair, wardrobe palette, and general silhouette. Do not copy the reference pose, "
+    "facial expression, gaze direction, stance, lighting, background, or framing. The character's "
+    "expression, posture, hands, camera angle, and focus must be newly composed for this scene and "
+    "must match the clip emotion."
+)
 
 
 class FalImageClient(Protocol):
@@ -27,6 +35,7 @@ class FalImageClient(Protocol):
         prompt: str,
         output_path: Path,
         reference_images: tuple[str, ...],
+        generation_arguments: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Write the generated file and return provider-specific safe metadata."""
 
@@ -38,24 +47,17 @@ class FalSdkImageClient:
     api_key: str | None = None
     reference_argument: str = "image_urls"
     reference_mode: str = "list"
+    generation_arguments: dict[str, Any] | None = None
     upload_cache: dict[str, str] = field(default_factory=dict, compare=False, repr=False)
+    request_timeout_sec: float = 120.0
+    poll_interval_sec: float = 2.0
+    max_wait_sec: float = 900.0
+    sdk_client: object | None = field(default=None, compare=False, repr=False)
 
     def check_reference_upload(self, reference_image: str) -> str:
         """Upload one reference image and return its provider URL for readiness checks."""
-        api_key = self.api_key
-        if not api_key:
-            raise FalImageProviderError("missing Fal API key in settings.yaml")
-        try:
-            fal_client = importlib.import_module("fal_client")
-        except ImportError as exc:
-            raise FalImageProviderError(
-                "Fal SDK is not installed; install the provider extra before running live image generation"
-            ) from exc
-        previous = _set_fal_key(api_key)
-        try:
-            return self._upload(fal_client, reference_image)
-        finally:
-            _restore_fal_key(previous)
+        self._require_api_key()
+        return self._upload(Path(reference_image))
 
     def generate_image(
         self,
@@ -64,63 +66,54 @@ class FalSdkImageClient:
         prompt: str,
         output_path: Path,
         reference_images: tuple[str, ...],
+        generation_arguments: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        api_key = self.api_key
-        if not api_key:
-            raise FalImageProviderError("missing Fal API key in settings.yaml")
+        self._require_api_key()
         try:
-            fal_client = importlib.import_module("fal_client")
-        except ImportError as exc:
-            raise FalImageProviderError(
-                "Fal SDK is not installed; install the provider extra before running live image generation"
-            ) from exc
-        arguments: dict[str, Any] = {"prompt": prompt}
-        previous = _set_fal_key(api_key)
-        try:
-            if reference_images:
-                uploaded = tuple(self._upload(fal_client, path) for path in reference_images)
-                arguments[self.reference_argument] = uploaded[0] if self.reference_mode == "single" else list(uploaded)
-            response = fal_client.subscribe(model, arguments=arguments, with_logs=False)
-        except Exception as exc:  # provider exception types are owned by the optional SDK
+            uploaded = tuple(self._upload(Path(path)) for path in reference_images)
+            arguments = image_arguments(
+                prompt=prompt,
+                reference_urls=uploaded,
+                reference_argument=self.reference_argument,
+                reference_mode=self.reference_mode,
+                generation_arguments=generation_arguments or self.generation_arguments,
+            )
+            response = self._fal_client().subscribe(model=model, arguments=arguments)
+            url = image_url(response)
+            self._fal_client().download_url(url, output_path, timeout_sec=self.request_timeout_sec)
+        except (FalClientError, FalModelResponseError, OSError) as exc:
             raise FalImageProviderError(f"Fal generation failed for model {model!r}: {exc}") from exc
-        finally:
-            _restore_fal_key(previous)
-        url = _image_url(response)
-        _download_image(url, output_path)
-        return {"model": model, "reference_count": len(reference_images)}
+        return {
+            "model": model,
+            "reference_count": len(reference_images),
+            "response": safe_response_metadata(response),
+        }
 
-    @staticmethod
-    def _upload_cache_key(path: str) -> str:
-        item = Path(path)
+    def _upload(self, path: Path) -> str:
         try:
-            stat = item.stat()
-        except OSError:
-            return item.as_posix()
-        return f"{item.as_posix()}:{stat.st_mtime_ns}:{stat.st_size}"
+            return cached_upload(
+                client=self._fal_client(),
+                cache=self.upload_cache,
+                path=path,
+                label="reference image",
+            )
+        except FalClientError as exc:
+            raise FalImageProviderError(str(exc)) from exc
 
-    def _upload(self, fal_client: Any, path: str) -> str:
-        cache_key = self._upload_cache_key(path)
-        cached = self.upload_cache.get(cache_key)
-        if cached:
-            return cached
-        last_error: Exception | None = None
-        for attempt in range(1, 4):
-            try:
-                uploaded = str(fal_client.upload_file(path, repository="fal", fallback_repository=[]))
-                self.upload_cache[cache_key] = uploaded
-                return uploaded
-            except TypeError:
-                try:
-                    uploaded = str(fal_client.upload_file(path))
-                    self.upload_cache[cache_key] = uploaded
-                    return uploaded
-                except Exception as exc:
-                    last_error = exc
-            except Exception as exc:
-                last_error = exc
-                if attempt < 3:
-                    time.sleep(min(10, attempt * 2))
-        raise FalImageProviderError(f"could not upload Fal reference image {path}: {last_error}") from last_error
+    def _fal_client(self) -> FalClient:
+        return FalClient(
+            FalClientConfig(
+                api_key=self.api_key,
+                default_timeout_sec=self.request_timeout_sec,
+                client_timeout_sec=self.max_wait_sec,
+            ),
+            sdk_client=self.sdk_client,  # type: ignore[arg-type]
+        )
+
+    def _require_api_key(self) -> str:
+        if not isinstance(self.api_key, str) or not self.api_key.strip():
+            raise FalImageProviderError("missing Fal API key in settings.yaml")
+        return self.api_key.strip()
 
 
 @dataclass(frozen=True)
@@ -132,6 +125,7 @@ class FalImageProvider:
     reference_model: str | None = None
     max_reference_images: int = 4
     reference_mode: str = "list"
+    generation_arguments: dict[str, Any] | None = None
     name: str = "fal"
 
     def output_suffix(self, request: AssetRequest) -> str:
@@ -150,11 +144,13 @@ class FalImageProvider:
         if not model:
             raise FalImageProviderError("Fal image model is required")
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        prompt = _prompt_with_identity_reference_rule(request.prompt or "", references=references)
         response = self.client.generate_image(
             model=model,
-            prompt=request.prompt or "",
+            prompt=prompt,
             output_path=output_path,
             reference_images=references,
+            generation_arguments=self.generation_arguments,
         )
         if not output_path.exists():
             raise FalImageProviderError(f"{request.request_id}: Fal client did not write {output_path}")
@@ -184,6 +180,9 @@ class FalImageProvider:
                 "character_ids": tuple(request.metadata.get("character_ids", ())),
                 "continuity_lock": request.metadata.get("continuity_lock", "none"),
                 "source_request_id": request.request_id,
+                "character_reference_mode": "identity_only" if references else "none",
+                "character_reference_rule_applied": bool(references),
+                "generation_arguments": dict(self.generation_arguments or {}),
                 "provider_response": response,
             },
         )
@@ -314,40 +313,12 @@ def _references(request: AssetRequest) -> tuple[str, ...]:
     return tuple(path for path in raw if path.strip())
 
 
-def _image_url(response: object) -> str:
-    if not isinstance(response, dict):
-        raise FalImageProviderError("Fal returned an invalid image response")
-    images = response.get("images")
-    if isinstance(images, list) and images and isinstance(images[0], dict) and isinstance(images[0].get("url"), str):
-        return images[0]["url"]
-    image = response.get("image")
-    if isinstance(image, dict) and isinstance(image.get("url"), str):
-        return image["url"]
-    raise FalImageProviderError("Fal response did not contain an image URL")
+def _prompt_with_identity_reference_rule(prompt: str, *, references: tuple[str, ...]) -> str:
+    if not references or _has_identity_reference_rule(prompt):
+        return prompt
+    return f"{prompt}\n\n{IDENTITY_ONLY_REFERENCE_RULE}"
 
 
-def _download_image(url: str, output_path: Path, *, attempts: int = 3) -> None:
-    last_error: OSError | None = None
-    for attempt in range(1, attempts + 1):
-        try:
-            with urlopen(url, timeout=120) as response_stream:  # noqa: S310 - Fal returns the provider result URL.
-                output_path.write_bytes(response_stream.read())
-            return
-        except OSError as exc:
-            last_error = exc
-            if attempt < attempts:
-                time.sleep(min(10, attempt * 2))
-    raise FalImageProviderError(f"could not download Fal image output after {attempts} attempt(s): {last_error}")
-
-
-def _set_fal_key(api_key: str) -> str | None:
-    previous = os.environ.get("FAL_KEY")
-    os.environ["FAL_KEY"] = api_key
-    return previous
-
-
-def _restore_fal_key(previous: str | None) -> None:
-    if previous is None:
-        os.environ.pop("FAL_KEY", None)
-    else:
-        os.environ["FAL_KEY"] = previous
+def _has_identity_reference_rule(prompt: str) -> bool:
+    lowered = prompt.lower()
+    return "character reference rule:" in lowered and "identity continuity" in lowered

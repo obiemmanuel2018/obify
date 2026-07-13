@@ -50,8 +50,9 @@ class OpenAIAgentProviderClient:
                 "name": f"obify_{role}",
                 "instructions": instructions,
                 "model": model,
-                "model_settings": ModelSettings(temperature=temperature),
             }
+            if _supports_temperature(model):
+                agent_kwargs["model_settings"] = ModelSettings(temperature=temperature)
             if output_model is not None:
                 agent_kwargs["output_type"] = AgentOutputSchema(output_model, strict_json_schema=False)
             agent = Agent(**agent_kwargs)
@@ -77,6 +78,11 @@ class OpenAICreativeAgent(ProviderBackedCreativeAgent):
 
     provider: str = "openai"
     name: str = "openai_creative_agent"
+
+
+def _supports_temperature(model: str) -> bool:
+    normalized = model.strip().lower()
+    return not normalized.startswith(("gpt-5", "o1", "o3", "o4"))
 
 
 def _runner_input(prompt: str, *, media: tuple[AgentMedia, ...]) -> str | list[dict[str, Any]]:

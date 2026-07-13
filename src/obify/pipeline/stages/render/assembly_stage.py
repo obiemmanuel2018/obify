@@ -7,6 +7,7 @@ from pathlib import Path
 
 from obify.domain import AssemblyPlan, RenderJob
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_activity import emit_file_written, emit_stage_activity
 from obify.pipeline.state import PipelineState
 from obify.storage import ArtifactRef
 
@@ -25,9 +26,25 @@ class AssemblyStage:
 
         jobs = _eligible_jobs(context, state.render.jobs, require_rendered=self.require_rendered)
         if state.assembly is not None and _assembly_output_is_current(context, state.assembly, jobs):
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="reusing current assembly",
+                subject=f"{len(jobs)} segment(s)",
+                detail=context.project.relative_path(context.project.final_output_path),
+                prefix="Assembly",
+            )
             return state
         voiceover = state.timing.voiceover if state.timing is not None else None
         assembly_manifest = context.project.dist_dir / "final.obify.json"
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="checking render segments",
+            subject=f"{len(jobs)} segment(s)",
+            detail=f"require_rendered={self.require_rendered}",
+            prefix="Assembly",
+        )
         final_status, final_error = _assemble_final_output(
             context,
             jobs=jobs,
@@ -43,6 +60,15 @@ class AssemblyStage:
             final_output_status=final_status,
             final_output_error=final_error,
         )
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="wrote assembly manifest",
+            subject=context.project.relative_path(assembly_manifest),
+            detail=f"final_output_status={final_status}",
+            prefix="Assembly",
+        )
+        emit_file_written(context, stage=self.name, kind="handoff", path=assembly_manifest)
         metadata = {
             "stage": self.name,
             "segment_count": len(jobs),
@@ -73,6 +99,7 @@ class AssemblyStage:
             )
         )
         if final_status == "assembled":
+            emit_file_written(context, stage=self.name, kind="output", path=context.project.final_output_path)
             updated = updated.with_registered_artifact(
                 ArtifactRef(
                     artifact_id="assembly-final-video",

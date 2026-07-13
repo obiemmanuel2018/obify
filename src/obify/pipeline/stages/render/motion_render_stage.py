@@ -11,6 +11,7 @@ from obify.motion.providers.base import MotionProviderError
 from obify.motion.providers.depthflow import DepthFlowMotionProvider
 from obify.motion.providers.fal import FalMotionProvider, FalSdkMotionClient
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.state import PipelineState
 from obify.storage import ArtifactRef
 
@@ -34,10 +35,31 @@ class MotionRenderStage:
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         if state.motion is None or not state.motion.requests:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="skipping motion render",
+                subject="no motion requests",
+                prefix="Motion Render",
+            )
             return state
         if not _motion_enabled(context.settings):
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="registering existing motion outputs",
+                subject="motion disabled",
+                prefix="Motion Render",
+            )
             return _register_existing_motion_outputs(context, state)
         if not self.execute:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="registering existing motion outputs",
+                subject="execution disabled",
+                prefix="Motion Render",
+            )
             return _register_existing_motion_outputs(context, state)
 
         providers = _providers_for_context(context, self.providers)
@@ -49,6 +71,7 @@ class MotionRenderStage:
         rendered_count = 0
         failed_count = 0
         for request in state.motion.requests:
+            current_index = reused_count + rendered_count + failed_count + 1
             request_fingerprint = motion_request_fingerprint(context, request)
             reusable = reusable_motion_result(
                 context,
@@ -58,6 +81,15 @@ class MotionRenderStage:
             )
             if reusable is not None:
                 reused_count += 1
+                emit_stage_activity(
+                    context,
+                    stage=self.name,
+                    action="reusing motion clip",
+                    subject=request.clip_id,
+                    progress=f"{current_index}/{len(state.motion.requests)}",
+                    detail=request.output_path,
+                    prefix="Motion Render",
+                )
                 new_results.append(reusable)
                 updated = _register_motion_artifact(context, updated, request=request, result=reusable)
                 continue
@@ -65,6 +97,15 @@ class MotionRenderStage:
             if provider is None:
                 raise MotionRenderStageError(f"no motion provider registered for {request.provider!r}")
             try:
+                emit_stage_activity(
+                    context,
+                    stage=self.name,
+                    action="rendering motion clip",
+                    subject=request.clip_id,
+                    progress=f"{current_index}/{len(state.motion.requests)}",
+                    detail=f"provider={request.provider}",
+                    prefix="Motion Render",
+                )
                 result = provider.render(request)
             except MotionProviderError as exc:
                 failed_count += 1
@@ -78,6 +119,16 @@ class MotionRenderStage:
                     metadata={"error": str(exc)},
                 )
                 new_results.append(result)
+                emit_stage_activity(
+                    context,
+                    stage=self.name,
+                    action="failed motion clip",
+                    subject=request.clip_id,
+                    progress=f"{current_index}/{len(state.motion.requests)}",
+                    detail=str(exc),
+                    status="failed",
+                    prefix="Motion Render",
+                )
                 raise MotionRenderStageError(str(exc)) from exc
             result = with_motion_cache_metadata(
                 result,
@@ -85,6 +136,15 @@ class MotionRenderStage:
                 cache_status="rendered",
             )
             rendered_count += 1
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="rendered motion clip",
+                subject=request.clip_id,
+                progress=f"{current_index}/{len(state.motion.requests)}",
+                detail=result.output_path,
+                prefix="Motion Render",
+            )
             new_results.append(result)
             updated = _register_motion_artifact(context, updated, request=request, result=result)
 

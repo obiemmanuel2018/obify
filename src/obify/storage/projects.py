@@ -40,6 +40,10 @@ class ProjectRef:
         return self.cache_dir / "manifests"
 
     @property
+    def logs_dir(self) -> Path:
+        return self.cache_dir / "logs"
+
+    @property
     def dist_dir(self) -> Path:
         return self.root / "dist"
 
@@ -76,6 +80,7 @@ class ProjectRef:
             self.renders_dir,
             self.assets_dir,
             self.manifests_dir,
+            self.logs_dir,
             self.dist_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)

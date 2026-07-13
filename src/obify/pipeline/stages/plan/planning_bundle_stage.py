@@ -7,6 +7,7 @@ from obify.agents import AgentContractError, AgentInput, AgentRegistry, AgentRes
 from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec, run_agent_with_timeout
 from obify.domain import EpisodePlan
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.state import PipelineState
 from obify.pipeline.stages.plan.editorial_stage import (
     _editorial_from_intent,
@@ -32,12 +33,34 @@ class PlanningBundleStage:
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         if state.production_brief is not None and state.retention is not None and state.editorial is not None:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="reusing bundled plan",
+                subject="producer, retention, editorial",
+                prefix="Plan Director",
+            )
             return state
         agent = self.agents.get("plan_director") if self.agents is not None else None
         if agent is None:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="skipping bundled plan",
+                subject="plan director not configured",
+                prefix="Plan Director",
+            )
             return state
         episode = state.episode or _episode_from_context(context)
         try:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="asking plan director",
+                subject=episode.title,
+                detail="producer, retention, editorial",
+                prefix="Plan Director",
+            )
             result = run_agent_with_timeout(
                 agent,
                 AgentInput(
@@ -69,6 +92,14 @@ class PlanningBundleStage:
                 required_keys=("production_brief", "retention", "editorial"),
             )
             updated = _state_from_plan_director_intent(context, state.with_episode(episode), intent, result)
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="accepted bundled plan",
+                subject=episode.title,
+                detail=f"model={result.metadata.get('model') or 'unknown'}",
+                prefix="Plan Director",
+            )
             return updated.with_artifact(
                 "planning_bundle",
                 {
@@ -90,6 +121,15 @@ class PlanningBundleStage:
             )
             if agent_fallback_policy(context.settings) == "block":
                 raise PlanningBundleStageError(str(diagnostic.get("reason") or exc)) from exc
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="falling back to separate planning",
+                subject=episode.title,
+                detail=str(diagnostic.get("reason") or exc),
+                status="failed",
+                prefix="Plan Director",
+            )
             return state.with_episode(episode).with_artifact("planning_bundle", diagnostic)
 
 

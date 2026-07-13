@@ -18,6 +18,15 @@ class ContinuityError(ValueError):
     """Raised when a production would violate an identity-continuity policy."""
 
 
+IDENTITY_ONLY_REFERENCE_RULE = (
+    "Character reference rule: use supplied character reference image(s) only for identity continuity: "
+    "face structure, hair, wardrobe palette, and general silhouette. Do not copy the reference pose, "
+    "facial expression, gaze direction, stance, lighting, background, or framing. The character's "
+    "expression, posture, hands, camera angle, and focus must be newly composed for this scene and "
+    "must match the clip emotion."
+)
+
+
 @dataclass(frozen=True)
 class ContinuityStage:
     """Enforce explicit ready references before any high-lock visual is generated."""
@@ -26,7 +35,10 @@ class ContinuityStage:
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         if state.continuity is not None:
-            return state
+            updated = _apply_existing_continuity_to_requests(state)
+            proof = build_continuity_proof_report(updated)
+            _write_continuity_proof(context, proof)
+            return updated.with_artifact("continuity_proof", proof)
         configured_registry = _with_generated_reference_registry(
             context,
             load_character_registry(context.project.root, context.settings.get("characters")),
@@ -85,9 +97,14 @@ class ContinuityStage:
                 reference_set_ids=reference_set_ids,
             )
             bindings.append(binding)
+            prompt = _prompt_with_identity_reference_rule(
+                request.prompt,
+                reference_images=reference_images,
+            )
             requests.append(
                 replace(
                     request,
+                    prompt=prompt,
                     metadata={
                         **request.metadata,
                         "character_ids": character_ids,
@@ -111,6 +128,7 @@ class ContinuityStage:
                         ),
                         "continuity_character_prominence": request.metadata.get("character_prominence", {}),
                         "continuity_face_visibility": request.metadata.get("character_face_visibility", {}),
+                        **_identity_reference_metadata(reference_images),
                     },
                 )
             )
@@ -131,6 +149,60 @@ class ContinuityStage:
         return updated.with_artifact("continuity_proof", proof)
 
 
+def _apply_existing_continuity_to_requests(state: PipelineState) -> PipelineState:
+    if state.assets is None or state.continuity is None:
+        return state
+    bindings = {binding.request_id: binding for binding in state.continuity.bindings}
+    profiles = {profile.character_id: profile for profile in state.continuity.characters}
+    requests = []
+    changed = False
+    for request in state.assets.requests:
+        binding = bindings.get(request.request_id)
+        if binding is None:
+            requests.append(request)
+            continue
+        bound_profiles = tuple(profiles[character_id] for character_id in binding.character_ids if character_id in profiles)
+        reference_images = tuple(binding.reference_images)
+        prompt = _prompt_with_identity_reference_rule(request.prompt, reference_images=reference_images)
+        metadata = {
+            **request.metadata,
+            "character_ids": tuple(binding.character_ids),
+            "continuity_lock": binding.lock,
+            "reference_images": reference_images,
+            "reference_set_ids": tuple(binding.reference_set_ids),
+            "character_reference_images": {
+                profile.character_id: profile.reference_images
+                for profile in bound_profiles
+                if profile.reference_images
+            },
+            "character_reference_set_ids": {
+                profile.character_id: profile.reference_set_id
+                for profile in bound_profiles
+                if profile.reference_set_id is not None
+            },
+            "continuity_profile_sources": tuple(profile.source for profile in bound_profiles),
+            "continuity_reference_ready": all(
+                bool(profile.reference_images) and profile.status != "rejected"
+                for profile in bound_profiles
+            ),
+            "continuity_character_prominence": request.metadata.get("character_prominence", {}),
+            "continuity_face_visibility": request.metadata.get("character_face_visibility", {}),
+            **_identity_reference_metadata(reference_images),
+        }
+        rebound = replace(request, prompt=prompt, metadata=metadata)
+        changed = changed or rebound != request
+        requests.append(rebound)
+    if not changed:
+        return state
+    return state.with_assets(
+        AssetPlan(
+            requests=tuple(requests),
+            assets=state.assets.assets,
+            metadata=state.assets.metadata,
+        )
+    )
+
+
 def _character_ids(metadata: dict) -> tuple[str, ...]:
     raw = metadata.get("character_ids", metadata.get("visible_characters", ()))
     if isinstance(raw, str):
@@ -144,6 +216,28 @@ def _character_ids(metadata: dict) -> tuple[str, ...]:
 def _highest_lock(locks: tuple[str, ...]) -> str:
     order = {"none": 0, "soft": 1, "high": 2}
     return max(locks, key=lambda lock: order[lock]) if locks else "none"
+
+
+def _prompt_with_identity_reference_rule(prompt: str | None, *, reference_images: tuple[str, ...]) -> str | None:
+    if not prompt or not reference_images:
+        return prompt
+    if _has_identity_reference_rule(prompt):
+        return prompt
+    return f"{prompt}\n\n{IDENTITY_ONLY_REFERENCE_RULE}"
+
+
+def _has_identity_reference_rule(prompt: str) -> bool:
+    lowered = prompt.lower()
+    return "character reference rule:" in lowered and "identity continuity" in lowered
+
+
+def _identity_reference_metadata(reference_images: tuple[str, ...]) -> dict[str, str]:
+    if not reference_images:
+        return {}
+    return {
+        "character_reference_mode": "identity_only",
+        "character_reference_rule": IDENTITY_ONLY_REFERENCE_RULE,
+    }
 
 
 def _production_character_registry(state: PipelineState, configured: CharacterRegistry) -> CharacterRegistry:

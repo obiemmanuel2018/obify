@@ -9,7 +9,9 @@ from typing import Protocol
 
 from obify.domain import AssetRef, AssetRequest
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.state import PipelineState
+from obify.progress import progress_event
 from obify.quality.thumbnails import publish_package_with_thumbnail_assets
 from obify.storage import ArtifactRef
 
@@ -283,24 +285,108 @@ class AssetStage:
         if state.assets is None or not state.assets.requests:
             return state
 
-        existing_assets = tuple(asset for asset in state.assets.assets if _asset_ref_available(context, asset))
+        requests_by_id = {request.request_id: request for request in state.assets.requests}
+        existing_assets = tuple(
+            _inspect_image_asset(context, requests_by_id.get(asset.asset_id), asset)
+            for asset in state.assets.assets
+            if _asset_ref_available(context, asset)
+        )
         stale_asset_count = len(state.assets.assets) - len(existing_assets)
+        existing_assets_by_id = {asset.asset_id: asset for asset in existing_assets}
         existing_ids = {asset.asset_id for asset in existing_assets}
         decisions_by_request = _decisions_by_request(state)
         generated_assets: list[AssetRef] = []
         updated = state
-        for request in state.assets.requests:
+        total_requests = len(state.assets.requests)
+        emit_stage_activity(
+            context,
+            stage="assets",
+            action="preparing asset requests",
+            subject=f"{total_requests} request(s)",
+            detail=f"{len(existing_assets)} already resolved, {stale_asset_count} stale, provider={self.provider.name}",
+            prefix="Asset Generator",
+            metadata={
+                "total": total_requests,
+                "existing": len(existing_assets),
+                "stale": stale_asset_count,
+                "provider": self.provider.name,
+            },
+        )
+        for index, request in enumerate(state.assets.requests, start=1):
             if request.request_id in existing_ids:
+                _emit_asset_request_event(
+                    context,
+                    "asset_request_skipped",
+                    request,
+                    index=index,
+                    total=total_requests,
+                    action="reuse",
+                    provider=self.provider.name,
+                    asset=existing_assets_by_id.get(request.request_id),
+                    reason="already_resolved",
+                )
                 continue
             decision = decisions_by_request.get(request.request_id)
             if request.metadata.get("asset_decision_kind") == "blocked":
+                _emit_asset_request_event(
+                    context,
+                    "asset_request_skipped",
+                    request,
+                    index=index,
+                    total=total_requests,
+                    action="blocked",
+                    provider=self.provider.name,
+                    decision=decision,
+                    reason=str(request.metadata.get("asset_decision_reason") or "blocked_by_asset_decision"),
+                )
                 continue
             output_path = _output_path(context, request, provider=self.provider)
-            imported_asset = _import_asset(context, request, output_path, decision=decision)
-            cached_asset = None if imported_asset is not None else _cached_asset(context, request, output_path, provider=self.provider)
-            asset = imported_asset or cached_asset or self.provider.generate(request, output_path)
+            planned_action = _planned_asset_action(request)
+            _emit_asset_request_event(
+                context,
+                "asset_request_started",
+                request,
+                index=index,
+                total=total_requests,
+                action=planned_action,
+                provider=self.provider.name,
+                output_path=output_path,
+                decision=decision,
+            )
+            try:
+                imported_asset = _import_asset(context, request, output_path, decision=decision)
+                cached_asset = None if imported_asset is not None else _cached_asset(context, request, output_path, provider=self.provider)
+                action = "import" if imported_asset is not None else "cache" if cached_asset is not None else "generate"
+                asset = imported_asset or cached_asset or self.provider.generate(request, output_path)
+                asset = _inspect_image_asset(context, request, asset)
+            except Exception as exc:
+                _emit_asset_request_event(
+                    context,
+                    "asset_request_failed",
+                    request,
+                    index=index,
+                    total=total_requests,
+                    action=planned_action,
+                    provider=self.provider.name,
+                    output_path=output_path,
+                    decision=decision,
+                    error=exc,
+                )
+                raise
             relative_asset = _relative_asset(context, _asset_with_decision(asset, decision, request))
             generated_assets.append(relative_asset)
+            _emit_asset_request_event(
+                context,
+                "asset_request_finished",
+                request,
+                index=index,
+                total=total_requests,
+                action=action,
+                provider=str(relative_asset.metadata.get("provider") or self.provider.name),
+                output_path=output_path,
+                asset=relative_asset,
+                decision=decision,
+            )
             updated = updated.with_registered_artifact(
                 ArtifactRef(
                     artifact_id=relative_asset.asset_id,
@@ -341,6 +427,146 @@ class AssetStage:
         return updated
 
 
+def _emit_asset_request_event(
+    context: PipelineContext,
+    event_type: str,
+    request: AssetRequest,
+    *,
+    index: int,
+    total: int,
+    action: str,
+    provider: str,
+    output_path: Path | None = None,
+    asset: AssetRef | None = None,
+    decision: object | None = None,
+    reason: str | None = None,
+    error: BaseException | None = None,
+) -> None:
+    progress = context.progress
+    if progress is None:
+        return
+    metadata = _asset_request_metadata(
+        context,
+        request,
+        index=index,
+        total=total,
+        action=action,
+        provider=provider,
+        output_path=output_path,
+        asset=asset,
+        decision=decision,
+        reason=reason,
+        error=error,
+    )
+    progress.emit(
+        progress_event(
+            event_type,  # type: ignore[arg-type]
+            _asset_event_message(event_type, metadata),
+            stage="assets",
+            metadata=metadata,
+        )
+    )
+
+
+def _asset_request_metadata(
+    context: PipelineContext,
+    request: AssetRequest,
+    *,
+    index: int,
+    total: int,
+    action: str,
+    provider: str,
+    output_path: Path | None,
+    asset: AssetRef | None,
+    decision: object | None,
+    reason: str | None,
+    error: BaseException | None,
+) -> dict[str, object]:
+    metadata: dict[str, object] = {
+        "request_id": request.request_id,
+        "kind": request.kind,
+        "index": index,
+        "total": total,
+        "action": action,
+        "provider": provider,
+        "scene_id": request.scene_id,
+        "beat_id": request.beat_id,
+        "script_segment_id": request.script_segment_id,
+        "clip_id": request.metadata.get("clip_id"),
+        "request_stage": request.metadata.get("stage"),
+        "decision_id": request.metadata.get("asset_decision_id"),
+        "decision_kind": request.metadata.get("asset_decision_kind"),
+        "decision_reason": request.metadata.get("asset_decision_reason"),
+        "source_path": request.metadata.get("source_path"),
+        "source_hint": request.metadata.get("source_hint"),
+        "reference_image_count": len(_request_reference_images(request)),
+        "visible_characters": request.metadata.get("visible_characters") or request.metadata.get("character_ids"),
+        "prompt_preview": _prompt_preview(request.prompt),
+    }
+    if output_path is not None:
+        metadata["output_path"] = context.project.relative_path(output_path)
+        metadata["output_path_absolute"] = str(output_path)
+    if decision is not None:
+        metadata["decision_estimated_cost"] = getattr(decision, "estimated_cost", None)
+        metadata["decision_source_path"] = getattr(decision, "source_path", None)
+    if asset is not None:
+        metadata.update(
+            {
+                "asset_id": asset.asset_id,
+                "asset_path": asset.path,
+                "asset_status": asset.status,
+                "duration_sec": asset.duration_sec,
+                "width": asset.width,
+                "height": asset.height,
+                "cached": asset.metadata.get("cached") is True,
+                "imported": asset.metadata.get("imported") is True,
+                "placeholder": asset.metadata.get("placeholder") is True,
+                "image_normalized": asset.metadata.get("image_normalized"),
+                "asset_provider": asset.metadata.get("provider"),
+            }
+        )
+    if reason:
+        metadata["reason"] = reason
+    if error is not None:
+        metadata["error"] = str(error)
+    return {key: value for key, value in metadata.items() if value not in (None, "", (), [])}
+
+
+def _asset_event_message(event_type: str, metadata: dict[str, object]) -> str:
+    request_id = str(metadata.get("request_id") or "asset")
+    kind = str(metadata.get("kind") or "asset")
+    action = str(metadata.get("action") or "process")
+    progress = f"{metadata.get('index')}/{metadata.get('total')}"
+    if event_type == "asset_request_started":
+        return f"Asset {progress} {action} started: {request_id} [{kind}]"
+    if event_type == "asset_request_finished":
+        return f"Asset {progress} {action} finished: {request_id} [{kind}]"
+    if event_type == "asset_request_skipped":
+        reason = metadata.get("reason") or action
+        return f"Asset {progress} skipped: {request_id} [{kind}] ({reason})"
+    if event_type == "asset_request_failed":
+        return f"Asset {progress} failed: {request_id} [{kind}]"
+    return f"Asset {progress}: {request_id} [{kind}]"
+
+
+def _planned_asset_action(request: AssetRequest) -> str:
+    decision_kind = request.metadata.get("asset_decision_kind")
+    if isinstance(decision_kind, str) and decision_kind:
+        return decision_kind
+    if _import_source_path(request) is not None:
+        return "import"
+    return "generate"
+
+
+def _prompt_preview(value: str | None, *, limit: int = 180) -> str | None:
+    if value is None:
+        return None
+    text = " ".join(value.split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3].rstrip() + "..."
+
+
 def _placeholder_asset_count(assets: tuple[AssetRef, ...]) -> int:
     return sum(1 for asset in assets if asset.metadata.get("placeholder") is True)
 
@@ -351,6 +577,50 @@ def _imported_asset_count(assets: tuple[AssetRef, ...]) -> int:
 
 def _real_media_asset_count(assets: tuple[AssetRef, ...]) -> int:
     return sum(1 for asset in assets if asset.metadata.get("placeholder") is not True)
+
+
+def _inspect_image_asset(context: PipelineContext, request: AssetRequest | None, asset: AssetRef) -> AssetRef:
+    if asset.kind != "image":
+        return asset
+    if request is not None and request.kind != "image":
+        return asset
+    if asset.metadata.get("placeholder") is True:
+        return asset
+    path = context.project.resolve(asset.path)
+    if not _is_supported_image_path(path) or not path.exists() or path.stat().st_size <= 0:
+        return asset
+    try:
+        from PIL import Image, ImageOps, UnidentifiedImageError
+    except ImportError:
+        return asset
+
+    try:
+        with Image.open(path) as opened:
+            image = ImageOps.exif_transpose(opened)
+            source_width, source_height = image.size
+            if source_width <= 0 or source_height <= 0:
+                return asset
+    except (OSError, ValueError, UnidentifiedImageError):
+        return asset
+
+    return AssetRef(
+        asset_id=asset.asset_id,
+        kind=asset.kind,
+        path=asset.path,
+        scene_id=asset.scene_id,
+        beat_id=asset.beat_id,
+        status=asset.status,
+        duration_sec=asset.duration_sec,
+        width=source_width,
+        height=source_height,
+        metadata={
+            **asset.metadata,
+            "image_inspected": True,
+            "image_original_width": source_width,
+            "image_original_height": source_height,
+            "image_normalized": False,
+        },
+    )
 
 
 def _output_path(context: PipelineContext, request: AssetRequest, *, provider: AssetProvider) -> Path:
@@ -451,6 +721,35 @@ def _asset_ref_available(context: PipelineContext, asset: AssetRef) -> bool:
     return path.exists() and path.stat().st_size > 0
 
 
+def _asset_satisfies_request(context: PipelineContext, request: AssetRequest | None, asset: AssetRef) -> bool:
+    if request is None:
+        return True
+    reference_count = len(_request_reference_images(request))
+    if reference_count <= 0:
+        return True
+    metadata = asset.metadata or {}
+    asset_reference_count = _int_value(metadata.get("reference_image_count") or metadata.get("reference_count"))
+    if asset_reference_count < reference_count:
+        return False
+    return metadata.get("reference_model_used") is True or metadata.get("character_reference_rule_applied") is True
+
+
+def _request_reference_images(request: AssetRequest) -> tuple[str, ...]:
+    raw = request.metadata.get("reference_images") or ()
+    if isinstance(raw, str):
+        raw = (raw,)
+    if isinstance(raw, (list, tuple)):
+        return tuple(str(path).strip() for path in raw if str(path).strip())
+    return ()
+
+
+def _int_value(value: object) -> int:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+
+
 def _decisions_by_request(state: PipelineState) -> dict[str, object]:
     if state.asset_decisions is None:
         return {}
@@ -492,6 +791,11 @@ def _request_metadata_for_asset(request: AssetRequest) -> dict[str, object]:
         "concept_id",
         "overlay_text",
         "source_hint",
+        "source_asset_id",
+        "reference_images",
+        "thumbnail_style_lock",
+        "visual_director_prompt",
+        "visual_director_negative_prompt",
         "width",
         "height",
         "aspect_ratio",

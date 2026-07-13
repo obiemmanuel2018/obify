@@ -15,8 +15,9 @@ from obify.agents import (
 )
 from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec, run_agent_with_timeout
 from obify.domain import ScriptPlan, ScriptSegment, VoiceoverChunk, VoiceoverChunkPlan
-from obify.generation.elevenlabs_tags import elevenlabs_v3_tag_guide_for_agent
+from obify.generation.providers.elevenlabs.tags import elevenlabs_v3_tag_guide_for_agent
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.state import PipelineState
 
 
@@ -73,10 +74,26 @@ class VoiceoverDirectionStage:
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         if state.voiceover_chunks is not None:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="reusing voice direction",
+                subject=f"{len(state.voiceover_chunks.chunks)} chunk(s)",
+                detail=f"mode={state.voiceover_chunks.mode}",
+                prefix="Voice Director",
+            )
             return state
 
         script = state.require_script()
         config = _voiceover_config(context.settings)
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="formatting narration",
+            subject=f"{len(script.segments)} segment(s)",
+            detail=f"mode={config['mode']}",
+            prefix="Voice Director",
+        )
         directed_segments = tuple(_direct_segment(segment) for segment in script.segments)
         directed_script = replace(
             script,
@@ -92,11 +109,27 @@ class VoiceoverDirectionStage:
         )
         chunk_plan = _chunk_plan(directed_script, config=config)
         if self.agents is not None and self.agents.get("voice_director") is not None:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="asking voice director",
+                subject=f"{len(chunk_plan.chunks)} chunk(s)",
+                detail="agent performance pass",
+                prefix="Voice Director",
+            )
             chunk_plan, directed_script = self._agent_chunk_plan(
                 context,
                 directed_script,
                 chunk_plan,
             )
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="prepared voice chunks",
+            subject=f"{len(chunk_plan.chunks)} chunk(s)",
+            detail=f"mode={chunk_plan.mode}",
+            prefix="Voice Director",
+        )
         return state.with_script(directed_script).with_voiceover_chunks(chunk_plan)
 
     def _agent_chunk_plan(

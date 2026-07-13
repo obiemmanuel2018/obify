@@ -12,7 +12,10 @@ from obify.domain import (
     AssemblyPlan,
     AssetDecisionPlan,
     AssetPlan,
+    CharacterProfile,
+    Clip,
     ClipPlan,
+    ContinuityBinding,
     ContinuityPlan,
     EditorialPlan,
     EpisodePlan,
@@ -577,7 +580,7 @@ def _available_plan_names(context: PipelineContext) -> tuple[str, ...]:
 
 
 def _read_json(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
 def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineState:
@@ -732,6 +735,7 @@ def _dataclass_from_dict(model: type[Any], data: Any) -> Any:
         return data
     if not isinstance(data, dict):
         raise PipelineRehydrationError(f"{model.__name__} must be loaded from an object.")
+    data = _migrate_legacy_dataclass_payload(model, data)
     field_map = {field.name: field for field in fields(model)}
     type_hints = get_type_hints(model)
     unknown = sorted(set(data) - set(field_map))
@@ -745,6 +749,28 @@ def _dataclass_from_dict(model: type[Any], data: Any) -> Any:
             raise PipelineRehydrationError(f"{model.__name__} is missing required field {name!r}.")
         values[name] = _coerce_value(type_hints.get(name, field.type), data[name])
     return model(**values)
+
+
+def _migrate_legacy_dataclass_payload(model: type[Any], data: dict[str, Any]) -> dict[str, Any]:
+    legacy_character_reference_keys = ("character_reference_mode", "character_reference_rule")
+    if model is Clip:
+        present = {key: data[key] for key in legacy_character_reference_keys if key in data}
+        if present:
+            migrated = dict(data)
+            metadata = dict(migrated.get("metadata") or {})
+            for key, value in present.items():
+                metadata.setdefault(key, value)
+                migrated.pop(key, None)
+            migrated["metadata"] = metadata
+            return migrated
+    if model in (CharacterProfile, ContinuityBinding) and any(
+        key in data for key in legacy_character_reference_keys
+    ):
+        migrated = dict(data)
+        for key in legacy_character_reference_keys:
+            migrated.pop(key, None)
+        return migrated
+    return data
 
 
 def _coerce_value(annotation: Any, value: Any) -> Any:

@@ -1,3 +1,5 @@
+"""ElevenLabs v3 voice-direction tag guidance."""
+
 from __future__ import annotations
 
 

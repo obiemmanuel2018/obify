@@ -18,7 +18,7 @@ class ManifestStore:
         return path
 
     def read_json(self, path: Path) -> Any:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig"))
 
     def exists(self, path: Path) -> bool:
         return path.exists()

@@ -6,6 +6,7 @@ from pathlib import Path
 from obify.agents import AgentContractError, AgentInput, AgentRegistry, agent_failure_diagnostic, validated_intent
 from obify.domain import ReviewFinding, ReviewReport
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_activity import emit_file_written, emit_stage_activity
 from obify.pipeline.stage_cache import STAGE_INPUT_ATTRS, state_attrs_stage_cache_fingerprint
 from obify.pipeline.state import PipelineState
 from obify.quality.source_grounding import (
@@ -37,10 +38,26 @@ class ReviewStage:
         )
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="checking source grounding",
+            subject=context.episode_id,
+            prefix="Review",
+        )
         source_grounding_report = build_source_grounding_report(state)
         source_grounding_path = context.cache.review_artifact("source-grounding")
         context.manifests.write_json(source_grounding_path, source_grounding_report)
+        emit_file_written(context, stage=self.name, kind="log", path=source_grounding_path)
         base_findings = tuple(_findings(state, source_grounding_report))
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="checking deterministic findings",
+            subject=f"{len(base_findings)} finding(s)",
+            detail=f"source_grounding={source_grounding_report.get('status') or 'unknown'}",
+            prefix="Review",
+        )
         agent_review = self._agent_review(
             context=context,
             state=state,
@@ -52,6 +69,15 @@ class ReviewStage:
             self.enforce_quality_reviewer and agent_review["status"] == "revise"
         )
         passed = not any(finding.severity == "error" for finding in findings) and not agent_blocks
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="completed publish review",
+            subject="passed" if passed else "needs attention",
+            detail=f"errors={sum(1 for finding in findings if finding.severity == 'error')} warnings={sum(1 for finding in findings if finding.severity == 'warning')}",
+            status="done" if passed else "failed",
+            prefix="Review",
+        )
         report = ReviewReport(
             passed=passed,
             findings=findings,

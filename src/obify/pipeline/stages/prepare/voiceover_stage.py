@@ -16,6 +16,7 @@ from obify.domain import (
 )
 from obify.domain.timing import TimingPlan
 from obify.generation.voiceover_alignment import alignment_from_provider_metadata
+from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 from obify.storage import ArtifactRef
@@ -68,6 +69,14 @@ class VoiceoverStage:
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         if state.timing is not None and state.timing.voiceover is not None:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="reusing existing voiceover",
+                subject=state.timing.voiceover.asset_id,
+                detail=f"duration {state.timing.voiceover.duration_sec:.1f}s",
+                prefix="Voiceover",
+            )
             return state
 
         context.ensure_structure()
@@ -75,6 +84,15 @@ class VoiceoverStage:
         suffix = _output_suffix(self.provider)
         output_path = context.cache.asset_artifact("voiceover", f"voiceover{suffix}")
         if _should_execute_chunks(state):
+            chunk_count = len(state.voiceover_chunks.chunks) if state.voiceover_chunks is not None else 0
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="preparing chunked narration",
+                subject=f"{chunk_count} chunk(s)",
+                detail=f"provider={getattr(self.provider, 'name', 'unknown')}",
+                prefix="Voiceover",
+            )
             voiceover, alignment = _chunked_voiceover(
                 context=context,
                 state=state,
@@ -85,6 +103,14 @@ class VoiceoverStage:
             )
         else:
             cached_voiceover = _cached_voiceover(script, output_path, provider=self.provider)
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="reusing cached narration" if cached_voiceover is not None else "generating narration",
+                subject=context.project.relative_path(output_path),
+                detail=f"provider={getattr(self.provider, 'name', 'unknown')}",
+                prefix="Voiceover",
+            )
             voiceover = _voiceover_with_required_alignment(
                 script=script,
                 output_path=output_path,
@@ -99,6 +125,14 @@ class VoiceoverStage:
             raise ValueError(
                 "Voiceover alignment is required for this provider, but no usable ElevenLabs word timing was available."
             )
+        emit_stage_activity(
+            context,
+            stage=self.name,
+            action="prepared narration timing",
+            subject=context.project.relative_path(Path(relative_voiceover.path)),
+            detail=f"duration {relative_voiceover.duration_sec:.1f}s alignment={alignment.source if alignment is not None else 'none'}",
+            prefix="Voiceover",
+        )
         timing = TimingPlan(
             duration_sec=relative_voiceover.duration_sec,
             source="voiceover",
@@ -160,6 +194,16 @@ def _chunked_voiceover(
             chunk_output,
             provider=provider,
             fingerprint=fingerprint,
+        )
+        target_detail = f"target {chunk.target_duration_sec:.1f}s" if chunk.target_duration_sec is not None else None
+        emit_stage_activity(
+            context,
+            stage="voiceover",
+            action="reusing voice chunk" if cached_chunk is not None else "generating voice chunk",
+            subject=chunk.chunk_id,
+            progress=f"{index + 1}/{len(chunks)}",
+            detail=target_detail,
+            prefix="Voiceover",
         )
         chunk_voiceover = _voiceover_with_required_alignment(
             script=chunk_script,

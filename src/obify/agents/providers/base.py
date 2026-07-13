@@ -259,6 +259,12 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "Use visual_beat_role, visual_beat_reason, clip_purpose, visual_moment, and narration_anchor "
                 "to make every clip visually distinct while preserving scene continuity."
             ),
+            "prompt_hygiene_rule": (
+                "Use compact style anchors, one hero subject, and two to four supporting props. "
+                "For illustrated identities, do not use photo, photographic, photorealistic, or photorealism "
+                "as positive style language. Any documents, maps, calendars, apps, receipts, or screens "
+                "must be blank, abstract, or unreadable unless legible source text is explicitly required."
+            ),
             "decision_rule": "reuse/import only when a concrete source_path is already available; otherwise choose generate",
         }
     if role == "motion_director":
@@ -330,12 +336,39 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "alternate_titles": "array of paste-ready YouTube titles",
             "thumbnail_concepts": (
                 "non-empty array of {concept_id, overlay_text, visual_direction, source_hint, rationale}; "
-                "overlay_text should usually be 2 to 5 words"
+                "return exactly context.thumbnail_concept_target distinct concepts when supplied, otherwise 3; "
+                "overlay_text should usually be 1 to 4 complete words"
             ),
             "optional_fields": ("hashtags", "tags", "pinned_comment", "packaging_rationale", "warnings"),
+            "tag_strategy_rule": (
+                "Tags should be flexible YouTube discovery phrases from the actual topic, audience problem, research "
+                "terms, and source context. Prefer multi-word search phrases; avoid generic adjectives such as clear, "
+                "personal, cinematic, practical, documentary, or explainer. Hashtags should be 3-5 concise topic or "
+                "community labels, not mood labels."
+            ),
+            "psychology_rule": (
+                "Act as a high-level YouTube packaging psychologist. Use a truthful angle such as identity tension, "
+                "contradiction, hidden mechanism, relief promise, mistake correction, or unfinished question. The "
+                "title, thumbnail overlay, and first two description lines should work as one click promise."
+            ),
+            "title_thumbnail_pair_rule": (
+                "Create title and thumbnail concepts as paired promises. The overlay should intensify the title "
+                "with emotional pressure or a question; it must not be a truncated title prefix."
+            ),
+            "description_opening_rule": (
+                "The first public line should name the viewer's felt problem, contradiction, or question. The second "
+                "line should promise the hidden explanation or mental model."
+            ),
+            "description_boundary": (
+                "Return only public opening/body copy in description. Do not include Chapters, Sources, Links, "
+                "hashtags, subscribe CTAs, upload checklist language, or other metadata sections; Obify appends "
+                "those sections exactly once in the final upload description."
+            ),
             "quality_bar": (
                 "Package the finished episode with a truthful click promise, a strong first two description lines, "
-                "mobile-readable thumbnail concepts, and channel-safe language. Do not invent facts or visual moments."
+                "mobile-readable thumbnail concepts, and channel-safe language. Write natural public YouTube copy, "
+                "not internal production notes. Avoid phrases like viewer-centered, documentary explainer, direct "
+                "explainer, upload package, retention, or production brief. Do not invent facts or visual moments."
             ),
         }
     return {"required_intent_fields": ()}

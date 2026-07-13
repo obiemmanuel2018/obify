@@ -39,6 +39,14 @@ class ThumbnailSettings:
         return "16:9"
 
 
+@dataclass(frozen=True)
+class ThumbnailSourceContext:
+    reference_images: tuple[str, ...] = ()
+    source_asset_id: str | None = None
+    source_prompt: str | None = None
+    negative_prompt: str | None = None
+
+
 def resolve_thumbnail_settings(settings: dict[str, Any]) -> ThumbnailSettings:
     raw_publish = settings.get("publish")
     publish = raw_publish if isinstance(raw_publish, dict) else {}
@@ -153,7 +161,13 @@ def generate_thumbnail_candidates(
     )
 
 
-def thumbnail_asset_requests(package: PublishPackage, *, settings: dict[str, Any]) -> tuple[AssetRequest, ...]:
+def thumbnail_asset_requests(
+    package: PublishPackage,
+    *,
+    settings: dict[str, Any],
+    project_root: Path | None = None,
+    source_assets: tuple[AssetRef, ...] = (),
+) -> tuple[AssetRequest, ...]:
     """Create normal image asset requests for upload thumbnail candidates."""
 
     thumbnail_settings = resolve_thumbnail_settings(settings)
@@ -162,7 +176,16 @@ def thumbnail_asset_requests(package: PublishPackage, *, settings: dict[str, Any
     for index in range(1, thumbnail_settings.candidate_count + 1):
         concept = concepts[(index - 1) % len(concepts)] if concepts else _fallback_concept(package, index)
         candidate_id = f"thumbnail-{index:02d}"
-        requests.append(_thumbnail_asset_request(package, concept, candidate_id=candidate_id, settings=thumbnail_settings))
+        source_context = _thumbnail_source_context(concept, source_assets=source_assets, project_root=project_root)
+        requests.append(
+            _thumbnail_asset_request(
+                package,
+                concept,
+                candidate_id=candidate_id,
+                settings=thumbnail_settings,
+                source_context=source_context,
+            )
+        )
     return tuple(requests)
 
 
@@ -231,12 +254,14 @@ def _thumbnail_asset_request(
     *,
     candidate_id: str,
     settings: ThumbnailSettings,
+    source_context: ThumbnailSourceContext | None = None,
 ) -> AssetRequest:
+    source_context = source_context or ThumbnailSourceContext()
     return AssetRequest(
         request_id=candidate_id,
         kind="image",
-        prompt=_thumbnail_prompt(package, concept, settings=settings),
-        style_tags=("youtube_thumbnail", "publish_thumbnail", settings.aspect_ratio),
+        prompt=_thumbnail_prompt(package, concept, settings=settings, source_context=source_context),
+        style_tags=("youtube_thumbnail", "publish_thumbnail", "episode_visual_style", settings.aspect_ratio),
         metadata={
             "stage": "thumbnail",
             "publish_thumbnail": True,
@@ -244,6 +269,11 @@ def _thumbnail_asset_request(
             "concept_id": concept.concept_id,
             "overlay_text": concept.overlay_text,
             "source_hint": concept.source_hint,
+            "source_asset_id": source_context.source_asset_id,
+            "reference_images": source_context.reference_images,
+            "thumbnail_style_lock": "match_episode_visual_director_style",
+            "visual_director_prompt": source_context.source_prompt,
+            "visual_director_negative_prompt": source_context.negative_prompt,
             "width": settings.width,
             "height": settings.height,
             "aspect_ratio": settings.aspect_ratio,
@@ -260,21 +290,194 @@ def _thumbnail_provider_name(assets: tuple[AssetRef, ...]) -> str:
     return providers[0] if providers else "asset_provider"
 
 
-def _thumbnail_prompt(package: PublishPackage, concept: ThumbnailConcept, *, settings: ThumbnailSettings) -> str:
+def _thumbnail_prompt(
+    package: PublishPackage,
+    concept: ThumbnailConcept,
+    *,
+    settings: ThumbnailSettings,
+    source_context: ThumbnailSourceContext | None = None,
+) -> str:
+    source_context = source_context or ThumbnailSourceContext()
+    thumbnail_style = _thumbnail_style(package)
+    overlay_style = _thumbnail_overlay_style(package)
     lines = [
-        "Create a high-retention YouTube thumbnail image.",
+        "Create a high-retention YouTube thumbnail image in the exact established episode visual style.",
         f"Canvas: {settings.width}x{settings.height}, {settings.aspect_ratio} aspect ratio.",
         f"Video title: {package.title}.",
+        (
+            "Style lock: match Obify's virtual director look for this episode: mature editorial documentary "
+            "illustration, crisp ink outlines, muted blue/charcoal/currency-green palette, soft shadow depth, "
+            "stylized semi-realistic recurring viewer avatar, clean symbolic money props."
+        ),
+        (
+            "Do not switch to live-action realism, photorealistic stock photography, generic cinematic portrait, "
+            "glossy ad lighting, or random city-window silhouette imagery."
+        ),
         f"Visual direction: {concept.visual_direction}.",
-        f"Overlay text to reserve space for: {concept.overlay_text}.",
-        "Make one clear emotional subject, strong contrast, simple silhouette, and clean negative space for later text overlay.",
-        "Do not include readable text, logos, watermarks, UI, subtitles, captions, or random typography inside the generated image.",
+        f'Render this exact thumbnail overlay text on the image: "{concept.overlay_text}".',
+        (
+            "Text contract: copy the quoted overlay text character-for-character. Do not paraphrase it, "
+            "translate it, add words, remove words, change punctuation, or invent any other lettering."
+        ),
+        "Typography hierarchy: the main subject is the first focal point; the overlay text is a clear secondary focal point.",
+        (
+            "Mobile readability without oversizing: use bold high-contrast letters, but keep the full text block compact, "
+            "with generous padding and no cropped letters."
+        ),
+        (
+            "Text scale limit: the overlay text block should take roughly 25-35% of the canvas width and no more than "
+            "about half the canvas height; never let typography dominate the subject."
+        ),
+        f"Overlay typography direction: {overlay_style}.",
+        (
+            "Professional YouTube layout: split the canvas into two strong zones: one large expressive subject or "
+            "symbolic money prop on one side, and a compact exact overlay text block on the opposite side."
+        ),
+        (
+            "Callout device: add one thick, hand-drawn curved arrow, circle, or underline only when it clarifies the "
+            "click idea; the callout should point from the text area toward the subject or money clue."
+        ),
+        (
+            "Negative space: prefer a clean light or uncluttered background behind the text when it fits the episode "
+            "style, with no busy scenery competing with the words."
+        ),
+        "Avoid poster-block typography, huge stacked headline walls, oversized bordered text boxes, and edge-to-edge lettering.",
+        (
+            "Composition: keep one clear emotional subject, strong contrast, simple silhouette, and enough "
+            "uncluttered space around the overlay so the words remain instantly readable."
+        ),
+        "Do not include extra readable text, logos, watermarks, UI, subtitles, captions, or random typography.",
     ]
+    if thumbnail_style:
+        lines.append(f"Channel thumbnail style: {thumbnail_style}.")
+    if source_context.reference_images:
+        lines.append(
+            "Use the supplied reference image(s) as binding style, character, palette, and setting reference; "
+            "recompose for a thumbnail, but keep the same illustrated visual world."
+        )
+    if source_context.source_prompt:
+        lines.append(f"Episode source visual prompt to match: {_short_prompt(source_context.source_prompt)}")
+    if source_context.negative_prompt:
+        lines.append(f"Also avoid: {_short_prompt(source_context.negative_prompt)}")
     if concept.source_hint:
         lines.append(f"Source/reference hint: {concept.source_hint}.")
     if concept.rationale:
         lines.append(f"Why this should work: {concept.rationale}.")
     return "\n".join(lines)
+
+
+def _thumbnail_source_context(
+    concept: ThumbnailConcept,
+    *,
+    source_assets: tuple[AssetRef, ...],
+    project_root: Path | None,
+) -> ThumbnailSourceContext:
+    source_asset = _source_asset_for_concept(concept, source_assets=source_assets)
+    reference_path = _reference_path_for_concept(concept, source_asset=source_asset, project_root=project_root)
+    metadata = source_asset.metadata if source_asset is not None else {}
+    return ThumbnailSourceContext(
+        reference_images=(reference_path,) if reference_path else (),
+        source_asset_id=source_asset.asset_id if source_asset is not None else None,
+        source_prompt=_optional_metadata_text(metadata.get("visual_director_prompt")),
+        negative_prompt=_optional_metadata_text(metadata.get("visual_director_negative_prompt")),
+    )
+
+
+def _source_asset_for_concept(concept: ThumbnailConcept, *, source_assets: tuple[AssetRef, ...]) -> AssetRef | None:
+    hint = _clean_path_hint(concept.source_hint)
+    if hint:
+        for asset in source_assets:
+            if asset.path.replace("\\", "/").endswith(hint):
+                return asset
+    for asset in source_assets:
+        if asset.kind == "image" and asset.metadata.get("stage") == "visual":
+            return asset
+    return None
+
+
+def _reference_path_for_concept(
+    concept: ThumbnailConcept,
+    *,
+    source_asset: AssetRef | None,
+    project_root: Path | None,
+) -> str | None:
+    candidates = []
+    hint = _clean_path_hint(concept.source_hint)
+    if hint:
+        candidates.append(hint)
+    if source_asset is not None:
+        candidates.append(source_asset.path)
+    for value in candidates:
+        path = Path(value)
+        if not path.is_absolute() and project_root is not None:
+            path = project_root / path
+        if path.exists() and path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
+            return path.as_posix()
+    return None
+
+
+def _clean_path_hint(value: str | None) -> str | None:
+    if not value:
+        return None
+    text = value.strip().replace("\\", "/").strip(" .")
+    if not text.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+        return None
+    return text
+
+
+def _thumbnail_style(package: PublishPackage) -> str:
+    template = package.metadata.get("publish_template")
+    if not isinstance(template, dict):
+        return ""
+    style = template.get("thumbnail_style")
+    if not isinstance(style, dict):
+        return ""
+    parts: list[str] = []
+    mood = style.get("mood")
+    overlay_words = style.get("overlay_words")
+    avoid = style.get("avoid")
+    if isinstance(mood, str) and mood.strip():
+        parts.append(f"mood {mood.strip()}")
+    if isinstance(overlay_words, str) and overlay_words.strip():
+        parts.append(f"overlay reserve {overlay_words.strip()} words")
+    if isinstance(avoid, (list, tuple)):
+        avoid_text = ", ".join(str(item).strip() for item in avoid if str(item).strip())
+        if avoid_text:
+            parts.append(f"avoid {avoid_text}")
+    return "; ".join(parts)
+
+
+def _thumbnail_overlay_style(package: PublishPackage) -> str:
+    template = package.metadata.get("publish_template")
+    style = template.get("thumbnail_style") if isinstance(template, dict) else None
+    style = style if isinstance(style, dict) else {}
+    position = _style_text(style.get("text_position"), default="left side")
+    color = _style_text(style.get("text_color"), default="warm off-white")
+    stroke = _style_text(style.get("stroke_color"), default="dark stroke or shadow")
+    font = _style_text(style.get("font"), default="bold condensed sans-serif")
+    return (
+        f"{font}; {color} letters; {stroke} for contrast; position on the {position}; "
+        "2 to 5 words, no tiny text, no misspellings, no extra words"
+    )
+
+
+def _style_text(value: Any, *, default: str) -> str:
+    if isinstance(value, str) and value.strip():
+        return " ".join(value.strip().split())
+    return default
+
+
+def _optional_metadata_text(value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return " ".join(value.split())
+    return None
+
+
+def _short_prompt(value: str, *, limit: int = 900) -> str:
+    text = " ".join(value.split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3].rstrip() + "..."
 
 
 def _write_thumbnail_png(

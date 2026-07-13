@@ -24,7 +24,7 @@ class AssetDecisionStage:
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         state = _with_prepare_thumbnail_requests(context, state, stage_name=self.name)
-        if state.asset_decisions is not None and _covers_requests(state):
+        if state.asset_decisions is not None and _covers_requests(context, state):
             return state
         if state.assets is None or not state.assets.requests:
             return state.with_asset_decisions(
@@ -45,7 +45,7 @@ class AssetDecisionStage:
                 context,
                 request,
                 index=index,
-                existing_asset_ids=frozenset(existing_assets),
+                existing_assets=existing_assets,
                 approved_media=approved_media,
             )
             decisions.append(decision)
@@ -90,8 +90,13 @@ def _with_prepare_thumbnail_requests(
 ) -> PipelineState:
     if state.publish_package is None:
         return state
-    thumbnail_requests = thumbnail_asset_requests(state.publish_package, settings=context.settings)
     existing = state.assets or AssetPlan()
+    thumbnail_requests = thumbnail_asset_requests(
+        state.publish_package,
+        settings=context.settings,
+        project_root=context.project.root,
+        source_assets=existing.assets,
+    )
     plan = AssetPlan(
         requests=(
             *(request for request in existing.requests if request.metadata.get("stage") != "thumbnail"),
@@ -114,12 +119,20 @@ def _with_prepare_thumbnail_requests(
     )
 
 
-def _covers_requests(state: PipelineState) -> bool:
+def _covers_requests(context: PipelineContext, state: PipelineState) -> bool:
     if state.assets is None or state.asset_decisions is None:
         return False
-    request_ids = {request.request_id for request in state.assets.requests}
-    decision_ids = {decision.request_id for decision in state.asset_decisions.decisions}
-    return request_ids.issubset(decision_ids)
+    decisions = {decision.request_id: decision for decision in state.asset_decisions.decisions}
+    assets = {asset.asset_id: asset for asset in state.assets.assets}
+    for request in state.assets.requests:
+        decision = decisions.get(request.request_id)
+        if decision is None:
+            return False
+        asset = assets.get(request.request_id)
+        if decision.kind in {"reuse", "cache"}:
+            if asset is None or not _asset_ref_available(context, asset):
+                return False
+    return True
 
 
 def _decision_for_request(
@@ -127,7 +140,7 @@ def _decision_for_request(
     request: AssetRequest,
     *,
     index: int,
-    existing_asset_ids: frozenset[str],
+    existing_assets: dict[str, Any],
     approved_media: tuple[dict[str, Any], ...],
 ) -> AssetDecision:
     force_regenerate = _force_regenerate_enabled(context.settings, request)
@@ -135,7 +148,8 @@ def _decision_for_request(
     source_path = _explicit_source_path(request)
     cached_path = _expected_cached_path(context, request)
 
-    if request.request_id in existing_asset_ids and not force_regenerate:
+    existing_asset = existing_assets.get(request.request_id)
+    if existing_asset is not None and not force_regenerate:
         return _decision(
             request,
             index=index,
@@ -209,7 +223,11 @@ def _decision_for_request(
             },
         )
 
-    if cached_path.exists() and cached_path.stat().st_size > 0 and not force_regenerate:
+    if (
+        cached_path.exists()
+        and cached_path.stat().st_size > 0
+        and not force_regenerate
+    ):
         return _decision(
             request,
             index=index,
@@ -334,6 +352,33 @@ def _asset_ref_available(context: PipelineContext, asset) -> bool:
     if not path.is_absolute():
         path = context.project.root / path
     return path.exists() and path.stat().st_size > 0
+
+
+def _asset_satisfies_reference_requirements(request: AssetRequest, asset: Any) -> bool:
+    reference_count = len(_request_reference_images(request))
+    if reference_count <= 0:
+        return True
+    metadata = getattr(asset, "metadata", {}) or {}
+    asset_reference_count = _int_value(metadata.get("reference_image_count") or metadata.get("reference_count"))
+    if asset_reference_count < reference_count:
+        return False
+    return metadata.get("reference_model_used") is True or metadata.get("character_reference_rule_applied") is True
+
+
+def _request_reference_images(request: AssetRequest) -> tuple[str, ...]:
+    raw = request.metadata.get("reference_images") or ()
+    if isinstance(raw, str):
+        raw = (raw,)
+    if isinstance(raw, (list, tuple)):
+        return tuple(str(path).strip() for path in raw if str(path).strip())
+    return ()
+
+
+def _int_value(value: object) -> int:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
 
 
 def _explicit_source_path(request: AssetRequest) -> str | None:

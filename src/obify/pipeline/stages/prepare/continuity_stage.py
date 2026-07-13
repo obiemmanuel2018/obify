@@ -20,10 +20,12 @@ class ContinuityError(ValueError):
 
 IDENTITY_ONLY_REFERENCE_RULE = (
     "Character reference rule: use supplied character reference image(s) only for identity continuity: "
-    "face structure, hair, wardrobe palette, and general silhouette. Do not copy the reference pose, "
-    "facial expression, gaze direction, stance, lighting, background, or framing. The character's "
-    "expression, posture, hands, camera angle, and focus must be newly composed for this scene and "
-    "must match the clip emotion."
+    "face structure, hair, age, and distinctive visual traits. Treat clothing in the reference as "
+    "non-binding context unless the prompt explicitly says to preserve that exact outfit. Choose wardrobe, "
+    "fabric, wear, and accessories that fit this scene's era, setting, weather, activity, and emotion. "
+    "Do not copy the reference pose, facial expression, gaze direction, stance, lighting, background, "
+    "framing, or outfit by default. The character's expression, posture, hands, camera angle, focus, "
+    "and clothing must be newly composed for this scene and must match the clip emotion."
 )
 
 
@@ -228,7 +230,12 @@ def _prompt_with_identity_reference_rule(prompt: str | None, *, reference_images
 
 def _has_identity_reference_rule(prompt: str) -> bool:
     lowered = prompt.lower()
-    return "character reference rule:" in lowered and "identity continuity" in lowered
+    return (
+        "character reference rule:" in lowered
+        and "identity continuity" in lowered
+        and "non-binding context" in lowered
+        and "clothing must be newly composed" in lowered
+    )
 
 
 def _identity_reference_metadata(reference_images: tuple[str, ...]) -> dict[str, str]:

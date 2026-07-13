@@ -205,7 +205,12 @@ from obify.generation.providers.elevenlabs import (
 )
 from obify.generation.providers.elevenlabs import ElevenLabsAudioProvider
 from obify.generation.providers.elevenlabs.tags import elevenlabs_v3_tag_guide_for_agent
-from obify.generation.providers.fal import FalImageProvider, FalSdkImageClient
+from obify.generation.providers.fal import (
+    FalImageProvider,
+    FalImageProviderError,
+    FalProviderError,
+    FalSdkImageClient,
+)
 from obify.motion.providers.fal import FalMotionProvider, FalMotionProviderError, FalSdkMotionClient
 from obify.motion.duration import MotionDurationFitResult, split_target_duration
 from obify.motion.quality import MotionOutputInspection
@@ -1665,7 +1670,9 @@ def test_v2_visual_director_prompt_treats_character_references_as_identity_ancho
     prompt = (Path("src/obify/agents/prompts/visual_director.md")).read_text(encoding="utf-8")
 
     assert "identity anchors only" in prompt
-    assert "do not copy the reference pose" in prompt
+    assert "do not copy the reference pose" in prompt.lower()
+    assert "Treat clothing in the reference as non-binding context" in prompt
+    assert "choose wardrobe, fabric, wear, and accessories that fit the scene's era" in prompt
     assert "Expression, posture, hand position, gaze" in prompt
 
 
@@ -14109,8 +14116,11 @@ def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model
     bound_request = guarded.assets.requests[0]  # type: ignore[union-attr]
     assert "Character reference rule:" in (bound_request.prompt or "")
     assert "Do not copy the reference pose" in (bound_request.prompt or "")
+    assert "Treat clothing in the reference as non-binding context" in (bound_request.prompt or "")
+    assert "clothing must be newly composed for this scene" in (bound_request.prompt or "")
     assert bound_request.metadata["character_reference_mode"] == "identity_only"
     assert "identity continuity" in bound_request.metadata["character_reference_rule"]
+    assert "exact outfit" in bound_request.metadata["character_reference_rule"]
     client = _RecordingFalImageClient()
     asset = FalImageProvider(
         client=client,
@@ -14354,6 +14364,116 @@ def test_v2_fal_sdk_client_uses_official_sdk_upload_by_default(
     assert [call["stage"] for call in calls] == ["upload", "subscribe"]
     assert calls[1]["arguments"]["image_urls"] == ["https://fal.example/reference.png"]
     assert output.read_bytes() == b"generated"
+
+
+def test_v2_fal_sdk_client_records_remote_output_when_download_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from obify.generation.providers.fal import client as fal_client_module
+
+    output = tmp_path / "generated.png"
+    calls: list[dict] = []
+
+    class _FakeFalSdk:
+        def upload_file(self, path: str) -> str:
+            raise AssertionError("not used")
+
+        def subscribe(self, application: str, arguments: dict, **kwargs) -> dict:
+            calls.append({"application": application, "arguments": arguments, "kwargs": kwargs})
+            return {
+                "images": [{"url": "https://fal.example/generated.png"}],
+                "request_id": "fal-request-1",
+            }
+
+    def _failing_download_urlopen(url, timeout):
+        assert url == "https://fal.example/generated.png"
+        raise OSError("download timed out")
+
+    monkeypatch.setattr(fal_client_module, "urlopen", _failing_download_urlopen)
+
+    with pytest.raises(FalImageProviderError, match="generation completed"):
+        FalSdkImageClient(api_key="fal-test-key", sdk_client=_FakeFalSdk()).generate_image(
+            model="openai/gpt-image-2/edit",
+            prompt="Reference-bound visual",
+            output_path=output,
+            reference_images=(),
+            generation_arguments={"quality": "high"},
+        )
+
+    sidecar = output.with_name(f"{output.name}.fal-image.json")
+    assert not output.exists()
+    assert len(calls) == 1
+    assert sidecar.exists()
+    recorded = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert recorded["status"] == "remote_output_ready"
+    assert recorded["model"] == "openai/gpt-image-2/edit"
+    assert recorded["prompt"] == "Reference-bound visual"
+    assert recorded["generation_arguments"] == {"quality": "high"}
+    assert recorded["output_url"] == "https://fal.example/generated.png"
+    assert recorded["response"]["request_id"] == "fal-request-1"
+
+
+def test_v2_fal_sdk_client_recovers_recorded_remote_output_without_regenerating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from obify.generation.providers.fal import client as fal_client_module
+
+    output = tmp_path / "generated.png"
+    sidecar = output.with_name(f"{output.name}.fal-image.json")
+    sidecar.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "provider": "fal",
+                "kind": "image",
+                "status": "remote_output_ready",
+                "model": "openai/gpt-image-2/edit",
+                "prompt": "Reference-bound visual",
+                "reference_images": ["character.png"],
+                "generation_arguments": {"quality": "high"},
+                "output_url": "https://fal.example/generated.png",
+                "response": {"images": [{"url": "https://fal.example/generated.png"}]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    downloads: list[str] = []
+
+    class _FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self) -> bytes:
+            return b"recovered"
+
+    class _FakeFalSdk:
+        def upload_file(self, path: str) -> str:
+            raise AssertionError("recovery should not upload references")
+
+        def subscribe(self, application: str, arguments: dict, **kwargs) -> dict:
+            raise AssertionError("recovery should not start a new Fal generation")
+
+    def _recovering_download_urlopen(url, timeout):
+        downloads.append(url)
+        return _FakeResponse()
+
+    monkeypatch.setattr(fal_client_module, "urlopen", _recovering_download_urlopen)
+
+    metadata = FalSdkImageClient(api_key="fal-test-key", sdk_client=_FakeFalSdk()).generate_image(
+        model="openai/gpt-image-2/edit",
+        prompt="Reference-bound visual",
+        output_path=output,
+        reference_images=("character.png",),
+        generation_arguments={"quality": "high"},
+    )
+
+    assert downloads == ["https://fal.example/generated.png"]
+    assert output.read_bytes() == b"recovered"
+    assert metadata["recovered_from_remote_output"] is True
+    assert metadata["output_url"] == "https://fal.example/generated.png"
 
 
 def test_v2_fal_client_passes_sdk_queue_options() -> None:
@@ -15455,7 +15575,9 @@ def test_v2_fal_motion_provider_splits_long_clips_and_concats(tmp_path: Path) ->
     assert report["segments"][-1]["duration_fit"]["segment_count"] == 3
 
 
-def test_v2_fal_sdk_motion_client_uploads_and_downloads_video(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v2_fal_sdk_motion_client_uploads_and_downloads_video(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from obify.generation.providers.fal import client as fal_client_module
 
     source = tmp_path / "source.png"
@@ -15495,7 +15617,10 @@ def test_v2_fal_sdk_motion_client_uploads_and_downloads_video(tmp_path: Path, mo
     monkeypatch.setattr(fal_client_module, "urlopen", lambda url, timeout: _FakeResponse(b"video"))
     monkeypatch.delenv("FAL_KEY", raising=False)
 
-    metadata = FalSdkMotionClient(api_key="fal-test-key", sdk_client=_FakeFalSdk()).render_image_to_video(
+    metadata = FalSdkMotionClient(
+        api_key="fal-test-key",
+        sdk_client=_FakeFalSdk(),
+    ).render_image_to_video(
         model="fal-motion-model",
         prompt="Slow push.",
         image_path=source,
@@ -15516,6 +15641,134 @@ def test_v2_fal_sdk_motion_client_uploads_and_downloads_video(tmp_path: Path, mo
     }
     assert calls[1]["kwargs"]["client_timeout"] == 900.0
     assert os.environ.get("FAL_KEY") is None
+
+
+def test_v2_fal_sdk_motion_client_records_remote_output_when_download_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from obify.generation.providers.fal import client as fal_client_module
+
+    source = tmp_path / "source.png"
+    output = tmp_path / "motion.mp4"
+    source.write_bytes(b"png")
+    calls: list[dict[str, object]] = []
+
+    class _FakeFalSdk:
+        def upload_file(self, path: str) -> str:
+            calls.append({"stage": "upload", "path": path})
+            return "https://fal.example/source.png"
+
+        def subscribe(self, application: str, arguments: dict, **kwargs) -> dict:
+            calls.append({"stage": "subscribe", "model": application, "arguments": arguments})
+            return {"video": {"url": "https://fal.example/video.mp4"}, "request_id": "fal-video-1"}
+
+    def _failing_download_urlopen(url, timeout):
+        assert url == "https://fal.example/video.mp4"
+        raise OSError("download timed out")
+
+    monkeypatch.setattr(fal_client_module, "urlopen", _failing_download_urlopen)
+
+    with pytest.raises(FalProviderError, match="generation completed"):
+        FalSdkMotionClient(
+            api_key="fal-test-key",
+            sdk_client=_FakeFalSdk(),
+        ).render_image_to_video(
+            model="fal-motion-model",
+            prompt="Slow push.",
+            image_path=source,
+            output_path=output,
+            negative_prompt="watermark",
+            duration_sec=3.0,
+        )
+
+    sidecar = output.with_name(f"{output.name}.fal-video.json")
+    recorded = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert not output.exists()
+    assert [call["stage"] for call in calls] == ["upload", "subscribe"]
+    assert recorded["kind"] == "video"
+    assert recorded["status"] == "remote_output_ready"
+    assert recorded["model"] == "fal-motion-model"
+    assert recorded["output_url"] == "https://fal.example/video.mp4"
+    assert recorded["response"]["request_id"] == "fal-video-1"
+    assert recorded["inputs"]["prompt"] == "Slow push."
+    assert recorded["inputs"]["negative_prompt"] == "watermark"
+    assert recorded["inputs"]["duration_sec"] == 3.0
+    assert recorded["inputs"]["image_size_bytes"] == source.stat().st_size
+
+
+def test_v2_fal_sdk_motion_client_recovers_recorded_remote_output_without_regenerating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from obify.generation.providers.fal import client as fal_client_module
+
+    source = tmp_path / "source.png"
+    output = tmp_path / "motion.mp4"
+    source.write_bytes(b"png")
+    stat = source.stat()
+    sidecar = output.with_name(f"{output.name}.fal-video.json")
+    sidecar.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "provider": "fal",
+                "kind": "video",
+                "status": "remote_output_ready",
+                "model": "fal-motion-model",
+                "inputs": {
+                    "image_path": source.as_posix(),
+                    "image_size_bytes": stat.st_size,
+                    "image_mtime_ns": stat.st_mtime_ns,
+                    "prompt": "Slow push.",
+                    "negative_prompt": "watermark",
+                    "duration_sec": 3.0,
+                },
+                "output_url": "https://fal.example/video.mp4",
+                "response": {"video": {"url": "https://fal.example/video.mp4"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    downloads: list[str] = []
+
+    class _FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self) -> bytes:
+            return b"recovered-video"
+
+    class _FakeFalSdk:
+        def upload_file(self, path: str) -> str:
+            raise AssertionError("recovery should not upload the source image")
+
+        def subscribe(self, application: str, arguments: dict, **kwargs) -> dict:
+            raise AssertionError("recovery should not start a new Fal video generation")
+
+    def _recovering_download_urlopen(url, timeout):
+        downloads.append(url)
+        return _FakeResponse()
+
+    monkeypatch.setattr(fal_client_module, "urlopen", _recovering_download_urlopen)
+
+    metadata = FalSdkMotionClient(
+        api_key="fal-test-key",
+        sdk_client=_FakeFalSdk(),
+    ).render_image_to_video(
+        model="fal-motion-model",
+        prompt="Slow push.",
+        image_path=source,
+        output_path=output,
+        negative_prompt="watermark",
+        duration_sec=3.0,
+    )
+
+    assert downloads == ["https://fal.example/video.mp4"]
+    assert output.read_bytes() == b"recovered-video"
+    assert metadata["recovered_from_remote_output"] is True
+    assert metadata["output_url"] == "https://fal.example/video.mp4"
 
 
 def test_v2_generation_policy_keeps_models_in_channel_config() -> None:

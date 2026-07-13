@@ -1,7 +1,6 @@
 """Fal image-provider boundary with explicit character-reference routing."""
 
 from __future__ import annotations
-
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -9,19 +8,31 @@ from typing import Any, Protocol
 from obify.domain import AssetRef, AssetRequest
 from obify.generation.providers.fal.client import FalClient
 from obify.generation.providers.fal.config import FalClientConfig
-from obify.generation.providers.fal.errors import FalClientError, FalImageProviderError, FalModelResponseError
+from obify.generation.providers.fal.errors import (
+    FalClientError,
+    FalImageProviderError,
+    FalModelResponseError,
+)
 from obify.generation.providers.fal.metadata import safe_response_metadata
 from obify.generation.providers.fal.models import image_arguments
+from obify.generation.providers.fal.remote_outputs import (
+    read_matching_remote_output_record,
+    remote_output_record,
+    remote_output_sidecar_path,
+    write_remote_output_record,
+)
 from obify.generation.providers.fal.responses import image_url
 from obify.generation.providers.fal.storage import cached_upload
 
 
 IDENTITY_ONLY_REFERENCE_RULE = (
     "Character reference rule: use supplied character reference image(s) only for identity continuity: "
-    "face structure, hair, wardrobe palette, and general silhouette. Do not copy the reference pose, "
-    "facial expression, gaze direction, stance, lighting, background, or framing. The character's "
-    "expression, posture, hands, camera angle, and focus must be newly composed for this scene and "
-    "must match the clip emotion."
+    "face structure, hair, age, and distinctive visual traits. Treat clothing in the reference as "
+    "non-binding context unless the prompt explicitly says to preserve that exact outfit. Choose wardrobe, "
+    "fabric, wear, and accessories that fit this scene's era, setting, weather, activity, and emotion. "
+    "Do not copy the reference pose, facial expression, gaze direction, stance, lighting, background, "
+    "framing, or outfit by default. The character's expression, posture, hands, camera angle, focus, "
+    "and clothing must be newly composed for this scene and must match the clip emotion."
 )
 
 
@@ -69,6 +80,18 @@ class FalSdkImageClient:
         generation_arguments: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self._require_api_key()
+        effective_arguments = (
+            generation_arguments if generation_arguments is not None else self.generation_arguments
+        )
+        recovered = self._download_recorded_output(
+            model=model,
+            prompt=prompt,
+            output_path=output_path,
+            reference_images=reference_images,
+            generation_arguments=effective_arguments,
+        )
+        if recovered is not None:
+            return recovered
         try:
             uploaded = tuple(self._upload(Path(path)) for path in reference_images)
             arguments = image_arguments(
@@ -76,19 +99,81 @@ class FalSdkImageClient:
                 reference_urls=uploaded,
                 reference_argument=self.reference_argument,
                 reference_mode=self.reference_mode,
-                generation_arguments=(
-                    generation_arguments if generation_arguments is not None else self.generation_arguments
-                ),
+                generation_arguments=effective_arguments,
             )
-            response = self._fal_client().subscribe(model=model, arguments=arguments)
+            fal_client = self._fal_client()
+            response = fal_client.subscribe(model=model, arguments=arguments)
             url = image_url(response)
-            self._fal_client().download_url(url, output_path, timeout_sec=self.request_timeout_sec)
         except (FalClientError, FalModelResponseError, OSError) as exc:
-            raise FalImageProviderError(f"Fal generation failed for model {model!r}: {exc}") from exc
+            raise FalImageProviderError(
+                f"Fal generation failed for model {model!r}: {exc}"
+            ) from exc
+        sidecar_path = remote_output_sidecar_path(output_path, kind="image")
+        sidecar = remote_output_record(
+            kind="image",
+            model=model,
+            inputs=_image_remote_inputs(
+                prompt=prompt,
+                reference_images=reference_images,
+                generation_arguments=effective_arguments,
+            ),
+            output_url=url,
+            response=response,
+        )
+        write_remote_output_record(sidecar_path, sidecar)
+        try:
+            fal_client.download_url(url, output_path, timeout_sec=self.request_timeout_sec)
+        except (FalClientError, OSError) as exc:
+            raise FalImageProviderError(
+                f"Fal generation completed for model {model!r}, but downloading its output failed. "
+                f"Recorded remote output at {sidecar_path}: {exc}"
+            ) from exc
         return {
             "model": model,
             "reference_count": len(reference_images),
+            "output_url": url,
+            "remote_output_record": sidecar_path.as_posix(),
             "response": safe_response_metadata(response),
+        }
+
+    def _download_recorded_output(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        output_path: Path,
+        reference_images: tuple[str, ...],
+        generation_arguments: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        sidecar_path = remote_output_sidecar_path(output_path, kind="image")
+        record = read_matching_remote_output_record(
+            sidecar_path,
+            kind="image",
+            model=model,
+            inputs=_image_remote_inputs(
+                prompt=prompt,
+                reference_images=reference_images,
+                generation_arguments=generation_arguments,
+            ),
+        )
+        if record is None:
+            return None
+        url = record["output_url"]
+        try:
+            self._fal_client().download_url(url, output_path, timeout_sec=self.request_timeout_sec)
+        except (FalClientError, OSError) as exc:
+            raise FalImageProviderError(
+                f"Fal generation already completed for model {model!r}, "
+                "but downloading its recorded output failed. "
+                f"Retry later; remote output is recorded at {sidecar_path}: {exc}"
+            ) from exc
+        return {
+            "model": model,
+            "reference_count": len(reference_images),
+            "output_url": url,
+            "remote_output_record": sidecar_path.as_posix(),
+            "recovered_from_remote_output": True,
+            "response": record.get("response", {}),
         }
 
     def _upload(self, path: Path) -> str:
@@ -323,4 +408,22 @@ def _prompt_with_identity_reference_rule(prompt: str, *, references: tuple[str, 
 
 def _has_identity_reference_rule(prompt: str) -> bool:
     lowered = prompt.lower()
-    return "character reference rule:" in lowered and "identity continuity" in lowered
+    return (
+        "character reference rule:" in lowered
+        and "identity continuity" in lowered
+        and "non-binding context" in lowered
+        and "clothing must be newly composed" in lowered
+    )
+
+
+def _image_remote_inputs(
+    *,
+    prompt: str,
+    reference_images: tuple[str, ...],
+    generation_arguments: dict[str, Any] | None,
+) -> dict[str, Any]:
+    return {
+        "prompt": prompt,
+        "reference_images": list(reference_images),
+        "generation_arguments": generation_arguments or {},
+    }

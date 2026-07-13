@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
+import sys
 import time
 import zipfile
 from dataclasses import replace
@@ -576,6 +578,7 @@ def test_v2_cli_progress_defaults_to_minimal_live_reporter() -> None:
     assert isinstance(reporter, CliProgressReporter)
     assert reporter.enabled is False
     assert isinstance(reporter.event_reporter, RichProductionProgressReporter)
+    assert reporter.event_reporter.refresh_per_second == 4.0
     assert reporter.event_reporter.theme.value == "magenta"
 
 
@@ -767,10 +770,10 @@ def test_v2_rich_progress_reporter_renders_fixed_focus_block() -> None:
     assert render_lines[0].spans == []
     assert all(0 <= span.start and span.end <= len(bar_plain) for span in render_lines[1].spans)
     assert "#" not in bar_plain
-    assert "-" not in bar_plain
+    assert "=" not in bar_plain
     assert bar_plain
-    assert set(bar_plain) <= {"━", "─"}
-    assert render_lines[2].spans == []
+    assert set(bar_plain) <= {"━", "─", "-", "."}
+    assert len(render_lines[2].spans) == 1
     assert render_lines[3].spans == []
     assert render_lines[4].spans == []
 
@@ -782,10 +785,410 @@ def test_v2_rich_progress_reporter_renders_fixed_focus_block() -> None:
     assert "0/3" in lines[0]
     assert "0.0%" in lines[0]
     assert lines[1].endswith("Asset Generation")
-    assert lines[2].startswith("Now   Producing or loading media assets.")
+    assert lines[2].startswith("Now   ")
+    assert lines[2].endswith("Producing or loading media assets.")
     assert lines[3].startswith("Work  asset 0/4: generate visual-001 [image]")
     assert lines[4] == "Last  Asset 1/4 generate started: visual-001 [image]"
     assert all(len(line) <= 72 for line in lines)
+
+
+def test_v2_rich_progress_reporter_uses_encoding_safe_bar(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _LegacyConsole:
+        width = 72
+        encoding = "cp1252"
+
+    monkeypatch.delenv("OBIFY_PROGRESS_UNICODE", raising=False)
+    reporter = RichProductionProgressReporter(console=_LegacyConsole())
+    run = ProgressRunContext(command="plan", episode_id="ep-001", project_root=".", stage_count=3)
+    reporter.emit(progress_event("run_started", "plan started", run=run, command="plan"))
+    reporter.emit(
+        progress_event(
+            "stage_started",
+            "Plan Director started",
+            command="plan",
+            stage="production_brief",
+            run=run,
+            stage_snapshot=ProgressStageSnapshot(
+                name="production_brief",
+                title="Plan Director",
+                group="Planning",
+                status="running",
+                index=1,
+                total=3,
+                detail="bundling producer, retention, and story structure",
+            ),
+        )
+    )
+
+    bar_plain = list(reporter.renderable().renderables)[1].plain.split("  ", 1)[0]
+
+    assert bar_plain
+    assert set(bar_plain) <= {"-", "."}
+    assert "#" not in bar_plain
+    assert "=" not in bar_plain
+
+
+def test_v2_rich_progress_reporter_uses_encoding_safe_spinner(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _LegacyConsole:
+        width = 72
+        encoding = "cp1252"
+
+    monkeypatch.delenv("OBIFY_PROGRESS_UNICODE", raising=False)
+    reporter = RichProductionProgressReporter(console=_LegacyConsole())
+    run = ProgressRunContext(command="plan", episode_id="ep-001", project_root=".", stage_count=3)
+    detail = "collecting or normalizing source-grounded research"
+    reporter.emit(progress_event("run_started", "plan started", run=run, command="plan"))
+    reporter.emit(
+        progress_event(
+            "stage_started",
+            "Deep Research started",
+            command="plan",
+            stage="brief_research",
+            run=run,
+            stage_snapshot=ProgressStageSnapshot(
+                name="brief_research",
+                title="Deep Research",
+                group="Planning",
+                status="running",
+                index=1,
+                total=3,
+                detail=detail,
+            ),
+        )
+    )
+
+    now_plain = list(reporter.renderable().renderables)[2].plain
+    spinner_slot = now_plain[len("Now   ") : len("Now   ") + 3]
+
+    assert now_plain.startswith("Now   ")
+    assert spinner_slot in {".  ", " . ", "  ."}
+    assert spinner_slot.count(".") == 1
+    assert now_plain.endswith(detail)
+
+
+def test_v2_rich_progress_reporter_prefers_unicode_line_bar_when_supported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _UtfConsole:
+        width = 72
+        encoding = "utf-8"
+
+    monkeypatch.delenv("OBIFY_PROGRESS_UNICODE", raising=False)
+    reporter = RichProductionProgressReporter(console=_UtfConsole())
+    run = ProgressRunContext(command="plan", episode_id="ep-001", project_root=".", stage_count=3)
+    reporter.emit(progress_event("run_started", "plan started", run=run, command="plan"))
+    reporter.emit(
+        progress_event(
+            "stage_started",
+            "Plan Director started",
+            command="plan",
+            stage="production_brief",
+            run=run,
+            stage_snapshot=ProgressStageSnapshot(
+                name="production_brief",
+                title="Plan Director",
+                group="Planning",
+                status="running",
+                index=1,
+                total=3,
+                detail="bundling producer, retention, and story structure",
+            ),
+        )
+    )
+
+    bar_plain = list(reporter.renderable().renderables)[1].plain.split("  ", 1)[0]
+
+    assert bar_plain
+    assert set(bar_plain) <= {"━", "─"}
+    assert "#" not in bar_plain
+    assert "=" not in bar_plain
+
+
+def test_v2_rich_progress_reporter_prefers_unicode_spinner_when_supported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import obify.progress.rich_reporter as rich_reporter_module
+
+    class _UtfConsole:
+        width = 72
+        encoding = "utf-8"
+
+    monkeypatch.setenv("OBIFY_PROGRESS_UNICODE", "unicode")
+    reporter = RichProductionProgressReporter(console=_UtfConsole())
+    run = ProgressRunContext(command="plan", episode_id="ep-001", project_root=".", stage_count=3)
+    detail = "collecting or normalizing source-grounded research"
+    reporter.emit(progress_event("run_started", "plan started", run=run, command="plan"))
+    reporter.emit(
+        progress_event(
+            "stage_started",
+            "Deep Research started",
+            command="plan",
+            stage="brief_research",
+            run=run,
+            stage_snapshot=ProgressStageSnapshot(
+                name="brief_research",
+                title="Deep Research",
+                group="Planning",
+                status="running",
+                index=1,
+                total=3,
+                detail=detail,
+            ),
+        )
+    )
+
+    now_plain = list(reporter.renderable().renderables)[2].plain
+
+    assert now_plain.startswith("Now   ")
+    assert now_plain[len("Now   ")] in rich_reporter_module._SPINNER_DOTS
+    assert now_plain.endswith(detail)
+
+
+def test_v2_rich_progress_reporter_uses_braille_dots_spinner_on_utf_windows_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import obify.progress.rich_reporter as rich_reporter_module
+
+    class _UtfConsole:
+        width = 72
+        encoding = "utf-8"
+
+    monkeypatch.setattr(rich_reporter_module.os, "name", "nt")
+    monkeypatch.delenv("OBIFY_PROGRESS_UNICODE", raising=False)
+
+    frame = rich_reporter_module._spinner_frame(_UtfConsole(), started_at=0.0)
+
+    assert frame in rich_reporter_module._SPINNER_DOTS
+
+
+def test_v2_rich_progress_reporter_configures_windows_streams_for_line_bar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import obify.progress.rich_reporter as rich_reporter_module
+
+    class _Stream:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, str]] = []
+
+        def reconfigure(self, **kwargs) -> None:
+            self.calls.append(kwargs)
+
+    stdout = _Stream()
+    stderr = _Stream()
+    monkeypatch.setattr(rich_reporter_module.os, "name", "nt")
+    monkeypatch.delenv("OBIFY_PROGRESS_UNICODE", raising=False)
+    monkeypatch.setattr(rich_reporter_module.sys, "stdout", stdout)
+    monkeypatch.setattr(rich_reporter_module.sys, "stderr", stderr)
+
+    rich_reporter_module._configure_progress_stream_encoding()
+
+    assert stdout.calls == [{"encoding": "utf-8", "errors": "replace"}]
+    assert stderr.calls == [{"encoding": "utf-8", "errors": "replace"}]
+
+
+def test_v2_rich_progress_reporter_uses_direct_windows_console_when_interactive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import builtins
+    import io
+    import obify.progress.rich_reporter as rich_reporter_module
+
+    class _Stdout:
+        encoding = "utf-8"
+
+        def isatty(self) -> bool:
+            return True
+
+    opened: dict[str, object] = {}
+
+    def fake_open(path, mode="r", encoding=None, errors=None, buffering=-1):
+        opened["path"] = path
+        opened["mode"] = mode
+        opened["encoding"] = encoding
+        opened["errors"] = errors
+        opened["buffering"] = buffering
+        return io.StringIO()
+
+    monkeypatch.setattr(rich_reporter_module.os, "name", "nt")
+    monkeypatch.setattr(rich_reporter_module.sys, "stdout", _Stdout())
+    monkeypatch.setattr(builtins, "open", fake_open)
+
+    console = rich_reporter_module._progress_console()
+
+    assert opened == {
+        "path": "CONOUT$",
+        "mode": "w",
+        "encoding": "utf-8",
+        "errors": "replace",
+        "buffering": 1,
+    }
+    assert console.is_terminal is True
+
+
+def test_v2_rich_progress_reporter_refreshes_live_display_immediately() -> None:
+    class _Live:
+        def __init__(self) -> None:
+            self.updates: list[dict[str, object]] = []
+
+        def update(self, renderable, *, refresh: bool = False) -> None:
+            self.updates.append({"renderable": renderable, "refresh": refresh})
+
+    live = _Live()
+    reporter = RichProductionProgressReporter(live=True)
+    reporter._live = live
+    run = ProgressRunContext(command="plan", episode_id="ep-001", project_root=".", stage_count=1)
+
+    reporter.emit(progress_event("run_started", "plan started", run=run, command="plan"))
+
+    assert live.updates
+    assert live.updates[-1]["refresh"] is True
+
+
+def test_v2_rich_progress_reporter_live_rebuilds_renderable_for_spinner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import rich.live as rich_live_module
+
+    created: dict[str, object] = {}
+
+    class _Live:
+        def __init__(self, renderable, **kwargs) -> None:
+            created["renderable"] = renderable
+            created["kwargs"] = kwargs
+            self.updates: list[dict[str, object]] = []
+
+        def start(self) -> None:
+            created["started"] = True
+
+        def stop(self) -> None:
+            created["stopped"] = True
+
+        def update(self, renderable, *, refresh: bool = False) -> None:
+            self.updates.append({"renderable": renderable, "refresh": refresh})
+
+    monkeypatch.setattr(rich_live_module, "Live", _Live)
+    reporter = RichProductionProgressReporter(live=True, refresh_per_second=4.0)
+
+    reporter.start()
+    reporter.stop()
+
+    kwargs = created["kwargs"]
+    assert kwargs["auto_refresh"] is True
+    assert kwargs["get_renderable"] == reporter.renderable
+    assert kwargs["refresh_per_second"] == 4.0
+    assert created["started"] is True
+    assert created["stopped"] is True
+
+
+def test_v2_rich_progress_reporter_spinner_frame_advances(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import obify.progress.rich_reporter as rich_reporter_module
+
+    class _UtfConsole:
+        width = 72
+        encoding = "utf-8"
+
+    now = 100.0
+    monkeypatch.setattr(rich_reporter_module.time, "perf_counter", lambda: now)
+    line = rich_reporter_module._AnimatedNowLine(
+        detail="waiting for provider response",
+        active=True,
+        width=72,
+        theme=rich_reporter_module.RichProgressTheme(),
+        console=_UtfConsole(),
+        started_at=100.0,
+    )
+
+    first = line.plain
+    now = 100.2
+    second = line.plain
+
+    assert first != second
+    assert first.endswith("waiting for provider response")
+    assert second.endswith("waiting for provider response")
+
+
+def test_v2_rich_progress_reporter_does_not_repeat_now_text_as_work() -> None:
+    from rich.console import Console
+
+    console = Console(width=96, record=True, color_system=None)
+    reporter = RichProductionProgressReporter(console=console)
+    run = ProgressRunContext(command="plan", episode_id="ep-001", project_root=".", stage_count=3)
+    detail = "collecting or normalizing source-grounded research"
+    reporter.emit(progress_event("run_started", "plan started", run=run, command="plan"))
+    reporter.emit(
+        progress_event(
+            "stage_started",
+            "Deep Research started",
+            command="plan",
+            stage="brief_research",
+            run=run,
+            stage_snapshot=ProgressStageSnapshot(
+                name="brief_research",
+                title="Deep Research",
+                group="Planning",
+                status="running",
+                index=3,
+                total=3,
+                detail=detail,
+            ),
+        )
+    )
+
+    console.print(reporter.renderable())
+    lines = console.export_text(styles=False).rstrip("\n").splitlines()
+
+    assert lines[2].startswith("Now   ")
+    assert lines[2].endswith(detail)
+    assert lines[2] != f"Now   {detail}"
+    assert lines[3] == "Work  waiting for detailed activity"
+
+
+def test_v2_rich_progress_reporter_formats_deep_research_activity() -> None:
+    from rich.console import Console
+
+    console = Console(width=110, record=True, color_system=None)
+    reporter = RichProductionProgressReporter(console=console)
+    run = ProgressRunContext(command="plan", episode_id="ep-001", project_root=".", stage_count=3)
+    reporter.emit(progress_event("run_started", "plan started", run=run, command="plan"))
+    reporter.emit(
+        progress_event(
+            "stage_started",
+            "Deep Research started",
+            command="plan",
+            stage="brief_research",
+            run=run,
+            stage_snapshot=ProgressStageSnapshot(
+                name="brief_research",
+                title="Deep Research",
+                group="Planning",
+                status="running",
+                index=3,
+                total=3,
+                detail="collecting source-grounded research",
+            ),
+        )
+    )
+    reporter.emit(
+        progress_event(
+            "stage_message",
+            "Deep Research discovering and reading sources: searching, scraping, and summarizing",
+            stage="brief_research",
+            metadata={
+                "stage": "brief_research",
+                "action": "discovering and reading sources",
+                "subject": "searching, scraping, and summarizing",
+                "progress": "elapsed=42s",
+                "detail": "captured=18.0KB",
+            },
+        )
+    )
+
+    console.print(reporter.renderable())
+    lines = console.export_text(styles=False).rstrip("\n").splitlines()
+
+    assert lines[3] == "Work  discovering and reading sources: searching, scraping, and summarizing (elapsed=42s) - captured=18.0KB"
 
 
 def test_v2_stage_message_updates_snapshot_and_four_line_dashboard(tmp_path: Path) -> None:
@@ -2253,7 +2656,7 @@ def test_v2_stage_cache_reuses_agent_plans_without_rerunning_agents(tmp_path: Pa
     assert reused.artifacts["script_stage_cache"]["status"] == "reused"
 
 
-def test_v2_stage_cache_invalidates_when_inputs_change(tmp_path: Path) -> None:
+def test_v2_stage_cache_reuses_existing_outputs_when_inputs_change(tmp_path: Path) -> None:
     first_context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="ep-001",
@@ -2281,8 +2684,11 @@ def test_v2_stage_cache_invalidates_when_inputs_change(tmp_path: Path) -> None:
         second_context
     )
 
-    assert producer.calls == 1
-    assert "production_brief_stage_cache" not in result.artifacts
+    assert producer.calls == 0
+    assert result.production_brief is not None
+    assert result.production_brief.title == "Agent Brief"
+    assert result.artifacts["production_brief_stage_cache"]["status"] == "reused"
+    assert result.artifacts["production_brief_stage_cache"]["fingerprint_match"] is False
 
 
 def test_v2_stage_cache_fingerprint_is_stable_for_same_inputs(tmp_path: Path) -> None:
@@ -3099,6 +3505,44 @@ def test_v2_brief_research_stage_replaces_link_only_research(tmp_path: Path) -> 
     assert result.research is not None
     assert result.research.metadata["status"] == "ready"
     assert result.research.claims[0].source_ids == ("maps",)
+
+
+def test_v2_brief_research_stage_emits_normalization_progress(tmp_path: Path) -> None:
+    class _FakeBriefResearchProvider:
+        name = "fake_brief_research"
+
+        def research(self, context: PipelineContext, state: PipelineState) -> ResearchDossier:
+            return ResearchDossier(
+                topic="The Vanishing Village",
+                summary="A cited report claim is supported by the archive ([Archive](https://example.test/archive)).",
+                sources=(ResearchSource(source_id="archive", title="Archive", url="https://example.test/archive"),),
+                metadata={"status": "needs_normalization"},
+            )
+
+    recorder = _ProgressRecorder()
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="ep-001",
+        settings={},
+        progress=recorder,
+    )
+    state = PipelineState(
+        production_brief=ProductionBrief(
+            title="The Vanishing Village",
+            premise="A source-grounded mystery documentary.",
+            research_need="standard",
+        ),
+    )
+
+    result = BriefResearchStage(provider=_FakeBriefResearchProvider()).run(context, state)
+
+    subjects = [event.metadata.get("subject") for event in recorder.events if event.event_type == "stage_message"]
+    actions = [event.metadata.get("action") for event in recorder.events if event.event_type == "stage_message"]
+    assert result.research is not None
+    assert "research_normalizer" in actions
+    assert "evidence_packets" in actions
+    assert "converting report into claims and source IDs" in subjects
+    assert "writing producer, script, and visual handoff packets" in subjects
 
 
 def test_v2_brief_research_stage_refreshes_old_normalized_research(tmp_path: Path) -> None:
@@ -5395,7 +5839,7 @@ def test_v2_visual_stage_reuses_cached_asset_requests_without_rerunning_agent(tm
     assert reused.artifacts["visual_stage_cache"]["request_count"] == 1
 
 
-def test_v2_visual_stage_cache_invalidates_when_scene_inputs_change(tmp_path: Path) -> None:
+def test_v2_visual_stage_cache_reuses_existing_requests_when_scene_inputs_change(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     first_scene = ScenePlan(
         scene_id="scene-001",
@@ -5437,10 +5881,10 @@ def test_v2_visual_stage_cache_invalidates_when_scene_inputs_change(tmp_path: Pa
         context, changed_state
     )
 
-    assert agent.calls == 1
+    assert agent.calls == 0
     assert result.assets is not None
-    assert result.assets.requests[0].prompt == "The Widow's House cinematic establishing image"
-    assert "visual_stage_cache" not in result.artifacts
+    assert result.assets.requests[0].prompt == "The Dry Brook cinematic establishing image"
+    assert result.artifacts["visual_stage_cache"]["status"] == "reused"
 
 
 def test_v2_visual_stage_keeps_existing_requests_when_fingerprint_is_stale(tmp_path: Path) -> None:
@@ -10794,6 +11238,42 @@ def test_v2_command_ux_helpers_print_consistent_minimal_guidance(
     assert f"next: obify prepare {episode}" in output
 
 
+def test_public_cli_plan_omits_redundant_live_progress_banner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+    from obify.app.cli import commands as commands_module
+
+    episode = tmp_path / "channels" / "hidden-cost" / "videos" / "episode-001"
+    context = PipelineContext(
+        project_root=episode,
+        episode_id=episode.name,
+        settings={"production_mode": "ffmpeg"},
+    )
+
+    def fake_guided_context(*args, **kwargs):
+        return context, SimpleNamespace()
+
+    def fake_run_guided_until(*args, **kwargs):
+        return SimpleNamespace(
+            script=SimpleNamespace(segments=(object(),)),
+            scenes=(object(), object()),
+            publish_package=None,
+            artifacts={"plan_quality": {"status": "approved"}, "plan_cost": {}},
+        )
+
+    monkeypatch.setattr(commands_module, "_guided_pipeline_context_and_options", fake_guided_context)
+    monkeypatch.setattr(commands_module, "_run_guided_until", fake_run_guided_until)
+
+    result = CliRunner().invoke(public_cli, ["plan", str(episode)])
+
+    assert result.exit_code == 0, result.output
+    assert "Planning: episode-001" not in result.output
+    assert "mode: ffmpeg" not in result.output
+    assert "done: planned" in result.output
+    assert "script: 1 segment(s)" in result.output
+
+
 def test_public_cli_review_actions_enable_visual_repair_for_unresolved_visual_issue(tmp_path: Path) -> None:
     episode = tmp_path / "episode-001"
     summary_dir = episode / "cache" / "reviews"
@@ -11160,6 +11640,113 @@ def test_v2_gpt_researcher_provider_calls_injected_researcher(tmp_path: Path) ->
     assert artifact["deep_research"]["concurrency"] == 2
     assert artifact["deep_research"]["total_words"] == 2500
     assert artifact["artifact"]["report"] == "Deep report."
+
+
+def test_v2_gpt_researcher_provider_emits_curated_progress(tmp_path: Path) -> None:
+    class _FakeResearcher:
+        def __init__(self, query: str, report_type: str):
+            self.query = query
+            self.report_type = report_type
+
+        async def conduct_research(self) -> None:
+            print("internal source discovery log")
+
+        async def write_report(self, custom_prompt: str = "") -> str:
+            return "Claim: A cited detail.\nSource: [Source](https://example.test/source)\nConfidence: high"
+
+        def get_research_sources(self):
+            return [{"title": "Source", "url": "https://example.test/source"}]
+
+    recorder = _ProgressRecorder()
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={"title": "Curated Research", "prompt": "Research curated progress."},
+        progress=recorder,
+    )
+
+    dossier = GPTResearcherProvider(
+        query="Curated research progress",
+        profile="standard",
+        researcher_factory=_FakeResearcher,
+    ).research(context, PipelineState())
+
+    stage_events = [event for event in recorder.events if event.event_type == "stage_message"]
+    subjects = [event.metadata.get("subject") for event in stage_events]
+    messages = [event.message for event in stage_events]
+
+    assert dossier is not None
+    assert all(event.stage == "brief_research" for event in stage_events)
+    actions = [event.metadata.get("action") for event in stage_events]
+    assert "preparing query and provider config" in actions
+    assert "initializing research session" in actions
+    assert "discovering and reading sources" in actions
+    assert "writing evidence dossier" in actions
+    assert "collecting source list, images, and costs" in actions
+    assert "research artifact collected" in actions
+    assert "searching, scraping, and summarizing" in subjects
+    assert "synthesizing source-backed findings" in subjects
+    assert any("profile=standard" in message for message in messages)
+    assert any("captured=" in message for message in messages)
+    assert not any("internal source discovery log" in message for message in messages)
+
+
+def test_v2_gpt_researcher_provider_captures_noisy_provider_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class _NoisyResearcher:
+        def __init__(self, query: str, report_type: str):
+            self.query = query
+            self.report_type = report_type
+
+        async def conduct_research(self) -> None:
+            print("gpt researcher stdout progress")
+            print("gpt researcher stderr progress", file=sys.stderr)
+            logging.getLogger("research").warning("gpt researcher research logger")
+            logging.getLogger("scraper").warning("gpt researcher scraper logger")
+            os.write(1, b"gpt researcher native stdout progress\n")
+            os.write(
+                2,
+                b"encoding error : input conversion failed due to input error, bytes \x8f\x7b\xa6\xd7\n",
+            )
+
+        async def write_report(self, custom_prompt: str = "") -> str:
+            print("gpt researcher report progress")
+            return "Noisy deep report."
+
+        def get_research_sources(self):
+            return [{"title": "Noisy Source", "url": "https://example.test/noisy"}]
+
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={"title": "Noisy Research", "prompt": "Research noisy provider output."},
+    )
+
+    dossier = GPTResearcherProvider(
+        query="Noisy provider output",
+        researcher_factory=_NoisyResearcher,
+    ).research(context, PipelineState())
+
+    captured = capsys.readouterr()
+    assert dossier is not None
+    assert "gpt researcher" not in captured.out
+    assert "gpt researcher" not in captured.err
+    provider_log_path = context.project.logs_dir / "gpt-researcher-output.log"
+    assert provider_log_path.exists()
+    provider_log = provider_log_path.read_text(encoding="utf-8")
+    assert "gpt researcher stdout progress" in provider_log
+    assert "gpt researcher stderr progress" in provider_log
+    assert "gpt researcher research logger" in provider_log
+    assert "gpt researcher scraper logger" in provider_log
+    assert "gpt researcher native stdout progress" in provider_log
+    assert "encoding error : input conversion failed" in provider_log
+    assert not (context.project.logs_dir / "gpt-researcher-native-stdout.tmp").exists()
+    assert not (context.project.logs_dir / "gpt-researcher-native-stderr.tmp").exists()
+
+    artifact_path = context.project.cache_path("research", "gpt-researcher-output.json")
+    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert artifact["captured_log_path"] == "cache/logs/gpt-researcher-output.log"
 
 
 def test_v2_gpt_researcher_provider_shapes_producer_brief_into_evidence_query(tmp_path: Path) -> None:
@@ -12499,12 +13086,21 @@ class _RecordingFalImageClient:
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    def generate_image(self, *, model: str, prompt: str, output_path: Path, reference_images: tuple[str, ...]) -> dict:
+    def generate_image(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        output_path: Path,
+        reference_images: tuple[str, ...],
+        generation_arguments: dict | None = None,
+    ) -> dict:
         self.calls.append(
             {
                 "model": model,
                 "prompt": prompt,
                 "reference_images": reference_images,
+                "generation_arguments": generation_arguments,
             }
         )
         output_path.write_bytes(b"generated-image")
@@ -13606,6 +14202,33 @@ def test_v2_fal_image_provider_single_reference_mode_routes_one_reference(tmp_pa
     assert asset.metadata["reference_images_dropped_count"] == 2
 
 
+def test_v2_fal_image_provider_passes_generation_arguments_for_referenced_images(tmp_path: Path) -> None:
+    client = _RecordingFalImageClient()
+    request = AssetRequest(
+        request_id="visual-001",
+        kind="image",
+        prompt="A consistent character in a new room.",
+        metadata={"reference_images": ("character.png",)},
+    )
+    arguments = {
+        "image_size": "1536x1024",
+        "output_format": "png",
+        "quality": "high",
+        "num_images": 1,
+    }
+
+    asset = FalImageProvider(
+        client=client,
+        model="fal-ai/gpt-image-1.5",
+        reference_model="fal-ai/gpt-image-1.5/edit",
+        generation_arguments=arguments,
+    ).generate(request, tmp_path / "generated.png")
+
+    assert client.calls[0]["model"] == "fal-ai/gpt-image-1.5/edit"
+    assert client.calls[0]["generation_arguments"] == arguments
+    assert asset.metadata["generation_arguments"] == arguments
+
+
 def test_v2_fal_sdk_client_sets_key_for_reference_uploads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from obify.generation.providers.fal import client as fal_client_module
 
@@ -13656,6 +14279,12 @@ def test_v2_fal_sdk_client_sets_key_for_reference_uploads(tmp_path: Path, monkey
         prompt="Elijah reference-bound visual",
         output_path=output,
         reference_images=(reference.as_posix(),),
+        generation_arguments={
+            "image_size": "1536x1024",
+            "output_format": "png",
+            "quality": "high",
+            "num_images": 1,
+        },
     )
     second_output = tmp_path / "generated-2.png"
     client.generate_image(
@@ -13668,6 +14297,10 @@ def test_v2_fal_sdk_client_sets_key_for_reference_uploads(tmp_path: Path, monkey
     assert calls[0] == {"stage": "upload", "path": reference.as_posix()}
     assert calls[1]["stage"] == "subscribe"
     assert calls[1]["application"] == "openai/gpt-image-2/edit"
+    assert calls[1]["arguments"]["image_size"] == "1536x1024"
+    assert calls[1]["arguments"]["output_format"] == "png"
+    assert calls[1]["arguments"]["quality"] == "high"
+    assert calls[1]["arguments"]["num_images"] == 1
     assert calls[1]["arguments"]["image_urls"] == ["https://fal.example/reference.png"]
     assert calls[1]["kwargs"]["client_timeout"] == 900.0
     assert [call["stage"] for call in calls].count("upload") == 1
@@ -13788,7 +14421,10 @@ def test_v2_fal_model_argument_helpers_map_references_and_video_inputs() -> None
         reference_urls=("https://fal.example/a.png", "https://fal.example/b.png"),
         reference_argument="image_urls",
         reference_mode="list",
+        generation_arguments={"image_size": "1536x1024", "output_format": "png"},
     ) == {
+        "image_size": "1536x1024",
+        "output_format": "png",
         "prompt": "Scene prompt",
         "image_urls": ["https://fal.example/a.png", "https://fal.example/b.png"],
     }
@@ -14914,6 +15550,12 @@ def test_v2_generation_policy_supports_fal_reference_arguments_and_elevenlabs_vo
                     "reference_argument": "image_urls",
                     "reference_mode": "list",
                     "max_reference_images": 6,
+                    "arguments": {
+                        "image_size": {"width": 1536, "height": 1024},
+                        "output_format": "png",
+                        "num_images": 1,
+                        "num_inference_steps": 4,
+                    },
                 },
                 "voice": {"enabled": True, "voice_id": "voice-123", "model": "eleven_multilingual_v2"},
                 "music": {"enabled": True},
@@ -14926,11 +15568,37 @@ def test_v2_generation_policy_supports_fal_reference_arguments_and_elevenlabs_vo
     assert policy.image.reference_argument == "image_urls"
     assert policy.image.reference_mode == "list"
     assert policy.image.max_reference_images == 6
+    assert policy.image.arguments == {
+        "image_size": {"width": 1536, "height": 1024},
+        "output_format": "png",
+        "num_images": 1,
+        "num_inference_steps": 4,
+    }
     assert policy.voice.enabled is True
     assert policy.voice.voice_id == "voice-123"
     assert policy.voice.model == "eleven_multilingual_v2"
     assert policy.music.enabled is True
     assert policy.sfx.enabled is True
+
+
+def test_v2_generation_policy_normalizes_legacy_image_size_string() -> None:
+    policy = load_generation_policy(
+        {
+            "generation": {
+                "image": {
+                    "arguments": {
+                        "image_size": "1536x1024",
+                        "output_format": "png",
+                        "num_images": 1,
+                    },
+                },
+            }
+        }
+    )
+
+    assert policy.image.arguments["image_size"] == {"width": 1536, "height": 1024}
+    assert policy.image.arguments["output_format"] == "png"
+    assert policy.image.arguments["num_images"] == 1
 
 
 def test_v2_generation_policy_accepts_voiceover_alias_for_creator_config() -> None:
@@ -14951,9 +15619,17 @@ def test_v2_generation_policy_defaults_to_live_generation_models() -> None:
     policy = load_generation_policy({})
 
     assert policy.image.enabled is True
-    assert policy.image.model == "openai/gpt-image-2"
-    assert policy.image.reference_model == "openai/gpt-image-2/edit"
+    assert policy.image.model == "fal-ai/flux-2"
+    assert policy.image.reference_model == "fal-ai/flux-pro/kontext/multi"
+    assert policy.image.reference_argument == "image_urls"
+    assert policy.image.reference_mode == "list"
     assert policy.image.max_reference_images == 4
+    assert policy.image.arguments == {
+        "image_size": {"width": 1536, "height": 1024},
+        "output_format": "png",
+        "num_images": 1,
+        "num_inference_steps": 4,
+    }
     assert policy.voice.enabled is True
     assert policy.voice.model == "eleven_v3"
 
@@ -15634,7 +16310,7 @@ class _ApproveVisualReviewer:
         return VisualQualityDecision(asset_id=asset.asset_id, status="approved", reason="Matches brief.")
 
 
-def test_v2_visual_quality_cache_invalidates_when_reviewer_changes(tmp_path: Path) -> None:
+def test_v2_visual_quality_cache_reuses_existing_review_when_reviewer_changes(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
     state = PipelineState(
         assets=AssetPlan(
@@ -15647,9 +16323,10 @@ def test_v2_visual_quality_cache_invalidates_when_reviewer_changes(tmp_path: Pat
     reviewed = PipelineOrchestrator([VisualQualityStage(reviewer=_ApproveVisualReviewer())]).run(context, state)
 
     assert reviewed.visual_quality is not None
-    assert reviewed.visual_quality.decisions[0].status == "approved"
-    assert reviewed.visual_quality.metadata["reviewer"] == "approve_visual_reviewer"
-    assert "visual_quality_stage_cache" not in reviewed.artifacts
+    assert reviewed.visual_quality.decisions[0].status == "retry"
+    assert reviewed.visual_quality.metadata["reviewer"] == "test_visual_reviewer"
+    assert reviewed.artifacts["visual_quality_stage_cache"]["status"] == "reused"
+    assert reviewed.artifacts["visual_quality_stage_cache"]["fingerprint_match"] is False
 
 
 class _RepairThenApproveReviewer:

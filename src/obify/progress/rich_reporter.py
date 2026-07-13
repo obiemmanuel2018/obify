@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import sys
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -9,6 +12,10 @@ from obify.progress.state import ProductionProgressState, ProgressStateStore, el
 
 _BAR_FILLED = "━"
 _BAR_EMPTY = "─"
+_BAR_FILLED_ASCII = "-"
+_BAR_EMPTY_ASCII = "."
+_SPINNER_DOTS = ("\u280b", "\u2819", "\u2839", "\u2838", "\u283c", "\u2834", "\u2826", "\u2827", "\u2807", "\u280f")
+_SPINNER_ASCII = (".  ", " . ", "  .", " . ")
 
 
 @dataclass(frozen=True)
@@ -21,6 +28,40 @@ class RichProgressTheme:
     value: str = "magenta"
     bar_complete: str = "bright_magenta"
     bar_empty: str = "dim"
+
+
+@dataclass
+class _AnimatedNowLine:
+    detail: str
+    active: bool
+    width: int
+    theme: RichProgressTheme
+    console: Any
+    started_at: float
+
+    @property
+    def plain(self) -> str:
+        return self._text().plain
+
+    @property
+    def spans(self):
+        return self._text().spans
+
+    def __rich_console__(self, console, options):
+        del console, options
+        yield self._text()
+
+    def _text(self):
+        from rich.text import Text
+
+        text = Text(no_wrap=True, overflow="ellipsis")
+        text.append("Now   ")
+        if self.active:
+            text.append(_spinner_frame(self.console, self.started_at), style=self.theme.bar_complete)
+            text.append(" ")
+        text.append(self.detail)
+        text.truncate(self.width, overflow="ellipsis")
+        return text
 
 
 def progress_theme(name: str | None = None) -> RichProgressTheme:
@@ -49,19 +90,20 @@ class RichProductionProgressReporter:
         *,
         console: Any | None = None,
         live: bool = False,
-        refresh_per_second: float = 1.0,
+        refresh_per_second: float = 4.0,
         screen: bool = False,
         theme: RichProgressTheme | None = None,
     ) -> None:
-        from rich.console import Console
-
-        self.console = console or Console()
+        if console is None:
+            _configure_progress_stream_encoding()
+        self.console = console or _progress_console()
         self.live_enabled = live
         self.refresh_per_second = refresh_per_second
         self.screen = screen
         self.theme = theme or RichProgressTheme()
         self.store = ProgressStateStore()
         self._live = None
+        self._animation_started_at = time.perf_counter()
 
     @property
     def state(self) -> ProductionProgressState:
@@ -78,6 +120,8 @@ class RichProductionProgressReporter:
             refresh_per_second=self.refresh_per_second,
             transient=False,
             screen=self.screen,
+            auto_refresh=True,
+            get_renderable=self.renderable,
             vertical_overflow="visible",
         )
         self._live.start()
@@ -94,7 +138,7 @@ class RichProductionProgressReporter:
         if self.live_enabled:
             self.start()
             if self._live is not None:
-                self._live.update(self.renderable())
+                self._live.update(self.renderable(), refresh=True)
             if event.event_type in {"run_finished", "stage_failed"}:
                 self.stop()
 
@@ -107,8 +151,8 @@ class RichProductionProgressReporter:
         width = _display_width(self.console)
         return Group(
             _fit_line(_header_line(state, width), width),
-            _bar_text(state, current, width, self.theme),
-            _fit_line(_now_line(state, current), width),
+            _bar_text(state, current, width, self.theme, self.console),
+            _now_line(state, current, width, self.theme, self.console, self._animation_started_at),
             _fit_line(_work_line(state, current), width),
             _fit_line(_last_line(latest), width),
         )
@@ -179,6 +223,7 @@ def _bar_text(
     current: Any | None,
     width: int,
     theme: RichProgressTheme,
+    console: Any,
 ):
     from rich.text import Text
 
@@ -188,20 +233,36 @@ def _bar_text(
     stage_width = min(32, max(10, width // 3))
     bar_width = min(36, max(10, width - stage_width - 2))
     filled, empty = _bar_segments(completed, total, width=bar_width)
+    filled_char, empty_char = _bar_glyphs(console)
 
     text = Text(no_wrap=True, overflow="ellipsis")
-    text.append(_BAR_FILLED * filled, style=theme.bar_complete)
-    text.append(_BAR_EMPTY * empty, style=theme.bar_empty)
+    text.append(filled_char * filled, style=theme.bar_complete)
+    text.append(empty_char * empty, style=theme.bar_empty)
     text.append(f"  {_stable_field(stage, stage_width).rstrip()}")
     text.truncate(width, overflow="ellipsis")
     return text
 
 
-def _now_line(state: ProductionProgressState, current: Any | None) -> str:
+def _now_line(
+    state: ProductionProgressState,
+    current: Any | None,
+    width: int,
+    theme: RichProgressTheme,
+    console: Any,
+    started_at: float,
+):
     if current is None:
-        return "Now   Starting pipeline"
-    detail = current.detail or "-"
-    return f"Now   {detail}"
+        detail = "Starting pipeline"
+    else:
+        detail = current.detail or "-"
+    return _AnimatedNowLine(
+        detail=detail,
+        active=not state.finished and not state.failed,
+        width=width,
+        theme=theme,
+        console=console,
+        started_at=started_at,
+    )
 
 
 def _work_line(state: ProductionProgressState, current: Any | None) -> str:
@@ -234,7 +295,8 @@ def _work_line(state: ProductionProgressState, current: Any | None) -> str:
         activity = state.activity
         stage = activity.stage or "stage"
         action = activity.action or activity.status or "working"
-        parts = [f"{stage}: {action}"]
+        prefix = f"{action}:" if stage == "brief_research" else f"{stage}: {action}"
+        parts = [prefix]
         if activity.subject:
             parts.append(activity.subject)
         if activity.progress:
@@ -242,9 +304,7 @@ def _work_line(state: ProductionProgressState, current: Any | None) -> str:
         if activity.detail:
             parts.append(f"- {activity.detail}")
         return "Work  " + " ".join(parts)
-    if current is not None and current.detail:
-        return f"Work  {current.detail}"
-    return "Work  -"
+    return "Work  waiting for detailed activity"
 
 
 def _progress_description(state: ProductionProgressState, stage: str) -> str:
@@ -390,7 +450,89 @@ def _fit_line(value: str, width: int, *, style: str | None = None):
 
 def _bar(completed: int, total: int, *, width: int) -> str:
     filled, empty = _bar_segments(completed, total, width=width)
-    return "[" + _BAR_FILLED * filled + _BAR_EMPTY * empty + "]"
+    return "[" + _BAR_FILLED_ASCII * filled + _BAR_EMPTY_ASCII * empty + "]"
+
+
+def _bar_glyphs(console: Any) -> tuple[str, str]:
+    mode = os.environ.get("OBIFY_PROGRESS_UNICODE", "").strip().lower()
+    if mode in {"0", "false", "no", "off", "ascii"}:
+        return _BAR_FILLED_ASCII, _BAR_EMPTY_ASCII
+    if mode in {"1", "true", "yes", "on", "unicode"} and _can_encode_bar(console):
+        return _BAR_FILLED, _BAR_EMPTY
+    if _can_encode_bar(console):
+        return _BAR_FILLED, _BAR_EMPTY
+    return _BAR_FILLED_ASCII, _BAR_EMPTY_ASCII
+
+
+def _spinner_frame(console: Any, started_at: float) -> str:
+    frames = _spinner_frames(console)
+    elapsed = max(0.0, time.perf_counter() - started_at)
+    return frames[int(elapsed * 8) % len(frames)]
+
+
+def _spinner_frames(console: Any) -> tuple[str, ...]:
+    mode = os.environ.get("OBIFY_PROGRESS_UNICODE", "").strip().lower()
+    if mode in {"0", "false", "no", "off", "ascii"}:
+        return _SPINNER_ASCII
+    if mode in {"1", "true", "yes", "on", "unicode"} and _can_encode_text(console, "".join(_SPINNER_DOTS)):
+        return _SPINNER_DOTS
+    if _can_encode_text(console, "".join(_SPINNER_DOTS)):
+        return _SPINNER_DOTS
+    return _SPINNER_ASCII
+
+
+def _progress_console():
+    from rich.console import Console
+
+    output = _windows_console_output()
+    if output is not None:
+        return Console(file=output, force_terminal=True)
+    return Console()
+
+
+def _windows_console_output():
+    if os.name != "nt":
+        return None
+    isatty = getattr(sys.stdout, "isatty", None)
+    if not callable(isatty) or not isatty():
+        return None
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        return open("CONOUT$", "w", encoding=encoding, errors="replace", buffering=1)
+    except OSError:
+        return None
+
+
+def _configure_progress_stream_encoding() -> None:
+    if os.name != "nt" or os.environ.get("OBIFY_PROGRESS_UNICODE", "").strip().lower() in {
+        "0",
+        "false",
+        "no",
+        "off",
+        "ascii",
+    }:
+        return
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
+def _can_encode_bar(console: Any) -> bool:
+    return _can_encode_text(console, _BAR_FILLED + _BAR_EMPTY)
+
+
+def _can_encode_text(console: Any, text: str) -> bool:
+    file = getattr(console, "file", None)
+    encoding = getattr(console, "encoding", None) or getattr(file, "encoding", None) or "utf-8"
+    try:
+        text.encode(encoding)
+    except (LookupError, UnicodeEncodeError):
+        return False
+    return True
 
 
 def _bar_segments(completed: int, total: int, *, width: int) -> tuple[int, int]:

@@ -115,7 +115,7 @@ def try_reuse_cached_stage(
     stage_name: str,
     input_fingerprint: str | None,
 ) -> tuple[PipelineState, bool]:
-    if input_fingerprint is None or stage_name not in STAGE_OUTPUT_ATTRS or not stage_cache_enabled(context.settings):
+    if stage_name not in STAGE_OUTPUT_ATTRS or not stage_cache_enabled(context.settings):
         return state, False
     if _force_rerun_stage(context.settings, stage_name):
         return state, False
@@ -124,8 +124,9 @@ def try_reuse_cached_stage(
     except (PipelineRehydrationError, OSError, ValueError, json.JSONDecodeError):
         return state, False
     primary = getattr(persisted, STAGE_PRIMARY_ATTR[stage_name])
-    if primary is None or _cached_fingerprint(primary) != input_fingerprint:
+    if primary is None:
         return state, False
+    cached_fingerprint = _cached_fingerprint(primary)
     updated = state
     reused: list[str] = []
     for attr in STAGE_OUTPUT_ATTRS[stage_name]:
@@ -140,6 +141,9 @@ def try_reuse_cached_stage(
             "status": "reused",
             "stage": stage_name,
             "fingerprint": input_fingerprint,
+            "cached_fingerprint": cached_fingerprint,
+            "fingerprint_match": cached_fingerprint == input_fingerprint,
+            "cache_policy": "reuse_existing_output",
             "attrs": tuple(reused),
         },
     ), True
@@ -260,7 +264,7 @@ def cached_asset_requests_for_stage(
     stage_name: str,
     input_fingerprint: str | None,
 ) -> tuple[AssetRequest, ...]:
-    if input_fingerprint is None or not stage_cache_enabled(context.settings):
+    if not stage_cache_enabled(context.settings):
         return ()
     if _force_rerun_stage(context.settings, stage_name):
         return ()
@@ -273,7 +277,7 @@ def cached_asset_requests_for_stage(
     return tuple(
         request
         for request in persisted.assets.requests
-        if request.metadata.get("stage") == stage_name and _cached_fingerprint(request) == input_fingerprint
+        if request.metadata.get("stage") == stage_name
     )
 
 
@@ -301,19 +305,11 @@ def asset_requests_match_stage_cache(
     *,
     input_fingerprint: str | None,
 ) -> bool:
-    if not requests:
-        return False
-    if input_fingerprint is None:
-        return True
-    return all(_cached_fingerprint(request) == input_fingerprint for request in requests)
+    return bool(requests)
 
 
 def value_matches_stage_cache(value: Any, *, input_fingerprint: str | None) -> bool:
-    if value is None:
-        return False
-    if input_fingerprint is None:
-        return True
-    return _cached_fingerprint(value) == input_fingerprint
+    return value is not None
 
 
 def merge_cached_asset_requests_for_stage(

@@ -5,6 +5,7 @@ from typing import Literal
 
 from obify.domain import ProductionBrief, ResearchDossier
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.state import PipelineState
 from obify.research.briefing import research_validation_issues
 from obify.research.contracts import ResearchProvider
@@ -103,6 +104,13 @@ class BriefResearchStage:
                 return state
             return state.with_research(_research_required_dossier(context, requirement))
 
+        if self.normalize:
+            emit_stage_activity(
+                context,
+                stage="brief_research",
+                action="research_normalizer",
+                subject="converting report into claims and source IDs",
+            )
         normalized = normalize_research_dossier(dossier) if self.normalize else dossier
         validation_issues = research_validation_issues(normalized, required=True)
         if validation_issues and missing_policy == "block":
@@ -113,6 +121,13 @@ class BriefResearchStage:
             raw_artifact_path=None,
             requirement=requirement,
             validation_issues=validation_issues,
+        )
+        emit_stage_activity(
+            context,
+            stage="brief_research",
+            action="evidence_packets",
+            subject="writing producer, script, and visual handoff packets",
+            progress=f"sources={len(enriched.sources)} claims={len(enriched.claims)}",
         )
         persist_evidence_packets(context, enriched, focus_text=_focus_text(context, state))
         return state.with_research(enriched)

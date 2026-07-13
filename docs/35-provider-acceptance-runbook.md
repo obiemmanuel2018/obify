@@ -33,8 +33,18 @@ generation:
   image:
     enabled: true
     provider: fal
-    model: openai/gpt-image-2
-    reference_model: openai/gpt-image-2/edit
+    model: fal-ai/flux-2
+    reference_model: fal-ai/flux-pro/kontext/multi
+    reference_argument: image_urls
+    reference_mode: list
+    max_reference_images: 4
+    arguments:
+      image_size:
+        width: 1536
+        height: 1024
+      output_format: png
+      num_images: 1
+      num_inference_steps: 4
   voice:
     enabled: true
     provider: elevenlabs

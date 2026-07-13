@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import inspect
 import json
+import logging
 import os
-from contextlib import contextmanager
+import sys
+import threading
+import time
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -12,10 +17,20 @@ from typing import Any, Callable, Iterator
 from obify.domain import ResearchDossier, ResearchSource
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
+from obify.progress import progress_event
 
 
 class GPTResearcherError(RuntimeError):
     """Raised when GPT Researcher cannot produce a deep research artifact."""
+
+
+@dataclass
+class CapturedProviderOutput:
+    stdout: io.StringIO
+    stderr: io.StringIO
+    native_stdout_path: Path
+    native_stderr_path: Path
+    path: Path | None = None
 
 
 ResearcherFactory = Callable[..., Any]
@@ -141,7 +156,6 @@ class GPTResearcherProvider:
         if not query:
             return None
         source_urls = self.source_urls or _source_urls_from_state(state)
-        researcher_factory = self.researcher_factory or _load_gpt_researcher()
         context.ensure_structure()
         resolved = _resolved_research_settings(
             profile=self.profile,
@@ -173,23 +187,44 @@ class GPTResearcherProvider:
             "ANTHROPIC_API_KEY": self.anthropic_api_key,
             "TAVILY_API_KEY": self.tavily_api_key,
         }
-        with _temporary_env(env):
-            artifact = asyncio.run(
-                _run_researcher(
-                    researcher_factory,
-                    query=query,
-                    report_type=self.report_type,
-                    tone=self.tone,
-                    source_urls=source_urls,
-                    document_urls=self.document_urls,
-                    query_domains=self.query_domains,
-                    complement_source_urls=self.complement_source_urls,
-                    custom_prompt=self.custom_prompt or OBIFY_EVIDENCE_DOSSIER_PROMPT,
-                    report_format=self.report_format,
-                    config_path=config_path_value,
-                    timeout_sec=resolved["timeout_sec"],
+        with _temporary_env(env), _capture_gpt_researcher_output(context) as captured_output:
+            with _research_progress_monitor(
+                context,
+                captured_output=captured_output,
+                profile=self.profile,
+                resolved=resolved,
+                query=query,
+            ) as progress:
+                progress.phase(
+                    "preparing query and provider config",
+                    "provider setup",
+                    detail=_research_config_detail(profile=self.profile, resolved=resolved, source_urls=source_urls),
                 )
-            )
+                researcher_factory = self.researcher_factory or _load_gpt_researcher()
+                artifact = asyncio.run(
+                    _run_researcher(
+                        researcher_factory,
+                        query=query,
+                        report_type=self.report_type,
+                        tone=self.tone,
+                        source_urls=source_urls,
+                        document_urls=self.document_urls,
+                        query_domains=self.query_domains,
+                        complement_source_urls=self.complement_source_urls,
+                        custom_prompt=self.custom_prompt or OBIFY_EVIDENCE_DOSSIER_PROMPT,
+                        report_format=self.report_format,
+                        config_path=config_path_value,
+                        timeout_sec=resolved["timeout_sec"],
+                        progress=progress,
+                    )
+                )
+                progress.phase(
+                    "research artifact collected",
+                    "ready for normalization",
+                    progress=_research_artifact_progress(artifact),
+                    status="done",
+                )
+        captured_log_path = context.project.relative_path(captured_output.path) if captured_output.path else None
         artifact_path = context.manifests.write_json(
             context.project.cache_path("research", "gpt-researcher-output.json"),
             {
@@ -201,6 +236,7 @@ class GPTResearcherProvider:
                 "custom_prompt": self.custom_prompt or "obify_evidence_dossier",
                 "complement_source_urls": self.complement_source_urls,
                 "config_path": context.project.relative_path(config_path) if config_path else None,
+                "captured_log_path": captured_log_path,
                 "source_urls": source_urls,
                 "document_urls": self.document_urls,
                 "query_domains": self.query_domains,
@@ -302,7 +338,10 @@ async def _run_researcher(
     report_format: str | None,
     config_path: str | None,
     timeout_sec: int | None,
+    progress: "_ResearchProgressMonitor | None" = None,
 ) -> dict[str, Any]:
+    if progress is not None:
+        progress.phase("initializing research session", "creating researcher session")
     researcher = _instantiate_researcher(
         researcher_factory,
         query=query,
@@ -315,15 +354,26 @@ async def _run_researcher(
         report_format=report_format,
         config_path=config_path,
     )
-    coroutine = _collect_research_artifact(researcher, custom_prompt=custom_prompt)
+    coroutine = _collect_research_artifact(researcher, custom_prompt=custom_prompt, progress=progress)
     if timeout_sec is not None:
         return await asyncio.wait_for(coroutine, timeout=timeout_sec)
     return await coroutine
 
 
-async def _collect_research_artifact(researcher: Any, *, custom_prompt: str) -> dict[str, Any]:
+async def _collect_research_artifact(
+    researcher: Any,
+    *,
+    custom_prompt: str,
+    progress: "_ResearchProgressMonitor | None" = None,
+) -> dict[str, Any]:
+    if progress is not None:
+        progress.phase("discovering and reading sources", "searching, scraping, and summarizing")
     await _call_maybe_async(getattr(researcher, "conduct_research"))
+    if progress is not None:
+        progress.phase("writing evidence dossier", "synthesizing source-backed findings")
     report = await _call_maybe_async(getattr(researcher, "write_report"), custom_prompt=custom_prompt)
+    if progress is not None:
+        progress.phase("collecting source list, images, and costs", "finalizing provider artifact")
     context = await _optional_call(researcher, "get_research_context")
     sources = await _optional_call(researcher, "get_research_sources")
     images = await _optional_call(researcher, "get_research_images")
@@ -626,6 +676,297 @@ def _url_or_none(value: str) -> str | None:
     if stripped.startswith(("http://", "https://")):
         return stripped
     return None
+
+
+class _ResearchProgressMonitor:
+    def __init__(
+        self,
+        context: PipelineContext,
+        *,
+        captured_output: CapturedProviderOutput,
+        interval_sec: float = 3.0,
+    ) -> None:
+        self.context = context
+        self.captured_output = captured_output
+        self.interval_sec = interval_sec
+        self.started_at = time.monotonic()
+        self._done = threading.Event()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._action = "preparing research"
+        self._subject = "waiting for provider activity"
+        self._detail: str | None = None
+        self._progress: str | None = None
+        self._status: str | None = None
+        self._last_signature: tuple[str | None, str | None, str | None, str | None, str | None] | None = None
+
+    def start(self) -> "_ResearchProgressMonitor":
+        if self.context.progress is None:
+            return self
+        self._thread = threading.Thread(target=self._run, name="obify-research-progress", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._done.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+
+    def phase(
+        self,
+        action: str,
+        subject: str,
+        *,
+        progress: str | None = None,
+        detail: str | None = None,
+        status: str | None = None,
+    ) -> None:
+        with self._lock:
+            self._action = action
+            self._subject = subject
+            self._detail = detail
+            self._progress = progress
+            self._status = status
+        self.emit(force=True)
+
+    def emit(self, *, force: bool = False) -> None:
+        if self.context.progress is None:
+            return
+        with self._lock:
+            action = self._action
+            subject = self._subject
+            progress = self._progress or f"elapsed={_format_elapsed(time.monotonic() - self.started_at)}"
+            detail = _join_detail(self._detail, _capture_size_detail(self.captured_output))
+            status = self._status
+        signature = (action, subject, progress, detail, status)
+        if not force and signature == self._last_signature:
+            return
+        self._last_signature = signature
+        message = f"Deep Research {action}: {subject}"
+        if progress:
+            message += f" ({progress})"
+        if detail:
+            message += f" - {detail}"
+        self.context.progress.emit(
+            progress_event(
+                "stage_message",
+                message,
+                stage="brief_research",
+                metadata={
+                    "stage": "brief_research",
+                    "action": action,
+                    "subject": subject,
+                    "progress": progress,
+                    **({"detail": detail} if detail else {}),
+                    **({"status": status} if status else {}),
+                },
+            )
+        )
+
+    def _run(self) -> None:
+        while not self._done.wait(self.interval_sec):
+            self.emit()
+
+
+@contextmanager
+def _research_progress_monitor(
+    context: PipelineContext,
+    *,
+    captured_output: CapturedProviderOutput,
+    profile: str | None,
+    resolved: dict[str, int | None],
+    query: str,
+) -> Iterator[_ResearchProgressMonitor]:
+    del profile, resolved, query
+    monitor = _ResearchProgressMonitor(context, captured_output=captured_output).start()
+    try:
+        yield monitor
+    finally:
+        monitor.stop()
+
+
+def _research_config_detail(
+    *,
+    profile: str | None,
+    resolved: dict[str, int | None],
+    source_urls: tuple[str, ...],
+) -> str:
+    parts = [
+        f"profile={profile or 'custom'}",
+        f"depth={resolved.get('deep_research_depth') or '-'}",
+        f"breadth={resolved.get('deep_research_breadth') or '-'}",
+        f"timeout={_format_timeout(resolved.get('timeout_sec'))}",
+    ]
+    if source_urls:
+        parts.append(f"seed_sources={len(source_urls)}")
+    return " | ".join(parts)
+
+
+def _research_artifact_progress(artifact: dict[str, Any]) -> str:
+    sources = artifact.get("sources")
+    source_count = len(sources) if isinstance(sources, (list, tuple, dict)) else 0
+    report = artifact.get("report")
+    word_count = len(str(report).split()) if isinstance(report, str) else 0
+    return f"sources={source_count} words={word_count}"
+
+
+def _capture_size_detail(captured: CapturedProviderOutput) -> str | None:
+    total = len(captured.stdout.getvalue()) + len(captured.stderr.getvalue())
+    total += _capture_file_size(captured.native_stdout_path)
+    total += _capture_file_size(captured.native_stderr_path)
+    if total <= 0:
+        return None
+    return f"captured={_format_bytes(total)}"
+
+
+def _capture_file_size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _join_detail(*parts: str | None) -> str | None:
+    values = [part for part in parts if part]
+    return " | ".join(values) if values else None
+
+
+def _format_elapsed(value: float) -> str:
+    seconds = max(0, int(value))
+    minutes, seconds = divmod(seconds, 60)
+    if minutes:
+        return f"{minutes}m{seconds:02d}s"
+    return f"{seconds}s"
+
+
+def _format_timeout(value: int | None) -> str:
+    if value is None:
+        return "-"
+    return _format_elapsed(float(value))
+
+
+def _format_bytes(value: int) -> str:
+    if value < 1024:
+        return f"{value}B"
+    if value < 1024 * 1024:
+        return f"{value / 1024:.1f}KB"
+    return f"{value / (1024 * 1024):.1f}MB"
+
+
+@contextmanager
+def _capture_gpt_researcher_output(context: PipelineContext) -> Iterator[CapturedProviderOutput]:
+    context.ensure_structure()
+    native_stdout_path = context.project.logs_dir / "gpt-researcher-native-stdout.tmp"
+    native_stderr_path = context.project.logs_dir / "gpt-researcher-native-stderr.tmp"
+    captured = CapturedProviderOutput(
+        stdout=io.StringIO(),
+        stderr=io.StringIO(),
+        native_stdout_path=native_stdout_path,
+        native_stderr_path=native_stderr_path,
+    )
+    with (
+        _capture_native_fds(native_stdout_path, native_stderr_path),
+        redirect_stdout(captured.stdout),
+        redirect_stderr(captured.stderr),
+        _capture_external_loggers(captured.stderr),
+    ):
+        yield captured
+    text = _captured_provider_text(captured)
+    if not text:
+        return
+    path = context.project.logs_dir / "gpt-researcher-output.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    _unlink_if_exists(native_stdout_path)
+    _unlink_if_exists(native_stderr_path)
+    captured.path = path
+
+
+@contextmanager
+def _capture_native_fds(stdout_path: Path, stderr_path: Path) -> Iterator[None]:
+    stdout_path.parent.mkdir(parents=True, exist_ok=True)
+    stderr_path.parent.mkdir(parents=True, exist_ok=True)
+    _flush_standard_streams()
+    saved_stdout_fd = os.dup(1)
+    saved_stderr_fd = os.dup(2)
+    stdout_fd = os.open(stdout_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    stderr_fd = os.open(stderr_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.dup2(stdout_fd, 1)
+        os.dup2(stderr_fd, 2)
+        yield
+    finally:
+        _flush_standard_streams()
+        os.dup2(saved_stdout_fd, 1)
+        os.dup2(saved_stderr_fd, 2)
+        for fd in (stdout_fd, stderr_fd, saved_stdout_fd, saved_stderr_fd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+@contextmanager
+def _capture_external_loggers(stream: io.StringIO) -> Iterator[None]:
+    logger_names = ("research", "scraper", "gpt_researcher")
+    snapshots = []
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(name)s - %(levelname)s - %(message)s"))
+    for name in logger_names:
+        logger = logging.getLogger(name)
+        snapshots.append((logger, logger.level, logger.propagate, logger.disabled, list(logger.handlers)))
+        logger.handlers = [handler]
+        logger.setLevel(logging.DEBUG)
+        logger.propagate = False
+        logger.disabled = False
+    try:
+        yield
+    finally:
+        for logger, level, propagate, disabled, handlers in snapshots:
+            logger.handlers = handlers
+            logger.setLevel(level)
+            logger.propagate = propagate
+            logger.disabled = disabled
+
+
+def _captured_provider_text(captured: CapturedProviderOutput) -> str:
+    sections = []
+    stdout = captured.stdout.getvalue().strip()
+    stderr = captured.stderr.getvalue().strip()
+    native_stdout = _read_capture_file(captured.native_stdout_path).strip()
+    native_stderr = _read_capture_file(captured.native_stderr_path).strip()
+    if stdout:
+        sections.append("[stdout]\n" + stdout)
+    if stderr:
+        sections.append("[stderr]\n" + stderr)
+    if native_stdout:
+        sections.append("[native stdout]\n" + native_stdout)
+    if native_stderr:
+        sections.append("[native stderr]\n" + native_stderr)
+    return "\n\n".join(sections).rstrip() + ("\n" if sections else "")
+
+
+def _read_capture_file(path: Path) -> str:
+    if not path.exists():
+        return ""
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def _flush_standard_streams() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        flush = getattr(stream, "flush", None)
+        if callable(flush):
+            try:
+                flush()
+            except (OSError, ValueError):
+                pass
+
+
+def _unlink_if_exists(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 @contextmanager

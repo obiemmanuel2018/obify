@@ -66,7 +66,7 @@ class SoundStage:
                 stage=self.name,
                 action="reusing cached sound requests",
                 subject=f"{len(cached_requests)} request(s)",
-                detail="stage fingerprint matched",
+                detail="cached sound requests exist",
                 prefix="Sound Director",
             )
             plan = merge_cached_asset_requests_for_stage(

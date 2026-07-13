@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import copy
+import re
+from dataclasses import dataclass, field
 from typing import Any
 
 from obify.quality.approval import PublishReadinessPolicy, readiness_policy_for_profile
@@ -12,16 +14,29 @@ class GenerationPolicyError(ValueError):
     """Raised when channel generation policy is incomplete or ambiguous."""
 
 
+DEFAULT_IMAGE_MODEL = "fal-ai/flux-2"
+DEFAULT_IMAGE_REFERENCE_MODEL = "fal-ai/flux-pro/kontext/multi"
+DEFAULT_IMAGE_REFERENCE_ARGUMENT = "image_urls"
+DEFAULT_IMAGE_REFERENCE_MODE = "list"
+DEFAULT_IMAGE_MAX_REFERENCE_IMAGES = 4
+
+DEFAULT_IMAGE_GENERATION_ARGUMENTS: dict[str, Any] = {
+    "image_size": {"width": 1536, "height": 1024},
+    "output_format": "png",
+    "num_images": 1,
+    "num_inference_steps": 4,
+}
+
 @dataclass(frozen=True)
 class ImageGenerationPolicy:
     enabled: bool = True
     provider: str = "fal"
-    model: str | None = "openai/gpt-image-2"
-    reference_model: str | None = "openai/gpt-image-2/edit"
-    reference_argument: str = "image_urls"
-    reference_mode: str = "list"
-    max_reference_images: int = 4
-    arguments: dict[str, Any] | None = None
+    model: str | None = DEFAULT_IMAGE_MODEL
+    reference_model: str | None = DEFAULT_IMAGE_REFERENCE_MODEL
+    reference_argument: str = DEFAULT_IMAGE_REFERENCE_ARGUMENT
+    reference_mode: str = DEFAULT_IMAGE_REFERENCE_MODE
+    max_reference_images: int = DEFAULT_IMAGE_MAX_REFERENCE_IMAGES
+    arguments: dict[str, Any] = field(default_factory=lambda: copy.deepcopy(DEFAULT_IMAGE_GENERATION_ARGUMENTS))
 
 
 @dataclass(frozen=True)
@@ -113,12 +128,12 @@ def load_generation_policy(config: dict[str, Any]) -> GenerationPolicy:
         image=ImageGenerationPolicy(
             enabled=image_enabled,
             provider=provider,
-            model=_optional_text(image.get("model")) or "openai/gpt-image-2",
-            reference_model=_optional_text(image.get("reference_model")) or "openai/gpt-image-2/edit",
-            reference_argument=_text(image.get("reference_argument"), "image_urls"),
+            model=_optional_text(image.get("model")) or DEFAULT_IMAGE_MODEL,
+            reference_model=_optional_text(image.get("reference_model")) or DEFAULT_IMAGE_REFERENCE_MODEL,
+            reference_argument=_text(image.get("reference_argument"), DEFAULT_IMAGE_REFERENCE_ARGUMENT),
             reference_mode=_reference_mode(image.get("reference_mode")),
             max_reference_images=_max_reference_images(image.get("max_reference_images")),
-            arguments=_provider_arguments(image.get("arguments"), "generation.image.arguments"),
+            arguments=_image_generation_arguments(image.get("arguments")),
         ),
         voice=_voice_policy(_voice_config(raw)),
         video_provider=_provider_name(raw, "video", "fal"),
@@ -293,7 +308,7 @@ def _policy_text(config: dict[str, Any]) -> str:
 
 
 def _reference_mode(value: object) -> str:
-    mode = _text(value, "list")
+    mode = _text(value, DEFAULT_IMAGE_REFERENCE_MODE)
     if mode not in {"list", "single"}:
         raise GenerationPolicyError("generation.image.reference_mode must be list or single")
     return mode
@@ -301,7 +316,7 @@ def _reference_mode(value: object) -> str:
 
 def _max_reference_images(value: object) -> int:
     if value is None:
-        return 4
+        return DEFAULT_IMAGE_MAX_REFERENCE_IMAGES
     if not isinstance(value, int) or isinstance(value, bool) or value < 1 or value > 16:
         raise GenerationPolicyError("generation.image.max_reference_images must be an integer from 1 to 16")
     return value
@@ -318,6 +333,32 @@ def _provider_arguments(value: object, field: str) -> dict[str, Any] | None:
             raise GenerationPolicyError(f"{field} keys must be non-empty strings")
         parsed[key.strip()] = _provider_argument_value(item, f"{field}.{key}")
     return parsed
+
+
+def _image_generation_arguments(value: object) -> dict[str, Any]:
+    if value is None:
+        return copy.deepcopy(DEFAULT_IMAGE_GENERATION_ARGUMENTS)
+    parsed = _provider_arguments(value, "generation.image.arguments")
+    return _normalize_image_generation_arguments(parsed or {})
+
+
+def _normalize_image_generation_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(arguments)
+    image_size = normalized.get("image_size")
+    if isinstance(image_size, str):
+        parsed = _image_size_string_to_object(image_size)
+        if parsed is not None:
+            normalized["image_size"] = parsed
+    return normalized
+
+
+def _image_size_string_to_object(value: str) -> dict[str, int] | None:
+    match = re.fullmatch(r"\s*(\d{3,5})\s*x\s*(\d{3,5})\s*", value)
+    if match is None:
+        return None
+    width = int(match.group(1))
+    height = int(match.group(2))
+    return {"width": width, "height": height}
 
 
 def _provider_argument_value(value: object, field: str) -> Any:

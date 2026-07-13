@@ -423,7 +423,7 @@ def _progress_refresh_per_second(settings: dict[str, Any]) -> float:
     try:
         refresh = float(value)
     except (TypeError, ValueError):
-        return 1.0
+        return 4.0
     return min(4.0, max(0.5, refresh))
 
 

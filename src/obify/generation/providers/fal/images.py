@@ -76,7 +76,9 @@ class FalSdkImageClient:
                 reference_urls=uploaded,
                 reference_argument=self.reference_argument,
                 reference_mode=self.reference_mode,
-                generation_arguments=generation_arguments or self.generation_arguments,
+                generation_arguments=(
+                    generation_arguments if generation_arguments is not None else self.generation_arguments
+                ),
             )
             response = self._fal_client().subscribe(model=model, arguments=arguments)
             url = image_url(response)

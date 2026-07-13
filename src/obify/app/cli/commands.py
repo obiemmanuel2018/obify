@@ -1090,7 +1090,6 @@ def v2_plan_cmd(
         include_review=False,
         stop_after="upload_package",
     )
-    _print_command_start("plan", episode, production_mode=str(context.settings["production_mode"]))
     try:
         result = _run_guided_until(context, options=options, stop_after="upload_package", label="plan")
     except Exception:
@@ -1133,7 +1132,6 @@ def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | Non
         include_review=False,
         stop_after="motion",
     )
-    _print_command_start("prepare", episode, production_mode=str(context.settings["production_mode"]))
     initial_state = _load_required_pipeline_state(context, command="prepare", episode=episode)
     result = _run_guided_until(
         context,
@@ -1174,7 +1172,6 @@ def v2_render_cmd(ctx: click.Context, episode: Path, production_mode: str | None
         include_review=False,
         stop_after="subtitles",
     )
-    _print_command_start("render", episode, production_mode=str(context.settings["production_mode"]))
     initial_state = _load_required_pipeline_state(context, command="render", episode=episode)
     result = _run_guided_until(
         context,
@@ -2150,6 +2147,7 @@ def _channel_yaml_template(data: dict) -> str:
     roles = agents.get("roles") if isinstance(agents.get("roles"), dict) else {}
     generation = data.get("generation") if isinstance(data.get("generation"), dict) else {}
     image = generation.get("image") if isinstance(generation.get("image"), dict) else {}
+    image_arguments = image.get("arguments") if isinstance(image.get("arguments"), dict) else {}
     voice = generation.get("voice") if isinstance(generation.get("voice"), dict) else {}
     music = generation.get("music") if isinstance(generation.get("music"), dict) else {}
     sfx = generation.get("sfx") if isinstance(generation.get("sfx"), dict) else {}
@@ -2383,6 +2381,12 @@ generation:
     reference_model: {_yaml_value(image.get("reference_model"))}
     reference_argument: {_yaml_value(image.get("reference_argument"))} # image_urls | image_url
     reference_mode: {_yaml_value(image.get("reference_mode"))} # list | single
+    max_reference_images: {_yaml_value(image.get("max_reference_images"))}
+    arguments:
+      image_size: {_yaml_value(image_arguments.get("image_size"))}
+      output_format: {_yaml_value(image_arguments.get("output_format"))}
+      num_images: {_yaml_value(image_arguments.get("num_images"))}
+      num_inference_steps: {_yaml_value(image_arguments.get("num_inference_steps"))}
   voice:
     enabled: {_yaml_value(voice.get("enabled"))}
     provider: {_yaml_value(voice.get("provider"))} # elevenlabs | none
@@ -2772,10 +2776,17 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
             "image": {
                 "enabled": True,
                 "provider": "fal",
-                "model": "openai/gpt-image-2",
-                "reference_model": "openai/gpt-image-2/edit",
+                "model": "fal-ai/flux-2",
+                "reference_model": "fal-ai/flux-pro/kontext/multi",
                 "reference_argument": "image_urls",
                 "reference_mode": "list",
+                "max_reference_images": 4,
+                "arguments": {
+                    "image_size": {"width": 1536, "height": 1024},
+                    "output_format": "png",
+                    "num_images": 1,
+                    "num_inference_steps": 4,
+                },
             },
             "voice": {
                 "enabled": True,

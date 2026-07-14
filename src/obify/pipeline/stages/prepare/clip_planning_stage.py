@@ -192,7 +192,6 @@ def _agent_clip_intent(
             },
             constraints=(
                 "match the spoken narration span",
-                "avoid readable text in generated imagery",
                 "preserve recurring character continuity",
             ),
         )

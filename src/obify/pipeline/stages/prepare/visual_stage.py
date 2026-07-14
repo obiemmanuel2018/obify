@@ -47,22 +47,6 @@ _VISUAL_STYLE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bphotorealism\b", re.IGNORECASE), "live-action realism"),
     (re.compile(r"\bphotographic\b", re.IGNORECASE), "illustrated"),
 )
-_READABLE_TEXT_RISK_RE = re.compile(
-    r"\b("
-    r"app|bank app|calendar|date|dates|document|form|invoice|label|map|numbers?|paper|passport|"
-    r"payslip|receipt|screen|salary|tax|text|ui"
-    r")\b",
-    re.IGNORECASE,
-)
-_READABLE_TEXT_GUARD_RE = re.compile(
-    r"\b("
-    r"abstract (?:icons?|marks)|blank (?:blocks|lines|shapes)|blurred (?:marks|text|ui)|"
-    r"no (?:legible|visible) (?:dates?|labels?|numbers?|ui)|"
-    r"non[- ]legible|unreadable"
-    r")\b",
-    re.IGNORECASE,
-)
-_READABLE_TEXT_GUARD = "all text, numbers, dates, labels, and UI are blank blocks or unreadable marks only"
 _ANATOMY_RISK_RE = re.compile(
     r"\b("
     r"adult|avatar|boy|character|child|face|father|finger|girl|hand|hands|man|mother|person|people|"
@@ -254,13 +238,11 @@ class VisualStage:
                 ),
             },
             constraints=(
-                "no readable text",
                 "match narration",
                 "fit scene timing",
                 "use compact style anchors; spend most prompt words on the clip-specific subject, framing, mood, and continuity",
                 "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
                 "keep one hero subject with two to four supporting props; move extra context to composition_notes",
-                "documents, calendars, maps, apps, receipts, and screens must be blank, abstract, or unreadable unless source text is required",
                 "choose reuse_existing or import only when source_path is concrete",
             ),
         )
@@ -436,12 +418,10 @@ class VisualStage:
                     ),
                 },
                 constraints=(
-                    "no readable text",
                     "match narration",
                     "use compact style anchors; spend most prompt words on the clip-specific subject, framing, mood, and continuity",
                     "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
                     "keep one hero subject with two to four supporting props; move extra context to composition_notes",
-                    "documents, calendars, maps, apps, receipts, and screens must be blank, abstract, or unreadable unless source text is required",
                     "choose reuse_existing or import only when source_path is concrete",
                 ),
             )
@@ -502,7 +482,6 @@ def _run_scene_visual_batch(
         },
         constraints=(
             "return clip_directions with one item per supplied clip_id",
-            "no readable text",
             "match narration and exact clip timing",
             "use each clip's visual_beat_role and visual_beat_reason to decide what must be visible",
             "preserve semantic progression across the scene: hook, question, evidence, turn, consequence, payoff",
@@ -510,7 +489,6 @@ def _run_scene_visual_batch(
             "use compact style anchors; spend most prompt words on the clip-specific subject, framing, mood, and continuity",
             "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
             "keep one hero subject with two to four supporting props; move extra context to composition_notes",
-            "documents, calendars, maps, apps, receipts, and screens must be blank, abstract, or unreadable unless source text is required",
             "choose reuse_existing or import only when source_path is concrete",
         ),
     )
@@ -920,7 +898,6 @@ def _default_prompt(*, scene: ScenePlan, beat: SceneBeat, tone: str | None) -> s
         beat.description,
         f"scene: {scene.title}",
         f"narration context: {scene.narration}",
-        "no readable text",
         "no modern objects unless explicitly required",
     ]
     if tone:
@@ -946,7 +923,6 @@ def _default_clip_prompt(
         f"narration span: {clip.narration}" if clip.narration else None,
         f"characters: {', '.join(clip.character_ids)}" if clip.character_ids else None,
         f"motion style: {clip.motion_style}" if clip.motion_style else None,
-        "no readable text",
         "no modern objects unless explicitly required",
     ]
     if tone:
@@ -1205,7 +1181,7 @@ def _sanitize_visual_prompt(prompt: str | None) -> str | None:
         count=1,
     )
     sanitized = _VERBOSE_AVOID_SENTENCE_RE.sub(
-        "No readable text, logos, branded UI, live-action realism, anime, childish cartoon, glamour lighting, luxury imagery. ",
+        "No logos, branded UI, live-action realism, anime, childish cartoon, glamour lighting, or luxury imagery. ",
         sanitized,
         count=1,
     )
@@ -1213,13 +1189,6 @@ def _sanitize_visual_prompt(prompt: str | None) -> str | None:
         sanitized = pattern.sub(replacement, sanitized)
     sanitized = re.sub(r"\s+([,.;:])", r"\1", sanitized)
     sanitized = re.sub(r"\s{2,}", " ", sanitized).strip()
-    if _READABLE_TEXT_RISK_RE.search(sanitized) and not _READABLE_TEXT_GUARD_RE.search(sanitized):
-        guard = _READABLE_TEXT_GUARD
-        if sanitized.endswith((".", "!", "?")):
-            guard = guard[:1].upper() + guard[1:]
-            sanitized = f"{sanitized} {guard}."
-        else:
-            sanitized = f"{sanitized}, {guard}"
     if needs_anatomy_guard and not _ANATOMY_GUARD_RE.search(sanitized):
         if sanitized.endswith((".", "!", "?")):
             sanitized = f"{sanitized} {_ANATOMY_GUARD}"

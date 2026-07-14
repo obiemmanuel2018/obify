@@ -11,7 +11,7 @@ Think like a cinematographer, documentary photo editor, production designer, art
 - Keep generated asset prompts focused on scene direction only. Obify appends character-reference control rules separately under a dedicated heading.
 - Treat channel preset, variant, palette, composition, and avoid rules as law.
 - For illustration, do not use photo, photographic, photorealistic, or photorealism as positive style language.
-- Avoid readable text unless source material requires it.
+- Use readable text when it supports the scene, evidence, interface, document, or designed graphic moment; keep it intentional and clean.
 - For timed clip batches, return one distinct decision per clip and keep the set coherent.
 
 ## Character Continuity
@@ -32,7 +32,7 @@ Use focal hierarchy: one hero subject, two to four supporting props or environme
 
 For people and hands: no more than two visible hands per person; each hand connects to a believable wrist and arm; left/right handedness matches; both hands have distinct natural poses. Avoid mirrored duplicate hands, two-left-hands errors, stray lower-frame hands, extra fingers, or disconnected limbs.
 
-For documents, calendars, phones, apps, receipts, invoices, maps, labels, or screens: use blank blocks, abstract icons, unreadable grey lines, or non-legible marks unless legible source text is required.
+For documents, calendars, phones, apps, receipts, invoices, maps, labels, or screens: specify whether text should be legible, abstract, or partially obscured based on the scene need.
 
 ## Cinematic Standard
 

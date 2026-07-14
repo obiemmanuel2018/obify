@@ -240,7 +240,7 @@ def _compile_repair_prompt(request: AssetRequest, decision: VisualQualityDecisio
         f"Reviewer repair direction: {reviewer_prompt}" if reviewer_prompt else "",
         _constraint_section("Required visual outcome", positive_constraints),
         _constraint_section("Hard negative constraints", negative_constraints),
-        "No readable text. No modern objects unless explicitly required. Professional cinematic documentary style.",
+        "No modern objects unless explicitly required. Professional cinematic documentary style.",
         f"Repair attempt {attempt}: prioritize the hard negative constraints over decorative detail.",
     ]
     return _RepairPromptPlan(
@@ -271,7 +271,7 @@ def _constraint_guidance(decision: VisualQualityDecision) -> tuple[tuple[str, ..
                 ]
             )
         elif normalized in {"no_readable_text", "readable_text", "text"}:
-            negatives.append("NO readable text, captions, signs, labels, logos, or typography inside the generated image.")
+            positives.append("Use text only when it supports the visual brief, and keep any typography intentional and clean.")
         elif normalized in {"modern_objects", "anachronism", "historical_accuracy"}:
             negatives.append("Do not include modern objects, modern clothing, modern buildings, vehicles, wires, or electronics.")
         elif normalized in {"subject_right_third", "lower_left_empty", "safe_area"}:

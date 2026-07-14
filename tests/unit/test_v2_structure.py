@@ -1689,7 +1689,8 @@ def test_v2_visual_director_prompt_contract_includes_prompt_hygiene_rules() -> N
     assert "stray lower-frame hands" in prompt
     assert "two-left-hands errors" in prompt
     assert "distinct natural poses" in prompt
-    assert "blank blocks, abstract icons, unreadable grey lines, or non-legible marks" in prompt
+    assert "Use readable text when it supports the scene" in prompt
+    assert "specify whether text should be legible, abstract, or partially obscured" in prompt
 
 
 def test_v2_motion_director_prompt_is_provider_neutral() -> None:
@@ -5273,7 +5274,7 @@ def test_v2_visual_stage_creates_timed_asset_requests(tmp_path: Path) -> None:
     assert result.assets.requests[0].kind == "image"
     assert result.assets.requests[0].scene_id == result.scenes[0].scene_id
     assert result.assets.requests[0].duration_sec == result.scenes[0].actual_duration_sec
-    assert "no readable text" in result.assets.requests[0].prompt
+    assert "no modern objects unless explicitly required" in result.assets.requests[0].prompt
     assert "cinematic documentary" in result.assets.requests[0].style_tags
     assert result.assets.metadata["request_count"] == 2
 
@@ -5505,7 +5506,6 @@ def test_v2_visual_stage_batches_visual_director_by_scene_for_clip_plan(tmp_path
     assert result.assets.metadata["visual_agent_call_count"] == 1
     assert [request.prompt for request in result.assets.requests] == [
         "Directed prompt for scene-001-clip-01 (opening_hook): Close-up of a hand tapping a generic app. "
-        "All text, numbers, dates, labels, and UI are blank blocks or unreadable marks only. "
         "Anatomy guard: each visible person has no more than two visible hands; every hand connects to a "
         "believable wrist and arm; left/right handedness must match the attached arm; no mirrored duplicate "
         "hands, two-left-hands errors, stray lower-frame hands, or extra limbs. If both hands are visible, give "
@@ -5629,7 +5629,8 @@ def test_v2_visual_stage_sanitizes_visual_director_prompt_hygiene(tmp_path: Path
     assert "documentary photo" not in request.prompt.lower()
     assert "observational documentary-style illustration" in request.prompt
     assert "photorealism" not in request.prompt.lower()
-    assert "All text, numbers, dates, labels, and UI are blank blocks or unreadable marks only." in request.prompt
+    assert "bank app, payslip, and calendar" in request.prompt
+    assert "blank blocks or unreadable marks" not in request.prompt
     assert "Anatomy guard: each visible person has no more than two visible hands" in request.prompt
     assert "left/right handedness must match the attached arm" in request.prompt
     assert "distinct natural poses" in request.prompt
@@ -5751,7 +5752,7 @@ def test_v2_visual_director_receives_scene_specific_research_packet(tmp_path: Pa
             self.research_packet = inputs.context.get("research_packet")
             return AgentResult(
                 intent={
-                    "prompt": "Cinematic archival-map inspired village visual, no readable text.",
+                    "prompt": "Cinematic archival-map inspired village visual with a legible village label.",
                     "composition_notes": ["map texture", "river geography"],
                 },
                 confidence=0.82,
@@ -10692,7 +10693,7 @@ def test_v2_agent_registry_runs_creative_intent_by_role() -> None:
         role="visual_director",
         task="Create visual intent for a scene beat.",
         context={"scene_title": "The Dry Brook"},
-        constraints=("no readable text",),
+        constraints=("match narration",),
     )
 
     result = registry.run(inputs)

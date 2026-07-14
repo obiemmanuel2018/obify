@@ -2202,6 +2202,8 @@ def test_v2_motion_stage_uses_depthflow_motion_director_camera_params(tmp_path: 
                     kind="image",
                     path="cache/assets/image/visual-001.png",
                     beat_id="clip-001",
+                    width=1536,
+                    height=1024,
                     metadata={"clip_id": "clip-001"},
                 ),
             )
@@ -2227,8 +2229,10 @@ def test_v2_motion_stage_uses_depthflow_motion_director_camera_params(tmp_path: 
     assert "camera" not in result.motion.requests[0].params
     assert result.motion.requests[0].params["preset"] == "subject_focus_push"
     assert result.motion.requests[0].params["estimator"] == "depth_anything_v2"
-    assert result.motion.requests[0].params["width"] == 1920
+    assert result.motion.requests[0].params["width"] == 1536
+    assert result.motion.requests[0].params["height"] == 1024
     assert result.motion.requests[0].params["ssaa"] == 1.5
+    assert "safe_crop" not in result.motion.requests[0].params
     assert "preset_requires_overscan" not in result.motion.requests[0].params
     assert "preset_safe_crop" not in result.motion.requests[0].params
     assert "preset_risk" not in result.motion.requests[0].params
@@ -8242,7 +8246,6 @@ def test_v2_motion_render_stage_registers_depthflow_provider_from_settings(tmp_p
             "motion": {
                 "enabled": True,
                 "provider": "depthflow",
-                "keep_provider_raw": True,
                 "depthflow": {
                     "exe": "custom-depthflow",
                     "timeout_sec": 42,
@@ -8258,7 +8261,6 @@ def test_v2_motion_render_stage_registers_depthflow_provider_from_settings(tmp_p
     depthflow = providers["depthflow"]
     assert isinstance(depthflow, DepthFlowMotionProvider)
     assert depthflow.executable == "custom-depthflow"
-    assert depthflow.keep_provider_raw is True
     assert depthflow.timeout_sec == 42
 
 
@@ -10076,6 +10078,55 @@ def test_v2_prepare_asset_decisions_add_planned_thumbnail_requests(tmp_path: Pat
     assert thumbnail_decision.metadata["publish_thumbnail"] is True
 
 
+def test_v2_thumbnail_requests_accept_disabled_callout_device_override(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={
+            "publish": {
+                "thumbnail": {"candidate_count": 1, "width": 1280, "height": 720},
+                "thumbnail_style": {"callout_device": "none"},
+            }
+        },
+    )
+    state = UploadPackageStage().run(context, _review_ready_state(context.project.root))
+
+    result = AssetDecisionStage().run(context, state)
+
+    thumbnail_request = next(
+        request
+        for request in result.assets.requests
+        if request.metadata.get("stage") == "thumbnail" and request.metadata.get("publish_thumbnail") is True
+    )
+    assert "Callout device: do not add arrows" in (thumbnail_request.prompt or "")
+    assert "curved arrow, circle, or underline only" not in (thumbnail_request.prompt or "")
+
+def test_v2_thumbnail_requests_accept_custom_callout_instruction(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={
+            "publish": {
+                "thumbnail": {"candidate_count": 1, "width": 1280, "height": 720},
+                "thumbnail_style": {
+                    "callout_device": "custom",
+                    "callout_instruction": "Use one subtle bracket line, never an arrow.",
+                },
+            }
+        },
+    )
+    state = UploadPackageStage().run(context, _review_ready_state(context.project.root))
+
+    result = AssetDecisionStage().run(context, state)
+
+    thumbnail_request = next(
+        request
+        for request in result.assets.requests
+        if request.metadata.get("stage") == "thumbnail" and request.metadata.get("publish_thumbnail") is True
+    )
+    assert "Callout device: Use one subtle bracket line, never an arrow." in (thumbnail_request.prompt or "")
+    assert "curved arrow, circle, or underline only" not in (thumbnail_request.prompt or "")
+
 def test_v2_thumbnail_requests_accept_generation_quality_override(tmp_path: Path) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
@@ -10876,14 +10927,14 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
 
     assert channel_config["motion"]["enabled"] is True
     assert channel_config["motion"]["provider"] == "depthflow"
-    assert channel_config["motion"]["keep_provider_raw"] is False
+    assert "keep_provider_raw" not in channel_config["motion"]
     assert channel_config["motion"]["depthflow"]["exe"] is None
     assert "preset" not in channel_config["motion"]["depthflow"]
     assert channel_config["motion"]["depthflow"]["estimator"] == "depth_anything_v3"
     assert channel_config["motion"]["depthflow"]["model"] == "depth-anything/DA3MONO-LARGE"
     assert channel_config["motion"]["depthflow"]["fps"] == 30
-    assert channel_config["motion"]["depthflow"]["width"] == 1920
-    assert channel_config["motion"]["depthflow"]["height"] == 1080
+    assert "width" not in channel_config["motion"]["depthflow"]
+    assert "height" not in channel_config["motion"]["depthflow"]
     assert channel_config["motion"]["depthflow"]["ssaa"] == 1.5
     assert "depth_anything_v3" not in channel_config["motion"]["depthflow"]
     assert "scene_executable" not in channel_config["motion"]["depthflow"]
@@ -10913,6 +10964,8 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     assert channel_config["publish"]["thumbnail_style"]["text_color"] == "warm off-white"
     assert channel_config["publish"]["thumbnail_style"]["stroke_color"] == "dark charcoal"
     assert channel_config["publish"]["thumbnail_style"]["font"] == "bold condensed sans-serif"
+    assert channel_config["publish"]["thumbnail_style"]["callout_device"] == "auto"
+    assert channel_config["publish"]["thumbnail_style"]["callout_instruction"] is None
     assert channel_config["publish"]["description_template"]["include_chapters"] is True
     assert channel_config["publish"]["description_template"]["include_sources"] is True
     assert channel_config["publish"]["default_links"] == []
@@ -15160,15 +15213,13 @@ def test_v2_depthflow_motion_provider_writes_output_and_report(tmp_path: Path) -
     assert Path(result.output_path).read_bytes() == b"mp4-fit"
     assert calls and calls[0][0] == executable.as_posix()
     report = json.loads(Path(result.report_path or "").read_text(encoding="utf-8"))
-    raw_output = Path(report["raw_output_path"])
     assert report["provider"] == "depthflow"
     assert report["clip_id"] == "clip-001"
     assert report["duration_sec"] == 3.5
     assert report["command"] == calls[0]
     assert report["elapsed_sec"] == 1.25
-    assert report["raw_output_path"].endswith(".motion.mp4.provider-raw.mp4")
-    assert report["raw_output_kept"] is False
-    assert not raw_output.exists()
+    assert report["provider_output_path"].endswith("clip-001.motion.mp4")
+    assert report["provider_output_exists"] is True
     assert report["duration_fit"]["operation"] == "fake_fit"
     assert result.metadata["duration_adapter"] == "_FakeDurationAdapter"
 
@@ -15221,7 +15272,7 @@ def test_v2_depthflow_motion_provider_routes_depth_scene_requests(tmp_path: Path
     assert report["command"] == calls[0]
 
 
-def test_v2_depthflow_motion_provider_applies_safe_crop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v2_depthflow_motion_provider_ignores_legacy_safe_crop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from obify.motion.providers import DepthFlowCommandResult, DepthFlowMotionProvider
 
     source = tmp_path / "cache" / "assets" / "image" / "visual-001.png"
@@ -15229,7 +15280,6 @@ def test_v2_depthflow_motion_provider_applies_safe_crop(tmp_path: Path, monkeypa
     source.write_bytes(b"png")
     executable = tmp_path / "depthflow.exe"
     executable.write_text("fake", encoding="utf-8")
-    ffmpeg_calls: list[list[str]] = []
     duration_sources: list[Path] = []
 
     class _FakeDepthFlowRunner:
@@ -15239,9 +15289,7 @@ def test_v2_depthflow_motion_provider_applies_safe_crop(tmp_path: Path, monkeypa
             return DepthFlowCommandResult(returncode=0, stdout="ok", stderr="", elapsed_sec=1.0)
 
     def _fake_ffmpeg_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        ffmpeg_calls.append(command)
-        Path(command[-1]).write_bytes(b"raw-mp4-crop")
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        raise AssertionError("DepthFlow safe_crop post-processing should not run")
 
     class _FakeDurationAdapter:
         def fit_to_duration(self, source_path: Path, output_path: Path, *, target_duration_sec: float) -> MotionDurationFitResult:
@@ -15286,63 +15334,12 @@ def test_v2_depthflow_motion_provider_applies_safe_crop(tmp_path: Path, monkeypa
         duration_adapter=_FakeDurationAdapter(),
     ).render(request)
 
-    assert Path(result.output_path).read_bytes() == b"raw-mp4-crop-fit"
-    assert duration_sources[0].name.endswith(".safe-crop.mp4")
-    assert not duration_sources[0].exists()
-    assert ffmpeg_calls and ffmpeg_calls[0][ffmpeg_calls[0].index("-vf") + 1] == (
-        "crop=iw/1.16:ih/1.16,scale=1280:720:flags=lanczos"
-    )
+    assert Path(result.output_path).read_bytes() == b"raw-mp4-fit"
+    assert duration_sources[0] == Path(result.output_path)
     report = json.loads(Path(result.report_path or "").read_text(encoding="utf-8"))
-    assert report["safe_crop"] == 1.16
-    assert report["cropped_output_path"].endswith(".safe-crop.mp4")
+    assert report["safe_crop_ignored"] is True
+    assert report["provider_output_path"] == result.output_path
     assert report["duration_fit"]["operation"] == "fake_fit"
-
-
-def test_v2_depthflow_motion_provider_can_keep_raw_output_when_requested(tmp_path: Path) -> None:
-    from obify.motion.providers import DepthFlowCommandResult, DepthFlowMotionProvider
-
-    source = tmp_path / "source.png"
-    source.write_bytes(b"png")
-    executable = tmp_path / "depthflow.exe"
-    executable.write_text("fake", encoding="utf-8")
-
-    class _FakeDepthFlowRunner:
-        def run(self, command: list[str], *, timeout_sec: float) -> DepthFlowCommandResult:
-            Path(command[command.index("--output") + 1]).write_bytes(b"raw-mp4")
-            return DepthFlowCommandResult(returncode=0, stdout="ok", stderr="", elapsed_sec=0.5)
-
-    class _FakeDurationAdapter:
-        def fit_to_duration(self, source_path: Path, output_path: Path, *, target_duration_sec: float) -> MotionDurationFitResult:
-            output_path.write_bytes(b"fit-mp4")
-            return MotionDurationFitResult(
-                output_path=output_path,
-                target_duration_sec=target_duration_sec,
-                source_duration_sec=target_duration_sec,
-                operation="copy",
-                metadata={"operation": "copy"},
-            )
-
-    request = MotionProviderRequest(
-        request_id="motion-request-001",
-        clip_id="clip-001",
-        provider="depthflow",
-        source_path=source.as_posix(),
-        output_path=(tmp_path / "clip-001.motion.mp4").as_posix(),
-        duration_sec=1.0,
-    )
-
-    result = DepthFlowMotionProvider(
-        executable=executable.as_posix(),
-        keep_provider_raw=True,
-        runner=_FakeDepthFlowRunner(),
-        duration_adapter=_FakeDurationAdapter(),
-    ).render(request)
-
-    report = json.loads(Path(result.report_path or "").read_text(encoding="utf-8"))
-    raw_output = Path(report["raw_output_path"])
-    assert report["raw_output_kept"] is True
-    assert raw_output.exists()
-    assert raw_output.read_bytes() == b"raw-mp4"
 
 
 def test_v2_depthflow_motion_provider_reports_missing_executable(tmp_path: Path) -> None:
@@ -16897,3 +16894,117 @@ def test_v2_openai_vision_reviewer_maps_structured_decision(tmp_path: Path) -> N
     assert decision.status == "retry"
     assert decision.hard_constraint_misses == ("dry_brook",)
     assert "no flowing water" in decision.repair_prompt
+
+def test_timing_stage_applies_duplicate_scene_ids_by_script_segment() -> None:
+    scenes = (
+        ScenePlan(scene_id="scene-001", title="First", narration="First", script_segment_ids=("seg-001",)),
+        ScenePlan(scene_id="scene-001", title="Second", narration="Second", script_segment_ids=("seg-002",)),
+    )
+    timing = TimingPlan(
+        duration_sec=20.0,
+        cues=(
+            TimingCue("cue-001", "scene-001", 0.0, 8.0, script_segment_id="seg-001"),
+            TimingCue("cue-002", "scene-001", 8.0, 20.0, script_segment_id="seg-002"),
+        ),
+    )
+    script = ScriptPlan(
+        "Duplicate scenes",
+        segments=(
+            ScriptSegment("seg-001", "scene-001", "First"),
+            ScriptSegment("seg-002", "scene-001", "Second"),
+        ),
+    )
+    state = PipelineState(script=script, scenes=scenes, timing=timing)
+
+    result = TimingStage().run(PipelineContext(project_root=Path("."), episode_id="ep-001"), state)
+
+    assert [scene.metadata["start_sec"] for scene in result.scenes] == [0.0, 8.0]
+    assert [scene.metadata["end_sec"] for scene in result.scenes] == [8.0, 20.0]
+
+
+def test_render_stage_keeps_duplicate_scene_id_segments_separate(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path, episode_id="ep-001")
+    scenes = (
+        ScenePlan(
+            scene_id="scene-001",
+            title="First",
+            narration="First",
+            script_segment_ids=("seg-001",),
+            metadata={"start_sec": 8.0, "end_sec": 20.0},
+        ),
+        ScenePlan(
+            scene_id="scene-001",
+            title="Second",
+            narration="Second",
+            script_segment_ids=("seg-002",),
+            metadata={"start_sec": 8.0, "end_sec": 20.0},
+        ),
+    )
+    clips = ClipPlan(
+        clips=(
+            Clip("scene-001-clip-01-01", "scene-001", 0.0, 4.0, metadata={"script_segment_id": "seg-001"}),
+            Clip("scene-001-clip-01-02", "scene-001", 4.0, 8.0, metadata={"script_segment_id": "seg-001"}),
+            Clip("scene-001-clip-02-01", "scene-001", 8.0, 14.0, metadata={"script_segment_id": "seg-002"}),
+            Clip("scene-001-clip-02-02", "scene-001", 14.0, 20.0, metadata={"script_segment_id": "seg-002"}),
+        )
+    )
+    assets = AssetPlan(
+        assets=tuple(
+            AssetRef(
+                asset_id=f"asset-{clip.clip_id}",
+                kind="image",
+                path=f"cache/assets/{clip.clip_id}.png",
+                scene_id=clip.scene_id,
+                metadata={"clip_id": clip.clip_id},
+            )
+            for clip in clips.clips
+        )
+    )
+    stale_render = RenderPlan(
+        jobs=(
+            RenderJob(
+                "render-scene-001",
+                "ffmpeg",
+                "scene-001",
+                "cache/renders/scene-001.ffmpeg.mp4",
+                20.0,
+                status="failed",
+                metadata={"timed_clips": ({"clip_id": "stale", "start_sec": 0.0, "end_sec": 0.0},)},
+            ),
+        ),
+        metadata={"available_renderers": ("ffmpeg",), "unavailable_renderer_policy": "block"},
+    )
+    state = PipelineState(
+        scenes=scenes,
+        timing=TimingPlan(
+            duration_sec=20.0,
+            cues=(
+                TimingCue("cue-001", "scene-001", 0.0, 8.0, script_segment_id="seg-001"),
+                TimingCue("cue-002", "scene-001", 8.0, 20.0, script_segment_id="seg-002"),
+            ),
+        ),
+        clips=clips,
+        assets=assets,
+        render=stale_render,
+    )
+
+    result = RenderStage().run(context, state)
+    jobs = result.render.jobs
+
+    assert [job.job_id for job in jobs] == ["render-scene-001-seg-001", "render-scene-001-seg-002"]
+    assert [job.output_path for job in jobs] == [
+        "cache/renders/scene-001-seg-001.ffmpeg.mp4",
+        "cache/renders/scene-001-seg-002.ffmpeg.mp4",
+    ]
+    assert [job.duration_sec for job in jobs] == [8.0, 12.0]
+    assert [job.metadata["timeline_start_sec"] for job in jobs] == [0.0, 8.0]
+    assert [job.metadata["timeline_end_sec"] for job in jobs] == [8.0, 20.0]
+    assert [[clip["clip_id"] for clip in job.metadata["timed_clips"]] for job in jobs] == [
+        ["scene-001-clip-01-01", "scene-001-clip-01-02"],
+        ["scene-001-clip-02-01", "scene-001-clip-02-02"],
+    ]
+    assert all(
+        clip["end_sec"] > clip["start_sec"]
+        for job in jobs
+        for clip in job.metadata["timed_clips"]
+    )

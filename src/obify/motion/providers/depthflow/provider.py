@@ -82,7 +82,6 @@ class DepthFlowMotionProvider:
     root: Path | None = None
     executable: str = "depthflow"
     scene_executable: str | None = None
-    keep_provider_raw: bool = False
     runner: DepthFlowCommandRunner = field(default_factory=SubprocessDepthFlowCommandRunner)
     duration_adapter: MotionDurationAdapter | None = field(default_factory=FFmpegMotionDurationAdapter)
     timeout_sec: float = 1800.0
@@ -99,9 +98,7 @@ class DepthFlowMotionProvider:
             raise DepthFlowMotionProviderError(f"DepthFlow source image does not exist: {source_path}")
         output_path.parent.mkdir(parents=True, exist_ok=True)
         target_duration = _target_duration(request)
-        raw_output_path = _raw_output_path(output_path)
-        safe_crop = _safe_crop_factor(request.params)
-        cropped_output_path: Path | None = None
+        provider_output_path = output_path
         depth_path = _resolve_depth_path(self.root, request.params.get("depth_path"))
         scene_name = _scene_name(request.params)
         if scene_name:
@@ -114,7 +111,7 @@ class DepthFlowMotionProvider:
             command = build_depthflow_scene_command(
                 request,
                 source_path=source_path,
-                output_path=raw_output_path,
+                output_path=provider_output_path,
                 executable=scene_executable,
                 scene_name=scene_name,
                 duration_sec=target_duration,
@@ -129,7 +126,7 @@ class DepthFlowMotionProvider:
             command = build_depthflow_command(
                 request,
                 source_path=source_path,
-                output_path=raw_output_path,
+                output_path=provider_output_path,
                 executable=self.executable,
                 duration_sec=target_duration,
                 depth_path=depth_path,
@@ -141,63 +138,32 @@ class DepthFlowMotionProvider:
                 report_path,
                 request=request,
                 source_path=source_path,
-                raw_output_path=raw_output_path,
+                provider_output_path=provider_output_path,
                 output_path=output_path,
                 depth_path=depth_path,
                 target_duration=target_duration,
                 command=command,
                 result=result,
                 duration_fit=None,
-                safe_crop=safe_crop,
-                cropped_output_path=None,
                 status="failed",
             )
             raise DepthFlowMotionProviderError(_command_error_message(result))
-        if not raw_output_path.exists() or raw_output_path.stat().st_size <= 0:
+        if not provider_output_path.exists() or provider_output_path.stat().st_size <= 0:
             _write_provider_report(
                 report_path,
                 request=request,
                 source_path=source_path,
-                raw_output_path=raw_output_path,
+                provider_output_path=provider_output_path,
                 output_path=output_path,
                 depth_path=depth_path,
                 target_duration=target_duration,
                 command=command,
                 result=result,
                 duration_fit=None,
-                safe_crop=safe_crop,
-                cropped_output_path=None,
                 status="failed",
             )
-            raise DepthFlowMotionProviderError(f"DepthFlow did not write raw output video: {raw_output_path}")
-        duration_source_path = raw_output_path
-        if safe_crop > 1.0:
-            cropped_output_path = _safe_crop_output_path(output_path)
-            try:
-                _apply_safe_crop(
-                    raw_output_path,
-                    cropped_output_path,
-                    factor=safe_crop,
-                    render=_render_params(request.params),
-                )
-            except DepthFlowMotionProviderError:
-                _write_provider_report(
-                    report_path,
-                    request=request,
-                    source_path=source_path,
-                    raw_output_path=raw_output_path,
-                    output_path=output_path,
-                    depth_path=depth_path,
-                    target_duration=target_duration,
-                    command=command,
-                    result=result,
-                    duration_fit={"operation": "safe_crop_failed"},
-                    safe_crop=safe_crop,
-                    cropped_output_path=cropped_output_path,
-                    status="failed",
-                )
-                raise
-            duration_source_path = cropped_output_path
+            raise DepthFlowMotionProviderError(f"DepthFlow did not write output video: {provider_output_path}")
+        duration_source_path = provider_output_path
         duration_fit = None
         if self.duration_adapter is not None:
             duration_fit = self.duration_adapter.fit_to_duration(
@@ -205,44 +171,36 @@ class DepthFlowMotionProvider:
                 output_path,
                 target_duration_sec=target_duration,
             )
-        elif cropped_output_path is not None:
-            cropped_output_path.replace(output_path)
-        elif raw_output_path != output_path:
-            raw_output_path.replace(output_path)
+        elif provider_output_path != output_path:
+            provider_output_path.replace(output_path)
         if not output_path.exists() or output_path.stat().st_size <= 0:
             _write_provider_report(
                 report_path,
                 request=request,
                 source_path=source_path,
-                raw_output_path=raw_output_path,
+                provider_output_path=provider_output_path,
                 output_path=output_path,
                 depth_path=depth_path,
                 target_duration=target_duration,
                 command=command,
                 result=result,
                 duration_fit=duration_fit,
-                safe_crop=safe_crop,
-                cropped_output_path=cropped_output_path,
                 status="failed",
             )
             raise DepthFlowMotionProviderError(f"DepthFlow duration fit did not write output video: {output_path}")
-        if not self.keep_provider_raw and raw_output_path != output_path:
-            raw_output_path.unlink(missing_ok=True)
-        if cropped_output_path is not None and cropped_output_path != output_path and cropped_output_path.exists():
-            cropped_output_path.unlink(missing_ok=True)
+        if provider_output_path != output_path:
+            provider_output_path.unlink(missing_ok=True)
         _write_provider_report(
             report_path,
             request=request,
             source_path=source_path,
-            raw_output_path=raw_output_path,
+            provider_output_path=provider_output_path,
             output_path=output_path,
             depth_path=depth_path,
             target_duration=target_duration,
             command=command,
             result=result,
             duration_fit=duration_fit,
-            safe_crop=safe_crop,
-            cropped_output_path=cropped_output_path,
             status="rendered",
         )
         return MotionProviderResult(
@@ -425,13 +383,6 @@ def _render_params(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _safe_crop_factor(params: dict[str, Any]) -> float:
-    factor = _float_or_none(params.get("safe_crop"))
-    if factor is None or factor <= 1.0:
-        return 1.0
-    return round(_clamp(factor, 1.0, 1.5), 3)
-
-
 def _target_duration(request: MotionProviderRequest) -> float:
     try:
         duration = float(request.duration_sec)
@@ -467,14 +418,6 @@ def _provider_report_path(root: Path | None, request: MotionProviderRequest) -> 
     return motion_dir / "provider" / f"{request.clip_id}.depthflow.json"
 
 
-def _raw_output_path(output_path: Path) -> Path:
-    return output_path.with_suffix(output_path.suffix + ".provider-raw.mp4")
-
-
-def _safe_crop_output_path(output_path: Path) -> Path:
-    return output_path.with_suffix(output_path.suffix + ".safe-crop.mp4")
-
-
 def _executable_available(executable: str) -> bool:
     path = Path(executable)
     if path.is_absolute() or path.parent != Path("."):
@@ -500,15 +443,6 @@ def _float_or_none(value: object) -> float | None:
         return None
     try:
         return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _int_or_none(value: object) -> int | None:
-    if isinstance(value, bool) or value is None:
-        return None
-    try:
-        return int(value)
     except (TypeError, ValueError):
         return None
 
@@ -549,58 +483,12 @@ def _clean_process_text(text: str) -> str:
     return text
 
 
-def _apply_safe_crop(
-    source_path: Path,
-    output_path: Path,
-    *,
-    factor: float,
-    render: dict[str, Any],
-    ffmpeg_exe: str = "ffmpeg",
-) -> list[str]:
-    width = _int_or_none(render.get("width"))
-    height = _int_or_none(render.get("height"))
-    crop_factor = _format_float(_clamp(factor, 1.0, 1.5))
-    if width is not None and width > 0 and height is not None and height > 0:
-        video_filter = f"crop=iw/{crop_factor}:ih/{crop_factor},scale={width}:{height}:flags=lanczos"
-    else:
-        video_filter = (
-            f"crop=iw/{crop_factor}:ih/{crop_factor},"
-            f"scale=trunc(iw*{crop_factor}/2)*2:trunc(ih*{crop_factor}/2)*2:flags=lanczos"
-        )
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    command = [
-        ffmpeg_exe,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-i",
-        source_path.as_posix(),
-        "-vf",
-        video_filter,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "18",
-        "-pix_fmt",
-        "yuv420p",
-        output_path.as_posix(),
-    ]
-    result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if result.returncode != 0 or not output_path.exists() or output_path.stat().st_size <= 0:
-        detail = _clean_process_text(result.stderr or result.stdout or "unknown ffmpeg crop error")
-        raise DepthFlowMotionProviderError(f"DepthFlow safe crop failed: {detail}")
-    return command
-
-
 def _write_provider_report(
     report_path: Path,
     *,
     request: MotionProviderRequest,
     source_path: Path,
-    raw_output_path: Path,
+    provider_output_path: Path,
     output_path: Path,
     depth_path: Path | None,
     target_duration: float,
@@ -608,8 +496,6 @@ def _write_provider_report(
     result: DepthFlowCommandResult,
     duration_fit: object | None,
     status: str,
-    safe_crop: float = 1.0,
-    cropped_output_path: Path | None = None,
 ) -> None:
     report_path.parent.mkdir(parents=True, exist_ok=True)
     if isinstance(duration_fit, dict):
@@ -626,27 +512,19 @@ def _write_provider_report(
         "clip_id": request.clip_id,
         "source_path": source_path.as_posix(),
         "depth_path": depth_path.as_posix() if depth_path is not None else None,
-        "raw_output_path": raw_output_path.as_posix(),
+        "provider_output_path": provider_output_path.as_posix(),
         "output_path": output_path.as_posix(),
         "duration_sec": target_duration,
         "params": _safe_params(request.params),
         "command": command,
         "duration_fit": duration_fit_payload,
-        "safe_crop": safe_crop,
-        "cropped_output_path": cropped_output_path.as_posix() if cropped_output_path is not None else None,
-        "cropped_output_exists": cropped_output_path.exists() if cropped_output_path is not None else False,
-        "cropped_output_size": (
-            cropped_output_path.stat().st_size
-            if cropped_output_path is not None and cropped_output_path.exists()
-            else 0
-        ),
+        "safe_crop_ignored": "safe_crop" in request.params,
         "returncode": result.returncode,
         "stdout_tail": _tail(result.stdout),
         "stderr_tail": _tail(result.stderr),
         "elapsed_sec": result.elapsed_sec,
-        "raw_output_exists": raw_output_path.exists(),
-        "raw_output_size": raw_output_path.stat().st_size if raw_output_path.exists() else 0,
-        "raw_output_kept": raw_output_path.exists() and raw_output_path != output_path,
+        "provider_output_exists": provider_output_path.exists(),
+        "provider_output_size": provider_output_path.stat().st_size if provider_output_path.exists() else 0,
         "output_exists": output_path.exists(),
         "output_size": output_path.stat().st_size if output_path.exists() else 0,
     }

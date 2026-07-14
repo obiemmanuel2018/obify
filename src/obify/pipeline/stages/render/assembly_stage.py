@@ -314,28 +314,18 @@ def _assemble_normalized_video_output(
     ffmpeg_exe: str,
 ) -> subprocess.CompletedProcess[str]:
     """Fallback for mixed renderer segments that cannot be stream-copied together."""
-    target_width, target_height, target_fps = 1920, 1080, 25
+    target_width, target_height = _first_video_dimensions(segment_paths, ffmpeg_exe=ffmpeg_exe) or (1920, 1080)
+    target_fps = 25
     inputs: list[str] = []
     filters: list[str] = []
     concat_inputs: list[str] = []
     for index, path in enumerate(segment_paths):
         inputs.extend(["-i", str(path)])
         filters.append(
-            f"[{index}:v]scale={target_width}:{target_height}:force_original_aspect_ratio=decrease,"
-            f"pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+            f"[{index}:v]scale={target_width}:{target_height}:force_original_aspect_ratio=increase,"
+            f"crop={target_width}:{target_height},setsar=1,"
             f"fps={target_fps},format=yuv420p[v{index}]"
         )
-        media = _probe_media(path, ffmpeg_exe=ffmpeg_exe) or {}
-        streams = media.get("streams") if isinstance(media.get("streams"), list) else []
-        has_audio = any(isinstance(stream, dict) and stream.get("codec_type") == "audio" for stream in streams)
-        duration_sec = _probe_duration_sec(media)
-        if has_audio:
-            filters.append(f"[{index}:a]aresample=48000,asetpts=N/SR/TB[a{index}]")
-        else:
-            filters.append(
-                f"anullsrc=channel_layout=stereo:sample_rate=48000,"
-                f"atrim=duration={duration_sec:.6f},asetpts=N/SR/TB[a{index}]"
-            )
         concat_inputs.append(f"[v{index}]")
     filters.append(f"{''.join(concat_inputs)}concat=n={len(segment_paths)}:v=1:a=0[vout]")
     return subprocess.run(
@@ -377,6 +367,36 @@ def _probe_duration_sec(media: dict) -> float:
     except (TypeError, ValueError):
         return 0.1
 
+
+def _first_video_dimensions(segment_paths: list[Path], *, ffmpeg_exe: str) -> tuple[int, int] | None:
+    for path in segment_paths:
+        media = _probe_media(path, ffmpeg_exe=ffmpeg_exe)
+        dimensions = _video_dimensions(media or {})
+        if dimensions is not None:
+            return dimensions
+    return None
+
+
+def _video_dimensions(media: dict) -> tuple[int, int] | None:
+    streams = media.get("streams")
+    if not isinstance(streams, list):
+        return None
+    for stream in streams:
+        if not isinstance(stream, dict) or stream.get("codec_type") != "video":
+            continue
+        width = _positive_int(stream.get("width"))
+        height = _positive_int(stream.get("height"))
+        if width is not None and height is not None:
+            return width, height
+    return None
+
+
+def _positive_int(value: object) -> int | None:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
 
 def _escape_concat_path(path: Path) -> str:
     return path.resolve().as_posix().replace("'", "'\\''")

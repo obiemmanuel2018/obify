@@ -171,7 +171,6 @@ def _providers_for_context(context: PipelineContext, providers: dict[str, Motion
             root=context.project.root,
             executable=_depthflow_executable(context.settings),
             scene_executable=_depthflow_scene_executable(context.settings),
-            keep_provider_raw=_keep_provider_raw(context.settings),
             timeout_sec=_depthflow_timeout_sec(context.settings),
         )
     if "fal" not in resolved:
@@ -207,11 +206,6 @@ def _depthflow_scene_executable(settings: dict) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
-
-
-def _keep_provider_raw(settings: dict) -> bool:
-    motion = settings.get("motion") if isinstance(settings.get("motion"), dict) else {}
-    return motion.get("keep_provider_raw") is True
 
 
 def _depthflow_timeout_sec(settings: dict) -> float:

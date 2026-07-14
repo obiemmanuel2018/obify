@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
-from obify.domain import AssetRef, Clip, MotionPlan, RenderJob, RenderPlan, ScenePlan
+from obify.domain import AssetRef, Clip, MotionPlan, RenderJob, RenderPlan, ScenePlan, TimingCue
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 from obify.progress import progress_event
@@ -24,12 +24,13 @@ class RenderStage:
     name: str = "render"
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        state = _state_with_current_scene_timing(state)
         available_renderers = _available_renderers(self.available_renderers, self.renderers)
         plan = state.render if _can_reuse_render_plan(
             state.render,
             available_renderers=available_renderers,
             unavailable_renderer_policy=self.unavailable_renderer_policy,
-        ) and not _render_plan_needs_motion_refresh(state) else _build_render_plan(
+        ) and _render_plan_matches_scene_timing(state.render, state.scenes) and not _render_plan_needs_motion_refresh(state) else _build_render_plan(
             context=context,
             state=state,
             default_renderer=self.default_renderer,
@@ -101,6 +102,8 @@ def _can_reuse_render_plan(
 ) -> bool:
     if plan is None or not plan.jobs:
         return False
+    if _render_plan_has_invalid_timed_clips(plan) or _render_plan_has_duplicate_outputs(plan):
+        return False
     for job in plan.jobs:
         requested_renderer = job.metadata.get("requested_renderer")
         execution_fallback_from = job.metadata.get("execution_fallback_from_renderer")
@@ -119,6 +122,49 @@ def _can_reuse_render_plan(
         tuple(plan.metadata.get("available_renderers") or ()) == available_renderers
         and plan.metadata.get("unavailable_renderer_policy") == unavailable_renderer_policy
     )
+
+
+def _render_plan_has_invalid_timed_clips(plan: RenderPlan) -> bool:
+    for job in plan.jobs:
+        timed_clips = job.metadata.get("timed_clips")
+        if not isinstance(timed_clips, (list, tuple)):
+            continue
+        for item in timed_clips:
+            if not isinstance(item, dict):
+                return True
+            start_sec = _float_or_none(item.get("start_sec"))
+            end_sec = _float_or_none(item.get("end_sec"))
+            if start_sec is None or end_sec is None or end_sec <= start_sec:
+                return True
+    return False
+
+
+def _render_plan_has_duplicate_outputs(plan: RenderPlan) -> bool:
+    outputs = [job.output_path for job in plan.jobs if job.output_path]
+    return len(outputs) != len(set(outputs))
+
+
+def _render_plan_matches_scene_timing(plan: RenderPlan | None, scenes: tuple[ScenePlan, ...]) -> bool:
+    if plan is None:
+        return False
+    if not scenes:
+        return True
+    scenes_by_job_id = {f"render-{_render_key_for_scene(scene, scenes=scenes)}": scene for scene in scenes}
+    if len(plan.jobs) != len(scenes_by_job_id):
+        return False
+    for job in plan.jobs:
+        scene = scenes_by_job_id.get(job.job_id)
+        if scene is None:
+            return False
+        expected_start = _float_or_none(scene.metadata.get("start_sec"))
+        expected_end = _float_or_none(scene.metadata.get("end_sec"))
+        actual_start = _float_or_none(job.metadata.get("timeline_start_sec"))
+        actual_end = _float_or_none(job.metadata.get("timeline_end_sec"))
+        if expected_start is None or expected_end is None or actual_start is None or actual_end is None:
+            continue
+        if round(expected_start, 3) != round(actual_start, 3) or round(expected_end, 3) != round(actual_end, 3):
+            return False
+    return True
 
 
 def _render_plan_needs_motion_refresh(state: PipelineState) -> bool:
@@ -149,6 +195,51 @@ def _enrich_render_plan(plan: RenderPlan) -> RenderPlan:
     return plan
 
 
+def _state_with_current_scene_timing(state: PipelineState) -> PipelineState:
+    if state.timing is None or not state.timing.cues or not state.scenes:
+        return state
+    cue_by_segment = {
+        cue.script_segment_id: cue
+        for cue in state.timing.cues
+        if cue.script_segment_id
+    }
+    cue_by_scene = {cue.scene_id: cue for cue in state.timing.cues}
+    scenes: list[ScenePlan] = []
+    changed = False
+    for scene in state.scenes:
+        cue = _cue_for_scene(scene, cue_by_segment=cue_by_segment, cue_by_scene=cue_by_scene)
+        if cue is None:
+            scenes.append(scene)
+            continue
+        metadata = {**scene.metadata, "start_sec": cue.start_sec, "end_sec": cue.end_sec}
+        beats = tuple(
+            replace(
+                beat,
+                start_sec=cue.start_sec if beat.start_sec is None else beat.start_sec,
+                end_sec=cue.end_sec if beat.end_sec is None else beat.end_sec,
+            )
+            for beat in scene.beats
+        )
+        updated = replace(scene, beats=beats, actual_duration_sec=cue.duration_sec, metadata=metadata)
+        if updated != scene:
+            changed = True
+        scenes.append(updated)
+    return state.with_scenes(tuple(scenes)) if changed else state
+
+
+def _cue_for_scene(
+    scene: ScenePlan,
+    *,
+    cue_by_segment: dict[str, TimingCue],
+    cue_by_scene: dict[str, TimingCue],
+) -> TimingCue | None:
+    for segment_id in scene.script_segment_ids:
+        cue = cue_by_segment.get(segment_id)
+        if cue is not None:
+            return cue
+    return cue_by_scene.get(scene.scene_id)
+
+
 def _job_for_scene(
     *,
     context: PipelineContext,
@@ -173,7 +264,8 @@ def _job_for_scene(
     )
     blocked = renderer is None
     renderer = renderer or requested_renderer
-    output_name = _output_name_for_renderer(scene.scene_id, renderer)
+    render_key = _render_key_for_scene(scene, scenes=scenes)
+    output_name = _output_name_for_renderer(render_key, renderer)
     timeline_start_sec, timeline_end_sec = _scene_timeline_span(
         scene=scene,
         scene_index=scene_index,
@@ -181,7 +273,7 @@ def _job_for_scene(
         timeline_duration_sec=timeline_duration_sec,
     )
     clip_render = _clip_render_metadata(
-        scene_id=scene.scene_id,
+        scene=scene,
         clips=clips,
         assets=assets,
         motion=motion,
@@ -195,7 +287,7 @@ def _job_for_scene(
         input_asset_ids = (*input_asset_ids, voiceover_asset_id)
     input_asset_ids = tuple(dict.fromkeys(input_asset_ids))
     return RenderJob(
-        job_id=f"render-{scene.scene_id}",
+        job_id=f"render-{render_key}",
         renderer=renderer,
         scene_id=scene.scene_id,
         output_path=context.project.relative_path(context.cache.render_artifact(output_name)),
@@ -251,7 +343,10 @@ def _scene_timeline_span(
     timeline_duration_sec: float,
 ) -> tuple[float, float]:
     start_sec = float(scene.metadata.get("start_sec") or 0.0)
-    if scene_index + 1 < len(scenes):
+    scene_end_sec = _float_or_none(scene.metadata.get("end_sec"))
+    if scene_end_sec is not None and scene_end_sec > start_sec:
+        end_sec = scene_end_sec
+    elif scene_index + 1 < len(scenes):
         end_sec = float(scenes[scene_index + 1].metadata.get("start_sec") or start_sec)
     else:
         end_sec = timeline_duration_sec
@@ -262,19 +357,31 @@ def _scene_timeline_span(
 
 def _clip_render_metadata(
     *,
-    scene_id: str,
+    scene: ScenePlan,
     clips: tuple[Clip, ...],
     assets: tuple[AssetRef, ...],
     motion: MotionPlan | None,
     timeline_start_sec: float,
     timeline_end_sec: float,
 ) -> dict[str, object]:
+    scene_id = scene.scene_id
+    script_segment_ids = set(scene.script_segment_ids)
     assets_by_clip = {
         str(asset.metadata.get("clip_id")): asset
         for asset in assets
         if asset.scene_id == scene_id and asset.metadata.get("clip_id")
     }
-    scene_clips = tuple(clip for clip in clips if clip.scene_id == scene_id)
+    scene_clips = tuple(
+        clip
+        for clip in clips
+        if clip.scene_id == scene_id
+        and (
+            not script_segment_ids
+            or str(clip.metadata.get("script_segment_id") or "") in script_segment_ids
+        )
+    )
+    if not scene_clips and script_segment_ids:
+        scene_clips = tuple(clip for clip in clips if clip.scene_id == scene_id)
     selected = [clip for clip in scene_clips if clip.clip_id in assets_by_clip]
     missing_clip_ids = tuple(clip.clip_id for clip in scene_clips if clip.clip_id not in assets_by_clip)
     rendered_motion_by_clip = _rendered_motion_by_clip(motion)
@@ -332,6 +439,13 @@ def _motion_artifact_id(clip_id: str) -> str:
 def _next_scene_clip_start(*, clip: Clip, scene_clips: tuple[Clip, ...], timeline_end_sec: float) -> float:
     later = [candidate.start_sec for candidate in scene_clips if candidate.start_sec > clip.start_sec]
     return min(later) if later else timeline_end_sec
+
+
+def _render_key_for_scene(scene: ScenePlan, *, scenes: tuple[ScenePlan, ...]) -> str:
+    if sum(1 for candidate in scenes if candidate.scene_id == scene.scene_id) <= 1:
+        return scene.scene_id
+    suffix = next((segment_id for segment_id in scene.script_segment_ids if segment_id), "")
+    return f"{scene.scene_id}-{suffix}" if suffix else scene.scene_id
 
 
 def _output_name_for_renderer(scene_id: str, renderer: str) -> str:

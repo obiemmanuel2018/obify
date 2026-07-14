@@ -2293,14 +2293,11 @@ clip_planning:
 motion:
   enabled: {_yaml_value(motion.get("enabled"))}
   provider: {_yaml_value(motion.get("provider"))} # depthflow | fal
-  keep_provider_raw: {_yaml_value(motion.get("keep_provider_raw"))} # false keeps cache clean; true keeps provider debug videos
   depthflow:
     exe: {_yaml_value(depthflow_motion.get("exe"))} # null auto-detects depthflow on PATH or ~/.local/bin/depthflow.exe
     estimator: {_yaml_value(depthflow_motion.get("estimator"))} # default local depth estimator
     model: {_yaml_value(depthflow_motion.get("model"))} # Depth Anything model when estimator is depth_anything_v3
     fps: {_yaml_value(depthflow_motion.get("fps"))}
-    width: {_yaml_value(depthflow_motion.get("width"))}
-    height: {_yaml_value(depthflow_motion.get("height"))}
     ssaa: {_yaml_value(depthflow_motion.get("ssaa"))}
   fal:
     model: {_yaml_value(fal_motion.get("model"))}
@@ -2340,6 +2337,8 @@ publish:
     text_color: {_yaml_value(publish_thumbnail_style.get("text_color"))}
     stroke_color: {_yaml_value(publish_thumbnail_style.get("stroke_color"))}
     font: {_yaml_value(publish_thumbnail_style.get("font"))}
+    callout_device: {_yaml_value(publish_thumbnail_style.get("callout_device"))} # auto | none | arrow | circle | underline | custom
+    callout_instruction: {_yaml_value(publish_thumbnail_style.get("callout_instruction"))}
     mood: {_yaml_value(publish_thumbnail_style.get("mood"))}
     avoid: {_yaml_value(publish_thumbnail_style.get("avoid", []))}
   description_template:
@@ -2667,14 +2666,11 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
         "motion": {
             "enabled": True,
             "provider": "depthflow",
-            "keep_provider_raw": False,
             "depthflow": {
                 "exe": None,
                 "estimator": "depth_anything_v3",
                 "model": "depth-anything/DA3MONO-LARGE",
                 "fps": 30,
-                "width": 1920,
-                "height": 1080,
                 "ssaa": 1.5,
             },
             "fal": {
@@ -2715,6 +2711,8 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                 "text_color": "warm off-white",
                 "stroke_color": "dark charcoal",
                 "font": "bold condensed sans-serif",
+                "callout_device": "auto",
+                "callout_instruction": None,
                 "mood": "cinematic, high contrast, emotionally clear",
                 "avoid": [
                     "tiny text",

@@ -130,9 +130,30 @@ def _apply_timing_to_scenes(state: PipelineState, timing: TimingPlan) -> Pipelin
     if not state.scenes:
         return state
 
+    cue_by_segment = {
+        cue.script_segment_id: cue
+        for cue in timing.cues
+        if cue.script_segment_id
+    }
     cue_by_scene = {cue.scene_id: cue for cue in timing.cues}
-    scenes = tuple(_apply_scene_timing(scene, cue_by_scene.get(scene.scene_id)) for scene in state.scenes)
+    scenes = tuple(
+        _apply_scene_timing(scene, _cue_for_scene(scene, cue_by_segment=cue_by_segment, cue_by_scene=cue_by_scene))
+        for scene in state.scenes
+    )
     return state.with_scenes(scenes)
+
+
+def _cue_for_scene(
+    scene: ScenePlan,
+    *,
+    cue_by_segment: dict[str, TimingCue],
+    cue_by_scene: dict[str, TimingCue],
+) -> TimingCue | None:
+    for segment_id in scene.script_segment_ids:
+        cue = cue_by_segment.get(segment_id)
+        if cue is not None:
+            return cue
+    return cue_by_scene.get(scene.scene_id)
 
 
 def _apply_scene_timing(scene: ScenePlan, cue: TimingCue | None) -> ScenePlan:

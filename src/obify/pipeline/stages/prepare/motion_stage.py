@@ -124,6 +124,7 @@ class MotionStage:
                 context,
                 direction=direction,
                 capabilities=capabilities,
+                asset=asset,
             )
             motion_clip = MotionClip(
                 clip_id=clip.clip_id,
@@ -591,11 +592,12 @@ def _motion_params(
     *,
     direction: dict[str, Any],
     capabilities: MotionProviderCapabilities,
+    asset: AssetRef | None = None,
 ) -> dict[str, Any]:
     motion_config = context.settings.get("motion") if isinstance(context.settings.get("motion"), dict) else {}
     provider_config = motion_config.get(capabilities.provider_id) if isinstance(motion_config.get(capabilities.provider_id), dict) else {}
     if capabilities.provider_id == "depthflow":
-        params = _depthflow_motion_params(provider_config, direction)
+        params = _depthflow_motion_params(provider_config, direction, asset=asset)
     else:
         options = direction.get("options") if isinstance(direction.get("options"), dict) else {}
         legacy_params = direction.get("provider_params") if isinstance(direction.get("provider_params"), dict) else {}
@@ -607,7 +609,12 @@ def _motion_params(
     return {key: value for key, value in params.items() if value not in (None, "", ())}
 
 
-def _depthflow_motion_params(provider_config: dict[str, Any], direction: dict[str, Any]) -> dict[str, Any]:
+def _depthflow_motion_params(
+    provider_config: dict[str, Any],
+    direction: dict[str, Any],
+    *,
+    asset: AssetRef | None = None,
+) -> dict[str, Any]:
     params = {key: value for key, value in provider_config.items() if key not in {"preset", "camera"}}
     preset_name = direction.get("preset") if isinstance(direction.get("preset"), str) else None
     if preset_name is None:
@@ -618,8 +625,6 @@ def _depthflow_motion_params(provider_config: dict[str, Any], direction: dict[st
     if preset.camera:
         params["camera"] = dict(preset.camera)
     params["preset_description"] = preset.description
-    if "safe_crop" not in params:
-        params["safe_crop"] = 1.1
     if preset.scene_name:
         params["depthflow_scene"] = preset.scene_name
     render_settings = preset.render_settings
@@ -628,7 +633,21 @@ def _depthflow_motion_params(provider_config: dict[str, Any], direction: dict[st
         for key, value in render_settings.items():
             if key not in params:
                 params[key] = value
+    source_width, source_height = _asset_dimensions(asset)
+    if source_width is not None and source_height is not None:
+        params["width"] = source_width
+        params["height"] = source_height
     return params
+
+
+def _asset_dimensions(asset: AssetRef | None) -> tuple[int | None, int | None]:
+    if asset is None:
+        return None, None
+    width = asset.width if isinstance(asset.width, int) and not isinstance(asset.width, bool) else None
+    height = asset.height if isinstance(asset.height, int) and not isinstance(asset.height, bool) else None
+    if width is None or height is None or width <= 0 or height <= 0:
+        return None, None
+    return width, height
 
 
 def _negative_prompt(context: PipelineContext, capabilities: MotionProviderCapabilities) -> str | None:

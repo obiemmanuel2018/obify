@@ -13,6 +13,8 @@ from obify.pipeline.context import PipelineContext
 
 DEFAULT_THUMBNAIL_WIDTH = 1280
 DEFAULT_THUMBNAIL_HEIGHT = 720
+DEFAULT_THUMBNAIL_CALLOUT_DEVICE = "auto"
+THUMBNAIL_CALLOUT_DEVICES = {"auto", "none", "arrow", "circle", "underline", "custom"}
 
 
 class ThumbnailImageProvider(Protocol):
@@ -337,10 +339,7 @@ def _thumbnail_prompt(
             "Professional YouTube layout: split the canvas into two strong zones: one large expressive subject or "
             "symbolic money prop on one side, and a compact exact overlay text block on the opposite side."
         ),
-        (
-            "Callout device: add one thick, hand-drawn curved arrow, circle, or underline only when it clarifies the "
-            "click idea; the callout should point from the text area toward the subject or money clue."
-        ),
+        _thumbnail_callout_instruction(package),
         (
             "Negative space: prefer a clean light or uncluttered background behind the text when it fits the episode "
             "style, with no busy scenery competing with the words."
@@ -439,17 +438,69 @@ def _thumbnail_style(package: PublishPackage) -> str:
     parts: list[str] = []
     mood = style.get("mood")
     overlay_words = style.get("overlay_words")
+    callout_device = _thumbnail_callout_device(style)
     avoid = style.get("avoid")
     if isinstance(mood, str) and mood.strip():
         parts.append(f"mood {mood.strip()}")
     if isinstance(overlay_words, str) and overlay_words.strip():
         parts.append(f"overlay reserve {overlay_words.strip()} words")
+    if callout_device != DEFAULT_THUMBNAIL_CALLOUT_DEVICE:
+        parts.append(f"callout device {callout_device}")
     if isinstance(avoid, (list, tuple)):
         avoid_text = ", ".join(str(item).strip() for item in avoid if str(item).strip())
         if avoid_text:
             parts.append(f"avoid {avoid_text}")
     return "; ".join(parts)
 
+def _thumbnail_callout_instruction(package: PublishPackage) -> str:
+    template = package.metadata.get("publish_template")
+    style = template.get("thumbnail_style") if isinstance(template, dict) else None
+    style = style if isinstance(style, dict) else {}
+    device = _thumbnail_callout_device(style)
+    if device == "custom":
+        instruction = _thumbnail_callout_instruction_text(style)
+        if instruction:
+            return f"Callout device: {instruction}"
+    if device == "none":
+        return "Callout device: do not add arrows, circles, underlines, pointer marks, or other callout graphics."
+    if device == "arrow":
+        return (
+            "Callout device: add one thick, hand-drawn curved arrow only when it clarifies the click idea; "
+            "the arrow should point from the text area toward the subject or money clue."
+        )
+    if device == "circle":
+        return (
+            "Callout device: add one thick, hand-drawn circle only when it clarifies the click idea; "
+            "the circle should highlight the subject or money clue without crowding the overlay text."
+        )
+    if device == "underline":
+        return (
+            "Callout device: add one thick, hand-drawn underline only when it clarifies the click idea; "
+            "the underline should reinforce the overlay text or subject without becoming the main focal point."
+        )
+    return (
+        "Callout device: add one thick, hand-drawn curved arrow, circle, or underline only when it clarifies the "
+        "click idea; the callout should point from the text area toward the subject or money clue."
+    )
+
+
+def _thumbnail_callout_instruction_text(style: dict[str, Any]) -> str:
+    raw = style.get("callout_instruction")
+    if not isinstance(raw, str):
+        return ""
+    return " ".join(raw.strip().split())
+
+
+def _thumbnail_callout_device(style: dict[str, Any]) -> str:
+    raw = style.get("callout_device")
+    if not isinstance(raw, str):
+        return DEFAULT_THUMBNAIL_CALLOUT_DEVICE
+    value = raw.strip().lower().replace("-", "_")
+    if value == "off":
+        value = "none"
+    if value in THUMBNAIL_CALLOUT_DEVICES:
+        return value
+    return DEFAULT_THUMBNAIL_CALLOUT_DEVICE
 
 def _thumbnail_overlay_style(package: PublishPackage) -> str:
     template = package.metadata.get("publish_template")

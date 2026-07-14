@@ -38,7 +38,7 @@ Choose at least one truthful angle and make it visible in the title, thumbnail, 
 - Do not simply copy the title prefix into the overlay.
 - Never return incomplete overlay fragments such as "YOU MOVED FOR A".
 - Avoid generic overlays such as "WHAT HAPPENED" unless the image and title make the subject instantly obvious.
-- When useful, specify a callout device such as a curved arrow, circle, underline, or label.
+- Do not choose callout devices in thumbnail concepts; Obify applies the channel thumbnail_style.callout_device setting during asset prompting.
 
 ## Description
 

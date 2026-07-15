@@ -30,6 +30,7 @@ class RenderStage:
             state.render,
             available_renderers=available_renderers,
             unavailable_renderer_policy=self.unavailable_renderer_policy,
+            output_spec=_output_spec_metadata(context),
         ) and _render_plan_matches_scene_timing(state.render, state.scenes) and not _render_plan_needs_motion_refresh(state) else _build_render_plan(
             context=context,
             state=state,
@@ -89,6 +90,7 @@ def _build_render_plan(
             "timing_duration_sec": timing.duration_sec,
             "available_renderers": available_renderers,
             "unavailable_renderer_policy": unavailable_renderer_policy,
+            **({"output_spec": output_spec} if (output_spec := _output_spec_metadata(context)) is not None else {}),
             "execution": "planned",
         },
     )
@@ -99,10 +101,13 @@ def _can_reuse_render_plan(
     *,
     available_renderers: tuple[str, ...],
     unavailable_renderer_policy: Literal["block", "fallback"],
+    output_spec: dict | None = None,
 ) -> bool:
     if plan is None or not plan.jobs:
         return False
     if _render_plan_has_invalid_timed_clips(plan) or _render_plan_has_duplicate_outputs(plan):
+        return False
+    if output_spec is not None and plan.metadata.get("output_spec") != output_spec:
         return False
     for job in plan.jobs:
         requested_renderer = job.metadata.get("requested_renderer")
@@ -122,6 +127,21 @@ def _can_reuse_render_plan(
         tuple(plan.metadata.get("available_renderers") or ()) == available_renderers
         and plan.metadata.get("unavailable_renderer_policy") == unavailable_renderer_policy
     )
+
+
+
+
+def _output_spec_metadata(context: PipelineContext) -> dict | None:
+    value = context.settings.get("output_spec") if isinstance(context.settings, dict) else None
+    if not isinstance(value, dict):
+        return None
+    width = value.get("width")
+    height = value.get("height")
+    if not isinstance(width, int) or isinstance(width, bool) or width <= 0:
+        return None
+    if not isinstance(height, int) or isinstance(height, bool) or height <= 0:
+        return None
+    return dict(value)
 
 
 def _render_plan_has_invalid_timed_clips(plan: RenderPlan) -> bool:
@@ -308,6 +328,7 @@ def _job_for_scene(
             "clip_asset_coverage_status": clip_render["coverage_status"],
             "requested_renderer": requested_renderer,
             "available_renderers": available_renderers,
+            **({"output_spec": output_spec} if (output_spec := _output_spec_metadata(context)) is not None else {}),
             **(
                 {
                     "blocked_reason": "renderer_unavailable",

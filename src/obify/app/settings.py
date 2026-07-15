@@ -45,6 +45,14 @@ class TavilySettings:
 
 
 @dataclass(frozen=True)
+class YouTubeSettings:
+    quota_limit: int = 1_000
+    max_retries: int = 3
+    lookback_days: int = 7
+    include_traffic_sources: bool = True
+
+
+@dataclass(frozen=True)
 class ProviderSettings:
     fal: FalSettings = field(default_factory=FalSettings)
     elevenlabs: ElevenLabsSettings = field(default_factory=ElevenLabsSettings)
@@ -58,6 +66,7 @@ class Settings:
     content_root: Path = field(default_factory=lambda: Path.home() / "obify" / "content")
     ffmpeg: FFmpegSettings = field(default_factory=FFmpegSettings)
     providers: ProviderSettings = field(default_factory=ProviderSettings)
+    youtube: YouTubeSettings = field(default_factory=YouTubeSettings)
 
 
 def default_settings_path() -> Path:
@@ -94,6 +103,7 @@ def load_settings(path: Path | None = None) -> Settings:
         content_root=_path(raw.get("content_root"), default=Settings().content_root),
         ffmpeg=_ffmpeg_settings(raw.get("ffmpeg") or {}),
         providers=_provider_settings(raw.get("providers") or {}),
+        youtube=_youtube_settings(raw.get("youtube") or {}),
     )
 
 
@@ -105,6 +115,42 @@ def _ffmpeg_settings(raw: object) -> FFmpegSettings:
         raise SettingsError("ffmpeg contains unsupported key(s): " + ", ".join(unknown))
     return FFmpegSettings(exe=_optional_string(raw.get("exe"), "ffmpeg.exe"), temp_dir=_optional_path(raw.get("temp_dir")))
 
+
+def _youtube_settings(raw: object) -> YouTubeSettings:
+    if not isinstance(raw, dict):
+        raise SettingsError("youtube must be a mapping")
+    unknown = sorted(
+        set(raw)
+        - {
+            "quota_limit",
+            "max_retries",
+            "lookback_days",
+            "include_traffic_sources",
+        }
+    )
+    if unknown:
+        raise SettingsError("youtube contains unsupported key(s): " + ", ".join(unknown))
+    include_traffic = raw.get("include_traffic_sources", True)
+    if not isinstance(include_traffic, bool):
+        raise SettingsError("youtube.include_traffic_sources must be a boolean")
+    return YouTubeSettings(
+        quota_limit=_positive_int(
+            raw.get("quota_limit"),
+            default=1_000,
+            label="youtube.quota_limit",
+        ),
+        max_retries=_non_negative_int(
+            raw.get("max_retries"),
+            default=3,
+            label="youtube.max_retries",
+        ),
+        lookback_days=_non_negative_int(
+            raw.get("lookback_days"),
+            default=7,
+            label="youtube.lookback_days",
+        ),
+        include_traffic_sources=include_traffic,
+    )
 
 def _provider_settings(raw: object) -> ProviderSettings:
     if not isinstance(raw, dict):

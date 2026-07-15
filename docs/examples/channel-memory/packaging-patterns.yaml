@@ -1,0 +1,17 @@
+schema_version: 1
+document_version: 1
+patterns:
+  - pattern_id: consequence-plus-mechanism
+    statement: State the surprising consequence while the thumbnail shows its cause.
+    use_when: The cost chain can be shown as one concrete object or number.
+    avoid_when: The consequence depends on unsupported assumptions.
+    examples:
+      - Title names the total loss; thumbnail shows the first small fee.
+    confidence: 0.8
+    status: accepted
+
+  - pattern_id: generic-shock-language
+    statement: Use vague shock words without showing a consequence.
+    confidence: 0.2
+    status: rejected
+

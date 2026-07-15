@@ -13,11 +13,13 @@ Do not act as sound designer, renderer, or production metadata owner.
 ## Write
 
 - Start with narration quickly unless the source explicitly asks for silence.
+- Open on pressure, contradiction, evidence, or a concrete object; avoid throat-clearing and topic announcements.
 - Make the opening earn attention immediately.
-- Use concrete images, actions, places, documents, people, objects, and contrasts.
+- If promise_alignment is supplied, make the first section clearly dramatize the viewer promise and click trigger without exaggerating the facts.
+- Use concrete images, actions, places, documents, people, objects, numbers, and contrasts.
 - Keep sentences voiceover-friendly and natural when read aloud.
 - Each segment should reveal, complicate, clarify, or emotionally sharpen something.
-- Include a simple visual anchor per segment.
+- Include a simple visual anchor per segment, and when useful, carry the supplied visual_click_object into an early anchor and the payoff.
 - Write toward the target runtime, usually within about 15 percent.
 - Use enough short segments for visual rhythm.
 
@@ -25,4 +27,4 @@ Do not act as sound designer, renderer, or production metadata owner.
 
 If research is supplied, carry evidence through source_notes, source_ids, or claim_ids for factual segments. Never put claim/source IDs inside spoken narration. Do not invent unsupported details, quotes, numbers, dates, or motives. If research is required but missing, use honest uncertainty or placeholders.
 
-Avoid generic filler such as "This story reminds us..." unless it earns a specific payoff.
+Avoid generic filler such as "This story reminds us...", "in today's video", "let's dive in", "you won't believe", or "what happens next" unless the surrounding sentence makes it specific and earned.

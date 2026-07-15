@@ -59,11 +59,12 @@ STAGE_INPUT_ATTRS: dict[str, tuple[str, ...]] = {
         "visual_quality",
         "render",
         "assembly",
+        "publish_package",
     ),
 }
 
 ASSET_REQUEST_STAGE_INPUT_ATTRS: dict[str, tuple[str, ...]] = {
-    "visual": ("episode", "scenes", "timing", "clips"),
+    "visual": ("episode", "production_brief", "scenes", "timing", "clips"),
     "sound": ("episode", "scenes", "timing"),
 }
 

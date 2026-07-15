@@ -1,0 +1,58 @@
+# Optional channel memory. Obify runs normally when this file is absent.
+schema_version: 1
+document_version: 1
+channel_id: the-currency-gap
+channel_promise: Reveal the hidden systems that quietly make ordinary people poorer.
+target_audience: Working adults who want practical financial insight without jargon.
+
+content_pillars:
+  - Hidden costs of money and financial systems
+  - Everyday economic traps
+  - Evidence-led personal finance explainers
+
+exclusions:
+  - Do not promise guaranteed financial outcomes
+  - Do not use fear without giving the viewer a useful resolution
+
+packaging_principles:
+  - Make one concrete loss or consequence visible
+  - Let the thumbnail show the problem while the title creates the question
+
+retention_principles:
+  - Prove the opening claim early
+  - Escalate from personal cost to the larger system
+
+selected_opportunity_id: currency-gap-001
+
+opportunities:
+  - opportunity_id: currency-gap-001
+    status: selected
+    topic: Why a $200 emergency costs far more when you are poor
+    angle: Trace the chain of fees and forced choices triggered by one small emergency.
+    audience_question: Why does a small setback keep becoming a much larger bill?
+    viewer_tension: The viewer tries to be responsible but every available option adds cost.
+    viewer_promise: Show exactly how a $200 emergency can multiply and where the cycle can be interrupted.
+    click_trigger: A surprisingly large final cost created by familiar small fees.
+    payoff: A clear cost chain plus practical ways to reduce the damage.
+    title_directions:
+      - You're Losing More Than $200 Every Time This Happens
+      - Why Being Short $200 Can Cost You $1,000
+    thumbnail_concept: A $200 phone alert connected to a growing stack of fee receipts.
+    title_thumbnail_relationship: The title states the surprising consequence; the image shows the mechanism.
+    opening_contract: Start with the $200 event, reveal the final total, then promise to trace every added cost.
+    retention_spine:
+      - The initial emergency
+      - The first forced fee
+      - The compounding chain
+      - The system-level explanation
+      - The practical interruption points
+    must_cover_evidence:
+      - Current examples of overdraft, late-payment, or short-term borrowing costs
+      - A transparent calculation showing how the total grows
+    visual_proof_opportunities:
+      - Animated fee ledger that grows from $200 to the final cost
+      - Side-by-side timelines for cash-buffered and cash-constrained households
+    risks:
+      - Fees vary by provider and jurisdiction, so examples need sources and dates
+    rationale: Strong channel fit, concrete stakes, and a visual mechanism that can support both click and retention.
+    confidence: 0.75

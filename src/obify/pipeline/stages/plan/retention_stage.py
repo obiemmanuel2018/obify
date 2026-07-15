@@ -15,7 +15,13 @@ from obify.agents import (
 from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec, run_agent_with_timeout
 from obify.domain import EpisodePlan, RetentionPlan, RetentionSceneBeat
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_cache import STAGE_INPUT_ATTRS, state_attrs_stage_cache_fingerprint
 from obify.pipeline.state import PipelineState
+from obify.pipeline.strategy_handoff import (
+    apply_strategy_to_retention_plan,
+    episode_strategy_from_state,
+    episode_strategy_payload,
+)
 from obify.research.briefing import research_briefing
 from obify.research.evidence import evidence_packet_for_role
 
@@ -31,19 +37,40 @@ class RetentionStage:
     agents: AgentRegistry | None = None
     name: str = "retention"
 
+    def cache_fingerprint(
+        self, context: PipelineContext, state: PipelineState
+    ) -> str:
+        return state_attrs_stage_cache_fingerprint(
+            context,
+            state,
+            stage_name=self.name,
+            input_attrs=STAGE_INPUT_ATTRS[self.name],
+            extra={
+                "episode_strategy": episode_strategy_payload(
+                    episode_strategy_from_state(state)
+                )
+            },
+        )
+
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        strategy = episode_strategy_from_state(state)
         if state.retention is not None:
-            return state
+            return state.with_retention(
+                apply_strategy_to_retention_plan(state.retention, strategy)
+            )
         episode = state.episode or _episode_from_context(context)
         agent_plan, diagnostic = self._agent_retention(context, state, episode)
         if agent_plan is not None:
-            return state.with_episode(episode).with_retention(agent_plan)
+            return state.with_episode(episode).with_retention(
+                apply_strategy_to_retention_plan(agent_plan, strategy)
+            )
         if diagnostic is not None and agent_fallback_policy(context.settings) == "block":
             raise RetentionStageError(
                 "Retention Director failed while agents.fallback_policy is block. "
                 f"Reason: {diagnostic.get('reason') or diagnostic.get('message') or 'unknown agent failure'}"
             )
         plan = _deterministic_retention_plan(context, state, episode, diagnostic=diagnostic)
+        plan = apply_strategy_to_retention_plan(plan, strategy)
         return state.with_episode(episode).with_retention(plan)
 
     def _agent_retention(
@@ -61,6 +88,9 @@ class RetentionStage:
             context={
                 "episode": episode,
                 "production_brief": state.production_brief,
+                "episode_strategy": episode_strategy_payload(
+                    episode_strategy_from_state(state)
+                ),
                 "research": research_briefing(state.research),
                 "research_packet": evidence_packet_for_role(
                     state.research,
@@ -88,6 +118,7 @@ class RetentionStage:
                 "each scene beat needs a viewer question, tension, and transition hook",
                 "include must-include turns, must-avoid patterns, and opening behavior guidance in notes",
                 "make the ending reframe the opening",
+                "when episode_strategy is supplied, preserve its opening contract, retention spine, payoff, viewer tension, and applicable lessons",
                 "do not invent unsupported factual claims",
             ),
         )

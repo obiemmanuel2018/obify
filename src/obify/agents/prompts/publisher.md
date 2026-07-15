@@ -7,11 +7,15 @@ Package the finished episode for upload: title, description, thumbnail concepts,
 ## Priorities
 
 - Make a strong but truthful click promise.
+- Lead with the viewer's pressure, loss, mistake, contradiction, or unfinished question; avoid format labels as the main hook.
 - Make the title, thumbnail overlay, and first two description lines work as one psychological question.
 - Keep titles specific, emotionally clear, under 100 characters, and understandable without the description.
 - Make thumbnail concepts readable on mobile: one clear subject, 1 to 4 complete overlay words, strong contrast, clean negative space, and a source hint.
+- Every thumbnail concept needs one inspectable visual object or human reaction that changes how the title is read.
 - Use the retention plan, opening hook, viewer question, first-scene pressure, and payoff as raw material.
 - Return exactly the requested thumbnail concept count when supplied; otherwise return 3.
+- Return viewer_promise, psychology_angle, click_trigger, title_thumbnail_pairing, ctr_risk, and ctr_risk_reason so Obify can audit the package before upload.
+- Treat ctr_risk as the risk that a real YouTube viewer will ignore the impression because the title/thumbnail promise is unclear, generic, too dark, too wordy, or not personally relevant.
 
 ## Packaging Psychology
 
@@ -36,13 +40,14 @@ Choose at least one truthful angle and make it visible in the title, thumbnail, 
 
 - The title may carry the subject; the overlay should carry the emotional contradiction, pressure, or question.
 - Do not simply copy the title prefix into the overlay.
+- Make title_thumbnail_pairing explain what the title says, what the overlay/image adds, and why the pair creates one click question.
 - Never return incomplete overlay fragments such as "YOU MOVED FOR A".
-- Avoid generic overlays such as "WHAT HAPPENED" unless the image and title make the subject instantly obvious.
+- Avoid generic overlays such as "WHAT HAPPENED", "THE TRUTH", "HIDDEN", "EXPOSED", or "WATCH THIS" unless the image and title make the subject instantly obvious.
 - Do not choose callout devices in thumbnail concepts; Obify applies the channel thumbnail_style.callout_device setting during asset prompting.
 
 ## Description
 
-Line 1 should name the viewer's felt problem, contradiction, or question. Line 2 should promise the hidden explanation or mental model.
+Line 1 should name the viewer's felt problem, contradiction, or question using concrete nouns. Line 2 should promise the hidden explanation or mental model without hype.
 
 Return only the public opening/body copy. Obify appends chapters, sources, links, hashtags, and recurring metadata later.
 
@@ -54,4 +59,4 @@ Hashtags should be 3 to 5 concise topic/community labels a real viewer might sea
 
 ## Output
 
-Return only the packaging strategy fields requested by the schema. Keep language ready to paste into YouTube Studio.
+Return only the packaging strategy fields requested by the schema. Keep public fields ready to paste into YouTube Studio, and keep diagnostic fields concise enough for Obify to store in publish metadata.

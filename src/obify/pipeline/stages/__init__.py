@@ -29,6 +29,7 @@ from obify.pipeline.stages.prepare.visual_quality_stage import VisualQualityErro
 from obify.pipeline.stages.prepare.visual_repair_stage import VisualRepairError, VisualRepairStage
 from obify.pipeline.stages.prepare.voiceover_direction_stage import VoiceoverDirectionError, VoiceoverDirectionStage
 from obify.pipeline.stages.prepare.voiceover_stage import FakeVoiceoverProvider, VoiceoverProvider, VoiceoverStage
+from obify.pipeline.stages.plan.channel_strategy_stage import ChannelStrategyStage
 from obify.pipeline.stages.plan.editorial_stage import EditorialStage
 from obify.pipeline.stages.plan.evidence_binder_stage import EvidenceBinderStage
 from obify.pipeline.stages.plan.plan_quality_stage import PlanQualityStage
@@ -60,6 +61,7 @@ __all__ = [
     "BriefResearchStage",
     "CharacterPlanningStage",
     "CharacterReferenceStage",
+    "ChannelStrategyStage",
     "ClipPlanningStage",
     "ContinuityError",
     "ContinuityStage",

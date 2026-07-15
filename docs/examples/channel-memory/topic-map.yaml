@@ -1,0 +1,19 @@
+schema_version: 1
+document_version: 1
+topics:
+  - topic_id: hidden-fees
+    topic: Hidden fees and forced financial choices
+    pillar: Everyday economic traps
+    audience_need: Understand why small setbacks become expensive
+    angles:
+      - Trace one fee chain from trigger to final cost
+      - Compare the same setback with and without a cash buffer
+    priority: 0.9
+    status: active
+
+  - topic_id: generic-market-news
+    topic: Daily market-price recaps
+    pillar: Excluded formats
+    audience_need: None defined
+    status: avoid
+

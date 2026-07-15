@@ -12,7 +12,13 @@ from typing import Any
 from obify.agents import AgentContractError, AgentInput, AgentRegistry, AgentResult, agent_failure_diagnostic, validated_intent
 from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec, run_agent_with_timeout
 from obify.domain import AssetPlan, AssetRequest, Clip, SceneBeat, ScenePlan
+from obify.pipeline.creative_brief import promise_alignment_metadata, promise_alignment_payload
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.strategy_handoff import (
+    episode_strategy_from_state,
+    episode_strategy_payload,
+    strategy_handoff_metadata,
+)
 from obify.pipeline.stage_cache import (
     asset_request_stage_cache_fingerprint,
     cached_asset_requests_for_stage,
@@ -122,6 +128,7 @@ class VisualStage:
                 metadata={
                     "visual_request_count": len(cached_requests),
                     "visual_cache_status": "reused",
+                    **strategy_handoff_metadata(episode_strategy_from_state(state)),
                 },
             )
             return state.with_assets(plan).with_artifact(
@@ -137,6 +144,7 @@ class VisualStage:
         episode = state.require_episode()
         timing = state.require_timing()
         configured_character_ids = _configured_character_ids(context.settings)
+        promise_alignment = promise_alignment_payload(state.production_brief)
         if state.clips is not None and state.clips.clips:
             scene_clip_intents, diagnostics, agent_call_count = self._agent_intents_for_clip_plan(context, state)
             built_requests = []
@@ -154,6 +162,7 @@ class VisualStage:
                         agent_intent=agent_intent,
                         agent_diagnostic=diagnostic,
                         configured_character_ids=configured_character_ids,
+                        promise_alignment=promise_alignment,
                     )
                 )
             requests = tuple(built_requests)
@@ -178,6 +187,7 @@ class VisualStage:
                         agent_intent=agent_intent,
                         agent_diagnostic=diagnostic,
                         configured_character_ids=configured_character_ids,
+                        promise_alignment=promise_alignment,
                     )
                 )
             requests = tuple(built_requests)
@@ -196,6 +206,8 @@ class VisualStage:
                 "request_count": len(requests),
                 "visual_request_count": len(requests),
                 "visual_agent_call_count": agent_call_count,
+                **promise_alignment_metadata(state.production_brief),
+                **strategy_handoff_metadata(episode_strategy_from_state(state)),
                 **({"agent_diagnostics": tuple(diagnostics)} if diagnostics else {}),
             },
         )
@@ -229,6 +241,10 @@ class VisualStage:
                 "character_ids": beat.metadata.get("character_ids") or beat.metadata.get("visible_characters") or (),
                 "source_path": beat.metadata.get("source_path"),
                 "selected_existing_media": beat.metadata.get("selected_existing_media"),
+                "promise_alignment": promise_alignment_payload(state.production_brief),
+                "episode_strategy": episode_strategy_payload(
+                    episode_strategy_from_state(state)
+                ),
                 "research_packet": evidence_packet_for_role(
                     state.research,
                     "visual_director",
@@ -240,6 +256,8 @@ class VisualStage:
             constraints=(
                 "match narration",
                 "fit scene timing",
+                "use promise_alignment when supplied: make the hero subject, visual click object, and payoff visible without misleading the viewer",
+                "when episode_strategy is supplied, prioritize its visual proof opportunities and preserve its constraints",
                 "use compact style anchors; spend most prompt words on the clip-specific subject, framing, mood, and continuity",
                 "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
                 "keep one hero subject with two to four supporting props; move extra context to composition_notes",
@@ -409,6 +427,10 @@ class VisualStage:
                     "motion_style": clip.motion_style,
                     "source_path": clip.metadata.get("source_path"),
                     "selected_existing_media": clip.metadata.get("selected_existing_media"),
+                    "promise_alignment": promise_alignment_payload(state.production_brief),
+                    "episode_strategy": episode_strategy_payload(
+                        episode_strategy_from_state(state)
+                    ),
                     "research_packet": evidence_packet_for_role(
                         state.research,
                         "visual_director",
@@ -419,6 +441,8 @@ class VisualStage:
                 },
                 constraints=(
                     "match narration",
+                    "use promise_alignment when supplied: make the hero subject, visual click object, and payoff visible without misleading the viewer",
+                    "when episode_strategy is supplied, prioritize its visual proof opportunities and preserve its constraints",
                     "use compact style anchors; spend most prompt words on the clip-specific subject, framing, mood, and continuity",
                     "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
                     "keep one hero subject with two to four supporting props; move extra context to composition_notes",
@@ -471,6 +495,10 @@ def _run_scene_visual_batch(
             "scene_title": batch.scene.title if batch.scene is not None else None,
             "scene_role": batch.scene.role if batch.scene is not None else None,
             "scene_narration": batch.scene.narration if batch.scene is not None else None,
+            "promise_alignment": promise_alignment_payload(state.production_brief),
+            "episode_strategy": episode_strategy_payload(
+                episode_strategy_from_state(state)
+            ),
             "clips": tuple(_clip_agent_context(clip, scene=batch.scene, state=state) for clip in batch.clips),
             "research_packet": evidence_packet_for_role(
                 state.research,
@@ -485,6 +513,8 @@ def _run_scene_visual_batch(
             "match narration and exact clip timing",
             "use each clip's visual_beat_role and visual_beat_reason to decide what must be visible",
             "preserve semantic progression across the scene: hook, question, evidence, turn, consequence, payoff",
+            "use promise_alignment when supplied: keep the visual click object and viewer promise present across the scene progression",
+            "when episode_strategy is supplied, place its required visual proof in the strongest relevant hook, evidence, or payoff clip",
             "make all clip prompts feel like one coherent scene",
             "use compact style anchors; spend most prompt words on the clip-specific subject, framing, mood, and continuity",
             "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
@@ -800,6 +830,7 @@ def _request_from_beat(
     agent_intent: dict[str, Any] | None,
     agent_diagnostic: dict | None,
     configured_character_ids: tuple[str, ...],
+    promise_alignment: dict[str, str],
 ) -> AssetRequest:
     kind = "video" if beat.kind in {"video", "broll"} else "image"
     duration_sec = None
@@ -831,6 +862,7 @@ def _request_from_beat(
             "end_sec": beat.end_sec,
             "character_ids": character_ids,
             "visible_characters": character_ids,
+            **({"promise_alignment": promise_alignment} if promise_alignment else {}),
             **_visual_agent_request_metadata(agent_intent),
             **({"agent_diagnostics": (agent_diagnostic,)} if agent_diagnostic else {}),
         },
@@ -847,6 +879,7 @@ def _request_from_clip(
     agent_intent: dict[str, Any] | None,
     agent_diagnostic: dict | None,
     configured_character_ids: tuple[str, ...],
+    promise_alignment: dict[str, str],
 ) -> AssetRequest:
     kind = "video" if clip.kind in {"video", "broll"} else "image"
     request_id = f"visual-{index:03d}"
@@ -884,6 +917,7 @@ def _request_from_clip(
             "visual_brief": clip.visual_brief,
             "character_ids": character_ids,
             "visible_characters": character_ids,
+            **({"promise_alignment": promise_alignment} if promise_alignment else {}),
             **_visual_agent_request_metadata(agent_intent),
             **({"agent_diagnostics": (agent_diagnostic,)} if agent_diagnostic else {}),
             "motion_style": clip.motion_style,
@@ -989,6 +1023,10 @@ def _clip_agent_context(clip: Clip, *, scene: ScenePlan | None, state: PipelineS
         "motion_style": clip.motion_style,
         "source_path": clip.metadata.get("source_path"),
         "selected_existing_media": clip.metadata.get("selected_existing_media"),
+        "promise_alignment": promise_alignment_payload(state.production_brief),
+        "episode_strategy": episode_strategy_payload(
+            episode_strategy_from_state(state)
+        ),
         "source_ids": clip.metadata.get("source_ids") or (scene.metadata.get("source_ids") if scene is not None else ()),
         "claim_ids": clip.metadata.get("claim_ids") or (scene.metadata.get("claim_ids") if scene is not None else ()),
     }

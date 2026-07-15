@@ -15,6 +15,28 @@ DEFAULT_THUMBNAIL_WIDTH = 1280
 DEFAULT_THUMBNAIL_HEIGHT = 720
 DEFAULT_THUMBNAIL_CALLOUT_DEVICE = "auto"
 THUMBNAIL_CALLOUT_DEVICES = {"auto", "none", "arrow", "circle", "underline", "custom"}
+THUMBNAIL_VIEWER_TENSION_WORDS = {
+    "broke",
+    "cost",
+    "gone",
+    "hidden",
+    "less",
+    "lost",
+    "money",
+    "paycheck",
+    "pressure",
+    "rent",
+    "salary",
+    "smaller",
+    "tax",
+    "tight",
+    "trap",
+    "why",
+    "where",
+    "wrong",
+}
+THUMBNAIL_GENERIC_OVERLAYS = {"WATCH THIS", "THE TRUTH", "WHAT HAPPENED", "SHOCKING", "HIDDEN TRUTH"}
+THUMBNAIL_INCOMPLETE_END_WORDS = {"A", "AN", "AND", "ARE", "FOR", "FROM", "OF", "THE", "TO", "YOUR"}
 
 
 class ThumbnailImageProvider(Protocol):
@@ -137,6 +159,7 @@ def generate_thumbnail_candidates(
             )
         )
 
+    quality_report = build_thumbnail_quality_report(package, tuple(candidates), settings=settings)
     selected = candidates[settings.selected_candidate - 1]
     selected_path = context.project.dist_dir / "upload" / "thumbnail.png"
     selected_path.parent.mkdir(parents=True, exist_ok=True)
@@ -152,6 +175,9 @@ def generate_thumbnail_candidates(
         },
         "thumbnail_generation_provider": provider.name if provider is not None else "deterministic_thumbnail",
         "thumbnail_prompts": tuple(prompt_records),
+        "thumbnail_quality_report": quality_report,
+        "thumbnail_recommended_candidate": quality_report.get("recommended_candidate_id"),
+        "thumbnail_selection_status": quality_report.get("selection_status"),
     }
     checklist = tuple(item for item in package.upload_checklist if item.item != "Thumbnail candidates generated")
     return replace(
@@ -228,6 +254,7 @@ def publish_package_with_thumbnail_assets(
         )
     if not candidates:
         return package
+    quality_report = build_thumbnail_quality_report(package, tuple(candidates), settings=settings)
     selected = next((candidate for candidate in candidates if candidate.selected), candidates[0])
     checklist = tuple(item for item in package.upload_checklist if item.item != "Thumbnail candidates generated")
     return replace(
@@ -249,9 +276,176 @@ def publish_package_with_thumbnail_assets(
             },
             "thumbnail_generation_provider": _thumbnail_provider_name(thumbnail_assets),
             "thumbnail_asset_request_ids": tuple(candidate.candidate_id for candidate in candidates),
+            "thumbnail_quality_report": quality_report,
+            "thumbnail_recommended_candidate": quality_report.get("recommended_candidate_id"),
+            "thumbnail_selection_status": quality_report.get("selection_status"),
         },
     )
 
+
+def build_thumbnail_quality_report(
+    package: PublishPackage,
+    candidates: tuple[ThumbnailCandidate, ...],
+    *,
+    settings: ThumbnailSettings | None = None,
+) -> dict[str, Any]:
+    """Score thumbnail candidates for mobile CTR risk before upload."""
+
+    if settings is None:
+        selected_index = next((index for index, candidate in enumerate(candidates, start=1) if candidate.selected), 1)
+        settings = ThumbnailSettings(candidate_count=max(1, len(candidates)), selected_candidate=selected_index)
+    concepts = _concepts_by_candidate(package, candidates)
+    scored = tuple(
+        _thumbnail_candidate_score(package, candidate, concepts.get(candidate.candidate_id), settings=settings)
+        for candidate in candidates
+    )
+    recommended = _recommended_thumbnail_score(scored)
+    selected = next((item for item in scored if item.get("selected")), scored[0] if scored else None)
+    selected_id = selected.get("candidate_id") if selected else None
+    recommended_id = recommended.get("candidate_id") if recommended else None
+    selection_status = "recommended_selected" if selected_id == recommended_id else "review_recommended_candidate"
+    if not scored:
+        selection_status = "no_candidates"
+    return {
+        "kind": "obify.v2.thumbnail_quality_report",
+        "candidate_count": len(scored),
+        "recommended_candidate_id": recommended_id,
+        "selected_candidate_id": selected_id,
+        "selection_status": selection_status,
+        "selected_score": selected.get("score") if selected else None,
+        "recommended_score": recommended.get("score") if recommended else None,
+        "findings": tuple(finding for item in scored for finding in item.get("findings", ())),
+        "candidates": scored,
+    }
+
+
+def _concepts_by_candidate(package: PublishPackage, candidates: tuple[ThumbnailCandidate, ...]) -> dict[str, ThumbnailConcept]:
+    concepts = package.thumbnail_concepts or ()
+    by_concept_id = {concept.concept_id: concept for concept in concepts if concept.concept_id}
+    result: dict[str, ThumbnailConcept] = {}
+    for index, candidate in enumerate(candidates, start=1):
+        concept = by_concept_id.get(candidate.concept_id or "")
+        if concept is None and concepts:
+            concept = concepts[(index - 1) % len(concepts)]
+        if concept is None:
+            concept = _fallback_concept(package, index)
+        result[candidate.candidate_id] = concept
+    return result
+
+
+def _thumbnail_candidate_score(
+    package: PublishPackage,
+    candidate: ThumbnailCandidate,
+    concept: ThumbnailConcept | None,
+    *,
+    settings: ThumbnailSettings,
+) -> dict[str, Any]:
+    concept = concept or _fallback_concept(package, 1)
+    overlay = _normalized_overlay(concept.overlay_text)
+    title = _normalized_overlay(package.title)
+    words = overlay.split()
+    findings: list[dict[str, str]] = []
+    score = 1.0
+
+    if not overlay:
+        score -= 0.35
+        findings.append(_thumbnail_finding(candidate, "overlay_missing", "Thumbnail overlay is missing."))
+    elif len(words) < 1 or len(words) > 5 or len(overlay) > 30:
+        score -= 0.2
+        findings.append(_thumbnail_finding(candidate, "overlay_mobile_readability", "Overlay should be 1 to 5 short words and about 30 characters or less."))
+    if words and words[-1] in THUMBNAIL_INCOMPLETE_END_WORDS:
+        score -= 0.25
+        findings.append(_thumbnail_finding(candidate, "overlay_truncated", "Overlay ends like an incomplete phrase."))
+    if overlay in THUMBNAIL_GENERIC_OVERLAYS or overlay.rstrip("?") in THUMBNAIL_GENERIC_OVERLAYS:
+        score -= 0.2
+        findings.append(_thumbnail_finding(candidate, "overlay_generic", "Overlay is generic and may not stop a cold impression."))
+    if title.startswith(overlay) and overlay != title:
+        score -= 0.2
+        findings.append(_thumbnail_finding(candidate, "overlay_repeats_title_prefix", "Overlay repeats a title prefix instead of adding new pressure."))
+    if not _overlay_pairs_with_title(overlay, title):
+        score -= 0.15
+        findings.append(_thumbnail_finding(candidate, "weak_title_pairing", "Overlay should sharpen the title with a clear tension, number, or question."))
+
+    visual = _clean_text(concept.visual_direction)
+    if not visual:
+        score -= 0.25
+        findings.append(_thumbnail_finding(candidate, "visual_direction_missing", "Thumbnail needs one clear visual subject."))
+    elif _visual_direction_is_generic(visual):
+        score -= 0.12
+        findings.append(_thumbnail_finding(candidate, "visual_direction_generic", "Visual direction is too generic for a strong click promise."))
+    if not _clean_text(concept.source_hint):
+        score -= 0.05
+        findings.append(_thumbnail_finding(candidate, "source_hint_missing", "Thumbnail concept does not identify a source frame or generated visual basis."))
+    if candidate.width * 9 != candidate.height * 16:
+        score -= 0.2
+        findings.append(_thumbnail_finding(candidate, "wrong_aspect_ratio", "Thumbnail candidate is not 16:9."))
+    if candidate.width < settings.width or candidate.height < settings.height:
+        score -= 0.1
+        findings.append(_thumbnail_finding(candidate, "low_resolution", "Thumbnail candidate is smaller than configured output size."))
+
+    rounded = _round_score(score)
+    return {
+        "candidate_id": candidate.candidate_id,
+        "concept_id": candidate.concept_id,
+        "selected": candidate.selected,
+        "score": rounded,
+        "ctr_risk": _thumbnail_ctr_risk(rounded),
+        "overlay_text": concept.overlay_text,
+        "mobile_readability": "pass" if overlay and 1 <= len(words) <= 5 and len(overlay) <= 30 else "warning",
+        "title_pairing": "pass" if _overlay_pairs_with_title(overlay, title) else "warning",
+        "visual_clarity": "pass" if visual and not _visual_direction_is_generic(visual) else "warning",
+        "dimensions": {"width": candidate.width, "height": candidate.height, "aspect_ratio": "16:9" if candidate.width * 9 == candidate.height * 16 else "other"},
+        "findings": tuple(findings),
+    }
+
+
+def _recommended_thumbnail_score(scored: tuple[dict[str, Any], ...]) -> dict[str, Any] | None:
+    if not scored:
+        return None
+    return max(scored, key=lambda item: (float(item.get("score") or 0.0), bool(item.get("selected"))))
+
+
+def _thumbnail_finding(candidate: ThumbnailCandidate, code: str, message: str) -> dict[str, str]:
+    return {"candidate_id": candidate.candidate_id, "code": code, "message": message}
+
+
+def _thumbnail_ctr_risk(score: float) -> str:
+    if score >= 0.8:
+        return "low"
+    if score >= 0.6:
+        return "medium"
+    return "high"
+
+
+def _normalized_overlay(value: str | None) -> str:
+    cleaned = _clean_text(value).upper().strip(" .:-")
+    return "".join(char for char in cleaned if char.isalnum() or char in " ?'$%+-").strip()
+
+
+def _overlay_pairs_with_title(overlay: str, title: str) -> bool:
+    if not overlay:
+        return False
+    lowered = overlay.casefold()
+    if "?" in overlay or any(word in lowered.split() for word in THUMBNAIL_VIEWER_TENSION_WORDS):
+        return True
+    if "$" in overlay or any(char.isdigit() for char in overlay):
+        return True
+    title_words = {word for word in title.casefold().split() if len(word) > 3}
+    overlay_words = {word for word in lowered.split() if len(word) > 3}
+    return bool(title_words & overlay_words) and not title.startswith(overlay)
+
+
+def _visual_direction_is_generic(value: str) -> bool:
+    lowered = _clean_text(value).casefold()
+    generic_phrases = ("generic", "stock", "image", "thumbnail", "visual", "picture")
+    return len(lowered.split()) <= 3 or any(phrase in lowered for phrase in generic_phrases)
+
+
+def _round_score(value: float) -> float:
+    return round(max(0.0, min(1.0, float(value))), 3)
+
+def _clean_text(value: Any) -> str:
+    return " ".join(str(value or "").split())
 
 def _thumbnail_asset_request(
     package: PublishPackage,

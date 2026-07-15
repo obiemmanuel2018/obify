@@ -14,8 +14,14 @@ from obify.agents import (
     validated_intent,
 )
 from obify.domain import EditorialPlan, EpisodePlan, ResearchClaim, ResearchDossier, RetentionPlan, ScriptPlan, ScriptSegment
+from obify.pipeline.creative_brief import promise_alignment_metadata, promise_alignment_payload
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
+from obify.pipeline.strategy_handoff import (
+    episode_strategy_from_state,
+    episode_strategy_payload,
+    strategy_handoff_metadata,
+)
 from obify.research.briefing import normalize_source_notes, research_briefing
 from obify.research.evidence import evidence_packet_for_role
 from obify.research.source_alignment import align_claims_to_focus
@@ -31,10 +37,16 @@ class ScriptStage:
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         episode = state.episode or _episode_from_context(context)
         if state.script is not None:
-            return state.with_episode(episode).with_script(_with_script_retention_metadata(state.script, state.retention))
+            script = _with_script_retention_metadata(state.script, state.retention)
+            script = _with_script_promise_alignment_metadata(script, state.production_brief)
+            script = _with_script_strategy_metadata(script, episode_strategy_from_state(state))
+            return state.with_episode(episode).with_script(script)
 
         agent_script, diagnostic = self._agent_script(context, state, episode)
         if agent_script is not None:
+            agent_script = _with_script_strategy_metadata(
+                agent_script, episode_strategy_from_state(state)
+            )
             return state.with_episode(episode).with_script(agent_script)
 
         editorial = state.editorial
@@ -58,10 +70,13 @@ class ScriptStage:
                 "source": "editorial" if editorial is not None else "settings" if context.settings.get("script_text") else "episode",
                 "production_brief_id": state.production_brief.title if state.production_brief is not None else None,
                 "research_status": _research_status(state),
+                **promise_alignment_metadata(state.production_brief),
                 **({"agent_diagnostics": (diagnostic,)} if diagnostic else {}),
             },
         )
         script = _with_script_retention_metadata(script, state.retention)
+        script = _with_script_promise_alignment_metadata(script, state.production_brief)
+        script = _with_script_strategy_metadata(script, episode_strategy_from_state(state))
         script = _with_script_quality_metadata(script, target_duration_sec=episode.target_duration_sec)
         return state.with_episode(episode).with_script(script)
 
@@ -78,6 +93,7 @@ class ScriptStage:
             "scene_writer",
             focus_text=_script_focus_text(context, state, episode),
         )
+        promise_alignment = promise_alignment_payload(state.production_brief)
         result = self.agents.run(
             AgentInput(
                 role="scene_writer",
@@ -87,6 +103,10 @@ class ScriptStage:
                     "production_brief": state.production_brief,
                     "research": research_briefing(state.research),
                     "research_packet": research_packet,
+                    "promise_alignment": promise_alignment,
+                    "episode_strategy": episode_strategy_payload(
+                        episode_strategy_from_state(state)
+                    ),
                     "editorial": state.editorial,
                     "retention": state.retention,
                     "settings": context.settings,
@@ -94,6 +114,8 @@ class ScriptStage:
                 constraints=(
                     "base the script on ProductionBrief and ResearchDossier when available",
                     "use the RetentionPlan when supplied: open strong, sustain viewer questions, and make each transition pull into the next segment",
+                    "use promise_alignment when supplied: make the opening, visual anchors, and payoff answer the viewer promise without clickbait",
+                    "when episode_strategy is supplied, cover its required evidence, visual proof, constraints, applicable lessons, and closing payoff",
                     "return narration first: text, simple visual anchors, recurring characters, optional lower_third/title_card, and retention metadata",
                     "do not add music_note, sfx_note, or timing_risk unless they are explicitly present upstream and essential to preserve",
                     "each segment must include a visual_anchor",
@@ -127,6 +149,7 @@ class ScriptStage:
                     intent,
                     trace=agent_trace_metadata(result, role="scene_writer", source="scene_writer_agent"),
                     research_packet=research_packet,
+                    promise_alignment=promise_alignment,
                 ),
                 state.retention,
             ),
@@ -150,6 +173,7 @@ class ScriptStage:
             return None
         if self.agents is None or self.agents.get("scene_writer") is None:
             return None
+        promise_alignment = promise_alignment_payload(state.production_brief)
         result = self.agents.run(
             AgentInput(
                 role="scene_writer",
@@ -165,6 +189,10 @@ class ScriptStage:
                         "scene_writer",
                         focus_text=_script_focus_text(context, state, episode),
                     ),
+                    "promise_alignment": promise_alignment,
+                    "episode_strategy": episode_strategy_payload(
+                        episode_strategy_from_state(state)
+                    ),
                     "original_script": _script_payload(script),
                     "duration_budget": _duration_budget_payload(target),
                     "settings": context.settings,
@@ -175,6 +203,8 @@ class ScriptStage:
                     "keep total estimated_duration_sec at or below max_duration_sec",
                     "target the word_budget; remove repetition before removing evidence",
                     "keep a strong hook, clear turns, and a memorable ending",
+                    "preserve the promise_alignment viewer promise, click trigger, and visual click object where they still fit",
+                    "preserve every episode_strategy requirement while tightening duration",
                     "keep the first segment voice-led; do not convert the opening into a silent mood board",
                     "do not add production metadata such as music_note, sfx_note, or timing_risk",
                     "never place claim IDs or source IDs inside the spoken text",
@@ -195,6 +225,7 @@ class ScriptStage:
                     state,
                     intent,
                     trace=agent_trace_metadata(result, role="scene_writer", source="scene_writer_duration_repair_agent"),
+                    promise_alignment=promise_alignment,
                     research_packet=evidence_packet_for_role(
                         state.research,
                         "scene_writer",
@@ -216,6 +247,7 @@ class ScriptStage:
             segments=repaired.segments,
             metadata={
                 **repaired.metadata,
+                **promise_alignment_metadata(state.production_brief),
                 "duration_repair": {
                     "source_duration_sec": round(duration, 2),
                     "repaired_duration_sec": round(repaired_duration, 2),
@@ -245,12 +277,14 @@ def _episode_from_context(context: PipelineContext) -> EpisodePlan:
 
 def _script_focus_text(context: PipelineContext, state: PipelineState, episode: EpisodePlan) -> str:
     editorial_text = " ".join(beat.summary for beat in state.editorial.beats) if state.editorial is not None else ""
+    promise_alignment = promise_alignment_payload(state.production_brief)
     return " ".join(
         str(value or "")
         for value in (
             episode.title,
             episode.source_prompt,
             state.production_brief.premise if state.production_brief is not None else None,
+            *promise_alignment.values(),
             editorial_text,
             context.settings.get("script_text"),
             context.settings.get("prompt"),
@@ -564,6 +598,7 @@ def _script_from_intent(
     *,
     trace: dict[str, Any] | None = None,
     research_packet: dict[str, Any] | None = None,
+    promise_alignment: dict[str, str] | None = None,
 ) -> ScriptPlan:
     segments = _segments_from_intent(intent.get("segments") or intent.get("scenes"), research=state.research)
     if not segments:
@@ -585,6 +620,7 @@ def _script_from_intent(
             **(trace or {}),
             "production_brief_id": state.production_brief.title if state.production_brief is not None else None,
             "research_status": _research_status(state),
+            **({"promise_alignment": promise_alignment} if promise_alignment else promise_alignment_metadata(state.production_brief)),
             **_research_handoff_metadata(research_packet),
         },
     )
@@ -606,6 +642,30 @@ def _research_handoff_metadata(packet: dict[str, Any] | None) -> dict[str, Any]:
             "quote_count": len(packet.get("quotes") or ()),
         }
     }
+
+
+def _with_script_promise_alignment_metadata(script: ScriptPlan, production_brief) -> ScriptPlan:
+    metadata = promise_alignment_metadata(production_brief)
+    if not metadata:
+        return script
+    return ScriptPlan(
+        title=script.title,
+        synopsis=script.synopsis,
+        segments=script.segments,
+        metadata={**script.metadata, **metadata},
+    )
+
+
+def _with_script_strategy_metadata(script: ScriptPlan, strategy) -> ScriptPlan:
+    metadata = strategy_handoff_metadata(strategy)
+    if not metadata:
+        return script
+    return ScriptPlan(
+        title=script.title,
+        synopsis=script.synopsis,
+        segments=script.segments,
+        metadata={**script.metadata, **metadata},
+    )
 
 
 def _with_script_retention_metadata(script: ScriptPlan, retention: RetentionPlan | None) -> ScriptPlan:

@@ -27,5 +27,8 @@ class UploadPackageStage:
                 "title": package.title,
                 "thumbnail_concept_count": len(package.thumbnail_concepts),
                 "publisher_status": package.metadata.get("publisher_status"),
+                "strategy_opportunity_id": package.metadata.get(
+                    "strategy_opportunity_id"
+                ),
             },
         )

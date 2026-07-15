@@ -8,7 +8,14 @@ from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec, run_a
 from obify.domain import EpisodePlan
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.stage_activity import emit_stage_activity
+from obify.pipeline.stage_cache import STAGE_INPUT_ATTRS, state_attrs_stage_cache_fingerprint
 from obify.pipeline.state import PipelineState
+from obify.pipeline.strategy_handoff import (
+    apply_strategy_to_production_brief,
+    apply_strategy_to_retention_plan,
+    episode_strategy_from_state,
+    episode_strategy_payload,
+)
 from obify.pipeline.stages.plan.editorial_stage import (
     _editorial_from_intent,
     _validate_story_editor_intent,
@@ -30,6 +37,21 @@ class PlanningBundleStage:
 
     agents: AgentRegistry | None = None
     name: str = "planning_bundle"
+
+    def cache_fingerprint(
+        self, context: PipelineContext, state: PipelineState
+    ) -> str:
+        return state_attrs_stage_cache_fingerprint(
+            context,
+            state,
+            stage_name=self.name,
+            input_attrs=STAGE_INPUT_ATTRS[self.name],
+            extra={
+                "episode_strategy": episode_strategy_payload(
+                    episode_strategy_from_state(state)
+                )
+            },
+        )
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         if state.production_brief is not None and state.retention is not None and state.editorial is not None:
@@ -68,6 +90,9 @@ class PlanningBundleStage:
                     task="Create the production brief, retention spine, and editorial beat plan for one Obify episode.",
                     context={
                         "episode": episode,
+                        "episode_strategy": episode_strategy_payload(
+                            episode_strategy_from_state(state)
+                        ),
                         "research": research_briefing(state.research),
                         "research_packet": evidence_packet_for_role(
                             state.research,
@@ -80,6 +105,7 @@ class PlanningBundleStage:
                         "return production_brief, retention, and editorial only",
                         "do not write the final script",
                         "create a strong viewer hook, reveal ladder, and concrete visual anchors",
+                        "when episode_strategy is supplied, preserve its audience, promise, opening, payoff, evidence, visual proof, and packaging requirements",
                         "honor explicit research_need settings: never means none; always means at least standard",
                         "do not invent unsupported factual claims",
                     ),
@@ -150,15 +176,22 @@ def _state_from_plan_director_intent(
     # the later grounding stages bind or reject evidence.
     _validate_story_editor_intent(editorial_intent, research_supplied=False)
     trace = agent_trace_metadata(result, role="plan_director", source="plan_director_agent")
-    brief = _brief_from_intent(
-        context,
-        brief_intent,
-        research=state.research,
-        trace={**trace, "agent_role": "producer", "agent_source": "plan_director_agent"},
+    strategy = episode_strategy_from_state(state)
+    brief = apply_strategy_to_production_brief(
+        _brief_from_intent(
+            context,
+            brief_intent,
+            research=state.research,
+            trace={**trace, "agent_role": "producer", "agent_source": "plan_director_agent"},
+        ),
+        strategy,
     )
-    retention = _retention_from_intent(
-        retention_intent,
-        trace={**trace, "agent_role": "retention_director", "agent_source": "plan_director_agent"},
+    retention = apply_strategy_to_retention_plan(
+        _retention_from_intent(
+            retention_intent,
+            trace={**trace, "agent_role": "retention_director", "agent_source": "plan_director_agent"},
+        ),
+        strategy,
     )
     editorial_state = state.with_production_brief(brief).with_retention(retention)
     editorial = _editorial_from_intent(

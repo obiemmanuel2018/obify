@@ -1,0 +1,18 @@
+schema_version: 1
+document_version: 1
+questions:
+  - question_id: emergency-cost-chain
+    question: Why does one small emergency keep creating new bills?
+    theme: cash-flow fragility
+    intent: Understand the mechanism and find interruption points
+    source: manual research
+    priority: 0.9
+    status: accepted
+
+  - question_id: daily-stock-pick
+    question: Which stock will rise tomorrow?
+    theme: speculation
+    source: comment
+    priority: 0.1
+    status: rejected
+

@@ -47,6 +47,12 @@ STAGE_PROGRESS_COPY: dict[str, StageProgressCopy] = {
         "Planning",
         "checking input, research policy, and supplied dossier",
     ),
+    "channel_strategy": StageProgressCopy(
+        "Channel Strategy",
+        "loading durable channel direction and selected opportunity",
+        "Planning",
+        "loading channel memory and episode strategy",
+    ),
     "planning_bundle": StageProgressCopy(
         "Plan Director",
         "bundling producer, retention, and story structure",

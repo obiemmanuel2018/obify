@@ -16,6 +16,7 @@ from obify.pipeline.stages import (
     BriefResearchStage,
     CharacterPlanningStage,
     CharacterReferenceStage,
+    ChannelStrategyStage,
     ClipPlanningStage,
     PlaceholderAssetProvider,
     ContinuityStage,
@@ -122,6 +123,7 @@ def build_production_stages(
     readiness = options.readiness_policy
     stages = [
         ResearchStage(provider=options.research_provider),
+        ChannelStrategyStage(),
         PlanningBundleStage(agents=options.agents),
         ProductionBriefStage(agents=options.agents),
         BriefResearchStage(provider=options.research_provider),

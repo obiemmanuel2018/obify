@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -32,7 +33,7 @@ from obify.agents.structured_outputs import (
     output_model_for_role,
     output_schema_for_role,
 )
-from obify.app.production import GenerationPolicyError, load_generation_policy, load_readiness_policy
+from obify.app.production import GenerationPolicyError, load_generation_policy, load_output_spec, load_readiness_policy
 from obify.app.projects import load_project_config
 from obify.app.creator_review import build_creator_review_actions
 from obify.app.release_candidate import (
@@ -74,6 +75,7 @@ from obify.domain import (
     ProductionBrief,
     PublishChapter,
     PublishPackage,
+    ThumbnailConcept,
     ResearchClaim,
     ResearchDossier,
     ResearchSource,
@@ -173,6 +175,7 @@ from obify.pipeline.stages import (
     VoiceoverStage,
 )
 from obify.quality.publisher import publish_markdown
+from obify.quality.thumbnails import publish_package_with_thumbnail_assets
 from obify.quality.source_grounding import build_source_grounding_report
 from obify.quality.visual_review import AgentVisualQualityReviewer
 from obify.quality.approval import (
@@ -363,6 +366,12 @@ class _FakeProducerAgent:
                 "story_arc": ("hook", "evidence", "payoff"),
                 "source_constraints": ("Use supplied sources.", "Mark unsupported claims."),
                 "visual_language": "Use full-screen documentary visuals for source-grounded moments.",
+                "viewer_promise": "The viewer sees why the opening mystery matters to them.",
+                "click_trigger": "A mystery opens before the evidence explains the cost.",
+                "title_angle": "The mystery that changes how the viewer reads the evidence",
+                "thumbnail_angle": "One concrete clue that makes the mystery feel personal",
+                "visual_click_object": "a highlighted source document beside a worried face",
+                "retention_promise": "The payoff explains what the first clue was hiding.",
             },
             confidence=0.88,
         )
@@ -1666,6 +1675,22 @@ def test_v2_publisher_prompt_defines_upload_packaging_boundary() -> None:
     assert "Do not put Chapters, Sources, Links, hashtags, subscribe CTAs" in prompt
 
 
+def test_v2_prompt_polish_pack_reinforces_concrete_non_generic_output() -> None:
+    producer = Path("src/obify/agents/prompts/producer.md").read_text(encoding="utf-8")
+    scene_writer = Path("src/obify/agents/prompts/scene_writer.md").read_text(encoding="utf-8")
+    visual_director = Path("src/obify/agents/prompts/visual_director.md").read_text(encoding="utf-8")
+    publisher = Path("src/obify/agents/prompts/publisher.md").read_text(encoding="utf-8")
+
+    assert "concrete object, number, document, location, or image" in producer
+    assert "generic YouTube framing" in producer
+    assert "Open on pressure, contradiction, evidence, or a concrete object" in scene_writer
+    assert "let's dive in" in scene_writer
+    assert "inspectable objects and evidence over vague mood" in visual_director
+    assert "abstract mood boards" in visual_director
+    assert "avoid format labels as the main hook" in publisher
+    assert "one inspectable visual object or human reaction" in publisher
+    assert "THE TRUTH" in publisher
+
 def test_v2_visual_director_prompt_treats_character_references_as_identity_anchors() -> None:
     prompt = (Path("src/obify/agents/prompts/visual_director.md")).read_text(encoding="utf-8")
 
@@ -2026,6 +2051,110 @@ def test_v2_motion_stage_depthflow_deterministic_default_uses_visible_push(tmp_p
     assert result.motion.requests[0].params["preset"] == "subject_focus_push"
     assert result.motion.clips[0].metadata["direction_source"] == "deterministic"
 
+
+def test_v2_motion_stage_depthflow_uses_output_spec_dimensions(tmp_path: Path) -> None:
+    output_spec = {"aspect": "landscape", "quality": "2k", "width": 1920, "height": 1080, "fps": 30}
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={"output_spec": output_spec, "motion": {"enabled": True, "provider": "depthflow"}},
+    )
+    state = PipelineState(
+        clips=ClipPlan(
+            clips=(
+                Clip(
+                    clip_id="clip-001",
+                    scene_id="scene-001",
+                    start_sec=0.0,
+                    end_sec=3.0,
+                    narration="One more check.",
+                    visual_brief="A person checking a phone.",
+                ),
+            )
+        ),
+        assets=AssetPlan(
+            assets=(
+                AssetRef(
+                    asset_id="visual-001",
+                    kind="image",
+                    path="cache/assets/image/visual-001.png",
+                    beat_id="clip-001",
+                    width=1536,
+                    height=1024,
+                    metadata={"clip_id": "clip-001"},
+                ),
+            )
+        ),
+    )
+
+    result = MotionStage().run(context, state)
+
+    assert result.motion is not None
+    request = result.motion.requests[0]
+    assert request.params["width"] == 1920
+    assert request.params["height"] == 1080
+    assert request.params["fps"] == 30
+    assert request.params["output_size_source"] == "output_spec"
+    assert request.params["output_aspect"] == "landscape"
+    assert request.params["output_quality"] == "2k"
+    assert request.metadata["output_spec"] == output_spec
+    assert result.motion.clips[0].metadata["output_spec"] == output_spec
+    assert result.motion.metadata["output_spec"] == output_spec
+
+
+def test_v2_motion_stage_fal_carries_output_spec_dimensions(tmp_path: Path) -> None:
+    output_spec = {"aspect": "portrait", "quality": "2k", "width": 1080, "height": 1920, "fps": 30}
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={
+            "output_spec": output_spec,
+            "motion": {
+                "enabled": True,
+                "provider": "fal",
+                "fal": {"model": "fal-ai/kling-video/v2.1/master/image-to-video"},
+            },
+        },
+    )
+    state = PipelineState(
+        clips=ClipPlan(
+            clips=(
+                Clip(
+                    clip_id="clip-001",
+                    scene_id="scene-001",
+                    start_sec=0.0,
+                    end_sec=4.0,
+                    narration="One more check.",
+                    visual_brief="A person checking a phone.",
+                ),
+            )
+        ),
+        assets=AssetPlan(
+            assets=(
+                AssetRef(
+                    asset_id="visual-001",
+                    kind="image",
+                    path="cache/assets/image/visual-001.png",
+                    beat_id="clip-001",
+                    width=1536,
+                    height=1024,
+                    metadata={"clip_id": "clip-001"},
+                ),
+            )
+        ),
+    )
+
+    result = MotionStage().run(context, state)
+
+    assert result.motion is not None
+    request = result.motion.requests[0]
+    assert request.params["width"] == 1080
+    assert request.params["height"] == 1920
+    assert request.params["fps"] == 30
+    assert request.params["output_size_source"] == "output_spec"
+    assert request.params["output_aspect"] == "portrait"
+    assert request.params["output_quality"] == "2k"
+    assert request.metadata["output_spec"] == output_spec
 
 def test_v2_motion_stage_uses_motion_director_agent_directions(tmp_path: Path) -> None:
     class _FakeMotionDirectorAgent:
@@ -3002,6 +3131,9 @@ def test_v2_production_brief_stage_can_use_producer_agent(tmp_path: Path) -> Non
     assert result.production_brief.title == "Agent Brief"
     assert result.production_brief.story_arc == ("hook", "evidence", "payoff")
     assert result.production_brief.metadata["source"] == "producer_agent"
+    creative = result.production_brief.metadata["creative_brief"]
+    assert creative["viewer_promise"] == "The viewer sees why the opening mystery matters to them."
+    assert creative["visual_click_object"] == "a highlighted source document beside a worried face"
     assert result.research is not None
     assert result.research.metadata["research_need"] == "standard"
 
@@ -3987,6 +4119,54 @@ def test_v2_script_stage_adds_production_notes_from_editorial(tmp_path: Path) ->
 
 
 
+
+def test_v2_script_stage_passes_promise_alignment_to_scene_writer(tmp_path: Path) -> None:
+    class _PromiseAwareSceneWriter:
+        name = "promise_aware_scene_writer"
+        role = "scene_writer"
+
+        def __init__(self) -> None:
+            self.promise_alignment = None
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            self.promise_alignment = inputs.context.get("promise_alignment")
+            return AgentResult(
+                intent={
+                    "title": "Promise Script",
+                    "segments": [
+                        {
+                            "text": "The receipt shows the missing money before the explanation begins.",
+                            "visual_anchor": "A highlighted receipt beside a worried face",
+                        }
+                    ],
+                },
+                confidence=0.86,
+            )
+
+    creative_brief = {
+        "viewer_promise": "The viewer sees why $200 disappeared from their monthly budget.",
+        "click_trigger": "$200 gone before payday.",
+        "title_angle": "Why your paycheck feels smaller",
+        "thumbnail_angle": "$200 gone",
+        "visual_click_object": "a highlighted receipt beside a worried face",
+        "retention_promise": "The ending shows the hidden leak and how to spot it.",
+    }
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    agent = _PromiseAwareSceneWriter()
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Missing $200"),
+        production_brief=ProductionBrief(
+            title="The Missing $200",
+            premise="A personal finance explainer.",
+            metadata={"creative_brief": creative_brief},
+        ),
+    )
+
+    result = ScriptStage(agents=AgentRegistry(agents={"scene_writer": agent})).run(context, state)
+
+    assert agent.promise_alignment["viewer_promise"] == creative_brief["viewer_promise"]
+    assert agent.promise_alignment["visual_click_object"] == creative_brief["visual_click_object"]
+    assert result.require_script().metadata["promise_alignment"]["thumbnail_angle"] == "$200 gone"
 
 def test_v2_script_stage_repairs_semantically_misaligned_claim_ids(tmp_path: Path) -> None:
     class _MisalignedSceneWriterAgent:
@@ -7254,6 +7434,159 @@ def test_v2_asset_stage_preserves_real_images_before_motion(tmp_path: Path) -> N
     assert "image_normalization_mode" not in asset.metadata
 
 
+
+def test_v2_asset_stage_blocks_visual_image_output_size_mismatch(tmp_path: Path) -> None:
+    Image = pytest.importorskip("PIL.Image")
+    from obify.pipeline.stages.prepare.asset_stage import AssetDimensionError
+
+    class _SquareImageProvider:
+        name = "square_image_provider"
+
+        def output_suffix(self, request: AssetRequest) -> str:
+            return ".png"
+
+        def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (256, 256), (20, 40, 80)).save(output_path)
+            return AssetRef(
+                asset_id=request.request_id,
+                kind=request.kind,
+                path=output_path.as_posix(),
+                scene_id=request.scene_id,
+                beat_id=request.beat_id,
+                width=256,
+                height=256,
+                metadata={"provider": self.name},
+            )
+
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="ep-001",
+        settings={"output_spec": {"width": 1920, "height": 1080, "aspect": "landscape", "quality": "2k", "fps": 30}},
+    )
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    prompt="A dry brook",
+                    scene_id="scene-001",
+                ),
+            )
+        )
+    )
+
+    with pytest.raises(AssetDimensionError, match="expected aspect 1920:1080"):
+        AssetStage(provider=_SquareImageProvider()).run(context, state)
+
+
+def test_v2_asset_stage_reuses_same_aspect_visual_when_quality_changes(tmp_path: Path) -> None:
+    Image = pytest.importorskip("PIL.Image")
+
+    class _ExplodingImageProvider:
+        name = "exploding_image_provider"
+
+        def output_suffix(self, request: AssetRequest) -> str:
+            return ".png"
+
+        def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
+            raise AssertionError("same-aspect visual should be reused, not regenerated")
+
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="ep-001",
+        settings={"output_spec": {"width": 1920, "height": 1080, "aspect": "landscape", "quality": "2k", "fps": 30}},
+    )
+    image_path = context.project.root / "cache" / "assets" / "image" / "visual-001.png"
+    image_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (1280, 720), (20, 40, 80)).save(image_path)
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook", scene_id="scene-001"),),
+            assets=(
+                AssetRef(
+                    asset_id="visual-001",
+                    kind="image",
+                    path="cache/assets/image/visual-001.png",
+                    scene_id="scene-001",
+                    width=1280,
+                    height=720,
+                ),
+            ),
+        )
+    )
+
+    result = AssetStage(provider=_ExplodingImageProvider()).run(context, state)
+
+    assert result.assets is not None
+    assert len(result.assets.assets) == 1
+    assert result.assets.assets[0].width == 1280
+    assert result.assets.assets[0].height == 720
+    assert result.assets.metadata["generated_asset_count"] == 0
+    assert result.assets.metadata["output_same_aspect_reused_asset_count"] == 1
+    assert result.assets.metadata["output_aspect_stale_asset_count"] == 0
+
+
+def test_v2_asset_stage_regenerates_visual_when_aspect_changes(tmp_path: Path) -> None:
+    Image = pytest.importorskip("PIL.Image")
+    calls: list[str] = []
+
+    class _LandscapeImageProvider:
+        name = "landscape_image_provider"
+
+        def output_suffix(self, request: AssetRequest) -> str:
+            return ".png"
+
+        def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
+            calls.append(request.request_id)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (1920, 1080), (20, 40, 80)).save(output_path)
+            return AssetRef(
+                asset_id=request.request_id,
+                kind=request.kind,
+                path=output_path.as_posix(),
+                scene_id=request.scene_id,
+                beat_id=request.beat_id,
+                width=1920,
+                height=1080,
+                metadata={"provider": self.name},
+            )
+
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="ep-001",
+        settings={"output_spec": {"width": 1920, "height": 1080, "aspect": "landscape", "quality": "2k", "fps": 30}},
+    )
+    image_path = context.project.root / "cache" / "assets" / "image" / "visual-001.png"
+    image_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (1024, 1024), (80, 40, 20)).save(image_path)
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook", scene_id="scene-001"),),
+            assets=(
+                AssetRef(
+                    asset_id="visual-001",
+                    kind="image",
+                    path="cache/assets/image/visual-001.png",
+                    scene_id="scene-001",
+                    width=1024,
+                    height=1024,
+                ),
+            ),
+        )
+    )
+
+    result = AssetStage(provider=_LandscapeImageProvider()).run(context, state)
+
+    assert calls == ["visual-001"]
+    assert result.assets is not None
+    assert result.assets.assets[0].width == 1920
+    assert result.assets.assets[0].height == 1080
+    assert result.assets.metadata["generated_asset_count"] == 1
+    assert result.assets.metadata["output_same_aspect_reused_asset_count"] == 0
+    assert result.assets.metadata["output_aspect_stale_asset_count"] == 1
+
 def test_v2_asset_stage_preserves_thumbnail_dimensions(tmp_path: Path) -> None:
     Image = pytest.importorskip("PIL.Image")
 
@@ -7712,6 +8045,62 @@ def test_v2_ffmpeg_renderer_uses_image_asset_when_available(
 
 
 
+def test_v2_ffmpeg_renderer_normalizes_timed_clips_before_concat(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = tmp_path / "episode-001"
+    clip_a = project / "cache" / "motion" / "clips" / "clip-a.motion.mp4"
+    clip_b = project / "cache" / "motion" / "clips" / "clip-b.motion.mp4"
+    clip_a.parent.mkdir(parents=True, exist_ok=True)
+    clip_a.write_bytes(b"fake clip a")
+    clip_b.write_bytes(b"fake clip b")
+    job = RenderJob(
+        job_id="render-scene-001",
+        renderer="ffmpeg",
+        scene_id="scene-001",
+        output_path="cache/renders/scene-001.ffmpeg.mp4",
+        duration_sec=8.0,
+        input_asset_ids=("motion:clip-a", "motion:clip-b"),
+        status="ready",
+        metadata={
+            "output_spec": {"width": 1920, "height": 1080, "aspect": "landscape", "quality": "2k", "fps": 30},
+            "timed_clips": (
+                {"asset_id": "motion:clip-a", "clip_id": "clip-a", "start_sec": 0.0, "end_sec": 4.0},
+                {"asset_id": "motion:clip-b", "clip_id": "clip-b", "start_sec": 4.0, "end_sec": 8.0},
+            ),
+        },
+    )
+    commands: list[list[str]] = []
+
+    class _Completed:
+        returncode = 0
+        stderr = ""
+
+    def _fake_run(cmd, capture_output, text):
+        commands.append(cmd)
+        Path(cmd[-1]).parent.mkdir(parents=True, exist_ok=True)
+        Path(cmd[-1]).write_bytes(b"fake mp4")
+        return _Completed()
+
+    monkeypatch.setattr("obify.renderers.ffmpeg.v2.subprocess.run", _fake_run)
+    renderer = FFmpegV2Renderer(ffmpeg_exe="ffmpeg-test")
+    request = RenderJobRequest(
+        job=job,
+        context=RendererContext(
+            project_root=project,
+            artifacts={"motion:clip-a": clip_a, "motion:clip-b": clip_b},
+        ),
+    )
+
+    result = renderer.render_job(request)
+
+    assert result.success is True
+    filter_complex = commands[0][commands[0].index("-filter_complex") + 1]
+    assert filter_complex.count("scale=1920:1080:force_original_aspect_ratio=increase") == 2
+    assert filter_complex.count("crop=1920:1080") == 2
+    assert "concat=n=2:v=1:a=0" in filter_complex
+
 def test_v2_render_stage_fails_missing_input_artifacts(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     render = RenderPlan(
@@ -8168,6 +8557,149 @@ def test_v2_motion_render_stage_reuses_matching_cached_motion_result(tmp_path: P
     assert second.motion.metadata["motion_render_new_count"] == 0
 
 
+def test_v2_motion_render_stage_reuses_cache_when_output_quality_changes(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    image_path = context.project.root / "cache" / "assets" / "image" / "visual-001.png"
+    image_path.parent.mkdir(parents=True)
+    image_path.write_bytes(b"png")
+    calls: list[dict[str, object]] = []
+
+    class _FakeMotionProvider:
+        def render(self, request: MotionProviderRequest) -> MotionProviderResult:
+            calls.append(dict(request.params))
+            output_path = context.project.resolve(request.output_path)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(b"motion mp4")
+            return MotionProviderResult(
+                request_id=request.request_id,
+                clip_id=request.clip_id,
+                provider=request.provider,
+                output_path=request.output_path,
+                status="rendered",
+                duration_sec=request.duration_sec,
+            )
+
+    original_request = MotionProviderRequest(
+        request_id="motion-request-001",
+        clip_id="clip-001",
+        provider="fal",
+        source_path="cache/assets/image/visual-001.png",
+        output_path="cache/motion/clips/clip-001.motion.mp4",
+        duration_sec=4.0,
+        params={
+            "model": "fal-model",
+            "prompt": "slow push",
+            "width": 1920,
+            "height": 1080,
+            "output_aspect": "landscape",
+            "output_quality": "2k",
+            "output_size_source": "output_spec",
+        },
+        metadata={"source_asset_id": "visual-001", "scene_id": "scene-001"},
+    )
+    smaller_request = replace(
+        original_request,
+        params={
+            "model": "fal-model",
+            "prompt": "slow push",
+            "width": 1280,
+            "height": 720,
+            "output_aspect": "landscape",
+            "output_quality": "1k",
+            "output_size_source": "output_spec",
+        },
+    )
+    motion = MotionPlan(
+        provider="fal",
+        clips=(
+            MotionClip(
+                clip_id="clip-001",
+                source_asset_id="visual-001",
+                provider="fal",
+                output_path=original_request.output_path,
+                start_sec=0.0,
+                end_sec=4.0,
+                duration_sec=4.0,
+                motion_intent="slow push",
+                params=original_request.params,
+            ),
+        ),
+        requests=(original_request,),
+    )
+    stage = MotionRenderStage(providers={"fal": _FakeMotionProvider()}, execute=True)
+
+    first = stage.run(context, PipelineState(motion=motion))
+    second = stage.run(context, first.with_motion(replace(first.motion, requests=(smaller_request,))))
+
+    assert calls == [original_request.params]
+    assert second.motion is not None
+    assert second.motion.results[0].metadata["motion_cache"]["status"] == "reused"
+    assert second.motion.metadata["motion_render_reused_count"] == 1
+
+
+def test_v2_motion_render_stage_rerenders_when_output_aspect_changes(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    image_path = context.project.root / "cache" / "assets" / "image" / "visual-001.png"
+    image_path.parent.mkdir(parents=True)
+    image_path.write_bytes(b"png")
+    calls: list[str] = []
+
+    class _FakeMotionProvider:
+        def render(self, request: MotionProviderRequest) -> MotionProviderResult:
+            calls.append(str(request.params["output_aspect"]))
+            output_path = context.project.resolve(request.output_path)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(f"motion {len(calls)}".encode("utf-8"))
+            return MotionProviderResult(
+                request_id=request.request_id,
+                clip_id=request.clip_id,
+                provider=request.provider,
+                output_path=request.output_path,
+                status="rendered",
+                duration_sec=request.duration_sec,
+            )
+
+    original_request = MotionProviderRequest(
+        request_id="motion-request-001",
+        clip_id="clip-001",
+        provider="fal",
+        source_path="cache/assets/image/visual-001.png",
+        output_path="cache/motion/clips/clip-001.motion.mp4",
+        duration_sec=4.0,
+        params={"model": "fal-model", "prompt": "slow push", "width": 1920, "height": 1080, "output_aspect": "landscape", "output_quality": "2k"},
+        metadata={"source_asset_id": "visual-001", "scene_id": "scene-001"},
+    )
+    portrait_request = replace(
+        original_request,
+        params={"model": "fal-model", "prompt": "slow push", "width": 1080, "height": 1920, "output_aspect": "portrait", "output_quality": "2k"},
+    )
+    motion = MotionPlan(
+        provider="fal",
+        clips=(
+            MotionClip(
+                clip_id="clip-001",
+                source_asset_id="visual-001",
+                provider="fal",
+                output_path=original_request.output_path,
+                start_sec=0.0,
+                end_sec=4.0,
+                duration_sec=4.0,
+                motion_intent="slow push",
+                params=original_request.params,
+            ),
+        ),
+        requests=(original_request,),
+    )
+    stage = MotionRenderStage(providers={"fal": _FakeMotionProvider()}, execute=True)
+
+    first = stage.run(context, PipelineState(motion=motion))
+    second = stage.run(context, first.with_motion(replace(first.motion, requests=(portrait_request,))))
+
+    assert calls == ["landscape", "portrait"]
+    assert second.motion is not None
+    assert second.motion.results[0].metadata["motion_cache"]["status"] == "rendered"
+    assert second.motion.metadata["motion_render_reused_count"] == 0
+
 def test_v2_motion_render_stage_rerenders_when_cached_provider_report_is_missing(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     image_path = context.project.root / "cache" / "assets" / "image" / "visual-001.png"
@@ -8501,6 +9033,7 @@ def test_v2_cli_motion_summaries_show_provider_engine(capsys: pytest.CaptureFixt
                 "motion_render_reused_count": 2,
                 "motion_render_new_count": 1,
                 "motion_render_failed_count": 0,
+                "output_spec": {"aspect": "landscape"},
             },
             quality=MotionQualityReport(status="passed"),
         )
@@ -8512,7 +9045,43 @@ def test_v2_cli_motion_summaries_show_provider_engine(capsys: pytest.CaptureFixt
     output = capsys.readouterr().out
     assert "motion: provider=depthflow engine=local planned=1 skipped=0" in output
     assert "motion render: provider=depthflow engine=local clips=1 reused=2 rendered=1 failed=0 quality=passed" in output
+    assert "motion cache: quality changes reuse same-aspect clips; aspect changes rerender" in output
 
+
+def test_v2_cli_output_summaries_show_visual_reuse_and_final_normalization(capsys: pytest.CaptureFixture[str]) -> None:
+    from obify.app.cli import commands as commands_module
+
+    state = PipelineState(
+        assets=AssetPlan(
+            metadata={
+                "output_same_aspect_reused_asset_count": 3,
+                "output_aspect_stale_asset_count": 2,
+            }
+        ),
+        assembly=AssemblyPlan(
+            output_path="dist/final.mp4",
+            metadata={
+                "final_output_target": {
+                    "width": 1920,
+                    "height": 1080,
+                    "fps": 30,
+                    "source": "output_spec",
+                },
+                "final_output_normalization": {
+                    "status": "normalized",
+                    "mode": "cover",
+                    "reason": "output_spec_mismatch",
+                },
+            },
+        ),
+    )
+
+    commands_module._print_visual_output_command_summary(state)
+    commands_module._print_final_video_command_summary(state)
+
+    output = capsys.readouterr().out
+    assert "visual output: reusing same-aspect assets=3; aspect changed, regenerating visuals=2" in output
+    assert "final video: target=1920x1080@30 source=output_spec normalization=cover reason=output_spec_mismatch" in output
 
 
 
@@ -10155,6 +10724,62 @@ def test_v2_thumbnail_requests_accept_generation_quality_override(tmp_path: Path
     }
 
 
+def test_v2_thumbnail_quality_report_recommends_stronger_candidate(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={"publish": {"thumbnail": {"candidate_count": 2, "selected_candidate": 1, "width": 1280, "height": 720}}},
+    )
+    package = PublishPackage(
+        episode_id="episode-001",
+        title="Why Your Paycheck Feels $200 Smaller",
+        thumbnail_concepts=(
+            ThumbnailConcept(
+                concept_id="thumb-01",
+                overlay_text="WHAT HAPPENED?",
+                visual_direction="Generic image.",
+                source_hint="Generated from episode visuals.",
+                rationale="Generic curiosity.",
+            ),
+            ThumbnailConcept(
+                concept_id="thumb-02",
+                overlay_text="$200 GONE",
+                visual_direction="One clear shocked face beside a receipt total and phone banking balance.",
+                source_hint="Generated from episode visuals.",
+                rationale="Shows the missing money before the viewer reads the title.",
+            ),
+        ),
+    )
+    assets = (
+        AssetRef(
+            asset_id="thumbnail-01",
+            kind="image",
+            path="cache/assets/image/thumbnail-01.png",
+            width=1280,
+            height=720,
+            metadata={"stage": "thumbnail", "publish_thumbnail": True, "concept_id": "thumb-01"},
+        ),
+        AssetRef(
+            asset_id="thumbnail-02",
+            kind="image",
+            path="cache/assets/image/thumbnail-02.png",
+            width=1280,
+            height=720,
+            metadata={"stage": "thumbnail", "publish_thumbnail": True, "concept_id": "thumb-02"},
+        ),
+    )
+
+    result = publish_package_with_thumbnail_assets(context, package, assets)
+
+    report = result.metadata["thumbnail_quality_report"]
+    assert report["kind"] == "obify.v2.thumbnail_quality_report"
+    assert report["selected_candidate_id"] == "thumbnail-01"
+    assert report["recommended_candidate_id"] == "thumbnail-02"
+    assert report["selection_status"] == "review_recommended_candidate"
+    assert result.metadata["thumbnail_recommended_candidate"] == "thumbnail-02"
+    assert report["candidates"][1]["mobile_readability"] == "pass"
+    assert report["candidates"][1]["ctr_risk"] == "low"
+
 def test_v2_prepare_assets_attach_generated_thumbnail_to_publish_package(tmp_path: Path) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
@@ -10503,6 +11128,103 @@ def test_v2_review_stage_blocks_researched_script_without_evidence(tmp_path: Pat
 
 
 
+def test_v2_review_stage_reports_aligned_promise_without_warning(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
+    creative_brief = {
+        "viewer_promise": "The viewer sees why $200 disappeared from their monthly budget.",
+        "click_trigger": "$200 gone before payday.",
+        "title_angle": "Why your paycheck feels smaller",
+        "thumbnail_angle": "$200 gone",
+        "visual_click_object": "a highlighted receipt beside a worried face",
+        "retention_promise": "The ending shows the hidden leak and how to spot it.",
+    }
+    promise_alignment = {key: str(value) for key, value in creative_brief.items()}
+    state = _review_ready_state(context.project.root).with_production_brief(
+        ProductionBrief(
+            title="The Missing $200",
+            premise="A personal finance explainer.",
+            metadata={"creative_brief": creative_brief},
+        )
+    )
+    state = state.with_script(
+        ScriptPlan(
+            title="The Missing $200",
+            segments=state.require_script().segments,
+            metadata={"promise_alignment": promise_alignment},
+        )
+    ).with_assets(
+        AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    prompt="A highlighted receipt beside a worried face and phone bank balance.",
+                    metadata={"promise_alignment": promise_alignment},
+                ),
+            ),
+            assets=state.assets.assets if state.assets else (),
+            metadata={"promise_alignment": promise_alignment},
+        )
+    ).with_publish_package(
+        PublishPackage(
+            episode_id="episode-001",
+            title="Why Your Paycheck Feels $200 Smaller",
+            description="The receipt shows where the money disappeared.",
+            thumbnail_concepts=(
+                ThumbnailConcept(
+                    concept_id="thumb-001",
+                    overlay_text="$200 GONE",
+                    visual_direction="A highlighted receipt beside a worried face.",
+                    rationale="Matches the click promise.",
+                ),
+            ),
+            metadata={"publisher_strategy": {"viewer_promise": creative_brief["viewer_promise"]}},
+        )
+    )
+
+    result = ReviewStage().run(context, state)
+
+    assert result.review is not None
+    assert result.review.passed is True
+    assert result.review.metadata["promise_review_status"] == "aligned"
+    assert not any("production viewer promise" in finding.message for finding in result.review.findings)
+
+
+def test_v2_review_stage_promise_review_is_advisory(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
+    creative_brief = {
+        "viewer_promise": "The viewer sees why $200 disappeared from their monthly budget.",
+        "click_trigger": "$200 gone before payday.",
+        "title_angle": "Why your paycheck feels smaller",
+        "thumbnail_angle": "$200 gone",
+        "visual_click_object": "a highlighted receipt beside a worried face",
+        "retention_promise": "The ending shows the hidden leak and how to spot it.",
+    }
+    state = _review_ready_state(context.project.root).with_production_brief(
+        ProductionBrief(
+            title="The Missing $200",
+            premise="A personal finance explainer.",
+            metadata={"creative_brief": creative_brief},
+        )
+    ).with_assets(
+        AssetPlan(requests=(), assets=(), metadata={})
+    ).with_publish_package(
+        PublishPackage(
+            episode_id="episode-001",
+            title="A Generic Finance Story",
+            description="A general money explainer.",
+            thumbnail_concepts=(),
+        )
+    )
+
+    result = ReviewStage().run(context, state)
+
+    assert result.review is not None
+    assert result.review.passed is True
+    assert result.review.metadata["promise_review_status"] == "advisory"
+    assert any(finding.severity == "warning" and "Visual requests" in finding.message for finding in result.review.findings)
+    assert not any(finding.severity == "error" and "promise" in finding.message.lower() for finding in result.review.findings)
+
 def test_v2_review_stage_passes_reviewer_media_inputs_to_agent(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
     state = _review_ready_state(context.project.root)
@@ -10728,6 +11450,111 @@ def test_v2_assembly_stage_rebuilds_stale_final_when_segments_are_newer(
     assert result.assembly.metadata["final_output_status"] == "assembled"
 
 
+def test_v2_assembly_stage_blocks_empty_rendered_segments_before_ffmpeg(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from obify.pipeline.stages.render import assembly_stage as assembly_module
+
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    segment = context.project.root / "cache" / "renders" / "tax-is-a-filter.ffmpeg.mp4"
+    segment.parent.mkdir(parents=True, exist_ok=True)
+    segment.write_bytes(b"")
+
+    def _fail_if_ffmpeg_runs(*_args, **_kwargs):
+        raise AssertionError("assembly should reject empty segments before invoking ffmpeg")
+
+    monkeypatch.setattr(assembly_module.subprocess, "run", _fail_if_ffmpeg_runs)
+    state = PipelineState(
+        render=RenderPlan(
+            jobs=(
+                RenderJob(
+                    job_id="render-tax-is-a-filter",
+                    renderer="ffmpeg",
+                    scene_id="tax-is-a-filter",
+                    output_path="cache/renders/tax-is-a-filter.ffmpeg.mp4",
+                    duration_sec=31.3,
+                    status="rendered",
+                ),
+            )
+        )
+    )
+
+    result = AssemblyStage(require_rendered=True).run(context, state)
+
+    assert result.assembly is not None
+    assert result.assembly.metadata["final_output_status"] == "planned"
+    assert result.assembly.metadata["final_output_error"] == "empty segment file(s): cache/renders/tax-is-a-filter.ffmpeg.mp4"
+
+def test_v2_assembly_stage_normalizes_segments_to_output_spec(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from obify.pipeline.stages.render import assembly_stage as assembly_module
+
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="ep-001",
+        settings={"output_spec": {"aspect": "landscape", "quality": "2k", "width": 1920, "height": 1080, "fps": 30}},
+    )
+    segment = context.project.root / "cache" / "renders" / "scene-001.ffmpeg.mp4"
+    segment.parent.mkdir(parents=True, exist_ok=True)
+    segment.write_bytes(b"stale-size-segment")
+    commands: list[list[str]] = []
+
+    def _fake_probe(path: Path, *, ffmpeg_exe: str) -> dict:
+        del path, ffmpeg_exe
+        return {"streams": [{"codec_type": "video", "codec_name": "h264", "width": 1536, "height": 1024, "r_frame_rate": "30/1"}]}
+
+    def _fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        commands.append(command)
+        Path(command[-1]).write_bytes(b"normalized-final")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(assembly_module, "_probe_media", _fake_probe)
+    monkeypatch.setattr(assembly_module.subprocess, "run", _fake_run)
+    state = PipelineState(
+        render=RenderPlan(
+            jobs=(
+                RenderJob(
+                    job_id="render-scene-001",
+                    renderer="ffmpeg",
+                    scene_id="scene-001",
+                    output_path="cache/renders/scene-001.ffmpeg.mp4",
+                    duration_sec=3.0,
+                    status="rendered",
+                ),
+            )
+        )
+    )
+
+    result = AssemblyStage(require_rendered=True).run(context, state)
+
+    assert commands
+    filter_complex = commands[0][commands[0].index("-filter_complex") + 1]
+    assert "scale=1920:1080:force_original_aspect_ratio=increase" in filter_complex
+    assert "crop=1920:1080" in filter_complex
+    assert "fps=30" in filter_complex
+    assert result.assembly is not None
+    assert result.assembly.metadata["final_output_status"] == "assembled"
+    assert result.assembly.metadata["final_output_target"] == {
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "source": "output_spec",
+        "aspect": "landscape",
+        "quality": "2k",
+    }
+    assert result.assembly.metadata["final_output_normalization"] == {
+        "status": "normalized",
+        "reason": "output_spec_mismatch",
+        "mode": "cover",
+    }
+    assert (context.project.root / "dist" / "final.mp4").read_bytes() == b"normalized-final"
+    manifest = json.loads((context.project.root / "dist" / "final.obify.json").read_text(encoding="utf-8"))
+    assert manifest["final_output_normalization"]["reason"] == "output_spec_mismatch"
+
 def test_v2_agent_and_storage_boundaries_construct() -> None:
     result = AgentResult(intent={"tone": "cinematic"}, notes=("draft",))
     project = ProjectRef(root=Path("."), episode_id="ep-001")
@@ -10920,11 +11747,16 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
 
     channel = tmp_path / "channels" / "hidden-cost"
     episode = channel / "videos" / "why-we-scroll"
-    channel_config = yaml.safe_load((channel / "channel.yaml").read_text(encoding="utf-8"))
+    channel_yaml = (channel / "channel.yaml").read_text(encoding="utf-8")
+    channel_config = yaml.safe_load(channel_yaml)
     episode_config = yaml.safe_load((episode / "obify.yaml").read_text(encoding="utf-8"))
     channel_readme = (channel / "README.md").read_text(encoding="utf-8")
     episode_readme = (episode / "README.md").read_text(encoding="utf-8")
 
+    assert "docs/43-agent-preset-snippets.md" in channel_yaml
+    assert "docs/42-agent-role-model-recommendations.md" in channel_yaml
+    assert "quality-first and balanced-cost examples" in channel_yaml
+    assert "Keep true for default model-backed roles" in channel_yaml
     assert channel_config["motion"]["enabled"] is True
     assert channel_config["motion"]["provider"] == "depthflow"
     assert "keep_provider_raw" not in channel_config["motion"]
@@ -14035,6 +14867,40 @@ def test_v2_visual_stage_tags_configured_characters_from_narration(tmp_path: Pat
     assert "characters: elijah" in visualized.assets.requests[0].prompt
 
 
+def test_v2_visual_stage_carries_promise_alignment_to_requests(tmp_path: Path) -> None:
+    creative_brief = {
+        "viewer_promise": "The viewer sees why $200 disappeared from their monthly budget.",
+        "click_trigger": "$200 gone before payday.",
+        "title_angle": "Why your paycheck feels smaller",
+        "thumbnail_angle": "$200 gone",
+        "visual_click_object": "a highlighted receipt beside a worried face",
+        "retention_promise": "The ending shows the hidden leak and how to spot it.",
+    }
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="episode-001", title="The Missing $200"),
+        production_brief=ProductionBrief(
+            title="The Missing $200",
+            premise="A personal finance explainer.",
+            metadata={"creative_brief": creative_brief},
+        ),
+        timing=TimingPlan(duration_sec=8.0),
+        scenes=(
+            ScenePlan(
+                scene_id="scene-001",
+                title="The receipt",
+                narration="The receipt shows the missing money.",
+                beats=(SceneBeat(beat_id="beat-001", purpose="hook", description="Receipt beside phone bank balance"),),
+            ),
+        ),
+    )
+
+    result = VisualStage().run(context, state)
+
+    assert result.assets is not None
+    assert result.assets.metadata["promise_alignment"]["visual_click_object"] == creative_brief["visual_click_object"]
+    assert result.assets.requests[0].metadata["promise_alignment"]["viewer_promise"] == creative_brief["viewer_promise"]
+
 def test_v2_character_reference_stage_generates_reference_before_continuity(tmp_path: Path) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
@@ -15987,6 +16853,30 @@ def test_v2_fal_sdk_motion_client_recovers_recorded_remote_output_without_regene
     assert metadata["output_url"] == "https://fal.example/video.mp4"
 
 
+
+def test_v2_output_spec_resolves_supported_quality_presets() -> None:
+    spec = load_output_spec({"output": {"aspect": "portrait", "quality": "2k", "fps": 60}})
+
+    assert spec.aspect == "portrait"
+    assert spec.quality == "2k"
+    assert spec.width == 1080
+    assert spec.height == 1920
+    assert spec.fps == 60
+    assert spec.image_size == {"width": 1080, "height": 1920}
+
+    default_policy = load_generation_policy({})
+    assert default_policy.output.aspect == "landscape"
+    assert default_policy.output.quality == "2k"
+    assert default_policy.image.arguments["image_size"] == {"width": 1920, "height": 1080}
+
+    square_policy = load_generation_policy({"output": {"aspect": "square", "quality": "1k"}})
+    assert square_policy.image.arguments["image_size"] == {"width": 1080, "height": 1080}
+
+    with pytest.raises(GenerationPolicyError, match="output.aspect"):
+        load_output_spec({"output": {"aspect": "wide", "quality": "2k"}})
+    with pytest.raises(GenerationPolicyError, match="custom output size"):
+        load_generation_policy({"generation": {"image": {"arguments": {"image_size": "1536x1024"}}}})
+
 def test_v2_generation_policy_keeps_models_in_channel_config() -> None:
     policy = load_generation_policy(
         {
@@ -16020,7 +16910,7 @@ def test_v2_generation_policy_supports_fal_reference_arguments_and_elevenlabs_vo
                     "reference_mode": "list",
                     "max_reference_images": 6,
                     "arguments": {
-                        "image_size": {"width": 1536, "height": 1024},
+                        "image_size": {"width": 1280, "height": 720},
                         "output_format": "png",
                         "num_images": 1,
                         "num_inference_steps": 4,
@@ -16038,7 +16928,7 @@ def test_v2_generation_policy_supports_fal_reference_arguments_and_elevenlabs_vo
     assert policy.image.reference_mode == "list"
     assert policy.image.max_reference_images == 6
     assert policy.image.arguments == {
-        "image_size": {"width": 1536, "height": 1024},
+        "image_size": {"width": 1280, "height": 720},
         "output_format": "png",
         "num_images": 1,
         "num_inference_steps": 4,
@@ -16056,7 +16946,7 @@ def test_v2_generation_policy_normalizes_legacy_image_size_string() -> None:
             "generation": {
                 "image": {
                     "arguments": {
-                        "image_size": "1536x1024",
+                        "image_size": "1280x720",
                         "output_format": "png",
                         "num_images": 1,
                     },
@@ -16065,7 +16955,7 @@ def test_v2_generation_policy_normalizes_legacy_image_size_string() -> None:
         }
     )
 
-    assert policy.image.arguments["image_size"] == {"width": 1536, "height": 1024}
+    assert policy.image.arguments["image_size"] == {"width": 1280, "height": 720}
     assert policy.image.arguments["output_format"] == "png"
     assert policy.image.arguments["num_images"] == 1
 
@@ -16236,6 +17126,43 @@ def test_v2_project_config_null_episode_values_inherit_channel_defaults(tmp_path
     assert project.effective_config["generation"]["voice"]["voice_id"] == "voice-channel"
     assert project.effective_config["generation"]["voice"]["model"] == "eleven_v3"
 
+
+def test_v2_agent_preset_snippets_are_copy_pasteable_yaml() -> None:
+    guide = Path("docs/43-agent-preset-snippets.md").read_text(encoding="utf-8")
+    snippets = re.findall(r"```yaml\n(.*?)\n```", guide, flags=re.S)
+
+    assert len(snippets) == 3
+    parsed = [yaml.safe_load(snippet) for snippet in snippets]
+    quality_first, balanced_cost, publisher_only = parsed
+
+    assert quality_first["agents"]["roles"]["producer"]["model"] == "anthropic:claude-sonnet-4-5"
+    assert quality_first["agents"]["roles"]["publisher"]["model"] == "anthropic:claude-sonnet-4-5"
+    assert quality_first["agents"]["roles"]["quality_reviewer"] is True
+    assert balanced_cost["agents"]["roles"]["scene_writer"]["model"] == "anthropic:claude-sonnet-4-5"
+    assert balanced_cost["agents"]["roles"]["retention_director"] is True
+    assert publisher_only["agents"]["roles"] == {
+        "publisher": {"model": "anthropic:claude-sonnet-4-5", "temperature": 0.25}
+    }
+    assert "do not change Obify defaults" in guide
+    assert "provider:model" in guide
+
+def test_v2_agent_role_model_recommendations_document_creative_overrides() -> None:
+    guide = Path("docs/42-agent-role-model-recommendations.md").read_text(encoding="utf-8")
+
+    assert "anthropic:claude-sonnet-4-5" in guide
+    assert "provider:model" in guide
+    assert "does not pull analytics" in guide
+    for role in (
+        "producer",
+        "story_editor",
+        "retention_director",
+        "scene_writer",
+        "visual_director",
+        "publisher",
+    ):
+        assert f"`{role}`" in guide or f"{role}:" in guide
+    assert "quality_reviewer" in guide
+    assert "motion_director" in guide
 
 def test_v2_project_settings_expose_agent_config(tmp_path: Path) -> None:
     from obify.app.cli import commands as commands_module

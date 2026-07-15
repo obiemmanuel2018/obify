@@ -1,0 +1,18 @@
+schema_version: 1
+document_version: 1
+lessons:
+  - lesson_id: prove-opening-number
+    statement: A surprising opening number needs visible proof before expansion.
+    recommended_action: Show the calculation or source inside the opening minute.
+    applies_to:
+      - financial explainers
+      - fee breakdowns
+    confidence: 0.85
+    status: accepted
+
+  - lesson_id: untested-fast-cuts
+    statement: Faster cuts always improve retention.
+    recommended_action: Test before applying broadly.
+    confidence: 0.2
+    status: candidate
+

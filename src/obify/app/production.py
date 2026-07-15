@@ -19,6 +19,21 @@ DEFAULT_IMAGE_REFERENCE_MODEL = "openai/gpt-image-2/edit"
 DEFAULT_IMAGE_REFERENCE_ARGUMENT = "image_urls"
 DEFAULT_IMAGE_REFERENCE_MODE = "list"
 DEFAULT_IMAGE_MAX_REFERENCE_IMAGES = 3
+DEFAULT_OUTPUT_ASPECT = "landscape"
+DEFAULT_OUTPUT_QUALITY = "2k"
+DEFAULT_OUTPUT_FPS = 30
+
+SUPPORTED_OUTPUT_DIMENSIONS: dict[tuple[str, str], tuple[int, int]] = {
+    ("landscape", "1k"): (1280, 720),
+    ("landscape", "2k"): (1920, 1080),
+    ("landscape", "4k"): (3840, 2160),
+    ("portrait", "1k"): (720, 1280),
+    ("portrait", "2k"): (1080, 1920),
+    ("portrait", "4k"): (2160, 3840),
+    ("square", "1k"): (1080, 1080),
+    ("square", "2k"): (1440, 1440),
+    ("square", "4k"): (2160, 2160),
+}
 
 DEFAULT_IMAGE_GENERATION_ARGUMENTS: dict[str, Any] = {
     "image_size": {"width": 1920, "height": 1080},
@@ -27,6 +42,31 @@ DEFAULT_IMAGE_GENERATION_ARGUMENTS: dict[str, Any] = {
     "num_images": 1,
     "num_inference_steps": 4,
 }
+
+@dataclass(frozen=True)
+class OutputSpec:
+    aspect: str = DEFAULT_OUTPUT_ASPECT
+    quality: str = DEFAULT_OUTPUT_QUALITY
+    width: int = 1920
+    height: int = 1080
+    fps: int = DEFAULT_OUTPUT_FPS
+
+    @property
+    def image_size(self) -> dict[str, int]:
+        return {"width": self.width, "height": self.height}
+
+    def to_config(self) -> dict[str, Any]:
+        return {"aspect": self.aspect, "quality": self.quality, "fps": self.fps}
+
+    def to_metadata(self) -> dict[str, Any]:
+        return {
+            "aspect": self.aspect,
+            "quality": self.quality,
+            "width": self.width,
+            "height": self.height,
+            "fps": self.fps,
+        }
+
 
 @dataclass(frozen=True)
 class ImageGenerationPolicy:
@@ -65,6 +105,7 @@ class VisualQualityPolicy:
 
 @dataclass(frozen=True)
 class GenerationPolicy:
+    output: OutputSpec = OutputSpec()
     image: ImageGenerationPolicy = ImageGenerationPolicy()
     voice: VoiceGenerationPolicy = VoiceGenerationPolicy()
     music: AudioGenerationPolicy = AudioGenerationPolicy()
@@ -74,6 +115,21 @@ class GenerationPolicy:
     voice_provider: str = "elevenlabs"
     music_provider: str = "elevenlabs"
     sfx_provider: str = "elevenlabs"
+
+
+def load_output_spec(config: dict[str, Any]) -> OutputSpec:
+    """Resolve the single supported output contract for one channel/episode."""
+
+    raw = config.get("output")
+    if raw is None:
+        legacy = _legacy_output_spec(config)
+        return legacy if legacy is not None else _output_spec(DEFAULT_OUTPUT_ASPECT, DEFAULT_OUTPUT_QUALITY, DEFAULT_OUTPUT_FPS)
+    if not isinstance(raw, dict):
+        raise GenerationPolicyError("output must be a mapping")
+    aspect = _choice(raw.get("aspect"), DEFAULT_OUTPUT_ASPECT, {"landscape", "portrait", "square"}, "output.aspect")
+    quality = _choice(raw.get("quality"), DEFAULT_OUTPUT_QUALITY, {"1k", "2k", "4k"}, "output.quality")
+    fps = _fps_value(raw.get("fps"))
+    return _output_spec(aspect, quality, fps)
 
 
 def load_readiness_policy(config: dict[str, Any]) -> PublishReadinessPolicy:
@@ -115,6 +171,7 @@ def load_readiness_policy(config: dict[str, Any]) -> PublishReadinessPolicy:
 def load_generation_policy(config: dict[str, Any]) -> GenerationPolicy:
     """Read creator-facing generation choices; system settings stay credential-only."""
 
+    output = load_output_spec(config)
     raw = config.get("generation") or {}
     if not isinstance(raw, dict):
         raise GenerationPolicyError("generation must be a mapping")
@@ -126,6 +183,7 @@ def load_generation_policy(config: dict[str, Any]) -> GenerationPolicy:
         raise GenerationPolicyError("generation.image.provider must be fal")
     image_enabled = _enabled_value(image.get("enabled"), "generation.image.enabled")
     return GenerationPolicy(
+        output=output,
         image=ImageGenerationPolicy(
             enabled=image_enabled,
             provider=provider,
@@ -134,7 +192,7 @@ def load_generation_policy(config: dict[str, Any]) -> GenerationPolicy:
             reference_argument=_text(image.get("reference_argument"), DEFAULT_IMAGE_REFERENCE_ARGUMENT),
             reference_mode=_reference_mode(image.get("reference_mode")),
             max_reference_images=_max_reference_images(image.get("max_reference_images")),
-            arguments=_image_generation_arguments(image.get("arguments")),
+            arguments=_image_generation_arguments(image.get("arguments"), output=output),
         ),
         voice=_voice_policy(_voice_config(raw)),
         video_provider=_provider_name(raw, "video", "fal"),
@@ -336,11 +394,70 @@ def _provider_arguments(value: object, field: str) -> dict[str, Any] | None:
     return parsed
 
 
-def _image_generation_arguments(value: object) -> dict[str, Any]:
+def _image_generation_arguments(value: object, *, output: OutputSpec) -> dict[str, Any]:
     if value is None:
-        return copy.deepcopy(DEFAULT_IMAGE_GENERATION_ARGUMENTS)
+        parsed = copy.deepcopy(DEFAULT_IMAGE_GENERATION_ARGUMENTS)
+        parsed["image_size"] = output.image_size
+        return parsed
     parsed = _provider_arguments(value, "generation.image.arguments")
-    return _normalize_image_generation_arguments(parsed or {})
+    normalized = _normalize_image_generation_arguments(parsed or {})
+    normalized["image_size"] = output.image_size
+    return normalized
+
+
+def _legacy_output_spec(config: dict[str, Any]) -> OutputSpec | None:
+    generation = config.get("generation")
+    if not isinstance(generation, dict):
+        return None
+    image = generation.get("image")
+    if not isinstance(image, dict):
+        return None
+    arguments = image.get("arguments")
+    if not isinstance(arguments, dict):
+        return None
+    image_size = arguments.get("image_size")
+    if isinstance(image_size, str):
+        image_size = _image_size_string_to_object(image_size)
+    if not isinstance(image_size, dict):
+        return None
+    width = image_size.get("width")
+    height = image_size.get("height")
+    if not isinstance(width, int) or isinstance(width, bool) or not isinstance(height, int) or isinstance(height, bool):
+        return None
+    for (aspect, quality), dimensions in SUPPORTED_OUTPUT_DIMENSIONS.items():
+        if dimensions == (width, height):
+            return _output_spec(aspect, quality, DEFAULT_OUTPUT_FPS)
+    raise GenerationPolicyError(
+        "generation.image.arguments.image_size is no longer a supported custom output size; "
+        "configure output.aspect and output.quality"
+    )
+
+
+def _output_spec(aspect: str, quality: str, fps: int) -> OutputSpec:
+    dimensions = SUPPORTED_OUTPUT_DIMENSIONS.get((aspect, quality))
+    if dimensions is None:
+        raise GenerationPolicyError("unsupported output aspect/quality combination")
+    width, height = dimensions
+    return OutputSpec(aspect=aspect, quality=quality, width=width, height=height, fps=fps)
+
+
+def _choice(value: object, default: str, allowed: set[str], field: str) -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str) or not value.strip():
+        raise GenerationPolicyError(f"{field} must be one of: {', '.join(sorted(allowed))}")
+    normalized = value.strip().lower()
+    if normalized not in allowed:
+        raise GenerationPolicyError(f"{field} must be one of: {', '.join(sorted(allowed))}")
+    return normalized
+
+
+def _fps_value(value: object) -> int:
+    if value is None:
+        return DEFAULT_OUTPUT_FPS
+    if not isinstance(value, int) or isinstance(value, bool) or value not in {24, 25, 30, 50, 60}:
+        raise GenerationPolicyError("output.fps must be one of: 24, 25, 30, 50, 60")
+    return value
 
 
 def _normalize_image_generation_arguments(arguments: dict[str, Any]) -> dict[str, Any]:

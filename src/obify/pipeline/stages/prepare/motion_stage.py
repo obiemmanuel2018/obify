@@ -120,11 +120,13 @@ class MotionStage:
             output_path = context.project.relative_path(
                 context.project.cache_path("motion", "clips", f"{clip.clip_id}.motion.mp4")
             )
+            output_spec = _output_spec_payload(context)
             params = _motion_params(
                 context,
                 direction=direction,
                 capabilities=capabilities,
                 asset=asset,
+                output_spec=output_spec,
             )
             motion_clip = MotionClip(
                 clip_id=clip.clip_id,
@@ -148,6 +150,7 @@ class MotionStage:
                     direction_source=direction.get("_source", "agent"),
                     reason=direction.get("reason") or direction.get("camera_behavior"),
                     preset=params.get("preset"),
+                    output_spec=output_spec,
                 ),
             )
             motion_clips.append(motion_clip)
@@ -165,6 +168,7 @@ class MotionStage:
                         "scene_id": clip.scene_id,
                         "clip_start_sec": motion_clip.start_sec,
                         "clip_end_sec": motion_clip.end_sec,
+                        "output_spec": output_spec,
                     },
                 )
             )
@@ -192,6 +196,7 @@ class MotionStage:
                     "skipped_clip_count": len(skipped),
                     "skipped_clips": skipped,
                     "provider_capabilities": _capability_payload(capabilities),
+                    "output_spec": _output_spec_payload(context),
                 },
             )
         )
@@ -593,11 +598,12 @@ def _motion_params(
     direction: dict[str, Any],
     capabilities: MotionProviderCapabilities,
     asset: AssetRef | None = None,
+    output_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     motion_config = context.settings.get("motion") if isinstance(context.settings.get("motion"), dict) else {}
     provider_config = motion_config.get(capabilities.provider_id) if isinstance(motion_config.get(capabilities.provider_id), dict) else {}
     if capabilities.provider_id == "depthflow":
-        params = _depthflow_motion_params(provider_config, direction, asset=asset)
+        params = _depthflow_motion_params(provider_config, direction, asset=asset, output_spec=output_spec)
     else:
         options = direction.get("options") if isinstance(direction.get("options"), dict) else {}
         legacy_params = direction.get("provider_params") if isinstance(direction.get("provider_params"), dict) else {}
@@ -606,6 +612,8 @@ def _motion_params(
         params["prompt"] = direction.get("prompt")
     if capabilities.supports_negative_prompts:
         params["negative_prompt"] = direction.get("negative_prompt") or _negative_prompt(context, capabilities)
+    if capabilities.provider_id != "depthflow":
+        _apply_output_dimensions(params, output_spec=output_spec, asset=asset)
     return {key: value for key, value in params.items() if value not in (None, "", ())}
 
 
@@ -614,6 +622,7 @@ def _depthflow_motion_params(
     direction: dict[str, Any],
     *,
     asset: AssetRef | None = None,
+    output_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     params = {key: value for key, value in provider_config.items() if key not in {"preset", "camera"}}
     preset_name = direction.get("preset") if isinstance(direction.get("preset"), str) else None
@@ -633,11 +642,76 @@ def _depthflow_motion_params(
         for key, value in render_settings.items():
             if key not in params:
                 params[key] = value
+    _apply_output_dimensions(params, output_spec=output_spec, asset=asset)
+    return params
+
+
+def _apply_output_dimensions(
+    params: dict[str, Any],
+    *,
+    output_spec: dict[str, Any] | None,
+    asset: AssetRef | None,
+) -> None:
+    output_width, output_height = _output_dimensions(output_spec)
+    if output_width is not None and output_height is not None:
+        params["width"] = output_width
+        params["height"] = output_height
+        params["output_size_source"] = "output_spec"
+        output_aspect = output_spec.get("aspect") if output_spec else None
+        output_quality = output_spec.get("quality") if output_spec else None
+        if output_aspect:
+            params["output_aspect"] = output_aspect
+        if output_quality:
+            params["output_quality"] = output_quality
+        output_fps = output_spec.get("fps") if output_spec else None
+        if isinstance(output_fps, int) and not isinstance(output_fps, bool) and output_fps > 0 and "fps" not in params:
+            params["fps"] = output_fps
+        return
     source_width, source_height = _asset_dimensions(asset)
     if source_width is not None and source_height is not None:
         params["width"] = source_width
         params["height"] = source_height
-    return params
+        params["output_size_source"] = "asset"
+
+
+def _output_spec_payload(context: PipelineContext) -> dict[str, Any] | None:
+    value = context.settings.get("output_spec")
+    if not isinstance(value, dict):
+        return None
+    width = value.get("width")
+    height = value.get("height")
+    if not (
+        isinstance(width, int)
+        and not isinstance(width, bool)
+        and width > 0
+        and isinstance(height, int)
+        and not isinstance(height, bool)
+        and height > 0
+    ):
+        return None
+    payload: dict[str, Any] = {"width": width, "height": height}
+    for key in ("aspect", "quality", "fps"):
+        item = value.get(key)
+        if item not in (None, "", (), {}):
+            payload[key] = item
+    return payload
+
+
+def _output_dimensions(output_spec: dict[str, Any] | None) -> tuple[int | None, int | None]:
+    if not output_spec:
+        return None, None
+    width = output_spec.get("width")
+    height = output_spec.get("height")
+    if (
+        isinstance(width, int)
+        and not isinstance(width, bool)
+        and width > 0
+        and isinstance(height, int)
+        and not isinstance(height, bool)
+        and height > 0
+    ):
+        return width, height
+    return None, None
 
 
 def _asset_dimensions(asset: AssetRef | None) -> tuple[int | None, int | None]:

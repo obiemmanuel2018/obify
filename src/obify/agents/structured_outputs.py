@@ -39,6 +39,12 @@ class ProducerIntentOutput(BaseModel):
     tone: str | None = None
     target_duration_sec: float | None = None
     visual_identity: dict[str, Any] = Field(default_factory=dict)
+    viewer_promise: str | None = None
+    click_trigger: str | None = None
+    title_angle: str | None = None
+    thumbnail_angle: str | None = None
+    visual_click_object: str | None = None
+    retention_promise: str | None = None
     risks: list[str] = Field(default_factory=list)
 
 
@@ -263,6 +269,19 @@ class PublisherIntentOutput(BaseModel):
     hashtags: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     pinned_comment: str | None = None
+    viewer_promise: str | None = None
+    psychology_angle: Literal[
+        "identity_tension",
+        "contradiction",
+        "hidden_mechanism",
+        "relief_promise",
+        "mistake_correction",
+        "unfinished_question",
+    ] | None = None
+    click_trigger: str | None = None
+    title_thumbnail_pairing: str | None = None
+    ctr_risk: Literal["low", "medium", "high"] | None = None
+    ctr_risk_reason: str | None = None
     packaging_rationale: str | None = None
     warnings: list[str] = Field(default_factory=list)
 

@@ -108,6 +108,7 @@ def _timed_segment_command(
     scene_id: str,
 ) -> list[str]:
     duration = f"{duration_sec:.3f}"
+    target_size = _output_frame_size(metadata)
     args = [ffmpeg_exe, "-hide_banner", "-loglevel", "error", "-y"]
     for path, _clip_duration, _clip_metadata in timed_clips:
         if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
@@ -122,7 +123,7 @@ def _timed_segment_command(
     for index, (_path, clip_duration, clip_metadata) in enumerate(timed_clips):
         label = f"v{index}"
         labels.append(f"[{label}]")
-        base_chain = _visual_base_filter_chain(duration_sec=clip_duration, scene_fade=False)
+        base_chain = _visual_base_filter_chain(duration_sec=clip_duration, scene_fade=False, output_size=target_size)
         transition_chain = _timed_clip_transition_chain(
             duration_sec=clip_duration,
             index=index,
@@ -171,7 +172,8 @@ def _segment_command(
     metadata: dict,
 ) -> list[str]:
     duration = f"{duration_sec:.3f}"
-    base_chain = _visual_base_filter_chain(duration_sec=duration_sec)
+    target_size = _output_frame_size(metadata)
+    base_chain = _visual_base_filter_chain(duration_sec=duration_sec, output_size=target_size)
     video_filter = f"{base_chain},format=yuv420p"
     if source_path is not None and source_path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
         source_args = ["-loop", "1", "-i", str(source_path)]
@@ -180,7 +182,8 @@ def _segment_command(
         source_args = ["-stream_loop", "-1", "-i", str(source_path)]
         filters = ["-vf", video_filter, "-map", "0:v:0", "-map", "1:a:0"]
     else:
-        source_args = ["-f", "lavfi", "-i", f"color=c={_scene_color(scene_id)}:s=1280x720:r=30:d={duration}"]
+        target_width, target_height = target_size
+        source_args = ["-f", "lavfi", "-i", f"color=c={_scene_color(scene_id)}:s={target_width}x{target_height}:r=30:d={duration}"]
         filters = ["-vf", video_filter]
     return [
         ffmpeg_exe, "-hide_banner", "-loglevel", "error", "-y", *source_args,
@@ -213,8 +216,29 @@ def _source_asset_path(request: RenderJobRequest) -> Path | None:
     return None
 
 
-def _visual_base_filter_chain(*, duration_sec: float, scene_fade: bool = True) -> str:
-    chain = "setsar=1"
+
+
+def _output_frame_size(metadata: dict) -> tuple[int, int]:
+    output_spec = metadata.get("output_spec") if isinstance(metadata, dict) else None
+    if isinstance(output_spec, dict):
+        width = _positive_int(output_spec.get("width"))
+        height = _positive_int(output_spec.get("height"))
+        if width is not None and height is not None:
+            return width, height
+    return 1280, 720
+
+
+def _positive_int(value: object) -> int | None:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _visual_base_filter_chain(*, duration_sec: float, scene_fade: bool = True, output_size: tuple[int, int] | None = None) -> str:
+    target_width, target_height = output_size or (1280, 720)
+    chain = f"scale={target_width}:{target_height}:force_original_aspect_ratio=increase,crop={target_width}:{target_height},setsar=1"
     if scene_fade:
         chain = _with_scene_fade(chain, max(0.1, float(duration_sec or 0.1)))
     return chain

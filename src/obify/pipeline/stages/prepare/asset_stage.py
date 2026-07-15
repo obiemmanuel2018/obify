@@ -40,6 +40,10 @@ class ImageAssetProvider(Protocol):
         """Generate or select an image asset and return its resolved reference."""
 
 
+class AssetDimensionError(ValueError):
+    """Raised when an image asset violates the configured output size."""
+
+
 class VideoAssetProvider(Protocol):
     """Provider boundary for resolving v2 video requests."""
 
@@ -286,12 +290,24 @@ class AssetStage:
             return state
 
         requests_by_id = {request.request_id: request for request in state.assets.requests}
-        existing_assets = tuple(
-            _inspect_image_asset(context, requests_by_id.get(asset.asset_id), asset)
-            for asset in state.assets.assets
-            if _asset_ref_available(context, asset)
-        )
-        stale_asset_count = len(state.assets.assets) - len(existing_assets)
+        existing_asset_list: list[AssetRef] = []
+        unavailable_asset_count = 0
+        output_aspect_stale_asset_count = 0
+        output_same_aspect_reused_asset_count = 0
+        for asset in state.assets.assets:
+            request = requests_by_id.get(asset.asset_id)
+            if not _asset_ref_available(context, asset):
+                unavailable_asset_count += 1
+                continue
+            inspected = _inspect_image_asset(context, request, asset, allow_stale_output_aspect=True)
+            if inspected is None:
+                output_aspect_stale_asset_count += 1
+                continue
+            if _is_output_same_aspect_reuse(context, request, inspected):
+                output_same_aspect_reused_asset_count += 1
+            existing_asset_list.append(inspected)
+        existing_assets = tuple(existing_asset_list)
+        stale_asset_count = unavailable_asset_count + output_aspect_stale_asset_count
         existing_assets_by_id = {asset.asset_id: asset for asset in existing_assets}
         existing_ids = {asset.asset_id for asset in existing_assets}
         decisions_by_request = _decisions_by_request(state)
@@ -303,12 +319,18 @@ class AssetStage:
             stage="assets",
             action="preparing asset requests",
             subject=f"{total_requests} request(s)",
-            detail=f"{len(existing_assets)} already resolved, {stale_asset_count} stale, provider={self.provider.name}",
+            detail=(
+                f"{len(existing_assets)} already resolved, {stale_asset_count} stale, "
+                f"same-aspect reused={output_same_aspect_reused_asset_count}, "
+                f"aspect changed={output_aspect_stale_asset_count}, provider={self.provider.name}"
+            ),
             prefix="Asset Generator",
             metadata={
                 "total": total_requests,
                 "existing": len(existing_assets),
                 "stale": stale_asset_count,
+                "output_same_aspect_reused": output_same_aspect_reused_asset_count,
+                "output_aspect_stale": output_aspect_stale_asset_count,
                 "provider": self.provider.name,
             },
         )
@@ -412,6 +434,9 @@ class AssetStage:
                 "real_media_asset_count": _real_media_asset_count((*existing_assets, *generated_assets)),
                 "reused_cached_asset_count": sum(1 for asset in generated_assets if asset.metadata.get("cached")),
                 "stale_asset_ref_count": stale_asset_count,
+                "unavailable_asset_ref_count": unavailable_asset_count,
+                "output_same_aspect_reused_asset_count": output_same_aspect_reused_asset_count,
+                "output_aspect_stale_asset_count": output_aspect_stale_asset_count,
                 "blocked_asset_request_count": sum(
                     1 for request in state.assets.requests if request.metadata.get("asset_decision_kind") == "blocked"
                 ),
@@ -579,7 +604,13 @@ def _real_media_asset_count(assets: tuple[AssetRef, ...]) -> int:
     return sum(1 for asset in assets if asset.metadata.get("placeholder") is not True)
 
 
-def _inspect_image_asset(context: PipelineContext, request: AssetRequest | None, asset: AssetRef) -> AssetRef:
+def _inspect_image_asset(
+    context: PipelineContext,
+    request: AssetRequest | None,
+    asset: AssetRef,
+    *,
+    allow_stale_output_aspect: bool = False,
+) -> AssetRef | None:
     if asset.kind != "image":
         return asset
     if request is not None and request.kind != "image":
@@ -603,6 +634,16 @@ def _inspect_image_asset(context: PipelineContext, request: AssetRequest | None,
     except (OSError, ValueError, UnidentifiedImageError):
         return asset
 
+    expected_size = _expected_output_image_size(context, request, asset)
+    if expected_size is not None and not _same_aspect((source_width, source_height), expected_size):
+        expected_width, expected_height = expected_size
+        if allow_stale_output_aspect:
+            return None
+        raise AssetDimensionError(
+            f"image asset {asset.asset_id} has {source_width}x{source_height}; "
+            f"expected aspect {expected_width}:{expected_height} from output.aspect"
+        )
+
     return AssetRef(
         asset_id=asset.asset_id,
         kind=asset.kind,
@@ -621,6 +662,54 @@ def _inspect_image_asset(context: PipelineContext, request: AssetRequest | None,
             "image_normalized": False,
         },
     )
+
+
+def _same_aspect(actual: tuple[int, int], expected: tuple[int, int]) -> bool:
+    actual_width, actual_height = actual
+    expected_width, expected_height = expected
+    return actual_width * expected_height == actual_height * expected_width
+
+
+def _is_output_same_aspect_reuse(
+    context: PipelineContext,
+    request: AssetRequest | None,
+    asset: AssetRef,
+) -> bool:
+    expected_size = _expected_output_image_size(context, request, asset)
+    if expected_size is None or asset.width is None or asset.height is None:
+        return False
+    actual_size = (asset.width, asset.height)
+    return actual_size != expected_size and _same_aspect(actual_size, expected_size)
+
+def _expected_output_image_size(
+    context: PipelineContext,
+    request: AssetRequest | None,
+    asset: AssetRef,
+) -> tuple[int, int] | None:
+    if not _requires_output_image_size(request, asset):
+        return None
+    output = context.settings.get("output_spec") if isinstance(context.settings, dict) else None
+    if not isinstance(output, dict):
+        return None
+    width = output.get("width")
+    height = output.get("height")
+    if not isinstance(width, int) or isinstance(width, bool) or width <= 0:
+        return None
+    if not isinstance(height, int) or isinstance(height, bool) or height <= 0:
+        return None
+    return width, height
+
+
+def _requires_output_image_size(request: AssetRequest | None, asset: AssetRef) -> bool:
+    metadata = request.metadata if request is not None else asset.metadata
+    if metadata.get("publish_thumbnail") is True or metadata.get("stage") == "thumbnail":
+        return False
+    asset_id = request.request_id if request is not None else asset.asset_id
+    if str(asset_id).startswith("thumbnail-"):
+        return False
+    if request is None:
+        return str(asset_id).startswith("visual-")
+    return request.kind == "image"
 
 
 def _output_path(context: PipelineContext, request: AssetRequest, *, provider: AssetProvider) -> Path:
@@ -673,7 +762,7 @@ def _cached_asset(
     if not output_path.exists() or output_path.stat().st_size <= 0:
         return None
     placeholder = _cached_output_is_placeholder(output_path, provider=provider)
-    return AssetRef(
+    asset = AssetRef(
         asset_id=request.request_id,
         kind=request.kind,
         path=output_path.as_posix(),
@@ -689,7 +778,7 @@ def _cached_asset(
             "cache_path": context.project.relative_path(output_path),
         },
     )
-
+    return _inspect_image_asset(context, request, asset, allow_stale_output_aspect=True)
 
 def _cached_output_is_placeholder(output_path: Path, *, provider: AssetProvider) -> bool:
     provider_name = getattr(provider, "name", "")

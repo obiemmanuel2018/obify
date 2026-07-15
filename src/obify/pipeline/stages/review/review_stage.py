@@ -3,12 +3,28 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from obify.agents import AgentContractError, AgentInput, AgentRegistry, agent_failure_diagnostic, validated_intent
+from obify.agents import (
+    AgentContractError,
+    AgentInput,
+    AgentRegistry,
+    agent_failure_diagnostic,
+    validated_intent,
+)
 from obify.domain import ReviewFinding, ReviewReport
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.stage_activity import emit_file_written, emit_stage_activity
 from obify.pipeline.stage_cache import STAGE_INPUT_ATTRS, state_attrs_stage_cache_fingerprint
 from obify.pipeline.state import PipelineState
+from obify.pipeline.strategy_handoff import (
+    episode_strategy_from_state,
+    episode_strategy_payload,
+)
+from obify.quality.promise_review import build_promise_review, promise_review_findings
+from obify.quality.strategy_review import (
+    strategy_quality_from_state_artifacts,
+    strategy_quality_review_findings,
+)
+from obify.intelligence.strategy_quality import strategy_quality_payload
 from obify.quality.source_grounding import (
     build_source_grounding_report,
     source_grounding_findings,
@@ -49,7 +65,22 @@ class ReviewStage:
         source_grounding_path = context.cache.review_artifact("source-grounding")
         context.manifests.write_json(source_grounding_path, source_grounding_report)
         emit_file_written(context, stage=self.name, kind="log", path=source_grounding_path)
-        base_findings = tuple(_findings(state, source_grounding_report))
+        promise_review = build_promise_review(state)
+        strategy_quality = strategy_quality_from_state_artifacts(state.artifacts)
+        if strategy_quality is not None:
+            strategy_quality_path = context.cache.review_artifact("strategy-quality")
+            context.manifests.write_json(
+                strategy_quality_path,
+                strategy_quality_payload(strategy_quality),
+            )
+            emit_file_written(context, stage=self.name, kind="log", path=strategy_quality_path)
+        else:
+            strategy_quality_path = None
+        base_findings = (
+            *_findings(state, source_grounding_report),
+            *promise_review_findings(promise_review),
+            *strategy_quality_review_findings(strategy_quality),
+        )
         emit_stage_activity(
             context,
             stage=self.name,
@@ -86,11 +117,31 @@ class ReviewStage:
                 "stage": self.name,
                 "finding_count": str(len(findings)),
                 "error_count": str(sum(1 for finding in findings if finding.severity == "error")),
-                "warning_count": str(sum(1 for finding in findings if finding.severity == "warning")),
+                "warning_count": str(
+                    sum(1 for finding in findings if finding.severity == "warning")
+                ),
                 "source_grounding_path": context.project.relative_path(source_grounding_path),
                 "source_grounding_status": str(source_grounding_report.get("status") or "unknown"),
                 "source_grounding_ready": str(bool(source_grounding_report.get("ready"))).lower(),
                 "source_grounding_issue_count": str(source_grounding_report.get("issue_count", 0)),
+                "promise_review_status": str(promise_review.get("status") or "unknown"),
+                "promise_review_summary": str(promise_review.get("summary") or ""),
+                "promise_review_checks": promise_review.get("checks", {}),
+                "strategy_opportunity_id": str(promise_review.get("strategy_opportunity_id") or ""),
+                "strategy_alignment_checks": promise_review.get("strategy_checks", {}),
+                "strategy_quality_status": strategy_quality.status
+                if strategy_quality
+                else "not_configured",
+                "strategy_quality_path": (
+                    context.project.relative_path(strategy_quality_path)
+                    if strategy_quality_path is not None
+                    else ""
+                ),
+                "strategy_quality_warning_count": str(
+                    sum(item.severity == "warning" for item in strategy_quality.findings)
+                    if strategy_quality
+                    else 0
+                ),
                 "quality_reviewer_used": str(agent_review["used"]).lower(),
                 "quality_reviewer_enforced": str(self.enforce_quality_reviewer).lower(),
                 "quality_reviewer_status": str(agent_review["status"] or "not_configured"),
@@ -99,7 +150,11 @@ class ReviewStage:
                 "quality_reviewer_strengths": agent_review["strengths"],
                 "quality_reviewer_recommendations": agent_review["recommendations"],
                 "quality_reviewer_media_input_count": str(agent_review["media_input_count"]),
-                **({"agent_diagnostics": agent_review["diagnostics"]} if agent_review["diagnostics"] else {}),
+                **(
+                    {"agent_diagnostics": agent_review["diagnostics"]}
+                    if agent_review["diagnostics"]
+                    else {}
+                ),
             },
         )
         return state.with_review(report)
@@ -112,7 +167,9 @@ class ReviewStage:
         deterministic_findings: tuple[ReviewFinding, ...],
         source_grounding_report: dict,
     ) -> dict:
-        reviewer_context = _quality_reviewer_context(context, state, deterministic_findings, source_grounding_report)
+        reviewer_context = _quality_reviewer_context(
+            context, state, deterministic_findings, source_grounding_report
+        )
         empty = {
             "used": False,
             "status": None,
@@ -141,7 +198,9 @@ class ReviewStage:
             )
         )
         try:
-            intent = validated_intent(result, role="quality_reviewer", required_keys=("status", "reason"))
+            intent = validated_intent(
+                result, role="quality_reviewer", required_keys=("status", "reason")
+            )
             return {
                 **_agent_review_from_intent(intent),
                 "media_input_count": reviewer_context["media_input_count"],
@@ -185,6 +244,7 @@ def _quality_reviewer_context(
 ) -> dict:
     media_inputs = _review_media_inputs(context, state)
     return {
+        "episode_strategy": episode_strategy_payload(episode_strategy_from_state(state)),
         "episode": {
             "episode_id": state.episode.episode_id if state.episode else None,
             "title": state.episode.title if state.episode else None,
@@ -204,12 +264,18 @@ def _quality_reviewer_context(
         "timing": {
             "duration_sec": state.timing.duration_sec if state.timing else None,
             "cue_count": len(state.timing.cues) if state.timing else 0,
-            "voiceover_provider": state.timing.voiceover.provider if state.timing and state.timing.voiceover else None,
+            "voiceover_provider": state.timing.voiceover.provider
+            if state.timing and state.timing.voiceover
+            else None,
         },
         "assets": {
             "request_count": len(state.assets.requests) if state.assets else 0,
             "asset_count": len(state.assets.assets) if state.assets else 0,
-            "placeholder_count": sum(1 for asset in state.assets.assets if asset.metadata.get("placeholder")) if state.assets else 0,
+            "placeholder_count": sum(
+                1 for asset in state.assets.assets if asset.metadata.get("placeholder")
+            )
+            if state.assets
+            else 0,
         },
         "asset_decisions": state.asset_decisions.metadata if state.asset_decisions else {},
         "research": research_briefing(state.research),
@@ -227,9 +293,15 @@ def _quality_reviewer_context(
         },
         "assembly": {
             "output_path": state.assembly.output_path if state.assembly else None,
-            "audio_mix_status": state.assembly.metadata.get("audio_mix_status") if state.assembly else None,
-            "audio_mean_volume_db": state.assembly.metadata.get("audio_mean_volume_db") if state.assembly else None,
-            "audio_max_volume_db": state.assembly.metadata.get("audio_max_volume_db") if state.assembly else None,
+            "audio_mix_status": state.assembly.metadata.get("audio_mix_status")
+            if state.assembly
+            else None,
+            "audio_mean_volume_db": state.assembly.metadata.get("audio_mean_volume_db")
+            if state.assembly
+            else None,
+            "audio_max_volume_db": state.assembly.metadata.get("audio_max_volume_db")
+            if state.assembly
+            else None,
         },
         "media_input_count": len(media_inputs),
         "media_inputs": media_inputs,
@@ -302,13 +374,17 @@ def _review_media_inputs(context: PipelineContext, state: PipelineState) -> tupl
     return tuple(inputs[:30])
 
 
-def _media_input_summary(context: PipelineContext, path_value: str, *, kind: str, metadata: dict) -> dict:
+def _media_input_summary(
+    context: PipelineContext, path_value: str, *, kind: str, metadata: dict
+) -> dict:
     absolute_path = _resolve_media_path(context.project.root, path_value)
     return {
         "kind": kind,
         "path": _display_media_path(context.project.root, absolute_path),
         "exists": absolute_path.exists(),
-        "size_bytes": absolute_path.stat().st_size if absolute_path.exists() and absolute_path.is_file() else None,
+        "size_bytes": absolute_path.stat().st_size
+        if absolute_path.exists() and absolute_path.is_file()
+        else None,
         **{key: value for key, value in metadata.items() if value is not None},
     }
 
@@ -329,7 +405,9 @@ def _agent_review_from_intent(intent: dict) -> dict:
     status = _quality_status(intent.get("status"))
     reason = _string_or_none(intent.get("reason")) or "Quality reviewer did not provide a reason."
     findings = list(_quality_findings_from_intent(intent.get("findings")))
-    if status in {"revise", "blocked"} and not any(finding.category == "publishability" for finding in findings):
+    if status in {"revise", "blocked"} and not any(
+        finding.category == "publishability" for finding in findings
+    ):
         findings.append(
             ReviewFinding(
                 severity="error" if status == "blocked" else "warning",
@@ -393,7 +471,11 @@ def _severity(value) -> str | None:
 
 def _category(value) -> str | None:
     category = str(value or "").strip().lower()
-    return category if category in {"editorial", "timing", "visual", "audio", "render", "publishability"} else None
+    return (
+        category
+        if category in {"editorial", "timing", "visual", "audio", "render", "publishability"}
+        else None
+    )
 
 
 def _check_required_plans(state: PipelineState, findings: list[ReviewFinding]) -> None:
@@ -427,10 +509,12 @@ def _check_required_plans(state: PipelineState, findings: list[ReviewFinding]) -
                 message="No scenes were planned.",
                 fix_hint="Run editorial/script/scene stages before review.",
             )
-            )
+        )
 
 
-def _check_source_grounding(state: PipelineState, report: dict, findings: list[ReviewFinding]) -> None:
+def _check_source_grounding(
+    state: PipelineState, report: dict, findings: list[ReviewFinding]
+) -> None:
     del state
     findings.extend(source_grounding_findings(report))
 
@@ -591,7 +675,9 @@ def _check_asset_decisions(state: PipelineState, findings: list[ReviewFinding]) 
     if state.assets is None or state.asset_decisions is None:
         return
     request_ids = {request.request_id for request in state.assets.requests}
-    decision_by_request = {decision.request_id: decision for decision in state.asset_decisions.decisions}
+    decision_by_request = {
+        decision.request_id: decision for decision in state.asset_decisions.decisions
+    }
     missing = tuple(sorted(request_ids - set(decision_by_request)))
     if missing:
         findings.append(
@@ -676,10 +762,16 @@ def _check_continuity(state: PipelineState, findings: list[ReviewFinding]) -> No
             request
             for request in state.assets.requests
             if request.kind in {"image", "video"}
-            and (request.metadata.get("character_ids") or request.metadata.get("visible_characters"))
+            and (
+                request.metadata.get("character_ids") or request.metadata.get("visible_characters")
+            )
         ]
         bound_request_ids = {binding.request_id for binding in state.continuity.bindings}
-        missing = tuple(request.request_id for request in visual_character_requests if request.request_id not in bound_request_ids)
+        missing = tuple(
+            request.request_id
+            for request in visual_character_requests
+            if request.request_id not in bound_request_ids
+        )
         if missing:
             findings.append(
                 ReviewFinding(
@@ -698,7 +790,9 @@ def _check_visual_quality(state: PipelineState, findings: list[ReviewFinding]) -
     for decision in state.visual_quality.decisions:
         if decision.status == "approved":
             continue
-        root_id = str(decision.metadata.get("root_request_id") or decision.asset_id.split("--repair-", 1)[0])
+        root_id = str(
+            decision.metadata.get("root_request_id") or decision.asset_id.split("--repair-", 1)[0]
+        )
         if root_id in selected_roots:
             continue
         enforced = state.visual_quality.metadata.get("enforced") is True
@@ -709,7 +803,8 @@ def _check_visual_quality(state: PipelineState, findings: list[ReviewFinding]) -
                 category="visual",
                 artifact_id=decision.asset_id,
                 message=f"Visual quality {decision.status}: {decision.reason}",
-                fix_hint=decision.repair_prompt or "Review the visual against its brief before publishing.",
+                fix_hint=decision.repair_prompt
+                or "Review the visual against its brief before publishing.",
             )
         )
 
@@ -720,7 +815,11 @@ def _selected_visual_quality_roots(state: PipelineState) -> set[str]:
     selected = state.visual_quality.metadata.get("selected_asset_ids", {})
     if not isinstance(selected, dict):
         return set()
-    approved_ids = {decision.asset_id for decision in state.visual_quality.decisions if decision.status == "approved"}
+    approved_ids = {
+        decision.asset_id
+        for decision in state.visual_quality.decisions
+        if decision.status == "approved"
+    }
     return {str(root_id) for root_id, asset_id in selected.items() if str(asset_id) in approved_ids}
 
 
@@ -840,8 +939,8 @@ def _check_assembly(state: PipelineState, findings: list[ReviewFinding]) -> None
                     category="render",
                     message="Rendered segment duration drifts from voiceover timing.",
                     fix_hint="Inspect render job durations against timing-plan.json.",
+                )
             )
-        )
 
 
 def _check_audio_mix_measurements(state: PipelineState, findings: list[ReviewFinding]) -> None:

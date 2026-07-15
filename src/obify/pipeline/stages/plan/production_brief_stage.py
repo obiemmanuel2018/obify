@@ -13,7 +13,13 @@ from obify.agents import (
 )
 from obify.domain import ProductionBrief, ResearchClaim, ResearchDossier, ResearchSource
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_cache import STAGE_INPUT_ATTRS, state_attrs_stage_cache_fingerprint
 from obify.pipeline.state import PipelineState
+from obify.pipeline.strategy_handoff import (
+    apply_strategy_to_production_brief,
+    episode_strategy_from_state,
+    episode_strategy_payload,
+)
 from obify.research import evidence_packet_for_role, research_briefing
 
 
@@ -24,12 +30,31 @@ class ProductionBriefStage:
     agents: AgentRegistry | None = None
     name: str = "production_brief"
 
+    def cache_fingerprint(
+        self, context: PipelineContext, state: PipelineState
+    ) -> str:
+        return state_attrs_stage_cache_fingerprint(
+            context,
+            state,
+            stage_name=self.name,
+            input_attrs=STAGE_INPUT_ATTRS[self.name],
+            extra={
+                "episode_strategy": episode_strategy_payload(
+                    episode_strategy_from_state(state)
+                )
+            },
+        )
+
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        strategy = episode_strategy_from_state(state)
         if state.production_brief is not None:
-            return state
+            return state.with_production_brief(
+                apply_strategy_to_production_brief(state.production_brief, strategy)
+            )
         agent_result = self._agent_brief(context, state) if self.agents and self.agents.get("producer") else (None, None)
         brief, diagnostic = agent_result
         brief = brief or _default_brief(context, diagnostics=(diagnostic,) if diagnostic else ())
+        brief = apply_strategy_to_production_brief(brief, strategy)
         updated = state.with_production_brief(brief)
         if state.research is None:
             supplied_research = _research_dossier_from_settings(context.settings.get("research_dossier"))
@@ -54,6 +79,9 @@ class ProductionBriefStage:
                     "visual_identity": _visual_identity(context.settings),
                     "target_duration_sec": context.settings.get("target_duration_sec"),
                     "production_mode": context.settings.get("production_mode"),
+                    "episode_strategy": episode_strategy_payload(
+                        episode_strategy_from_state(state)
+                    ),
                     "research_need": context.settings.get("research_need"),
                     "research": research_briefing(state.research),
                     "research_packet": evidence_packet_for_role(
@@ -68,6 +96,7 @@ class ProductionBriefStage:
                     "mark factual topics as needing research",
                     "honor explicit research_need settings: never means none; always means at least standard; auto means decide from the topic",
                     "when research is supplied, preserve its source and claim boundaries",
+                    "when episode_strategy is supplied, treat its target viewer, promise, opening, payoff, evidence, and packaging direction as authoritative",
                 ),
             )
         )
@@ -113,6 +142,18 @@ def _default_brief(context: PipelineContext, diagnostics: tuple[dict[str, Any], 
         metadata={
             "stage": "production_brief",
             "source": "deterministic",
+            "creative_brief": _creative_brief_metadata(
+                {
+                    "viewer_promise": _first_sentence(premise),
+                    "click_trigger": _first_sentence(premise),
+                    "title_angle": title,
+                    "thumbnail_angle": _first_sentence(premise),
+                    "visual_click_object": _visual_click_object_from_text(premise),
+                    "retention_promise": _first_sentence(premise),
+                },
+                fallback_title=title,
+                fallback_premise=premise,
+            ),
             **({"agent_diagnostics": diagnostics} if diagnostics else {}),
         },
     )
@@ -147,10 +188,48 @@ def _brief_from_intent(
             "stage": "production_brief",
             "source": "producer_agent",
             "research_status": _research_status(research),
+            "creative_brief": _creative_brief_metadata(intent, fallback_title=fallback.title, fallback_premise=fallback.premise),
             **(trace or {}),
         },
     )
 
+
+def _creative_brief_metadata(intent: dict[str, Any], *, fallback_title: str, fallback_premise: str) -> dict[str, str]:
+    viewer_promise = _string_or_none(intent.get("viewer_promise")) or _string_or_none(intent.get("hook")) or _first_sentence(fallback_premise)
+    click_trigger = _string_or_none(intent.get("click_trigger")) or viewer_promise
+    title_angle = _string_or_none(intent.get("title_angle")) or _string_or_none(intent.get("title")) or fallback_title
+    thumbnail_angle = _string_or_none(intent.get("thumbnail_angle")) or click_trigger
+    visual_click_object = _string_or_none(intent.get("visual_click_object")) or _visual_click_object_from_text(
+        " ".join(
+            item
+            for item in (
+                thumbnail_angle,
+                _string_or_none(intent.get("premise")),
+                fallback_premise,
+            )
+            if item
+        )
+    )
+    retention_promise = _string_or_none(intent.get("retention_promise")) or viewer_promise
+    return {
+        "viewer_promise": viewer_promise,
+        "click_trigger": click_trigger,
+        "title_angle": title_angle,
+        "thumbnail_angle": thumbnail_angle,
+        "visual_click_object": visual_click_object,
+        "retention_promise": retention_promise,
+    }
+
+
+def _visual_click_object_from_text(value: str) -> str:
+    text = str(value or "").strip()
+    lowered = text.lower()
+    if any(word in lowered for word in ("money", "salary", "paycheck", "rent", "cost", "tax", "$")):
+        return "a concrete money object such as a receipt, bank balance, paycheck, or bill"
+    if any(word in lowered for word in ("source", "record", "archive", "document", "evidence")):
+        return "a concrete source artifact such as a document, record, map, or highlighted quote"
+    sentence = _first_sentence(text)
+    return sentence or "one concrete object that makes the viewer understand the promise instantly"
 
 def _research_status(research: ResearchDossier | None) -> str:
     if research is None:

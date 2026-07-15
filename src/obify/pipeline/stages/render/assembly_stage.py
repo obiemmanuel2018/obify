@@ -45,12 +45,17 @@ class AssemblyStage:
             detail=f"require_rendered={self.require_rendered}",
             prefix="Assembly",
         )
-        final_status, final_error = _assemble_final_output(
+        assembly_result = _assemble_final_output(
             context,
             jobs=jobs,
             output_path=context.project.final_output_path,
             ffmpeg_exe=self.ffmpeg_exe,
         )
+        if len(assembly_result) == 2:
+            final_status, final_error = assembly_result
+            final_details = {}
+        else:
+            final_status, final_error, final_details = assembly_result
         _write_assembly_manifest(
             assembly_manifest,
             jobs=jobs,
@@ -59,6 +64,7 @@ class AssemblyStage:
             require_rendered=self.require_rendered,
             final_output_status=final_status,
             final_output_error=final_error,
+            final_output_details=final_details,
         )
         emit_stage_activity(
             context,
@@ -77,6 +83,7 @@ class AssemblyStage:
             "assembly_manifest_path": context.project.relative_path(assembly_manifest),
             "final_output_status": final_status,
         }
+        metadata.update(final_details)
         if final_error:
             metadata["final_output_error"] = final_error
         plan = AssemblyPlan(
@@ -137,7 +144,7 @@ def _assembly_output_is_current(
 
 def _eligible_jobs(context: PipelineContext, jobs: tuple[RenderJob, ...], *, require_rendered: bool) -> tuple[RenderJob, ...]:
     if require_rendered:
-        return tuple(job for job in jobs if job.status == "rendered" or context.project.resolve(job.output_path).exists())
+        return jobs
     return tuple(job for job in jobs if job.status in {"ready", "rendered"})
 
 
@@ -150,6 +157,7 @@ def _write_assembly_manifest(
     require_rendered: bool,
     final_output_status: str,
     final_output_error: str | None,
+    final_output_details: dict | None = None,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -173,6 +181,8 @@ def _write_assembly_manifest(
             for job in jobs
         ],
     }
+    if final_output_details:
+        payload.update(final_output_details)
     if final_output_error:
         payload["final_output_error"] = final_output_error
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -184,27 +194,60 @@ def _assemble_final_output(
     jobs: tuple[RenderJob, ...],
     output_path: Path,
     ffmpeg_exe: str,
-) -> tuple[str, str | None]:
+) -> tuple[str, str | None, dict]:
+    not_rendered = [job for job in jobs if job.status != "rendered"]
+    if not_rendered:
+        labels = ", ".join(f"{job.job_id}:{job.status}" for job in not_rendered)
+        return "planned", f"render job(s) not rendered: {labels}", {}
+
     segment_paths = [context.project.resolve(job.output_path) for job in jobs]
     if not segment_paths:
-        return "planned", "no rendered segment paths available"
+        return "planned", "no rendered segment paths available", {}
     missing = [context.project.relative_path(path) for path in segment_paths if not path.exists()]
     if missing:
-        return "planned", f"missing segment file(s): {', '.join(missing)}"
+        return "planned", f"missing segment file(s): {', '.join(missing)}", {}
+    empty = [context.project.relative_path(path) for path in segment_paths if path.stat().st_size <= 0]
+    if empty:
+        return "planned", f"empty segment file(s): {', '.join(empty)}", {}
     non_mp4 = [context.project.relative_path(path) for path in segment_paths if path.suffix.lower() != ".mp4"]
     if non_mp4:
-        return "planned", f"non-mp4 segment file(s): {', '.join(non_mp4)}"
+        return "planned", f"non-mp4 segment file(s): {', '.join(non_mp4)}", {}
+    invalid = [
+        context.project.relative_path(path)
+        for path in segment_paths
+        if _video_dimensions(_probe_media(path, ffmpeg_exe=ffmpeg_exe) or {}) is None
+    ]
+    if invalid:
+        return "planned", f"invalid segment video(s): {', '.join(invalid)}", {}
 
-    if len(segment_paths) > 1 and not _segments_stream_copy_compatible(segment_paths, ffmpeg_exe=ffmpeg_exe):
+    output_target = _output_video_target(context)
+    should_normalize = False
+    normalize_reason = ""
+    if output_target is not None and not _segments_match_target_dimensions(
+        segment_paths,
+        target_width=output_target["width"],
+        target_height=output_target["height"],
+        ffmpeg_exe=ffmpeg_exe,
+    ):
+        should_normalize = True
+        normalize_reason = "output_spec_mismatch"
+    elif len(segment_paths) > 1 and not _segments_stream_copy_compatible(segment_paths, ffmpeg_exe=ffmpeg_exe):
+        should_normalize = True
+        normalize_reason = "stream_mismatch"
+
+    if should_normalize:
         normalized = _assemble_normalized_video_output(
             segment_paths=segment_paths,
             output_path=output_path,
             ffmpeg_exe=ffmpeg_exe,
+            output_target=output_target,
         )
+        details = _normalization_details(output_target, status="normalized", reason=normalize_reason)
         if normalized.returncode != 0 or not output_path.exists():
             detail = normalized.stderr.strip() or f"ffmpeg exited with {normalized.returncode}"
-            return "planned", f"final assembly normalization failed: {detail}"
-        return "assembled", None
+            details["final_output_normalization"]["status"] = "failed"
+            return "planned", f"final assembly normalization failed: {detail}", details
+        return "assembled", None, details
 
     concat_path = output_path.with_suffix(".concat.txt")
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -241,13 +284,65 @@ def _assemble_final_output(
             segment_paths=segment_paths,
             output_path=output_path,
             ffmpeg_exe=ffmpeg_exe,
+            output_target=output_target,
         )
+        details = _normalization_details(output_target, status="normalized", reason="stream_copy_failed")
         if normalized.returncode != 0:
             detail = normalized.stderr.strip() or result.stderr.strip() or f"ffmpeg exited with {normalized.returncode}"
-            return "planned", f"final assembly failed: {detail}"
+            details["final_output_normalization"]["status"] = "failed"
+            return "planned", f"final assembly failed: {detail}", details
+        if not output_path.exists():
+            details["final_output_normalization"]["status"] = "failed"
+            return "planned", f"final assembly did not create output: {context.project.relative_path(output_path)}", details
+        return "assembled", None, details
     if not output_path.exists():
-        return "planned", f"final assembly did not create output: {context.project.relative_path(output_path)}"
-    return "assembled", None
+        return "planned", f"final assembly did not create output: {context.project.relative_path(output_path)}", {}
+    details = _normalization_details(output_target, status="stream_copy", reason="segments_match_output")
+    return "assembled", None, details
+
+
+def _output_video_target(context: PipelineContext) -> dict | None:
+    value = context.settings.get("output_spec")
+    if not isinstance(value, dict):
+        return None
+    width = _positive_int(value.get("width"))
+    height = _positive_int(value.get("height"))
+    if width is None or height is None:
+        return None
+    fps = _positive_int(value.get("fps")) or 30
+    target = {"width": width, "height": height, "fps": fps, "source": "output_spec"}
+    for key in ("aspect", "quality"):
+        item = value.get(key)
+        if item not in (None, "", (), {}):
+            target[key] = item
+    return target
+
+
+def _segments_match_target_dimensions(
+    segment_paths: list[Path],
+    *,
+    target_width: int,
+    target_height: int,
+    ffmpeg_exe: str,
+) -> bool:
+    for path in segment_paths:
+        media = _probe_media(path, ffmpeg_exe=ffmpeg_exe)
+        if _video_dimensions(media or {}) != (target_width, target_height):
+            return False
+    return True
+
+
+def _normalization_details(output_target: dict | None, *, status: str, reason: str) -> dict:
+    details = {
+        "final_output_normalization": {
+            "status": status,
+            "reason": reason,
+            "mode": "cover",
+        }
+    }
+    if output_target is not None:
+        details["final_output_target"] = dict(output_target)
+    return details
 
 
 def _segments_stream_copy_compatible(segment_paths: list[Path], *, ffmpeg_exe: str) -> bool:
@@ -312,10 +407,17 @@ def _assemble_normalized_video_output(
     segment_paths: list[Path],
     output_path: Path,
     ffmpeg_exe: str,
+    output_target: dict | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Fallback for mixed renderer segments that cannot be stream-copied together."""
-    target_width, target_height = _first_video_dimensions(segment_paths, ffmpeg_exe=ffmpeg_exe) or (1920, 1080)
-    target_fps = 25
+    """Normalize segments into one declared output frame using cover fit."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if output_target is not None:
+        target_width = int(output_target["width"])
+        target_height = int(output_target["height"])
+        target_fps = int(output_target.get("fps") or 30)
+    else:
+        target_width, target_height = _first_video_dimensions(segment_paths, ffmpeg_exe=ffmpeg_exe) or (1920, 1080)
+        target_fps = 25
     inputs: list[str] = []
     filters: list[str] = []
     concat_inputs: list[str] = []

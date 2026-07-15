@@ -25,7 +25,7 @@ def motion_request_fingerprint(context: PipelineContext, request: MotionProvider
         "source_fingerprint": _file_fingerprint(source_path),
         "output_path": request.output_path,
         "duration_sec": round(float(request.duration_sec), 3),
-        "params": request.params,
+        "params": _cache_relevant_params(request.params),
         "metadata": _cache_relevant_metadata(request.metadata),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
@@ -84,6 +84,15 @@ def _motion_cache_metadata(result: MotionProviderResult) -> dict[str, Any]:
         return {}
     return cache
 
+
+def _cache_relevant_params(params: dict[str, Any]) -> dict[str, Any]:
+    ignored = {
+        "width",
+        "height",
+        "output_quality",
+        "output_size_source",
+    }
+    return {key: value for key, value in params.items() if key not in ignored}
 
 def _cache_relevant_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     allowed = {

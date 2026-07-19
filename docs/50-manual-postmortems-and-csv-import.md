@@ -84,6 +84,6 @@ archives the prior version. Candidate and rejected lessons never enter creative
 prompts. Only explicitly accepted lessons appear under `learned_lessons` in the
 channel-memory projection used by future productions.
 
-Phase 18 adds optional YouTube API synchronization, but this CSV and manual
-postmortem workflow remains fully usable without credentials or network access.
+Creator-channel analytics enter Obify through this deliberate CSV and manual
+postmortem workflow; it remains fully usable without credentials or network access.
 

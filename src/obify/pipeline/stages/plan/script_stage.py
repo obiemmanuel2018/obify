@@ -9,10 +9,12 @@ from obify.agents import (
     AgentContractError,
     AgentInput,
     AgentRegistry,
+    AgentResult,
     agent_failure_diagnostic,
     agent_trace_metadata,
     validated_intent,
 )
+from obify.agents.runtime import agent_timeout_sec, run_agent_with_timeout
 from obify.domain import EditorialPlan, EpisodePlan, ResearchClaim, ResearchDossier, RetentionPlan, ScriptPlan, ScriptSegment
 from obify.pipeline.creative_brief import promise_alignment_metadata, promise_alignment_payload
 from obify.pipeline.context import PipelineContext
@@ -23,7 +25,7 @@ from obify.pipeline.strategy_handoff import (
     strategy_handoff_metadata,
 )
 from obify.research.briefing import normalize_source_notes, research_briefing
-from obify.research.evidence import evidence_packet_for_role
+from obify.research.evidence import evidence_packet_for_role, evidence_packet_handoff_metadata
 from obify.research.source_alignment import align_claims_to_focus
 
 
@@ -94,7 +96,8 @@ class ScriptStage:
             focus_text=_script_focus_text(context, state, episode),
         )
         promise_alignment = promise_alignment_payload(state.production_brief)
-        result = self.agents.run(
+        result = self._run_scene_writer(
+            context,
             AgentInput(
                 role="scene_writer",
                 task="Create a clean YouTube-first spoken script for one Obify episode.",
@@ -158,6 +161,19 @@ class ScriptStage:
         repaired = self._repair_agent_script_duration(context, state, episode, script)
         return (repaired or script, None)
 
+    def _run_scene_writer(
+        self,
+        context: PipelineContext,
+        inputs: AgentInput,
+    ) -> AgentResult:
+        if self.agents is None:
+            raise ValueError("Scene Writer agent registry is unavailable.")
+        return run_agent_with_timeout(
+            self.agents.require("scene_writer"),
+            inputs,
+            timeout_sec=agent_timeout_sec(context.settings, "scene_writer"),
+        )
+
     def _repair_agent_script_duration(
         self,
         context: PipelineContext,
@@ -174,7 +190,8 @@ class ScriptStage:
         if self.agents is None or self.agents.get("scene_writer") is None:
             return None
         promise_alignment = promise_alignment_payload(state.production_brief)
-        result = self.agents.run(
+        result = self._run_scene_writer(
+            context,
             AgentInput(
                 role="scene_writer",
                 task="Revise the overlong script into a tighter source-grounded script that fits the target duration.",
@@ -621,27 +638,9 @@ def _script_from_intent(
             "production_brief_id": state.production_brief.title if state.production_brief is not None else None,
             "research_status": _research_status(state),
             **({"promise_alignment": promise_alignment} if promise_alignment else promise_alignment_metadata(state.production_brief)),
-            **_research_handoff_metadata(research_packet),
+            **evidence_packet_handoff_metadata(research_packet),
         },
     )
-
-
-def _research_handoff_metadata(packet: dict[str, Any] | None) -> dict[str, Any]:
-    if not packet:
-        return {}
-    metadata = packet.get("metadata") if isinstance(packet.get("metadata"), dict) else {}
-    return {
-        "research_handoff": {
-            "packet_role": packet.get("role"),
-            "packet_status": packet.get("status"),
-            "claim_count": metadata.get("claim_count"),
-            "source_count": metadata.get("source_count"),
-            "selected_claim_ids": tuple(metadata.get("selected_claim_ids") or ()),
-            "selected_source_ids": tuple(metadata.get("selected_source_ids") or ()),
-            "timeline_count": len(packet.get("timeline") or ()),
-            "quote_count": len(packet.get("quotes") or ()),
-        }
-    }
 
 
 def _with_script_promise_alignment_metadata(script: ScriptPlan, production_brief) -> ScriptPlan:

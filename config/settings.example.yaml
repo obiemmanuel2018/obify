@@ -41,3 +41,20 @@ providers:
   # Used by discovery flows, and by GPT Researcher when it performs web search.
   tavily:
     api_key: null
+
+youtube:
+  # Shared retry count for YouTube API requests.
+  max_retries: 3
+
+  public:
+    # Google/YouTube Data API v3 key for public market discovery.
+    # Prefer OBIFY_YOUTUBE_PUBLIC_API_KEY for local secrets.
+    api_key: null
+    # Conservative per-day request budgets for public discovery.
+    search_request_limit: 100
+    data_request_limit: 1000
+    record_ttl_days: 30
+    max_results_per_query: 25
+    max_pages_per_query: 1
+    # Optional path to an explicit approval file for approved analytics access.
+    approval_path: null

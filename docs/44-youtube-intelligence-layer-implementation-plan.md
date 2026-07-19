@@ -2,7 +2,8 @@
 
 ## Status and Goal
 
-Implementation status: Phases 12-19 completed on 2026-07-15. Phase 20 is next.
+Implementation status: Phases 12-28 are completed. The public-niche expansion
+is documented in `54-public-youtube-niche-intelligence-plan.md`.
 
 This is the canonical roadmap for Obify's channel intelligence layer. It extends
 the production architecture in `38-agent-intelligence-architecture-plan.md`.
@@ -72,7 +73,7 @@ Inputs
   strategy/*.yaml
   manual observations
   optional CSV imports
-  optional YouTube APIs
+  public YouTube API market evidence
         |
         v
 Evidence adapters and normalizers
@@ -304,8 +305,6 @@ obify strategy select <channel> <opportunity-id>
 obify strategy postmortem <episode>
 
 obify youtube import-csv <channel> <file>
-obify youtube connect <channel>
-obify youtube sync <channel>
 ```
 
 Every strategy-changing command writes a versioned snapshot and reports changes.
@@ -321,19 +320,15 @@ intelligence:
   strategy_path: strategy/channel-strategy.yaml
   opportunity_weights: {}
   auto_select: false
-  analytics:
-    enabled: false
-    provider: youtube
 ```
 
-OAuth credentials and refresh tokens belong in Obify settings or an OS secret
-store, never in channel files, snapshots, logs, episode artifacts, or prompts.
+The public YouTube API key belongs in global Obify settings or an environment
+variable, never in channel files, snapshots, logs, episode artifacts, or prompts.
 
 ## YouTube Adapters
 
-- Data API: channel/video metadata, playlists, references, and comments.
-- Analytics API: owner-authorized performance and retention reports.
-- CSV: the first analytics path; inspectable, testable, and OAuth-free.
+- Public Data API: market channel/video metadata and public engagement evidence.
+- CSV: the creator-channel analytics path; inspectable, testable, and offline.
 
 All adapters create the same normalized contracts. Raw imports are timestamped
 and immutable; derived lessons are versioned separately; partial data is marked
@@ -348,10 +343,9 @@ candidates and become accepted only through human approval or repeated evidence.
 
 ## Safety and Reliability
 
-- Least-privilege OAuth scopes and isolated credentials.
-- Redaction of tokens, viewer identifiers, and private data.
+- API-key isolation and redaction of secrets, viewer identifiers, and private data.
 - Aggregate comment themes by default; raw comments remain optional evidence.
-- Retries, pagination, rate limits, quota tracking, and idempotent sync.
+- Retries, pagination, rate limits, quota tracking, and idempotent imports.
 - External API failure never blocks production.
 - Comments, titles, and descriptions are untrusted evidence, not instructions.
 - Human approval remains required for topic selection and accepted lessons.
@@ -423,13 +417,14 @@ baseline comparisons, and human accept/reject/supersede workflow.
 Exit: imports create candidate lessons but never alter accepted strategy without
 an explicit action.
 
-### Phase 18: Optional YouTube API Sync
+### Phase 18: Analytics Evidence Boundary
 
-Adds OAuth isolation, Data and Analytics API adapters, incremental sync,
-pagination, retries, quota tracking, snapshots, and connect/sync commands.
+Keeps creator-channel analytics as an explicit YouTube Studio CSV import and
+reserves API-key access for public market discovery. No owner-channel OAuth,
+background analytics sync, or private-data connector is required.
 
-Exit: sync is idempotent, API failure does not affect production, and secrets or
-private data never enter project artifacts.
+Exit: imports are idempotent, public API failure does not affect production, and
+secrets or private data never enter project artifacts.
 
 ### Phase 19: Experiment and Learning Engine
 
@@ -448,6 +443,78 @@ measured real-channel pilot.
 Exit: intelligence is reliable across repeated runs and can be disabled without
 affecting production.
 
+## Public Market Intelligence Expansion
+
+The original implementation established channel memory, recommendation,
+production handoff, private analytics, learning, and operational safety. The
+expanded roadmap adds public niche intelligence upstream so Obify can answer:
+
+> What is the strongest video opportunity this particular channel can create now?
+
+The complete architecture and policy constraints are defined in
+`54-public-youtube-niche-intelligence-plan.md`.
+
+### Phase 21: Decision Contract And Compliance Foundation
+
+Status: completed. See `55-market-intelligence-foundation.md`.
+
+Adds the market profile, decision outcomes, evidence boundaries, catalog versus
+approved-analytics modes, public-data TTL rules, approval records, and dry-run
+quota planning.
+
+### Phase 22: Public YouTube Market Scanner
+
+Status: completed. See `56-public-youtube-market-scanner.md`.
+
+Adds structured query portfolios, public YouTube Data API adapters, batched
+enrichment, reference-channel uploads, quota budgets, retries, and expiring
+evidence catalogs.
+
+### Phase 23: Topic Clustering And Evidence Map
+
+Status: completed. See `57-topic-clustering-and-evidence-map.md`.
+
+Adds source-linked topic clusters, query/channel diversity, counter-evidence,
+format separation, and bounded audience-language evidence.
+
+### Phase 24: Approved Market Signals
+
+Status: completed. See `58-approved-market-signals.md`.
+
+Adds compliance-gated market-interest, breakout, persistence, saturation,
+whitespace, and evidence-confidence analysis with explicit Obify provenance.
+
+### Phase 25: Channel-Relative Opportunity Decision
+
+Status: completed. See `59-channel-relative-opportunity-decision.md`.
+
+Combines fresh market evidence with channel strategy, prior episodes, accepted
+lessons, authorized performance, and production constraints to return one
+strongest opportunity, alternatives, or insufficient evidence.
+
+### Phase 26: Market-Aware Creative Strategy
+
+Status: completed. See `60-market-aware-creative-strategy.md`.
+
+Connects the selected evidence bundle to the existing script, retention,
+visual, packaging, and review contracts while enforcing differentiation and
+no-copying boundaries.
+
+### Phase 27: Calibration And Real-Channel Validation
+
+Status: completed. See `61-market-calibration-and-validation.md`.
+
+Adds historical replay fixtures, recommendation stability, confidence
+calibration, controlled pilots, and versioned weight evaluation.
+
+### Phase 28: Operational Market Intelligence
+
+Status: completed on 2026-07-16. See `62-operational-market-intelligence.md`.
+
+Adds optional scheduled refreshes, watchlists, expiry/deletion jobs, policy and
+approval audits, quota monitoring, and operator controls. Refresh never triggers
+production or publishing.
+
 ## Delivery Rules
 
 1. Build the smallest useful vertical slice in each phase.
@@ -459,8 +526,63 @@ affecting production.
 
 ## Immediate Next Step
 
-Start **Phase 20: Operational Hardening**. It adds schema migrations,
-compatibility and cache recovery, provider contract tests, performance and
-retention limits, security review, an operator runbook, and a measured
-real-channel pilot. The goal is to prove that the full intelligence layer remains
-reliable across upgrades, interrupted runs, and real channel evidence.
+The first **Real-Channel Intelligence Rollout** is complete through channel
+setup, controlled catalog collection, source-linked evidence mapping,
+own-channel coverage grounding, angle differentiation, and recommendation
+quality gates. See `63-real-channel-recommendation-quality-gates.md`.
+
+**Creator-Ready Opportunity Preview** is complete. See
+`64-creator-ready-opportunity-preview.md`.
+
+**Preview-to-Selection Handoff** is complete. See
+65-preview-to-selection-handoff.md.
+
+**Selected Opportunity Research Contract** is complete. See
+66-selected-opportunity-research-contract.md.
+
+**Research-to-Script Requirement Gate** is complete. See
+67-research-to-script-requirement-gate.md.
+
+**Packaging-to-Promise Validation** is complete. See
+68-packaging-to-promise-validation.md.
+
+**End-to-End Opportunity Release Gate** is complete. See
+69-end-to-end-opportunity-release-gate.md.
+
+**Real-Channel End-to-End Intelligence Acceptance Run** is complete with a
+blocked release decision. See
+70-real-channel-end-to-end-intelligence-acceptance.md.
+
+**Real-Channel Acceptance Repairs** is complete. It added requirement-intent
+binding, publisher fallback enforcement, persisted release stability, and long
+agent timeout ownership, then replayed episode 11 from cached research. See
+71-real-channel-acceptance-repairs.md.
+
+**Publisher Packaging Repair and Acceptance** is complete. It converts failed
+agent packaging into a strategy-based deterministic repair only when the final
+package passes its own quality audit. Episode 11 now has a ready 1.0 release
+gate. See 72-publisher-packaging-repair-and-acceptance.md.
+
+**Evidence Handoff Cleanup and Prepare Readiness** is complete. Script rewrites
+now preserve the exact Scene Writer research packet, and non-actionable weak
+alignment diagnostics remain auditable without becoming creator warnings.
+Episode 11 now has approved plan quality with zero findings while its release
+gate remains ready at 1.0. See
+73-evidence-handoff-cleanup-and-prepare-readiness.md.
+
+**Creator Pre-Production Approval Checkpoint** is complete. It combines the
+approved opportunity, evidence status, script, packaging, known planning spend,
+and limitations into a fingerprinted creator decision. Intelligence-selected
+episodes now require explicit approval before voice or visual production. See
+74-creator-pre-production-approval-checkpoint.md.
+
+**Production Cost Forecasting and Budget Guardrails** is complete. It derives
+provider-aware production quantities from the plan, applies only matching
+creator-configured rates, exposes expected and upper totals, and enforces
+warning and hard limits before production. See
+75-production-cost-forecasting-and-budget-guardrails.md.
+
+Next, build **Runtime Spend Authorization and Reconciliation**. It will turn
+the approved forecast into a live budget envelope, reserve estimated spend
+before paid provider calls, record actual provider-reported spend, stop before
+the hard cap is crossed, and compare actual cost with the approved forecast.

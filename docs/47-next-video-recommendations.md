@@ -33,8 +33,15 @@ scores, overall score, confidence, rationale, rank, source metadata, and any
 duplicate reference. A previous queue version is archived under
 `strategy/history/` whenever the queue changes.
 
-Recommendation does not select a new topic. Selection is a separate, explicit
-command:
+Recommendation does not select a new topic. For a current public-market shortlist,
+create side-by-side creative previews before deciding:
+
+```powershell
+obify strategy preview <channel-id> --limit 3
+```
+
+This writes generated system output to `strategy/opportunity-previews.yaml` and
+does not change the queue. Selection remains a separate, explicit command:
 
 ```powershell
 obify strategy select <channel-id> <opportunity-id>

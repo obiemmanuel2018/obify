@@ -59,9 +59,32 @@ def evidence_packet_for_role(
             "selected_claim_ids": tuple(claim.claim_id for claim in selected_claims),
             "selected_source_ids": tuple(source.source_id for source in selected_sources),
             "dossier_status": dossier.metadata.get("status") or dossier.metadata.get("source"),
+            "selected_opportunity_research_contract": dossier.metadata.get(
+                "selected_opportunity_research_contract"
+            ),
         },
     )
     return asdict(packet)
+
+
+def evidence_packet_handoff_metadata(packet: dict[str, Any] | None) -> dict[str, Any]:
+    """Record the bounded evidence packet supplied to a creative role."""
+
+    if not packet:
+        return {}
+    metadata = packet.get("metadata") if isinstance(packet.get("metadata"), dict) else {}
+    return {
+        "research_handoff": {
+            "packet_role": packet.get("role"),
+            "packet_status": packet.get("status"),
+            "claim_count": metadata.get("claim_count"),
+            "source_count": metadata.get("source_count"),
+            "selected_claim_ids": tuple(metadata.get("selected_claim_ids") or ()),
+            "selected_source_ids": tuple(metadata.get("selected_source_ids") or ()),
+            "timeline_count": len(packet.get("timeline") or ()),
+            "quote_count": len(packet.get("quotes") or ()),
+        }
+    }
 
 
 def evidence_packets_for_agents(
@@ -222,6 +245,7 @@ def _instructions_for_role(role: str) -> tuple[str, ...]:
         "Use only packet claim_ids/source_ids for factual claims.",
         "Do not invent facts, dates, numbers, locations, quotes, causes, or names not supported by this packet.",
         "If evidence is weak or missing, use uncertainty language and mark the gap.",
+        "When a selected opportunity research contract is present, use only supported requirement claim_ids/source_ids and preserve conflicting or unresolved requirements as explicit gaps.",
     )
     role_specific = {
         "producer": (

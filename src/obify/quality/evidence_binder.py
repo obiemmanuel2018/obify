@@ -4,6 +4,7 @@ import re
 from typing import Any, Literal
 
 from obify.pipeline.state import PipelineState
+from obify.quality.requirement_coverage import build_research_to_script_requirement_report
 from obify.quality.source_grounding import build_source_grounding_report
 
 
@@ -14,6 +15,7 @@ def build_evidence_binder_report(state: PipelineState) -> dict[str, Any]:
     """Build a creator-readable proof map between script narration and research evidence."""
 
     source_grounding = build_source_grounding_report(state)
+    requirement_coverage = build_research_to_script_requirement_report(state)
     required = bool(source_grounding.get("required"))
     script_segments = tuple(state.script.segments) if state.script is not None else ()
     source_lookup = _source_lookup(state)
@@ -21,13 +23,19 @@ def build_evidence_binder_report(state: PipelineState) -> dict[str, Any]:
     bindings = tuple(_binding_for_segment(segment, source_lookup=source_lookup, claim_lookup=claim_lookup) for segment in script_segments)
     unbound_factual = tuple(item for item in bindings if item["looks_factual"] and not item["bound"])
     unknown_references = tuple(item for item in bindings if item["unknown_source_ids"] or item["unknown_claim_ids"])
-    issues: list[dict[str, Any]] = []
+    issues: list[dict[str, Any]] = [
+        dict(item)
+        for item in requirement_coverage.get("issues", ())
+        if isinstance(item, dict)
+    ]
 
     for issue in source_grounding.get("issues") or ():
         if isinstance(issue, dict) and issue.get("stage") == "script":
             severity = str(issue.get("severity") or "").strip().lower()
             if severity not in {"error", "warning"}:
                 severity = "error" if required else "warning"
+            if severity != "error" and issue.get("creator_action_required") is False:
+                continue
             issues.append(
                 {
                     "severity": severity,
@@ -72,6 +80,8 @@ def build_evidence_binder_report(state: PipelineState) -> dict[str, Any]:
     status: EvidenceBinderStatus = "ready"
     if any(item["severity"] == "error" for item in issues):
         status = "blocked"
+    elif requirement_coverage.get("status") == "advisory":
+        status = "advisory"
     elif issues or not required:
         status = "advisory" if not required else "ready"
 
@@ -94,6 +104,9 @@ def build_evidence_binder_report(state: PipelineState) -> dict[str, Any]:
         "issues": tuple(issues),
         "source_grounding_status": source_grounding.get("status"),
         "source_grounding_ready": source_grounding.get("ready"),
+        "selected_requirement_coverage_status": requirement_coverage.get("status"),
+        "selected_requirement_coverage_ready": requirement_coverage.get("ready"),
+        "selected_requirement_coverage": requirement_coverage,
     }
 
 

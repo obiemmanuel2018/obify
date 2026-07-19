@@ -18,6 +18,7 @@ from obify.domain import ResearchDossier, ResearchSource
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 from obify.progress import progress_event
+from obify.research.requirements import selected_opportunity_research_requirements
 
 
 class GPTResearcherError(RuntimeError):
@@ -578,24 +579,54 @@ def _query(explicit_query: str | None, context: PipelineContext, state: Pipeline
         context.settings.get("research_query"),
     ):
         if isinstance(value, str) and value.strip():
-            return _with_freshness(value.strip(), freshness)
+            return _with_freshness(
+                _with_selected_requirements(value.strip(), state),
+                freshness,
+            )
     if state.production_brief is not None:
         return _with_freshness(
-            _evidence_query(
-                title=state.production_brief.title or str(context.settings.get("title") or context.episode_id),
-                premise=state.production_brief.premise,
-                source_text=None,
+            _with_selected_requirements(
+                _evidence_query(
+                    title=state.production_brief.title
+                    or str(context.settings.get("title") or context.episode_id),
+                    premise=state.production_brief.premise,
+                    source_text=None,
+                ),
+                state,
             ),
             freshness,
         )
     return _with_freshness(
-        _evidence_query(
-            title=str(context.settings.get("title") or context.episode_id),
-            premise=None,
-            source_text=_source_material(context),
+        _with_selected_requirements(
+            _evidence_query(
+                title=str(context.settings.get("title") or context.episode_id),
+                premise=None,
+                source_text=_source_material(context),
+            ),
+            state,
         ),
         freshness,
     )
+
+
+def _with_selected_requirements(query: str, state: PipelineState) -> str:
+    requirements = selected_opportunity_research_requirements(state.production_brief)
+    if not requirements:
+        return query
+    lines = [
+        query,
+        "Creator-selected evidence requirements to resolve independently:",
+        *(
+            f"- [req-{index:03d}] {requirement}"
+            for index, requirement in enumerate(requirements, start=1)
+        ),
+        (
+            "Address every requirement with independent authoritative sources. "
+            "Do not use the public YouTube discovery references as factual proof. "
+            "State conflicting or unresolved evidence explicitly."
+        ),
+    ]
+    return "\n".join(lines)
 
 
 def _with_freshness(query: str, freshness: str | None) -> str:

@@ -27,6 +27,67 @@ from obify.pipeline.stages import ChannelStrategyStage
 from obify.storage import ChannelRef
 
 
+def test_own_channel_reference_rejects_an_exact_published_topic(tmp_path: Path) -> None:
+    channel, _episode = _create_channel(tmp_path)
+    memory = load_channel_memory(channel)
+    assert memory is not None
+    topic = "You are losing more than $200 every time you send money home"
+
+    scored, scorecard = score_topic_opportunity(
+        TopicOpportunity(opportunity_id="repeat-upload", topic=topic),
+        memory=memory,
+        references=(
+            TopicReference(
+                reference_id="youtube-own:published-video",
+                text=topic,
+                source="own_channel_upload",
+                coverage_text=topic,
+            ),
+        ),
+    )
+
+    assert scored.status == "rejected"
+    assert scorecard.duplicate_of == "youtube-own:published-video"
+    assert scorecard.closest_reference_source == "own_channel_upload"
+    assert scorecard.closest_reference_similarity == 1.0
+    assert scorecard.coverage_classification == "repeat"
+    assert scorecard.coverage_reference_id == "youtube-own:published-video"
+
+
+def test_own_channel_coverage_preserves_a_distinct_adjacent_angle(tmp_path: Path) -> None:
+    channel, _episode = _create_channel(tmp_path)
+    memory = load_channel_memory(channel)
+    assert memory is not None
+    reference = TopicReference(
+        reference_id="youtube-own:remittance-costs",
+        text="You are losing more than $200 every time you send money home",
+        source="own_channel_upload",
+        coverage_text=(
+            "You send money abroad and see a small transfer fee. This video reveals "
+            "the hidden costs, exchange-rate loss, timing, and what your family receives. "
+            "Remittances international transfers currency exchange."
+        ),
+    )
+
+    scored, scorecard = score_topic_opportunity(
+        TopicOpportunity(
+            opportunity_id="remittance-app-comparison",
+            topic="Remittance app costs and exchange-rate markups",
+            angle="Compare apps and show which markup each provider applies.",
+        ),
+        memory=memory,
+        references=(reference,),
+    )
+
+    assert scored.status != "rejected"
+    assert scorecard.coverage_classification == "adjacent"
+    assert scorecard.coverage_reference_id == reference.reference_id
+    assert scorecard.coverage_overlap is not None
+    assert scorecard.coverage_overlap >= 0.4
+    assert "markups" in scorecard.coverage_differentiation_terms
+    assert "own-channel coverage=adjacent" in scorecard.rationale
+
+
 def test_loads_existing_discovery_artifact_without_provider_call(tmp_path: Path) -> None:
     channel, _ = _create_channel(tmp_path)
     _write_discovery(channel)
@@ -170,6 +231,23 @@ def test_cli_recommend_select_and_stage_handoff(tmp_path: Path) -> None:
     assert "next: obify strategy select demo <opportunity-id>" in recommend.output
     queue = load_next_video_queue(channel)
     assert queue is not None
+    first_ranked = [
+        (item.opportunity_id, item.overall_score, item.rationale, item.status)
+        for item in queue.opportunities
+    ]
+
+    repeated = runner.invoke(
+        cli,
+        ["--content-root", str(content_root), "strategy", "recommend", "demo"],
+    )
+
+    assert repeated.exit_code == 0, repeated.output
+    queue = load_next_video_queue(channel)
+    assert queue is not None
+    assert [
+        (item.opportunity_id, item.overall_score, item.rationale, item.status)
+        for item in queue.opportunities
+    ] == first_ranked
     opportunity_id = next(
         item.opportunity_id for item in queue.opportunities if item.status == "shortlisted"
     )

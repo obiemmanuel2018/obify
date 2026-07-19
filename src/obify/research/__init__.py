@@ -13,7 +13,7 @@ _EXPORTS = {
     "NORMALIZER_VERSION": "obify.research.normalizer",
     "ResearchProvider": "obify.research.contracts",
     "ResearchNormalizerOptions": "obify.research.normalizer",
-    "TavilyResearchProvider": "obify.discovery.providers.tavily",
+    "TavilyResearchProvider": "obify.research.providers.tavily",
     "evidence_packet_for_role": "obify.research.evidence",
     "evidence_packets_for_agents": "obify.research.evidence",
     "gpt_researcher_output_to_dossier": "obify.research.providers.gpt_researcher",
@@ -23,7 +23,12 @@ _EXPORTS = {
     "research_briefing": "obify.research.briefing",
     "research_dossier_from_mapping": "obify.research.manual",
     "research_validation_issues": "obify.research.briefing",
-    "tavily_response_to_dossier": "obify.discovery.providers.tavily",
+    "attach_selected_opportunity_research_contract": "obify.research.requirements",
+    "build_selected_opportunity_research_contract": "obify.research.requirements",
+    "selected_opportunity_research_contract_payload": "obify.research.requirements",
+    "selected_opportunity_research_issues": "obify.research.requirements",
+    "selected_opportunity_research_requirements": "obify.research.requirements",
+    "tavily_response_to_dossier": "obify.research.providers.tavily",
 }
 
 __all__ = (
@@ -44,13 +49,18 @@ __all__ = (
     "research_briefing",
     "research_dossier_from_mapping",
     "research_validation_issues",
+    "attach_selected_opportunity_research_contract",
+    "build_selected_opportunity_research_contract",
+    "selected_opportunity_research_contract_payload",
+    "selected_opportunity_research_issues",
+    "selected_opportunity_research_requirements",
     "tavily_response_to_dossier",
 )
 
 
 def __getattr__(name: str) -> Any:
     if name == "TavilyResearchError":
-        value = getattr(import_module("obify.discovery.providers.tavily"), "TavilyDiscoveryError")
+        value = getattr(import_module("obify.research.providers.tavily"), "TavilyResearchError")
     else:
         module_name = _EXPORTS.get(name)
         if module_name is None:

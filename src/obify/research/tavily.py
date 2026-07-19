@@ -1,21 +1,16 @@
-"""Compatibility import for Tavily source discovery.
+"""Compatibility exports for Tavily source discovery."""
 
-Tavily is now part of `obify.discovery`; production research should use
-`obify.research.providers.gpt_researcher`.
-"""
-
-from obify.discovery.providers.tavily import (
-    TavilyDiscoveryError,
+from obify.integrations.tavily import TavilySearchClient, tavily_search
+from obify.research.providers.tavily import (
+    TavilyResearchError,
     TavilyResearchProvider,
     tavily_response_to_dossier,
-    tavily_search,
 )
-
-TavilyResearchError = TavilyDiscoveryError
 
 __all__ = [
     "TavilyResearchError",
     "TavilyResearchProvider",
+    "TavilySearchClient",
     "tavily_response_to_dossier",
     "tavily_search",
 ]

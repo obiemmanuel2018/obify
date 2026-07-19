@@ -63,6 +63,9 @@ def research_briefing(dossier: ResearchDossier | None) -> dict[str, Any] | None:
             _trim(item, 320) for item in dossier.visual_opportunities[:VISUAL_OPPORTUNITY_LIMIT]
         ),
         "requirement": dossier.metadata.get("requirement"),
+        "selected_opportunity_research_contract": dossier.metadata.get(
+            "selected_opportunity_research_contract"
+        ),
     }
 
 

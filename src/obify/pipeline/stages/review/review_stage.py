@@ -19,12 +19,24 @@ from obify.pipeline.strategy_handoff import (
     episode_strategy_from_state,
     episode_strategy_payload,
 )
+from obify.quality.market_creative_review import (
+    market_creative_review_findings,
+    market_creative_review_summary,
+)
+from obify.quality.opportunity_release import (
+    build_opportunity_release_report,
+    opportunity_release_findings,
+)
+from obify.quality.packaging_promise import (
+    build_packaging_to_promise_report,
+    packaging_to_promise_findings,
+)
 from obify.quality.promise_review import build_promise_review, promise_review_findings
 from obify.quality.strategy_review import (
     strategy_quality_from_state_artifacts,
     strategy_quality_review_findings,
 )
-from obify.intelligence.strategy_quality import strategy_quality_payload
+from obify.intelligence.strategy.strategy_quality import strategy_quality_payload
 from obify.quality.source_grounding import (
     build_source_grounding_report,
     source_grounding_findings,
@@ -66,6 +78,23 @@ class ReviewStage:
         context.manifests.write_json(source_grounding_path, source_grounding_report)
         emit_file_written(context, stage=self.name, kind="log", path=source_grounding_path)
         promise_review = build_promise_review(state)
+        packaging_promise = build_packaging_to_promise_report(state)
+        packaging_promise_path = context.cache.review_artifact(
+            "packaging-to-promise-validation"
+        )
+        context.manifests.write_json(packaging_promise_path, packaging_promise)
+        emit_file_written(
+            context, stage=self.name, kind="log", path=packaging_promise_path
+        )
+        opportunity_release = build_opportunity_release_report(state)
+        opportunity_release_path = context.cache.review_artifact(
+            "opportunity-release-gate"
+        )
+        context.manifests.write_json(opportunity_release_path, opportunity_release)
+        emit_file_written(
+            context, stage=self.name, kind="log", path=opportunity_release_path
+        )
+        market_creative_review = market_creative_review_summary(state)
         strategy_quality = strategy_quality_from_state_artifacts(state.artifacts)
         if strategy_quality is not None:
             strategy_quality_path = context.cache.review_artifact("strategy-quality")
@@ -79,6 +108,9 @@ class ReviewStage:
         base_findings = (
             *_findings(state, source_grounding_report),
             *promise_review_findings(promise_review),
+            *packaging_to_promise_findings(packaging_promise),
+            *opportunity_release_findings(opportunity_release),
+            *market_creative_review_findings(state),
             *strategy_quality_review_findings(strategy_quality),
         )
         emit_stage_activity(
@@ -127,8 +159,50 @@ class ReviewStage:
                 "promise_review_status": str(promise_review.get("status") or "unknown"),
                 "promise_review_summary": str(promise_review.get("summary") or ""),
                 "promise_review_checks": promise_review.get("checks", {}),
+                "packaging_promise_status": str(
+                    packaging_promise.get("status") or "unknown"
+                ),
+                "packaging_promise_ready": str(
+                    bool(packaging_promise.get("ready"))
+                ).lower(),
+                "packaging_promise_score": str(
+                    packaging_promise.get("score", 0)
+                ),
+                "packaging_promise_issue_count": str(
+                    packaging_promise.get("issue_count", 0)
+                ),
+                "packaging_promise_path": context.project.relative_path(
+                    packaging_promise_path
+                ),
+                "opportunity_release_status": str(
+                    opportunity_release.get("status") or "unknown"
+                ),
+                "opportunity_release_ready": str(
+                    bool(opportunity_release.get("ready"))
+                ).lower(),
+                "opportunity_release_score": str(
+                    opportunity_release.get("score", 0)
+                ),
+                "opportunity_release_issue_count": str(
+                    opportunity_release.get("issue_count", 0)
+                ),
+                "opportunity_release_path": context.project.relative_path(
+                    opportunity_release_path
+                ),
                 "strategy_opportunity_id": str(promise_review.get("strategy_opportunity_id") or ""),
                 "strategy_alignment_checks": promise_review.get("strategy_checks", {}),
+                "market_creative_status": str(
+                    market_creative_review.get("status") or ""
+                ),
+                "market_strategy_id": str(
+                    market_creative_review.get("strategy_id") or ""
+                ),
+                "market_decision_id": str(
+                    market_creative_review.get("market_decision_id") or ""
+                ),
+                "market_no_copying_required": str(
+                    bool(market_creative_review.get("no_copying_required"))
+                ).lower(),
                 "strategy_quality_status": strategy_quality.status
                 if strategy_quality
                 else "not_configured",

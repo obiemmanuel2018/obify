@@ -52,6 +52,8 @@ def episode_strategy_payload(brief: EpisodeStrategyBrief | None) -> dict[str, An
         "strategy_source": brief.metadata.get("strategy_source"),
         "strategy_sha256": brief.metadata.get("strategy_sha256"),
         "selection_policy": brief.metadata.get("selection_policy"),
+        "market_creative_strategy": brief.metadata.get("market_creative_strategy"),
+        "opportunity_preview_contract": brief.metadata.get("opportunity_preview_contract"),
     }
 
 
@@ -76,6 +78,10 @@ def strategy_alignment_contract(brief: EpisodeStrategyBrief | None) -> dict[str,
             "constraints": brief.constraints,
             "applicable_lessons": brief.applicable_lessons,
             "evidence_ids": brief.evidence_ids,
+            "market_creative_strategy": brief.metadata.get("market_creative_strategy"),
+            "opportunity_preview_contract": brief.metadata.get(
+                "opportunity_preview_contract"
+            ),
         }.items()
         if value not in (None, "", (), [], {})
     }
@@ -90,6 +96,9 @@ def strategy_creative_brief(brief: EpisodeStrategyBrief | None) -> dict[str, str
         if brief.visual_proof_opportunities
         else brief.thumbnail_concept
     )
+    market = _mapping(brief.metadata.get("market_creative_strategy"))
+    preview = _mapping(brief.metadata.get("opportunity_preview_contract"))
+    differentiation = _first_text(market.get("differentiation_requirements"))
     return {
         key: value
         for key, value in {
@@ -101,6 +110,10 @@ def strategy_creative_brief(brief: EpisodeStrategyBrief | None) -> dict[str, str
             "retention_promise": brief.payoff or brief.viewer_promise,
             "opening_contract": brief.opening_contract,
             "payoff": brief.payoff,
+            "market_differentiation": differentiation,
+            "market_strategy_id": str(brief.metadata.get("market_strategy_id") or ""),
+            "preview_id": str(preview.get("preview_id") or ""),
+            "preview_differentiation": str(preview.get("differentiation") or ""),
         }.items()
         if value
     }
@@ -109,10 +122,29 @@ def strategy_creative_brief(brief: EpisodeStrategyBrief | None) -> dict[str, str
 def strategy_handoff_metadata(brief: EpisodeStrategyBrief | None) -> dict[str, Any]:
     if brief is None:
         return {}
+    market = brief.metadata.get("market_creative_strategy")
+    preview = brief.metadata.get("opportunity_preview_contract")
     return {
         "episode_strategy": episode_strategy_payload(brief),
         "strategy_alignment": strategy_alignment_contract(brief),
         "strategy_opportunity_id": brief.opportunity_id,
+        **(
+            {
+                "market_creative_strategy": market,
+                "market_strategy_id": brief.metadata.get("market_strategy_id"),
+            }
+            if isinstance(market, dict)
+            else {}
+        ),
+        **(
+            {
+                "opportunity_preview_contract": preview,
+                "selected_preview_id": brief.metadata.get("selected_preview_id"),
+                "preview_handoff_applied": True,
+            }
+            if isinstance(preview, dict)
+            else {}
+        ),
     }
 
 
@@ -217,3 +249,16 @@ def _merge_strings(*values: Any) -> tuple[str, ...]:
         elif isinstance(value, (list, tuple)):
             merged.extend(str(item).strip() for item in value if str(item).strip())
     return tuple(dict.fromkeys(merged))
+
+
+def _first_text(value: Any) -> str:
+    if isinstance(value, (list, tuple)):
+        return next(
+            (
+                str(item).strip()
+                for item in value
+                if isinstance(item, str) and item.strip()
+            ),
+            "",
+        )
+    return ""

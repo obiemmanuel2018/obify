@@ -232,6 +232,8 @@ def _source_grounding_findings(findings: list[dict[str, Any]], report: dict[str,
         if not message:
             continue
         severity = "warning" if str(issue.get("severity") or "").strip().lower() == "warning" else "error"
+        if severity != "error" and issue.get("creator_action_required") is False:
+            continue
         _finding(
             findings,
             severity,

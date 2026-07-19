@@ -19,6 +19,13 @@ class OpportunityScorecard:
     confidence: float = 0.0
     duplicate_of: str | None = None
     duplicate_similarity: float | None = None
+    closest_reference_id: str | None = None
+    closest_reference_source: str | None = None
+    closest_reference_similarity: float | None = None
+    coverage_classification: str | None = None
+    coverage_reference_id: str | None = None
+    coverage_overlap: float | None = None
+    coverage_differentiation_terms: tuple[str, ...] = ()
     rationale: str = ""
 
 

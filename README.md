@@ -49,6 +49,22 @@ C:\Users\<you>\.config\obify\settings.yaml
 
 That file is where your API keys go. It is not saved into git.
 
+## Use Obify
+
+After setup, list the available CLI commands:
+
+```powershell
+.\obify.ps1 --help
+```
+
+When `obify` is installed on your PATH, you can also run:
+
+```powershell
+obify --help
+```
+
+The sections below show the normal channel and video workflow.
+
 ## Add Your Keys
 
 After setup, open:

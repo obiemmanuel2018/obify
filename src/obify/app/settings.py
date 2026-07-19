@@ -45,11 +45,20 @@ class TavilySettings:
 
 
 @dataclass(frozen=True)
+class YouTubePublicSettings:
+    api_key: str | None = field(default=None, repr=False)
+    search_request_limit: int = 100
+    data_request_limit: int = 1_000
+    record_ttl_days: int = 30
+    max_results_per_query: int = 25
+    max_pages_per_query: int = 1
+    approval_path: Path | None = None
+
+
+@dataclass(frozen=True)
 class YouTubeSettings:
-    quota_limit: int = 1_000
     max_retries: int = 3
-    lookback_days: int = 7
-    include_traffic_sources: bool = True
+    public: YouTubePublicSettings = field(default_factory=YouTubePublicSettings)
 
 
 @dataclass(frozen=True)
@@ -113,15 +122,21 @@ def _ffmpeg_settings(raw: object) -> FFmpegSettings:
     unknown = sorted(set(raw) - {"exe", "temp_dir"})
     if unknown:
         raise SettingsError("ffmpeg contains unsupported key(s): " + ", ".join(unknown))
-    return FFmpegSettings(exe=_optional_string(raw.get("exe"), "ffmpeg.exe"), temp_dir=_optional_path(raw.get("temp_dir")))
+    return FFmpegSettings(
+        exe=_optional_string(raw.get("exe"), "ffmpeg.exe"),
+        temp_dir=_optional_path(raw.get("temp_dir")),
+    )
 
 
 def _youtube_settings(raw: object) -> YouTubeSettings:
     if not isinstance(raw, dict):
         raise SettingsError("youtube must be a mapping")
+    # Accept retired private-sync keys as ignored input so existing settings
+    # continue to load after the feature removal.
     unknown = sorted(
         set(raw)
         - {
+            "public",
             "quota_limit",
             "max_retries",
             "lookback_days",
@@ -130,27 +145,74 @@ def _youtube_settings(raw: object) -> YouTubeSettings:
     )
     if unknown:
         raise SettingsError("youtube contains unsupported key(s): " + ", ".join(unknown))
-    include_traffic = raw.get("include_traffic_sources", True)
-    if not isinstance(include_traffic, bool):
-        raise SettingsError("youtube.include_traffic_sources must be a boolean")
     return YouTubeSettings(
-        quota_limit=_positive_int(
-            raw.get("quota_limit"),
-            default=1_000,
-            label="youtube.quota_limit",
-        ),
         max_retries=_non_negative_int(
             raw.get("max_retries"),
             default=3,
             label="youtube.max_retries",
         ),
-        lookback_days=_non_negative_int(
-            raw.get("lookback_days"),
-            default=7,
-            label="youtube.lookback_days",
-        ),
-        include_traffic_sources=include_traffic,
+        public=_youtube_public_settings(raw.get("public") or {}),
     )
+
+
+def _youtube_public_settings(raw: object) -> YouTubePublicSettings:
+    if not isinstance(raw, dict):
+        raise SettingsError("youtube.public must be a mapping")
+    unknown = sorted(
+        set(raw)
+        - {
+            "api_key",
+            "search_request_limit",
+            "data_request_limit",
+            "record_ttl_days",
+            "max_results_per_query",
+            "max_pages_per_query",
+            "approval_path",
+        }
+    )
+    if unknown:
+        raise SettingsError("youtube.public contains unsupported key(s): " + ", ".join(unknown))
+    api_key = _optional_string(raw.get("api_key"), "youtube.public.api_key")
+    environment_key = os.environ.get("OBIFY_YOUTUBE_PUBLIC_API_KEY")
+    if environment_key is not None:
+        api_key = _optional_string(environment_key, "OBIFY_YOUTUBE_PUBLIC_API_KEY")
+    record_ttl_days = _positive_int(
+        raw.get("record_ttl_days"), default=30, label="youtube.public.record_ttl_days"
+    )
+    if record_ttl_days > 30:
+        raise SettingsError("youtube.public.record_ttl_days must not exceed 30")
+    max_results = _positive_int(
+        raw.get("max_results_per_query"),
+        default=25,
+        label="youtube.public.max_results_per_query",
+    )
+    if max_results > 50:
+        raise SettingsError("youtube.public.max_results_per_query must not exceed 50")
+    max_pages = _positive_int(
+        raw.get("max_pages_per_query"),
+        default=1,
+        label="youtube.public.max_pages_per_query",
+    )
+    if max_pages > 10:
+        raise SettingsError("youtube.public.max_pages_per_query must not exceed 10")
+    return YouTubePublicSettings(
+        api_key=api_key,
+        search_request_limit=_positive_int(
+            raw.get("search_request_limit"),
+            default=100,
+            label="youtube.public.search_request_limit",
+        ),
+        data_request_limit=_positive_int(
+            raw.get("data_request_limit"),
+            default=1_000,
+            label="youtube.public.data_request_limit",
+        ),
+        record_ttl_days=record_ttl_days,
+        max_results_per_query=max_results,
+        max_pages_per_query=max_pages,
+        approval_path=_optional_path(raw.get("approval_path")),
+    )
+
 
 def _provider_settings(raw: object) -> ProviderSettings:
     if not isinstance(raw, dict):
@@ -160,9 +222,13 @@ def _provider_settings(raw: object) -> ProviderSettings:
         raise SettingsError("providers contains unsupported key(s): " + ", ".join(unknown))
     return ProviderSettings(
         fal=FalSettings(api_key=_provider_key(raw.get("fal") or {}, "providers.fal")),
-        elevenlabs=ElevenLabsSettings(api_key=_provider_key(raw.get("elevenlabs") or {}, "providers.elevenlabs")),
+        elevenlabs=ElevenLabsSettings(
+            api_key=_provider_key(raw.get("elevenlabs") or {}, "providers.elevenlabs")
+        ),
         openai=OpenAISettings(api_key=_provider_key(raw.get("openai") or {}, "providers.openai")),
-        anthropic=AnthropicSettings(api_key=_provider_key(raw.get("anthropic") or {}, "providers.anthropic")),
+        anthropic=AnthropicSettings(
+            api_key=_provider_key(raw.get("anthropic") or {}, "providers.anthropic")
+        ),
         tavily=TavilySettings(api_key=_provider_key(raw.get("tavily") or {}, "providers.tavily")),
     )
 

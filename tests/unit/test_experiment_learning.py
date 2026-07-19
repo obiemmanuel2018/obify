@@ -7,18 +7,18 @@ from click.testing import CliRunner
 
 from obify.app.cli.main import cli
 from obify.domain import CreativeVariant, StrategyLesson, VideoPerformanceSnapshot
-from obify.intelligence.experiments import (
+from obify.intelligence.channel.experiments import (
     conclude_experiment,
     create_experiment,
     load_experiments,
     refresh_learning_lifecycle,
 )
-from obify.intelligence.learning_store import (
+from obify.intelligence.channel.learning_store import (
     append_candidate_lessons,
     decide_strategy_lesson,
     load_strategy_lessons,
 )
-from obify.intelligence.performance import write_performance_snapshot
+from obify.intelligence.channel.performance import write_performance_snapshot
 from obify.storage import ChannelRef
 
 

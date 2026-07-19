@@ -5,6 +5,9 @@ from typing import Any, Literal, Protocol
 
 
 AgentRole = Literal[
+    "niche_strategist",
+    "market_researcher",
+    "opportunity_strategist",
     "plan_director",
     "producer",
     "story_editor",
@@ -80,7 +83,9 @@ class AgentResult:
         level: AgentMessageLevel = "info",
         code: str | None = None,
     ) -> "AgentResult":
-        return replace(self, messages=(*self.messages, AgentMessage(level=level, message=message, code=code)))
+        return replace(
+            self, messages=(*self.messages, AgentMessage(level=level, message=message, code=code))
+        )
 
     @property
     def has_errors(self) -> bool:

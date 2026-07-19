@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from obify.domain import ReviewFinding
 from obify.research.briefing import research_validation_issues
+from obify.quality.requirement_coverage import build_research_to_script_requirement_report
 from obify.research.source_alignment import claim_alignment_issues
 
 if TYPE_CHECKING:
@@ -18,6 +19,7 @@ def build_source_grounding_report(state: PipelineState) -> dict[str, Any]:
     required = _source_grounding_required(state, research_need)
     source_ids = _known_source_ids(state)
     claim_ids = _known_claim_ids(state)
+    requirement_coverage = build_research_to_script_requirement_report(state)
     issues: list[dict[str, Any]] = []
     checks: list[dict[str, Any]] = []
 
@@ -47,6 +49,41 @@ def build_source_grounding_report(state: PipelineState) -> dict[str, Any]:
                     )
                 )
 
+    for item in requirement_coverage.get("issues", ()):
+        if not isinstance(item, dict):
+            continue
+        segment_ids = _string_tuple(item.get("segment_ids"))
+        issues.append(
+            _issue(
+                "script_requirement",
+                str(item.get("code") or "selected_requirement_coverage"),
+                str(item.get("message") or "Selected evidence requirement issue."),
+                artifact_id=segment_ids[0] if segment_ids else None,
+                fix_hint=str(
+                    item.get("fix_hint")
+                    or "Inspect the research-to-script requirement coverage report."
+                ),
+                severity=str(item.get("severity") or "warning"),
+                metadata={
+                    "requirement_id": item.get("requirement_id"),
+                    "segment_ids": segment_ids,
+                },
+            )
+        )
+    checks.append(
+        _check(
+            "script",
+            "selected_requirement_coverage",
+            bool(requirement_coverage.get("ready")),
+            detail=(
+                f"status={requirement_coverage.get('status')} "
+                f"covered={requirement_coverage.get('covered_supported_count', 0)}/"
+                f"{requirement_coverage.get('supported_requirement_count', 0)}"
+            ),
+            required=bool(requirement_coverage.get("required")),
+        )
+    )
+
     checks.extend(_editorial_checks(state, required, source_ids, claim_ids, issues))
     checks.extend(_script_checks(state, required, source_ids, claim_ids, issues))
     checks.extend(_scene_checks(state, required, source_ids, claim_ids, issues))
@@ -62,6 +99,12 @@ def build_source_grounding_report(state: PipelineState) -> dict[str, Any]:
     )
     blocking_issues = _blocking_issues(issues)
     advisory_issues = _advisory_issues(issues)
+    creator_action_issues = tuple(
+        issue for issue in issues if issue.get("creator_action_required") is not False
+    )
+    internal_advisory_issues = tuple(
+        issue for issue in advisory_issues if issue.get("creator_action_required") is False
+    )
     status = "ready" if not blocking_issues else "blocked" if required else "advisory"
     return {
         "kind": "obify.v2.source_grounding_report",
@@ -75,8 +118,11 @@ def build_source_grounding_report(state: PipelineState) -> dict[str, Any]:
         "issue_count": len(issues),
         "blocking_issue_count": len(blocking_issues),
         "advisory_issue_count": len(advisory_issues),
+        "creator_action_issue_count": len(creator_action_issues),
+        "internal_advisory_issue_count": len(internal_advisory_issues),
         "checks": tuple(checks),
         "issues": tuple(issues),
+        "selected_requirement_coverage": requirement_coverage,
     }
 
 
@@ -88,6 +134,8 @@ def source_grounding_findings(report: dict[str, Any]) -> tuple[ReviewFinding, ..
         if not isinstance(issue, dict):
             continue
         severity = _issue_severity(issue, required=bool(report.get("required")))
+        if severity != "error" and issue.get("creator_action_required") is False:
+            continue
         findings.append(
             ReviewFinding(
                 severity="error" if severity == "error" else "warning",
@@ -358,6 +406,7 @@ def _validate_evidence(
                     ),
                     text=text,
                     severity=severity,
+                    creator_action_required=severity == "error",
                     metadata={
                         "claim_id": issue["claim_id"],
                         "alignment_score": issue["score"],
@@ -381,6 +430,15 @@ def _producer_ok(state: PipelineState, research_need: str, required: bool) -> bo
 
 
 def _research_need(state: PipelineState) -> str:
+    if (
+        state.research is not None
+        and isinstance(state.research.metadata, dict)
+        and isinstance(
+            state.research.metadata.get("selected_opportunity_research_contract"),
+            dict,
+        )
+    ):
+        return "standard"
     if state.production_brief is None:
         return "none"
     return str(state.production_brief.research_need or "none").strip().lower()
@@ -539,6 +597,7 @@ def _issue(
     fix_hint: str | None = None,
     text: str | None = None,
     severity: str | None = None,
+    creator_action_required: bool | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
@@ -546,6 +605,11 @@ def _issue(
         "code": code,
         "message": message,
         **({"severity": severity} if severity else {}),
+        **(
+            {"creator_action_required": creator_action_required}
+            if creator_action_required is not None
+            else {}
+        ),
         **({"artifact_id": artifact_id} if artifact_id else {}),
         **({"scene_id": scene_id} if scene_id else {}),
         **({"fix_hint": fix_hint} if fix_hint else {}),

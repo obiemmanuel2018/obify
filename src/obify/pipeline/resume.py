@@ -17,6 +17,8 @@ STANDARD_PRODUCTION_STAGE_ORDER: tuple[str, ...] = (
     "scene",
     "evidence_binder",
     "upload_package",
+    "preproduction_checkpoint",
+    "preproduction_approval",
     "voiceover_direction",
     "voiceover",
     "timing",
@@ -214,6 +216,8 @@ def _stage_is_complete(state: PipelineState, stage_name: str) -> bool:
         "scene": lambda item: bool(item.scenes),
         "evidence_binder": _evidence_binder_is_complete,
         "upload_package": lambda item: item.publish_package is not None,
+        "preproduction_checkpoint": lambda item: "preproduction_checkpoint" in item.artifacts,
+        "preproduction_approval": _preproduction_approval_is_complete,
         "voiceover_direction": lambda item: item.voiceover_chunks is not None,
         "voiceover": lambda item: item.timing is not None and item.timing.voiceover is not None,
         "timing": lambda item: item.timing is not None and bool(item.timing.cues),
@@ -259,6 +263,21 @@ def _evidence_binder_is_complete(state: PipelineState) -> bool:
     if "evidence_binder" in state.artifacts:
         return True
     return state.voiceover_chunks is not None or state.timing is not None
+
+
+def _preproduction_approval_is_complete(state: PipelineState) -> bool:
+    checkpoint = state.artifacts.get("preproduction_checkpoint")
+    if not isinstance(checkpoint, dict):
+        return False
+    if checkpoint.get("approval_required") is not True:
+        return True
+    decision = state.artifacts.get("preproduction_approval")
+    return (
+        isinstance(decision, dict)
+        and decision.get("decision") == "approved"
+        and decision.get("approved") is True
+        and decision.get("checkpoint_fingerprint") == checkpoint.get("fingerprint")
+    )
 
 
 def _has_sound_requests(state: PipelineState) -> bool:

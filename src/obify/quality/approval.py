@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
+from obify.quality.opportunity_release import build_opportunity_release_report
 from obify.research import research_validation_issues
 
 
@@ -321,6 +322,12 @@ def _policy_blockers(state: PipelineState, *, gate: dict[str, Any], policy: Publ
         blockers.append("Visual quality review approval is required.")
     if policy.require_source_grounding:
         blockers.extend(_source_grounding_blockers(state))
+    opportunity_release = build_opportunity_release_report(state)
+    if opportunity_release.get("required") and not opportunity_release.get("ready"):
+        blockers.append(
+            "End-to-end opportunity release gate is blocked: "
+            f"{opportunity_release.get('summary') or 'resolve the release report.'}"
+        )
     return blockers
 
 
@@ -336,6 +343,7 @@ def _readiness_checks(
     reviewer_status = _quality_reviewer_status(state) or "not_configured"
     media_preflight = gate.get("media_preflight_ready")
     source_grounding = _source_grounding_status(state)
+    opportunity_release = build_opportunity_release_report(state)
     return (
         _readiness_check(
             "final_assembly",
@@ -414,6 +422,16 @@ def _readiness_checks(
             required=policy.enforce_quality_reviewer,
             passed=reviewer_status == "approved",
             detail=reviewer_status,
+        ),
+        _readiness_check(
+            "opportunity_release",
+            "Selected opportunity survived the production handoff",
+            required=bool(opportunity_release.get("required")),
+            passed=bool(opportunity_release.get("ready")),
+            detail=(
+                f"status={opportunity_release.get('status', 'not_applicable')} "
+                f"score={opportunity_release.get('score', 1.0)}"
+            ),
         ),
         _readiness_check(
             "source_grounding",

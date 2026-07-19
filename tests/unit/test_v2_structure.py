@@ -11590,7 +11590,7 @@ def test_v2_agent_registry_runs_creative_intent_by_role() -> None:
 
 
 
-def test_public_cli_discover_ideas_can_create_episode_from_selected_topic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_public_cli_discover_web_ideas_can_create_episode_from_selected_topic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from obify.app.cli import commands as commands_module
     from obify.discovery import DiscoveryIdea, DiscoveryResult
 
@@ -11636,7 +11636,7 @@ def test_public_cli_discover_ideas_can_create_episode_from_selected_topic(tmp_pa
             "--content-root",
             str(tmp_path),
             "discover",
-            "ideas",
+            "web-ideas",
             "the-footnoted",
             "--prompt",
             "strange forgotten historical events",
@@ -11676,7 +11676,7 @@ def test_public_cli_discover_ideas_can_create_episode_from_selected_topic(tmp_pa
 
 
 def test_v2_tavily_discovery_provider_uses_supplied_search_query() -> None:
-    from obify.discovery.providers.tavily import TavilyTopicDiscoveryProvider
+    from obify.discovery.topics.tavily import TavilyTopicDiscoveryProvider
 
     captured: dict[str, object] = {}
 
@@ -11757,6 +11757,23 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     assert "docs/42-agent-role-model-recommendations.md" in channel_yaml
     assert "quality-first and balanced-cost examples" in channel_yaml
     assert "Keep true for default model-backed roles" in channel_yaml
+    preproduction = channel_config["quality"]["preproduction"]
+    assert preproduction["required"] == "auto"
+    assert preproduction["cost_forecast"] == {
+        "enabled": True,
+        "contingency_percent": 20,
+        "warning_limit_usd": None,
+        "hard_limit_usd": None,
+        "require_complete_pricing_for_hard_limit": True,
+        "pricing": {
+            "voice": {"provider": "elevenlabs", "per_1000_characters_usd": None},
+            "image": {"provider": "fal", "per_generation_usd": None},
+            "motion": {"provider": "depthflow", "per_second_usd": 0.0},
+            "music": {"provider": "elevenlabs", "per_minute_usd": None},
+            "sfx": {"provider": "elevenlabs", "per_generation_usd": None},
+            "review": {"provider": "openai", "per_asset_usd": None},
+        },
+    }
     assert channel_config["motion"]["enabled"] is True
     assert channel_config["motion"]["provider"] == "depthflow"
     assert "keep_provider_raw" not in channel_config["motion"]
@@ -11821,6 +11838,7 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
 
     assert channel_config["agents"]["roles"]["motion_director"] is True
     assert channel_config["agents"]["roles"]["publisher"] is True
+    assert channel_config["agents"]["roles"]["opportunity_strategist"] is True
     assert "upload copy, and thumbnail prompts" in channel_readme
     assert "Make The Video In Four Clear Steps" in channel_readme
     assert "obify publish videos/the-hidden-cost" not in channel_readme

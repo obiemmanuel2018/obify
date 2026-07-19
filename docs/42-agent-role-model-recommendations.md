@@ -8,6 +8,8 @@ For ready-to-paste YAML blocks, see [Agent preset snippets](43-agent-preset-snip
 
 Use the strongest creative model for roles that invent or protect the viewer promise:
 
+- `niche_strategist`: turns a broad interest into pre-channel angle hypotheses, then applies source-linked qualitative judgment after a public market scan.
+- `opportunity_strategist`: turns evidence-backed shortlist candidates into pre-selection title, thumbnail, hook, differentiation, and evidence previews.
 - `producer`: owns the premise, viewer promise, click trigger, research posture, and downstream creative brief.
 - `story_editor`: shapes reveal order, escalation, and the beat structure.
 - `retention_director`: turns the premise into open loops, viewer questions, and payoff pressure.

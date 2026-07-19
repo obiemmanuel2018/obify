@@ -12,6 +12,13 @@ from obify.research.contracts import ResearchProvider
 from obify.research.evidence import persist_evidence_packets
 from obify.research.manual import ManualResearchProvider
 from obify.research.normalizer import NORMALIZER_VERSION, normalize_research_dossier
+from obify.research.requirements import (
+    attach_selected_opportunity_research_contract,
+    build_selected_opportunity_research_contract,
+    selected_opportunity_research_contract_payload,
+    selected_opportunity_research_issues,
+    selected_opportunity_research_requirements,
+)
 
 
 ResearchMissingPolicy = Literal["placeholder", "block", "skip"]
@@ -71,7 +78,7 @@ class ResearchStage:
 
 @dataclass(frozen=True)
 class BriefResearchStage:
-    """Collect source-grounding research after Producer decides the episode needs it."""
+    """Collect and reconcile research after Producer defines the episode."""
 
     provider: ResearchProvider | None = None
     missing_policy: ResearchMissingPolicy = "placeholder"
@@ -83,26 +90,75 @@ class BriefResearchStage:
         need = requirement["need"]
         if need == "none":
             return state
-        if _research_is_source_grounded(state.research):
-            return state
-
         missing_policy = _missing_policy(context, self.missing_policy)
-        if self.provider is None:
-            if missing_policy == "block":
-                raise ResearchRequiredError(
-                    _missing_research_message(need, requirement, provider_configured=False)
+
+        if _research_is_source_grounded(state.research):
+            existing, contract_issues = _with_selected_research_contract(
+                context,
+                state.research,
+                state.production_brief,
+            )
+            if not contract_issues or self.provider is None:
+                if contract_issues and missing_policy == "block":
+                    raise ResearchRequiredError(_selected_contract_message(contract_issues))
+                persist_evidence_packets(
+                    context,
+                    existing,
+                    focus_text=_focus_text(context, state),
                 )
-            if state.research is not None:
-                return state
-            return state.with_research(_research_required_dossier(context, requirement))
+                return state.with_research(existing)
+
+        if self.provider is None:
+            if state.research is None:
+                candidate = _research_required_dossier(context, requirement)
+            else:
+                candidate = state.research
+            candidate, contract_issues = _with_selected_research_contract(
+                context,
+                candidate,
+                state.production_brief,
+            )
+            if missing_policy == "block":
+                if contract_issues:
+                    raise ResearchRequiredError(_selected_contract_message(contract_issues))
+                raise ResearchRequiredError(
+                    _missing_research_message(
+                        need,
+                        requirement,
+                        provider_configured=False,
+                    )
+                )
+            persist_evidence_packets(
+                context,
+                candidate,
+                focus_text=_focus_text(context, state),
+            )
+            return state.with_research(candidate)
 
         dossier = self.provider.research(context, state)
         if dossier is None:
+            candidate = state.research or _research_required_dossier(context, requirement)
+            candidate, contract_issues = _with_selected_research_contract(
+                context,
+                candidate,
+                state.production_brief,
+            )
             if missing_policy == "block":
-                raise ResearchRequiredError(_missing_research_message(need, requirement, provider_configured=True))
-            if state.research is not None:
-                return state
-            return state.with_research(_research_required_dossier(context, requirement))
+                if contract_issues:
+                    raise ResearchRequiredError(_selected_contract_message(contract_issues))
+                raise ResearchRequiredError(
+                    _missing_research_message(
+                        need,
+                        requirement,
+                        provider_configured=True,
+                    )
+                )
+            persist_evidence_packets(
+                context,
+                candidate,
+                focus_text=_focus_text(context, state),
+            )
+            return state.with_research(candidate)
 
         if self.normalize:
             emit_stage_activity(
@@ -112,9 +168,13 @@ class BriefResearchStage:
                 subject="converting report into claims and source IDs",
             )
         normalized = normalize_research_dossier(dossier) if self.normalize else dossier
-        validation_issues = research_validation_issues(normalized, required=True)
-        if validation_issues and missing_policy == "block":
-            raise ResearchRequiredError("Research dossier is not source-grounded enough: " + "; ".join(validation_issues))
+        generic_issues = research_validation_issues(normalized, required=True)
+        contract = build_selected_opportunity_research_contract(
+            state.production_brief,
+            normalized,
+        )
+        contract_issues = selected_opportunity_research_issues(contract)
+        validation_issues = tuple(dict.fromkeys((*generic_issues, *contract_issues)))
         enriched = _with_stage_metadata(
             normalized,
             provider_name=self.provider.name,
@@ -122,6 +182,15 @@ class BriefResearchStage:
             requirement=requirement,
             validation_issues=validation_issues,
         )
+        enriched = attach_selected_opportunity_research_contract(enriched, contract)
+        _persist_selected_research_contract(context, contract)
+        if validation_issues and missing_policy == "block":
+            if contract_issues:
+                raise ResearchRequiredError(_selected_contract_message(contract_issues))
+            raise ResearchRequiredError(
+                "Research dossier is not source-grounded enough: "
+                + "; ".join(validation_issues)
+            )
         emit_stage_activity(
             context,
             stage="brief_research",
@@ -129,9 +198,12 @@ class BriefResearchStage:
             subject="writing producer, script, and visual handoff packets",
             progress=f"sources={len(enriched.sources)} claims={len(enriched.claims)}",
         )
-        persist_evidence_packets(context, enriched, focus_text=_focus_text(context, state))
+        persist_evidence_packets(
+            context,
+            enriched,
+            focus_text=_focus_text(context, state),
+        )
         return state.with_research(enriched)
-
 
 def _with_stage_metadata(
     dossier: ResearchDossier,
@@ -162,6 +234,32 @@ def _with_stage_metadata(
     )
 
 
+def _with_selected_research_contract(
+    context: PipelineContext,
+    dossier: ResearchDossier,
+    brief: ProductionBrief | None,
+) -> tuple[ResearchDossier, tuple[str, ...]]:
+    contract = build_selected_opportunity_research_contract(brief, dossier)
+    enriched = attach_selected_opportunity_research_contract(dossier, contract)
+    _persist_selected_research_contract(context, contract)
+    return enriched, selected_opportunity_research_issues(contract)
+
+
+def _persist_selected_research_contract(context: PipelineContext, contract) -> None:
+    payload = selected_opportunity_research_contract_payload(contract)
+    if payload is None:
+        return
+    context.ensure_structure()
+    context.manifests.write_json(
+        context.cache.plan_artifact("selected-opportunity-research-contract"),
+        payload,
+    )
+
+
+def _selected_contract_message(issues: tuple[str, ...]) -> str:
+    return "Selected opportunity research contract is incomplete: " + "; ".join(issues)
+
+
 def _write_raw_research_artifact(context: PipelineContext):
     raw = context.settings.get("research_dossier")
     if raw is None and isinstance(context.settings.get("research"), dict):
@@ -188,6 +286,9 @@ def _focus_text(context: PipelineContext, state: PipelineState) -> str:
             context.settings.get("prompt"),
             context.settings.get("story_text"),
             state.production_brief.premise if state.production_brief is not None else None,
+            " ".join(
+                selected_opportunity_research_requirements(state.production_brief)
+            ),
         )
     ).strip()
 
@@ -197,6 +298,50 @@ def _research_need(context: PipelineContext, brief: ProductionBrief | None) -> s
 
 
 def _research_requirement(context: PipelineContext, brief: ProductionBrief | None) -> dict:
+    preview_contract = (
+        brief.metadata.get("opportunity_preview_contract")
+        if brief is not None and isinstance(brief.metadata, dict)
+        else None
+    )
+    preview_requirements = selected_opportunity_research_requirements(brief)
+    if isinstance(preview_contract, dict) and preview_requirements:
+        return {
+            "need": "standard",
+            "reasons": (
+                "creator-selected opportunity requires independent factual verification",
+            ),
+            "policy": "selected_opportunity_preview",
+            "opportunity_id": str(
+                preview_contract.get("opportunity_id")
+                or brief.metadata.get("strategy_opportunity_id")
+                or ""
+            ),
+            "preview_id": str(preview_contract.get("preview_id") or ""),
+            "evidence_map_id": str(preview_contract.get("evidence_map_id") or ""),
+            "selected_evidence_requirements": preview_requirements,
+        }
+    market_strategy = (
+        brief.metadata.get("market_creative_strategy")
+        if brief is not None and isinstance(brief.metadata, dict)
+        else None
+    )
+    if isinstance(market_strategy, dict):
+        requirements = market_strategy.get("research_requirements")
+        return {
+            "need": "standard",
+            "reasons": (
+                "selected market opportunity requires independent factual verification",
+            ),
+            "policy": "market_creative_strategy",
+            "market_strategy_id": str(market_strategy.get("strategy_id") or ""),
+            "market_research_requirements": tuple(
+                str(item)
+                for item in requirements
+                if isinstance(item, str) and item.strip()
+            )
+            if isinstance(requirements, (list, tuple))
+            else (),
+        }
     if brief is not None and brief.research_need != "none":
         return {
             "need": brief.research_need,

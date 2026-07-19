@@ -19,6 +19,8 @@ from obify.domain import (
     ContinuityPlan,
     EditorialPlan,
     EpisodePlan,
+    EpisodeStrategyBrief,
+    MarketCreativeStrategy,
     MotionPlan,
     ProductionBrief,
     PublishPackage,
@@ -29,6 +31,7 @@ from obify.domain import (
     ScenePlan,
     ScriptPlan,
     ScriptSegment,
+    StrategyQualityReport,
     TimingPlan,
     VoiceoverAlignment,
     VoiceoverChunkPlan,
@@ -61,6 +64,14 @@ PLAN_ATTRS: tuple[tuple[str, str], ...] = (
     ("approval", "approval-record"),
     ("publish_package", "publish-package"),
 )
+
+
+PERSISTED_ARTIFACTS_PLAN = "pipeline-artifacts"
+ARTIFACT_LOADERS: dict[str, type[Any]] = {
+    "episode_strategy_brief": EpisodeStrategyBrief,
+    "market_creative_strategy": MarketCreativeStrategy,
+    "strategy_quality_report": StrategyQualityReport,
+}
 
 
 PLAN_LOADERS: tuple[tuple[str, str, type[Any]], ...] = (
@@ -165,6 +176,24 @@ def load_state_from_plans(context: PipelineContext) -> PipelineState:
             continue
         value = _dataclass_from_dict(model, _read_json(path))
         state = _state_with_attr(state, attr, value)
+    artifacts_path = context.cache.plan_artifact(PERSISTED_ARTIFACTS_PLAN)
+    if artifacts_path.exists():
+        artifact_payload = _read_json(artifacts_path)
+        raw_artifacts = (
+            artifact_payload.get("artifacts")
+            if isinstance(artifact_payload, dict)
+            else None
+        )
+        if not isinstance(raw_artifacts, dict):
+            raise PipelineRehydrationError(
+                f"{artifacts_path} must contain an artifacts mapping."
+            )
+        for name, value in raw_artifacts.items():
+            model = ARTIFACT_LOADERS.get(str(name))
+            if model is not None and isinstance(value, dict):
+                value = _dataclass_from_dict(model, value)
+            state = state.with_artifact(str(name), value)
+
     character_reference_path = context.cache.plan_artifact("character-reference-plan")
     if character_reference_path.exists():
         character_reference = _read_json(character_reference_path)
@@ -221,6 +250,16 @@ def _write_plan_snapshots(context: PipelineContext, state: PipelineState, *, pru
                 research_sources = context.project.root / "research-sources.md"
                 if research_sources.exists():
                     research_sources.unlink()
+
+
+    artifacts_path = context.cache.plan_artifact(PERSISTED_ARTIFACTS_PLAN)
+    if state.artifacts:
+        context.manifests.write_json(
+            artifacts_path,
+            {"artifacts": state.artifacts},
+        )
+    elif prune_missing and artifacts_path.exists():
+        artifacts_path.unlink()
 
 
 def _write_pipeline_state(context: PipelineContext, state: PipelineState, *, stage_name: str) -> None:
@@ -576,7 +615,12 @@ def _available_plan_names(context: PipelineContext) -> tuple[str, ...]:
     plans_dir = context.project.plans_dir
     if not plans_dir.exists():
         return ()
-    return tuple(path.name for path in sorted(plans_dir.glob("*.json")))
+    internal_names = {f"{PERSISTED_ARTIFACTS_PLAN}.json"}
+    return tuple(
+        path.name
+        for path in sorted(plans_dir.glob("*.json"))
+        if path.name not in internal_names
+    )
 
 
 def _read_json(path: Path) -> dict[str, Any]:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import queue
 import threading
+from dataclasses import replace
+from time import monotonic
 from typing import Any
 
 from obify.agents.base import AgentInput, AgentResult, AgentRole, CreativeAgent
@@ -12,6 +14,7 @@ def run_agent_with_timeout(agent: CreativeAgent, inputs: AgentInput, *, timeout_
     """Run an agent with a hard timeout so providers cannot freeze a pipeline stage."""
 
     results: queue.Queue[AgentResult | BaseException] = queue.Queue(maxsize=1)
+    started_at = monotonic()
 
     def target() -> None:
         try:
@@ -29,7 +32,14 @@ def run_agent_with_timeout(agent: CreativeAgent, inputs: AgentInput, *, timeout_
         raise result
     if not isinstance(result, AgentResult):
         raise AgentContractError(f"{inputs.role} agent must return AgentResult.")
-    return result
+    return replace(
+        result,
+        metadata={
+            **result.metadata,
+            "runtime_timeout_sec": float(timeout_sec),
+            "runtime_elapsed_sec": round(monotonic() - started_at, 3),
+        },
+    )
 
 
 DEFAULT_AGENT_TIMEOUT_SEC = 1800.0

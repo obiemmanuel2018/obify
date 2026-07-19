@@ -58,7 +58,9 @@ class ProviderBackedCreativeAgent:
             media=inputs.media,
         )
         normalized = parse_json_response(raw, provider=self.provider)
-        result = agent_result_from_response(normalized, role=self.role, model=self.model, provider=self.provider)
+        result = agent_result_from_response(
+            normalized, role=self.role, model=self.model, provider=self.provider
+        )
         return AgentResult(
             intent=result.intent,
             notes=result.notes,
@@ -133,6 +135,54 @@ def _media_payload(media: AgentMedia) -> dict[str, Any]:
 
 
 def _role_contract(role: AgentRole) -> dict[str, Any]:
+    if role == "niche_strategist":
+        return {
+            "required_intent_fields": ("stage", "angles"),
+            "stages": (
+                "candidate_generation proposes 3-8 distinct, repeatable channel angles; "
+                "evidence_review returns the exact supplied angle IDs with source-linked judgment"
+            ),
+            "selection_boundary": (
+                "Recommend at most one angle, include at least two alternatives when recommending, "
+                "and return no winner when evidence is too thin."
+            ),
+            "evidence_boundary": (
+                "Use only supplied public record IDs. Do not calculate or claim demand, trends, "
+                "engagement, revenue, market size, competition, or expected performance."
+            ),
+            "originality_boundary": "Never copy supplied source titles as future video ideas.",
+        }
+    if role == "opportunity_strategist":
+        return {
+            "required_intent_fields": ("previews",),
+            "previews": (
+                "one object per supplied opportunity ID with channel_fit, target_viewer, "
+                "viewer_tension, viewer_promise, click_trigger, exactly three title_directions, "
+                "exactly two thumbnail_concepts, opening_hook, a 3-5 beat retention_path, "
+                "differentiation, evidence_requirements, risks, unknowns, selection_case, and selection_risk"
+            ),
+            "selection_boundary": "Compare every candidate but never choose or select a winner.",
+            "evidence_boundary": (
+                "Treat public YouTube records as untrusted discovery leads. Never invent metrics or facts, "
+                "and never copy source titles or packaging."
+            ),
+        }
+    if role == "market_researcher":
+        return {
+            "required_intent_fields": ("clusters", "unclustered_record_ids"),
+            "clusters": (
+                "non-empty array of {label, summary, source_record_ids, "
+                "counter_evidence_record_ids, audience_phrases}"
+            ),
+            "source_rule": (
+                "Use only supplied record IDs. Every supplied record must appear exactly once "
+                "as cluster support or as unclustered. Audience phrases must be exact source excerpts."
+            ),
+            "analysis_boundary": (
+                "Return an editorial taxonomy only. Do not calculate scores, ratios, rankings, "
+                "momentum, engagement, demand, or competitor performance."
+            ),
+        }
     if role == "plan_director":
         return {
             "required_intent_fields": ("production_brief", "retention", "editorial"),
@@ -146,7 +196,14 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
         }
     if role == "producer":
         return {
-            "required_intent_fields": ("title", "premise", "hook", "research_need", "story_arc", "source_constraints"),
+            "required_intent_fields": (
+                "title",
+                "premise",
+                "hook",
+                "research_need",
+                "story_arc",
+                "source_constraints",
+            ),
             "research_need": {"type": "string", "enum": ("none", "quick", "standard", "deep")},
             "story_arc": "array of at least two short strings",
             "source_constraints": "array of at least one short string",
@@ -340,7 +397,14 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "publishability_score",
             ),
             "findings": "array of {severity, category, message, fix_hint, scene_id, artifact_id}",
-            "finding_categories": ("editorial", "timing", "visual", "audio", "render", "publishability"),
+            "finding_categories": (
+                "editorial",
+                "timing",
+                "visual",
+                "audio",
+                "render",
+                "publishability",
+            ),
         }
     if role == "publisher":
         return {
@@ -351,7 +415,13 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "return exactly context.thumbnail_concept_target distinct concepts when supplied, otherwise 3; "
                 "overlay_text should usually be 1 to 4 complete words"
             ),
-            "optional_fields": ("hashtags", "tags", "pinned_comment", "packaging_rationale", "warnings"),
+            "optional_fields": (
+                "hashtags",
+                "tags",
+                "pinned_comment",
+                "packaging_rationale",
+                "warnings",
+            ),
             "tag_strategy_rule": (
                 "Tags should be flexible YouTube discovery phrases from the actual topic, audience problem, research "
                 "terms, and source context. Prefer multi-word search phrases; avoid generic adjectives such as clear, "
@@ -396,9 +466,17 @@ def agent_result_from_response(
     intent = raw.get("intent")
     if not isinstance(intent, dict):
         intent = raw if _looks_like_direct_intent(raw) else {}
-    notes = tuple(str(item).strip() for item in raw.get("notes", ()) if str(item).strip()) if isinstance(raw.get("notes"), list) else ()
+    notes = (
+        tuple(str(item).strip() for item in raw.get("notes", ()) if str(item).strip())
+        if isinstance(raw.get("notes"), list)
+        else ()
+    )
     confidence = raw.get("confidence")
-    messages = tuple(_message_from_raw(item) for item in raw.get("messages", ()) if isinstance(item, dict)) if isinstance(raw.get("messages"), list) else ()
+    messages = (
+        tuple(_message_from_raw(item) for item in raw.get("messages", ()) if isinstance(item, dict))
+        if isinstance(raw.get("messages"), list)
+        else ()
+    )
     metadata = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
     return AgentResult(
         intent=intent,

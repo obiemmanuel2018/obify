@@ -43,6 +43,48 @@ from obify.domain.experiments import (
     VariantKind,
 )
 from obify.domain.episode import EpisodePlan
+from obify.domain.market_decisions import (
+    MarketOpportunityDecisionArtifact,
+    OpportunityCandidateAssessment,
+)
+from obify.domain.market_creative import (
+    MarketCreativeStrategy,
+    MarketReferenceLead,
+)
+from obify.domain.niche_discovery import (
+    NicheAngle,
+    NicheDiscoveryBrief,
+    NicheDiscoveryReport,
+    NicheDiscoveryStatus,
+)
+from obify.domain.opportunity_preview import (
+    OpportunityPreview,
+    OpportunityPreviewSet,
+    OpportunityPreviewStatus,
+    OpportunityThumbnailPreview,
+)
+from obify.domain.market_operations import (
+    MarketCleanupAction,
+    MarketCleanupReport,
+    MarketOperationsAlert,
+    MarketOperationsEvent,
+    MarketOperationsPolicy,
+    MarketOperationsStatus,
+    MarketQuotaUsage,
+    MarketRefreshJob,
+    MarketWatchEntry,
+)
+from obify.domain.market_validation import (
+    MarketCalibrationBand,
+    MarketCalibrationReport,
+    MarketCalibrationVersion,
+    MarketDecisionReplayFixture,
+    MarketPilotOutcome,
+    MarketReplayCandidate,
+    MarketStabilityReport,
+    MarketStabilityScenario,
+    MarketValidationReport,
+)
 from obify.domain.motion import (
     MotionClip,
     MotionPlan,
@@ -71,9 +113,13 @@ from obify.domain.strategy_quality import (
 )
 from obify.domain.research import (
     ResearchClaim,
+    ResearchContractStatus,
     ResearchDossier,
     ResearchEvidencePacket,
+    ResearchRequirementResolution,
+    ResearchRequirementStatus,
     ResearchSource,
+    SelectedOpportunityResearchContract,
 )
 from obify.domain.retention import RetentionPlan, RetentionSceneBeat
 from obify.domain.render import AssemblyPlan, RenderJob, RenderPlan
@@ -121,6 +167,27 @@ __all__ = [
     "LearningEventType",
     "LearningPattern",
     "LearningReport",
+    "MarketCalibrationBand",
+    "MarketCalibrationReport",
+    "MarketCalibrationVersion",
+    "MarketCleanupAction",
+    "MarketCleanupReport",
+    "MarketCreativeStrategy",
+    "MarketDecisionReplayFixture",
+    "MarketOperationsAlert",
+    "MarketOperationsEvent",
+    "MarketOperationsPolicy",
+    "MarketOperationsStatus",
+    "MarketOpportunityDecisionArtifact",
+    "MarketPilotOutcome",
+    "MarketQuotaUsage",
+    "MarketReferenceLead",
+    "MarketRefreshJob",
+    "MarketReplayCandidate",
+    "MarketStabilityReport",
+    "MarketWatchEntry",
+    "MarketStabilityScenario",
+    "MarketValidationReport",
     "VariantKind",
     "EditorialBeat",
     "EditorialPlan",
@@ -134,19 +201,32 @@ __all__ = [
     "MotionProviderResult",
     "MotionQualityReport",
     "MotionSegment",
+    "NicheAngle",
+    "NicheDiscoveryBrief",
+    "NicheDiscoveryReport",
+    "NicheDiscoveryStatus",
     "NextVideoQueue",
     "MemoryItemStatus",
     "PackagingPattern",
+    "OpportunityCandidateAssessment",
+    "OpportunityPreview",
+    "OpportunityPreviewSet",
+    "OpportunityPreviewStatus",
     "OpportunityScorecard",
+    "OpportunityThumbnailPreview",
     "PerformanceBaseline",
     "ProductionBrief",
     "PublishChapter",
     "PublishPackage",
     "ThumbnailCandidate",
     "ResearchClaim",
+    "ResearchContractStatus",
     "ResearchDossier",
     "ResearchEvidencePacket",
+    "ResearchRequirementResolution",
+    "ResearchRequirementStatus",
     "ResearchSource",
+    "SelectedOpportunityResearchContract",
     "RetentionPlan",
     "RetentionLesson",
     "RetentionSceneBeat",

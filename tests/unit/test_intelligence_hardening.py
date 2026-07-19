@@ -6,19 +6,19 @@ from pathlib import Path
 import yaml
 
 from obify.domain import StrategyLesson, VideoPerformanceSnapshot
-from obify.intelligence.hardening import (
+from obify.intelligence.shared.hardening import (
     IntelligenceLimits,
     audit_intelligence_channel,
     build_pilot_readiness_report,
     migrate_intelligence_documents,
     recover_intelligence_store,
 )
-from obify.intelligence.learning_store import (
+from obify.intelligence.channel.learning_store import (
     append_candidate_lessons,
     decide_strategy_lesson,
     load_strategy_lessons,
 )
-from obify.intelligence.performance import write_performance_snapshot
+from obify.intelligence.channel.performance import write_performance_snapshot
 from obify.storage import ChannelRef
 
 

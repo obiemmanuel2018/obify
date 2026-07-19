@@ -11,7 +11,7 @@ strategy lessons automatically. Those remain explicit operator actions.
 
 1. Register the hypothesis and creative variants before evaluating the result.
 2. Publish the deployed variant through the existing production/upload process.
-3. Import a comparable YouTube Studio CSV or explicitly run optional API sync.
+3. Import a comparable YouTube Studio CSV.
 4. Conclude the experiment against one immutable performance snapshot.
 5. Review the generated candidate or revised lesson.
 6. Explicitly accept a lesson before it can influence creative production.
@@ -139,8 +139,9 @@ content-addressed. Each event records previous/new confidence and sample size,
 evidence IDs, experiment IDs, event type, and the human-readable reason for the
 change.
 
-## Next Phase
+## Phase 20 Follow-Through
 
-Phase 20 is Operational Hardening. It adds schema migration coverage,
-compatibility and cache recovery, provider contract tests, performance limits,
-security review, an operator runbook, and a measured real-channel pilot.
+Operational hardening is complete. It adds bounded document loading, schema
+migration, validated cache recovery, provider contract coverage, a security
+review, dry-run maintenance commands, and a pilot-readiness report. The next
+step is a real-channel dry-run pilot, not another implementation phase.

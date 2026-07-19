@@ -270,20 +270,106 @@ class PublisherIntentOutput(BaseModel):
     tags: list[str] = Field(default_factory=list)
     pinned_comment: str | None = None
     viewer_promise: str | None = None
-    psychology_angle: Literal[
-        "identity_tension",
-        "contradiction",
-        "hidden_mechanism",
-        "relief_promise",
-        "mistake_correction",
-        "unfinished_question",
-    ] | None = None
+    psychology_angle: (
+        Literal[
+            "identity_tension",
+            "contradiction",
+            "hidden_mechanism",
+            "relief_promise",
+            "mistake_correction",
+            "unfinished_question",
+        ]
+        | None
+    ) = None
     click_trigger: str | None = None
     title_thumbnail_pairing: str | None = None
     ctr_risk: Literal["low", "medium", "high"] | None = None
     ctr_risk_reason: str | None = None
     packaging_rationale: str | None = None
     warnings: list[str] = Field(default_factory=list)
+
+
+class OpportunityThumbnailPreviewOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    overlay_text: str
+    visual_direction: str
+    title_pairing: str
+
+
+class OpportunityPreviewIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    opportunity_id: str
+    channel_fit: str
+    target_viewer: str
+    viewer_tension: str
+    viewer_promise: str
+    click_trigger: str
+    title_directions: list[str] = Field(min_length=3, max_length=3)
+    thumbnail_concepts: list[OpportunityThumbnailPreviewOutput] = Field(min_length=2, max_length=2)
+    opening_hook: str
+    retention_path: list[str] = Field(min_length=3, max_length=5)
+    differentiation: str
+    evidence_requirements: list[str] = Field(min_length=2)
+    creative_risks: list[str] = Field(default_factory=list)
+    unknowns: list[str] = Field(default_factory=list)
+    selection_case: str
+    selection_risk: str
+
+
+class NicheAngleIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    angle_id: str
+    name: str
+    niche: str
+    target_audience: str
+    channel_promise: str
+    differentiation: str
+    seed_queries: list[str] = Field(min_length=1, max_length=3)
+    content_pillars: list[str] = Field(min_length=3, max_length=6)
+    first_video_ideas: list[str] = Field(min_length=5, max_length=12)
+    suggested_channel_names: list[str] = Field(min_length=1, max_length=5)
+    production_format: str
+    production_fit: str
+    risks: list[str] = Field(default_factory=list)
+    evidence_record_ids: list[str] = Field(default_factory=list)
+    evidence_summary: str = ""
+    unknowns: list[str] = Field(default_factory=list)
+
+
+class NicheStrategistIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stage: Literal["candidate_generation", "evidence_review"]
+    angles: list[NicheAngleIntentOutput] = Field(min_length=3, max_length=8)
+    recommended_angle_id: str | None = None
+    alternative_angle_ids: list[str] = Field(default_factory=list)
+    recommendation_rationale: str = ""
+    unknowns: list[str] = Field(default_factory=list)
+
+class OpportunityStrategistIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    previews: list[OpportunityPreviewIntentOutput] = Field(min_length=1, max_length=5)
+
+
+class MarketTopicClusterOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str
+    summary: str
+    source_record_ids: list[str] = Field(min_length=1)
+    counter_evidence_record_ids: list[str] = Field(default_factory=list)
+    audience_phrases: list[str] = Field(default_factory=list)
+
+
+class MarketResearcherIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clusters: list[MarketTopicClusterOutput] = Field(min_length=1)
+    unclustered_record_ids: list[str] = Field(default_factory=list)
 
 
 class SoundDirectorMusicBedOutput(BaseModel):
@@ -422,7 +508,11 @@ class MotionDirectorAgentOutput(AgentOutputBase):
             "intent": {
                 "provider": value["provider"],
                 "clip_directions": value["clip_directions"],
-                **({"overall_direction": value["overall_direction"]} if "overall_direction" in value else {}),
+                **(
+                    {"overall_direction": value["overall_direction"]}
+                    if "overall_direction" in value
+                    else {}
+                ),
             },
             "notes": value.get("notes", []),
             "messages": value.get("messages", []),
@@ -443,6 +533,17 @@ class PublisherAgentOutput(AgentOutputBase):
     intent: PublisherIntentOutput
 
 
+class NicheStrategistAgentOutput(AgentOutputBase):
+    intent: NicheStrategistIntentOutput
+
+class MarketResearcherAgentOutput(AgentOutputBase):
+    intent: MarketResearcherIntentOutput
+
+
+class OpportunityStrategistAgentOutput(AgentOutputBase):
+    intent: OpportunityStrategistIntentOutput
+
+
 class GenericAgentOutput(AgentOutputBase):
     intent: dict[str, Any] = Field(default_factory=dict)
 
@@ -450,6 +551,12 @@ class GenericAgentOutput(AgentOutputBase):
 def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
     """Return the native provider structured-output model for an Obify agent role."""
 
+    if role == "niche_strategist":
+        return NicheStrategistAgentOutput
+    if role == "market_researcher":
+        return MarketResearcherAgentOutput
+    if role == "opportunity_strategist":
+        return OpportunityStrategistAgentOutput
     if role == "plan_director":
         return PlanDirectorAgentOutput
     if role == "producer":

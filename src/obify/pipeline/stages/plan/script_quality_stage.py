@@ -10,7 +10,7 @@ from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 from obify.quality.script_quality import build_script_quality_report, script_quality_improved
 from obify.research.briefing import research_briefing
-from obify.research.evidence import evidence_packet_for_role
+from obify.research.evidence import evidence_packet_for_role, evidence_packet_handoff_metadata
 
 
 @dataclass(frozen=True)
@@ -80,6 +80,7 @@ class ScriptQualityStage:
     ) -> tuple[ScriptPlan | None, dict[str, Any] | None]:
         if self.agents is None or self.agents.get("scene_writer") is None:
             return None, None
+        research_packet = evidence_packet_for_role(state.research, "scene_writer")
         try:
             result = run_agent_with_timeout(
                 self.agents.get("scene_writer"),  # type: ignore[arg-type]
@@ -94,7 +95,7 @@ class ScriptQualityStage:
                         "script": _script_payload(state.script),
                         "script_quality": report,
                         "research": research_briefing(state.research),
-                        "research_packet": evidence_packet_for_role(state.research, "scene_writer"),
+                        "research_packet": research_packet,
                         "settings": context.settings,
                     },
                     constraints=(
@@ -117,7 +118,9 @@ class ScriptQualityStage:
                     synopsis=script.synopsis,
                     segments=script.segments,
                     metadata={
+                        **state.script.metadata,
                         **script.metadata,
+                        **evidence_packet_handoff_metadata(research_packet),
                         **agent_trace_metadata(result, role="scene_writer", source="scene_writer_script_quality_rewrite"),
                     },
                 ),

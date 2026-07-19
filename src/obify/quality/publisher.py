@@ -3,7 +3,7 @@ from __future__ import annotations
 import shutil
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from obify.agents import (
     AgentContractError,
@@ -14,6 +14,7 @@ from obify.agents import (
     agent_trace_metadata,
     validated_intent,
 )
+from obify.agents.runtime import agent_timeout_sec, run_agent_with_timeout
 from obify.domain import (
     EpisodeStrategyBrief,
     PublishChapter,
@@ -532,6 +533,18 @@ def _markdown_preserve_linebreaks(value: str) -> str:
     return "\n".join(f"{line}  " if line else "" for line in lines)
 
 
+def _run_publisher_agent(
+    context: PipelineContext,
+    agents: AgentRegistry,
+    inputs: AgentInput,
+) -> AgentResult:
+    return run_agent_with_timeout(
+        agents.require("publisher"),
+        inputs,
+        timeout_sec=agent_timeout_sec(context.settings, "publisher"),
+    )
+
+
 def _agent_enhanced_package(
     context: PipelineContext,
     state: PipelineState,
@@ -544,7 +557,7 @@ def _agent_enhanced_package(
         publish_config = _publish_config(context)
         thumbnail_concept_target = _thumbnail_concept_target(publish_config)
         agent_input = _publisher_agent_input(context, state, package)
-        result = agents.run(agent_input)
+        result = _run_publisher_agent(context, agents, agent_input)
     except Exception as exc:
         if publisher_role_enabled(context.settings):
             raise PublishPackageError(
@@ -592,14 +605,40 @@ def _agent_enhanced_package(
             publish_config=publish_config,
             thumbnail_concept_target=thumbnail_concept_target,
         )
-        package_findings = _publisher_package_quality_findings(updated)
-        if intent_findings or package_findings:
-            updated = _package_with_metadata(
+        final_findings = _publisher_final_package_quality_findings(
+            updated,
+            thumbnail_concept_target=thumbnail_concept_target,
+        )
+        if not _blocking_publisher_repair_findings(final_findings):
+            return _package_with_metadata(
                 updated,
-                publisher_copy_quality_findings=(*intent_findings, *package_findings),
-                publisher_repair_status="not_repaired",
+                publisher_repair_status="not_required",
+                publisher_final_quality_status=(
+                    "advisory" if final_findings else "ready"
+                ),
+                publisher_final_quality_ready=True,
+                publisher_final_quality_findings=final_findings,
             )
-        return updated
+        all_findings = _unique_publisher_findings(
+            (*intent_findings, *final_findings)
+        )
+        deterministic = _deterministic_publisher_repair(
+            context,
+            state,
+            updated,
+            findings=all_findings,
+            thumbnail_concept_target=thumbnail_concept_target,
+        )
+        if deterministic is not None:
+            return deterministic
+        return _package_with_metadata(
+            updated,
+            publisher_copy_quality_findings=all_findings,
+            publisher_repair_status="not_repaired",
+            publisher_final_quality_status="blocked",
+            publisher_final_quality_ready=False,
+            publisher_final_quality_findings=final_findings,
+        )
     except AgentContractError as exc:
         if publisher_role_enabled(context.settings):
             raise PublishPackageError(
@@ -675,7 +714,9 @@ def _repair_publisher_intent(
     publish_config = _publish_config(context)
     thumbnail_concept_target = _thumbnail_concept_target(publish_config)
     try:
-        repair_result = agents.run(
+        repair_result = _run_publisher_agent(
+            context,
+            agents,
             _publisher_agent_input(
                 context,
                 state,
@@ -711,17 +752,270 @@ def _repair_publisher_intent(
         publish_config=publish_config,
         thumbnail_concept_target=thumbnail_concept_target,
     )
-    package_findings = _publisher_package_quality_findings(repaired)
-    all_repair_findings = (*repair_findings, *package_findings)
-    if _blocking_publisher_repair_findings(all_repair_findings):
+    final_findings = _publisher_final_package_quality_findings(
+        repaired,
+        thumbnail_concept_target=thumbnail_concept_target,
+    )
+    if _blocking_publisher_repair_findings(final_findings):
         return None
     return _package_with_metadata(
         repaired,
         publisher_repair_status="applied",
         publisher_repair_findings=findings,
-        **({"publisher_repair_remaining_findings": all_repair_findings} if all_repair_findings else {}),
-        publisher_original_trace=agent_trace_metadata(original_result, role="publisher", source="publisher_agent"),
+        publisher_repair_agent_findings=repair_findings,
+        publisher_final_quality_status=(
+            "advisory" if final_findings else "ready"
+        ),
+        publisher_final_quality_ready=True,
+        publisher_final_quality_findings=final_findings,
+        **(
+            {"publisher_repair_remaining_findings": final_findings}
+            if final_findings
+            else {}
+        ),
+        publisher_original_trace=agent_trace_metadata(
+            original_result,
+            role="publisher",
+            source="publisher_agent",
+        ),
     )
+
+
+def _publisher_final_package_quality_findings(
+    package: PublishPackage,
+    *,
+    thumbnail_concept_target: int,
+) -> tuple[dict[str, str], ...]:
+    metadata = package.metadata if isinstance(package.metadata, dict) else {}
+    strategy = (
+        metadata.get("publisher_strategy")
+        if isinstance(metadata.get("publisher_strategy"), dict)
+        else {}
+    )
+    intent = {
+        "title": package.title,
+        "description": (
+            metadata.get("publisher_public_description")
+            or "\n".join(_public_description_lines(package.description))
+        ),
+        "thumbnail_concepts": tuple(asdict(item) for item in package.thumbnail_concepts),
+        "alternate_titles": package.alternate_titles,
+        "viewer_promise": (
+            strategy.get("viewer_promise")
+            or metadata.get("publisher_viewer_promise")
+        ),
+        "psychology_angle": (
+            strategy.get("psychology_angle")
+            or metadata.get("publisher_psychology_angle")
+        ),
+        "click_trigger": (
+            strategy.get("click_trigger")
+            or metadata.get("publisher_click_trigger")
+        ),
+        "title_thumbnail_pairing": (
+            strategy.get("title_thumbnail_pairing")
+            or metadata.get("publisher_title_thumbnail_pairing")
+        ),
+        "ctr_risk": strategy.get("ctr_risk") or metadata.get("publisher_ctr_risk"),
+        "ctr_risk_reason": (
+            strategy.get("ctr_risk_reason")
+            or metadata.get("publisher_ctr_risk_reason")
+        ),
+    }
+    return _unique_publisher_findings(
+        (
+            *_publisher_intent_quality_findings(
+                intent,
+                thumbnail_concept_target=thumbnail_concept_target,
+            ),
+            *_publisher_package_quality_findings(package),
+        )
+    )
+
+
+def _unique_publisher_findings(
+    findings: tuple[dict[str, str], ...],
+) -> tuple[dict[str, str], ...]:
+    selected: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for finding in findings:
+        key = (
+            _clean_text(finding.get("field") or ""),
+            _clean_text(finding.get("code") or ""),
+        )
+        if key not in seen:
+            selected.append(finding)
+            seen.add(key)
+    return tuple(selected)
+
+
+def _deterministic_publisher_repair(
+    context: PipelineContext,
+    state: PipelineState,
+    package: PublishPackage,
+    *,
+    findings: tuple[dict[str, str], ...],
+    thumbnail_concept_target: int,
+) -> PublishPackage | None:
+    strategy = episode_strategy_from_state(state)
+    if strategy is None:
+        return None
+    publish_config = _publish_config(context)
+    title = _apply_title_style(
+        package.title
+        or (strategy.title_directions[0] if strategy.title_directions else strategy.topic),
+        publish_config,
+    )
+    public_description = _deterministic_publisher_public_description(
+        state,
+        strategy=strategy,
+        title=title,
+    )
+    thumbnail_concepts = _supplemental_thumbnail_concepts(
+        state,
+        title=title,
+        target_count=thumbnail_concept_target,
+    )[:thumbnail_concept_target]
+    strategy_intent = _deterministic_publisher_strategy_intent(
+        package,
+        strategy=strategy,
+    )
+    upload_description = _description_with_template_sections(
+        public_description,
+        state,
+        chapters=package.chapters,
+        hashtags=package.hashtags,
+        publish_config=publish_config,
+    )
+    candidate = replace(
+        package,
+        title=title,
+        description=upload_description.rstrip() + "\n",
+        thumbnail_concepts=thumbnail_concepts,
+        metadata={
+            **package.metadata,
+            "publisher_used": True,
+            "publisher_status": "applied",
+            "publisher_repair_status": "deterministic_applied",
+            "publisher_public_description": public_description,
+            "publisher_strategy": _publisher_strategy_metadata(strategy_intent),
+            "publisher_packaging_rationale": (
+                "Strategy-based deterministic repair after the agent repair failed final copy quality."
+            ),
+            "publisher_viewer_promise": strategy_intent["viewer_promise"],
+            "publisher_psychology_angle": strategy_intent["psychology_angle"],
+            "publisher_click_trigger": strategy_intent["click_trigger"],
+            "publisher_title_thumbnail_pairing": strategy_intent[
+                "title_thumbnail_pairing"
+            ],
+            "publisher_ctr_risk": strategy_intent["ctr_risk"],
+            "publisher_ctr_risk_reason": strategy_intent["ctr_risk_reason"],
+            "publisher_copy_quality_findings": findings,
+            "publisher_deterministic_repair_source": "selected_episode_strategy",
+        },
+    )
+    final_findings = _publisher_final_package_quality_findings(
+        candidate,
+        thumbnail_concept_target=thumbnail_concept_target,
+    )
+    if _blocking_publisher_repair_findings(final_findings):
+        return None
+    final_intent = {
+        **strategy_intent,
+        "title": candidate.title,
+        "description": public_description,
+        "thumbnail_concepts": tuple(
+            asdict(item) for item in candidate.thumbnail_concepts
+        ),
+        "alternate_titles": candidate.alternate_titles,
+    }
+    return _package_with_metadata(
+        candidate,
+        publisher_quality_score=_publisher_quality_score_for_intent(final_intent),
+        publisher_final_quality_status=(
+            "advisory" if final_findings else "ready"
+        ),
+        publisher_final_quality_ready=True,
+        publisher_final_quality_findings=final_findings,
+    )
+
+
+def _deterministic_publisher_public_description(
+    state: PipelineState,
+    *,
+    strategy: EpisodeStrategyBrief,
+    title: str,
+) -> str:
+    first_candidates = (
+        state.retention.viewer_implication if state.retention is not None else "",
+        state.retention.core_question if state.retention is not None else "",
+        strategy.viewer_tension,
+        state.retention.opening_hook if state.retention is not None else "",
+    )
+    first = next(
+        (
+            _sentence(value)
+            for value in first_candidates
+            if value and _has_viewer_tension(value)
+        ),
+        f"Why does {title} matter?",
+    )
+    promise = _clean_text(strategy.viewer_promise or strategy.payoff)
+    if promise.lower().startswith("show how "):
+        second = "See how " + promise[9:]
+    elif _has_explanation_promise(promise):
+        second = _sentence(promise)
+    else:
+        second = _sentence(
+            f"This episode explains how {promise or strategy.topic} works."
+        )
+    body = _sentence(strategy.payoff)
+    lines = [first, second]
+    if body and body.casefold() not in {item.casefold() for item in lines}:
+        lines.append(body)
+    return "\n".join(lines)
+
+
+def _deterministic_publisher_strategy_intent(
+    package: PublishPackage,
+    *,
+    strategy: EpisodeStrategyBrief,
+) -> dict[str, str]:
+    metadata = package.metadata if isinstance(package.metadata, dict) else {}
+    existing = (
+        metadata.get("publisher_strategy")
+        if isinstance(metadata.get("publisher_strategy"), dict)
+        else {}
+    )
+    return {
+        "viewer_promise": _clean_text(
+            existing.get("viewer_promise") or strategy.viewer_promise
+        ),
+        "psychology_angle": (
+            _clean_text(existing.get("psychology_angle"))
+            if _clean_text(existing.get("psychology_angle"))
+            in PACKAGING_PSYCHOLOGY_ANGLES
+            else "hidden_mechanism"
+        ),
+        "click_trigger": _clean_text(
+            existing.get("click_trigger") or strategy.click_trigger
+        ),
+        "title_thumbnail_pairing": _clean_text(
+            existing.get("title_thumbnail_pairing")
+            or strategy.title_thumbnail_relationship
+            or "The title names the hidden system while the thumbnail shows its trust mechanism."
+        ),
+        "ctr_risk": (
+            _clean_text(existing.get("ctr_risk")).lower()
+            if _clean_text(existing.get("ctr_risk")).lower()
+            in {"low", "medium", "high"}
+            else "medium"
+        ),
+        "ctr_risk_reason": _clean_text(
+            existing.get("ctr_risk_reason")
+            or "The package is specific and strategy-aligned, but still requires a human thumbnail choice."
+        ),
+    }
 
 
 def _record_publisher_intent_artifact(
@@ -1473,7 +1767,11 @@ def _agent_thumbnail_concepts(
 
     for concept in fallback:
         add_concept(concept)
-    for concept in _supplemental_thumbnail_concepts(state, title=title):
+    for concept in _supplemental_thumbnail_concepts(
+        state,
+        title=title,
+        target_count=target_count,
+    ):
         add_concept(concept)
     return tuple(concepts[:target_count]) or fallback[:target_count]
 
@@ -1502,37 +1800,106 @@ def _usable_thumbnail_concept_count(value: Any, *, title: str) -> int:
     return count
 
 
-def _supplemental_thumbnail_concepts(state: PipelineState, *, title: str) -> tuple[ThumbnailConcept, ...]:
+def _supplemental_thumbnail_concepts(
+    state: PipelineState,
+    *,
+    title: str,
+    target_count: int = 3,
+) -> tuple[ThumbnailConcept, ...]:
+    strategy = episode_strategy_from_state(state)
     moments = _strongest_visual_moments(state)
     source_hint = _primary_visual_asset(state) or "Generated or composited from episode visuals."
-    corpus = _clean_text(
-        " ".join(
-            value
-            for value in (
-                title,
-                state.retention.core_question if state.retention is not None else "",
-                state.retention.opening_hook if state.retention is not None else "",
-            )
-            if value
-        )
-    ).casefold()
-    if any(term in corpus for term in ("salary", "money", "payday", "rent", "cost", "abroad")):
-        overlays = ("STILL TIGHT?", "WHERE DID IT GO?", "WHAT EATS IT?")
-    elif any(term in corpus for term in ("brook", "dry", "elijah")):
-        overlays = ("WHY DRY?", "WHAT CHANGED?", "WHY NOW?")
-    else:
-        overlays = ("WHAT CHANGED?", "WHY NOW?", "STILL STUCK?")
     concepts: list[ThumbnailConcept] = []
-    for index, overlay in enumerate(overlays, start=1):
-        moment = moments[(index - 1) % len(moments)] if moments else {}
-        visual = moment.get("visual_moment") or moment.get("narration_pressure") or title
+
+    if strategy is None:
+        corpus = _clean_text(
+            " ".join(
+                value
+                for value in (
+                    title,
+                    state.retention.core_question if state.retention is not None else "",
+                    state.retention.opening_hook if state.retention is not None else "",
+                )
+                if value
+            )
+        ).casefold()
+        if any(term in corpus for term in ("salary", "money", "payday", "rent", "cost", "abroad")):
+            overlays = ("STILL TIGHT?", "WHERE DID IT GO?", "WHAT EATS IT?")
+        elif any(term in corpus for term in ("brook", "dry", "elijah")):
+            overlays = ("WHY DRY?", "WHAT CHANGED?", "WHY NOW?")
+        else:
+            overlays = ("WHAT CHANGED?", "WHY NOW?", "STILL STUCK?")
+        for index, overlay in enumerate(overlays, start=1):
+            moment = moments[(index - 1) % len(moments)] if moments else {}
+            visual = moment.get("visual_moment") or moment.get("narration_pressure") or title
+            concepts.append(
+                ThumbnailConcept(
+                    concept_id=f"thumb-{index:02d}",
+                    overlay_text=overlay,
+                    visual_direction=f"One clear emotional subject built from: {visual}",
+                    source_hint=source_hint,
+                    rationale="Creates a direct viewer question tied to the episode's central tension.",
+                )
+            )
+        return tuple(concepts)
+
+    contract: Mapping[str, Any] = {}
+    if strategy is not None:
+        candidate = strategy.metadata.get("opportunity_preview_contract")
+        if isinstance(candidate, Mapping):
+            contract = candidate
+    raw_concepts = contract.get("thumbnail_concepts")
+    if isinstance(raw_concepts, (list, tuple)):
+        for item in raw_concepts:
+            if len(concepts) >= target_count:
+                break
+            if not isinstance(item, Mapping):
+                continue
+            overlay = _normalized_overlay(_clean_text(item.get("overlay_text") or ""))
+            if overlay and not _title_overlay_pair_is_strong(overlay, title):
+                overlay = overlay.rstrip("?") + "?"
+            visual = _clean_text(item.get("visual_direction") or "")
+            if overlay and visual:
+                concepts.append(
+                    ThumbnailConcept(
+                        concept_id=f"thumb-{len(concepts) + 1:02d}",
+                        overlay_text=overlay,
+                        visual_direction=visual,
+                        source_hint=source_hint,
+                        rationale=(
+                            "Creates a clear viewer question while preserving "
+                            + (
+                                _clean_text(item.get("title_pairing") or "")
+                                or "the creator-selected title and thumbnail relationship."
+                            )
+                        ),
+                    )
+                )
+
+    fallback_overlays = (
+        "WHAT ACTUALLY MOVES?",
+        "WHO DO YOU TRUST?",
+        "WHY THIS SYSTEM?",
+        "WHAT IS THE RISK?",
+        "WHO KEEPS RECORDS?",
+    )
+    for overlay in fallback_overlays:
+        if len(concepts) >= target_count:
+            break
+        moment = moments[len(concepts) % len(moments)] if moments else {}
+        visual = (
+            moment.get("visual_moment")
+            or moment.get("narration_pressure")
+            or (strategy.thumbnail_concept if strategy is not None else "")
+            or title
+        )
         concepts.append(
             ThumbnailConcept(
-                concept_id=f"thumb-{index:02d}",
+                concept_id=f"thumb-{len(concepts) + 1:02d}",
                 overlay_text=overlay,
-                visual_direction=f"One clear emotional subject built from: {visual}",
+                visual_direction=f"One clear emotional subject showing: {visual}",
                 source_hint=source_hint,
-                rationale="Creates a direct viewer question tied to the episode's central tension.",
+                rationale="Adds a distinct viewer question while preserving the selected episode promise.",
             )
         )
     return tuple(concepts)
@@ -1547,6 +1914,7 @@ def _blocking_thumbnail_findings(findings: list[dict[str, str]]) -> bool:
         "title_prefix_overlay",
         "weak_title_thumbnail_pair",
         "missing_visual_direction",
+        "too_few_thumbnail_concepts",
     }
     return any(finding.get("code") in blocking_codes for finding in findings)
 
@@ -1559,6 +1927,7 @@ def _blocking_publisher_repair_findings(findings: tuple[dict[str, str], ...]) ->
         "duplicate_chapters",
         "duplicate_sources",
         "weak_second_line",
+        "weak_first_line",
         "bland_opening",
         "weak_opening",
         "missing_overlay",
@@ -1568,6 +1937,7 @@ def _blocking_publisher_repair_findings(findings: tuple[dict[str, str], ...]) ->
         "title_prefix_overlay",
         "weak_title_thumbnail_pair",
         "missing_visual_direction",
+        "too_few_thumbnail_concepts",
     }
     return any(finding.get("code") in blocking_codes for finding in findings)
 

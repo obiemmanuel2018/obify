@@ -5,6 +5,18 @@ from typing import Any, Literal
 
 
 ClaimStatus = Literal["verified", "uncertain", "unsupported"]
+ResearchRequirementStatus = Literal[
+    "supported",
+    "conflicting",
+    "unresolved",
+    "not_applicable",
+]
+ResearchRequirementType = Literal[
+    "factual",
+    "evidence_directive",
+    "conditional_evidence",
+]
+ResearchContractStatus = Literal["ready", "needs_resolution"]
 
 
 @dataclass(frozen=True)
@@ -43,6 +55,33 @@ class ResearchDossier:
     quotes: tuple[dict[str, Any], ...] = ()
     uncertainties: tuple[str, ...] = ()
     visual_opportunities: tuple[str, ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ResearchRequirementResolution:
+    """Resolution of one creator-selected evidence requirement."""
+
+    requirement_id: str
+    requirement: str
+    status: ResearchRequirementStatus
+    claim_ids: tuple[str, ...] = ()
+    source_ids: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+    match_method: str = "semantic"
+    requirement_type: ResearchRequirementType = "factual"
+
+
+@dataclass(frozen=True)
+class SelectedOpportunityResearchContract:
+    """Auditable reconciliation between a selected preview and episode research."""
+
+    opportunity_id: str
+    preview_id: str
+    evidence_map_id: str
+    requirements: tuple[ResearchRequirementResolution, ...]
+    status: ResearchContractStatus
+    schema_version: int = 2
     metadata: dict[str, Any] = field(default_factory=dict)
 
 

@@ -33,6 +33,10 @@ from obify.pipeline.stages.plan.channel_strategy_stage import ChannelStrategySta
 from obify.pipeline.stages.plan.editorial_stage import EditorialStage
 from obify.pipeline.stages.plan.evidence_binder_stage import EvidenceBinderStage
 from obify.pipeline.stages.plan.plan_quality_stage import PlanQualityStage
+from obify.pipeline.stages.plan.preproduction_stage import (
+    PreProductionApprovalStage,
+    PreProductionCheckpointStage,
+)
 from obify.pipeline.stages.plan.planning_bundle_stage import PlanningBundleStage, PlanningBundleStageError
 from obify.pipeline.stages.plan.production_brief_stage import ProductionBriefStage
 from obify.pipeline.stages.plan.research_stage import BriefResearchStage, ResearchRequiredError, ResearchStage
@@ -84,6 +88,8 @@ __all__ = [
     "PlaceholderAssetProvider",
     "PlaceholderVideoProvider",
     "PlanQualityStage",
+    "PreProductionApprovalStage",
+    "PreProductionCheckpointStage",
     "PlanningBundleStage",
     "PlanningBundleStageError",
     "ProductionBriefStage",

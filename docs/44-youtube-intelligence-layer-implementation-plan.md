@@ -419,9 +419,11 @@ an explicit action.
 
 ### Phase 18: Analytics Evidence Boundary
 
-Keeps creator-channel analytics as an explicit YouTube Studio CSV import and
-reserves API-key access for public market discovery. No owner-channel OAuth,
-background analytics sync, or private-data connector is required.
+Originally kept creator-channel analytics as an explicit YouTube Studio CSV import
+and reserved API-key access for public market discovery. Owner-channel OAuth and
+read-only targeted analytics synchronization are now separate implemented capabilities;
+channel-relative recommendation integration now consumes the latest comparable owner
+analytics cohort with bounded evidence weight and explicit creator-facing explanations.
 
 Exit: imports are idempotent, public API failure does not affect production, and
 secrets or private data never enter project artifacts.

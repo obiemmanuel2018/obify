@@ -156,7 +156,7 @@ class VoiceoverDirectionStage:
             result = run_agent_with_timeout(
                 agent,
                 agent_input,
-                timeout_sec=agent_timeout_sec(context.settings, "voice_director"),
+                timeout_sec=agent_timeout_sec(context.settings),
             )
         except Exception as exc:
             diagnostic = agent_failure_diagnostic(
@@ -168,7 +168,9 @@ class VoiceoverDirectionStage:
                 fallback="clean chunked narration without agent-applied performance tags",
             )
             _raise_if_voice_fallback_blocked(context.settings, diagnostic)
-            return _chunk_plan_with_diagnostic(chunk_plan, diagnostic), _script_with_voiceover_diagnostic(script, diagnostic)
+            return _chunk_plan_with_diagnostic(
+                chunk_plan, diagnostic
+            ), _script_with_voiceover_diagnostic(script, diagnostic)
         try:
             intent = validated_intent(result, role="voice_director", required_keys=("chunks",))
             directed = _apply_agent_voice_direction(chunk_plan, intent=intent, agent_result=result)
@@ -182,7 +184,9 @@ class VoiceoverDirectionStage:
                 fallback="clean chunked narration without agent-applied performance tags",
             )
             _raise_if_voice_fallback_blocked(context.settings, diagnostic)
-            return _chunk_plan_with_diagnostic(chunk_plan, diagnostic), _script_with_voiceover_diagnostic(script, diagnostic)
+            return _chunk_plan_with_diagnostic(
+                chunk_plan, diagnostic
+            ), _script_with_voiceover_diagnostic(script, diagnostic)
         return directed, _script_with_voiceover_agent_metadata(script, directed)
 
 
@@ -203,7 +207,9 @@ def _voiceover_config(settings: dict[str, Any]) -> dict[str, Any]:
         "mode": str(voiceover.get("mode") or "chunked"),
         "target_duration_sec": _float_setting(chunking.get("target_duration_sec"), default=60.0),
         "max_duration_sec": _float_setting(chunking.get("max_duration_sec"), default=90.0),
-        "pause_between_chunks_sec": _float_setting(assembly.get("pause_between_chunks_sec"), default=0.35),
+        "pause_between_chunks_sec": _float_setting(
+            assembly.get("pause_between_chunks_sec"), default=0.35
+        ),
     }
 
 
@@ -230,14 +236,18 @@ def _chunk_plan(script: ScriptPlan, *, config: dict[str, Any]) -> VoiceoverChunk
     for segment in script.segments:
         duration = _segment_duration(segment)
         if pending and pending_duration + duration > max_duration:
-            chunks.append(_chunk(len(chunks) + 1, pending, target_duration=target_duration, config=config))
+            chunks.append(
+                _chunk(len(chunks) + 1, pending, target_duration=target_duration, config=config)
+            )
             pending = []
             pending_duration = 0.0
         pending.append(segment)
         pending_duration += duration
 
     if pending:
-        chunks.append(_chunk(len(chunks) + 1, pending, target_duration=target_duration, config=config))
+        chunks.append(
+            _chunk(len(chunks) + 1, pending, target_duration=target_duration, config=config)
+        )
 
     return VoiceoverChunkPlan(
         chunks=tuple(chunks),
@@ -271,16 +281,24 @@ def _chunk_plan(script: ScriptPlan, *, config: dict[str, Any]) -> VoiceoverChunk
     )
 
 
-def _chunk(index: int, segments: list[ScriptSegment], *, target_duration: float, config: dict[str, Any]) -> VoiceoverChunk:
-    spoken = "\n\n".join(str(segment.metadata.get("spoken_text") or segment.text).strip() for segment in segments)
-    base_tts = "\n\n".join(str(segment.metadata.get("tts_text") or segment.text).strip() for segment in segments)
+def _chunk(
+    index: int, segments: list[ScriptSegment], *, target_duration: float, config: dict[str, Any]
+) -> VoiceoverChunk:
+    spoken = "\n\n".join(
+        str(segment.metadata.get("spoken_text") or segment.text).strip() for segment in segments
+    )
+    base_tts = "\n\n".join(
+        str(segment.metadata.get("tts_text") or segment.text).strip() for segment in segments
+    )
     return VoiceoverChunk(
         chunk_id=f"vo-{index:03d}",
         script_segment_ids=tuple(segment.segment_id for segment in segments),
         scene_ids=tuple(dict.fromkeys(segment.scene_id for segment in segments)),
         spoken_text=spoken,
         tts_text=base_tts,
-        target_duration_sec=min(target_duration, sum(_segment_duration(segment) for segment in segments)),
+        target_duration_sec=min(
+            target_duration, sum(_segment_duration(segment) for segment in segments)
+        ),
         pause_after_sec=float(config["pause_between_chunks_sec"]),
         metadata={
             "segment_count": len(segments),
@@ -300,7 +318,6 @@ def _voice_director_context(
             "name": context.settings.get("name"),
             "audience": context.settings.get("audience"),
             "tone": context.settings.get("tone"),
-            "format": context.settings.get("format"),
             "language": context.settings.get("language", "en"),
         },
         "elevenlabs_v3": elevenlabs_v3_tag_guide_for_agent(),
@@ -327,7 +344,11 @@ def _apply_agent_voice_direction(
     raw_chunks = intent.get("chunks")
     if not isinstance(raw_chunks, list):
         raise AgentContractError("voice_director agent chunks must be a list.")
-    by_id = {str(item.get("chunk_id")): item for item in raw_chunks if isinstance(item, dict) and item.get("chunk_id")}
+    by_id = {
+        str(item.get("chunk_id")): item
+        for item in raw_chunks
+        if isinstance(item, dict) and item.get("chunk_id")
+    }
     missing = tuple(chunk.chunk_id for chunk in chunk_plan.chunks if chunk.chunk_id not in by_id)
     if missing:
         raise AgentContractError(f"voice_director agent missing chunk_id(s): {', '.join(missing)}.")
@@ -337,8 +358,10 @@ def _apply_agent_voice_direction(
         item = by_id[chunk.chunk_id]
         performed_text = _clean_performed_text(str(item.get("performed_text") or ""))
         if not _usable_performed_text(performed_text, fallback=chunk.spoken_text):
-            raise AgentContractError(f"voice_director agent returned unusable performed_text for {chunk.chunk_id}.")
-        tags = tuple(_extract_audio_tags(performed_text, raw_tags=item.get("tags_used")))
+            raise AgentContractError(
+                f"voice_director agent returned unusable performed_text for {chunk.chunk_id}."
+            )
+        tags = tuple(_extract_audio_tags(performed_text))
         directed_chunks.append(
             replace(
                 chunk,
@@ -347,16 +370,7 @@ def _apply_agent_voice_direction(
                     **chunk.metadata,
                     "voice_director": {
                         "source": "voice_director_agent",
-                        "delivery_intent": str(item.get("delivery_intent") or "").strip(),
                         "tags_used": tags,
-                        "pacing_note": str(item.get("pacing_note") or "").strip() or None,
-                        "pronunciation_notes": tuple(
-                            str(note).strip()
-                            for note in item.get("pronunciation_notes", ())
-                            if str(note).strip()
-                        )
-                        if isinstance(item.get("pronunciation_notes"), list)
-                        else (),
                     },
                 },
             )
@@ -368,7 +382,6 @@ def _apply_agent_voice_direction(
         metadata={
             **chunk_plan.metadata,
             "voice_director_used": True,
-            "voice_director_overall_direction": str(intent.get("overall_direction") or "").strip() or None,
             "voice_director_trace": agent_trace_metadata(
                 agent_result,
                 role="voice_director",
@@ -378,13 +391,19 @@ def _apply_agent_voice_direction(
     )
 
 
-def _script_with_voiceover_agent_metadata(script: ScriptPlan, chunk_plan: VoiceoverChunkPlan) -> ScriptPlan:
+def _script_with_voiceover_agent_metadata(
+    script: ScriptPlan, chunk_plan: VoiceoverChunkPlan
+) -> ScriptPlan:
     return replace(
         script,
         metadata={
             **script.metadata,
             "voiceover_direction": {
-                **(script.metadata.get("voiceover_direction") if isinstance(script.metadata.get("voiceover_direction"), dict) else {}),
+                **(
+                    script.metadata.get("voiceover_direction")
+                    if isinstance(script.metadata.get("voiceover_direction"), dict)
+                    else {}
+                ),
                 "source": "voice_director_agent",
                 "chunk_count": len(chunk_plan.chunks),
                 "agent_used": True,
@@ -393,13 +412,18 @@ def _script_with_voiceover_agent_metadata(script: ScriptPlan, chunk_plan: Voiceo
     )
 
 
-def _chunk_plan_with_diagnostic(chunk_plan: VoiceoverChunkPlan, diagnostic: dict[str, Any]) -> VoiceoverChunkPlan:
+def _chunk_plan_with_diagnostic(
+    chunk_plan: VoiceoverChunkPlan, diagnostic: dict[str, Any]
+) -> VoiceoverChunkPlan:
     return replace(
         chunk_plan,
         metadata={
             **chunk_plan.metadata,
             "voice_director_used": False,
-            "agent_diagnostics": (*tuple(chunk_plan.metadata.get("agent_diagnostics") or ()), diagnostic),
+            "agent_diagnostics": (
+                *tuple(chunk_plan.metadata.get("agent_diagnostics") or ()),
+                diagnostic,
+            ),
         },
     )
 
@@ -410,11 +434,18 @@ def _script_with_voiceover_diagnostic(script: ScriptPlan, diagnostic: dict[str, 
         metadata={
             **script.metadata,
             "voiceover_direction": {
-                **(script.metadata.get("voiceover_direction") if isinstance(script.metadata.get("voiceover_direction"), dict) else {}),
+                **(
+                    script.metadata.get("voiceover_direction")
+                    if isinstance(script.metadata.get("voiceover_direction"), dict)
+                    else {}
+                ),
                 "source": "formatter",
                 "agent_used": False,
             },
-            "agent_diagnostics": (*tuple(script.metadata.get("agent_diagnostics") or ()), diagnostic),
+            "agent_diagnostics": (
+                *tuple(script.metadata.get("agent_diagnostics") or ()),
+                diagnostic,
+            ),
         },
     )
 
@@ -439,11 +470,8 @@ def _speech_tokens(value: str) -> tuple[str, ...]:
     return tuple(match.group(0).lower() for match in re.finditer(r"[a-zA-Z0-9']+", value))
 
 
-def _extract_audio_tags(value: str, *, raw_tags: object) -> tuple[str, ...]:
-    tags = list(_AUDIO_TAG_RE.findall(value))
-    if isinstance(raw_tags, list):
-        tags.extend(str(item).strip() for item in raw_tags if str(item).strip().startswith("["))
-    return tuple(dict.fromkeys(tags))
+def _extract_audio_tags(value: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(_AUDIO_TAG_RE.findall(value)))
 
 
 def _normalize_for_speech(text: str) -> str:
@@ -480,7 +508,11 @@ def _year_to_words(year: int) -> str:
         return f"twenty {_int_to_words(year - 2000)}"
     first = year // 100
     last = year % 100
-    return f"{_int_to_words(first)} {_int_to_words(last)}" if last else f"{_int_to_words(first)} hundred"
+    return (
+        f"{_int_to_words(first)} {_int_to_words(last)}"
+        if last
+        else f"{_int_to_words(first)} hundred"
+    )
 
 
 def _int_to_words(number: int) -> str:
@@ -491,12 +523,24 @@ def _int_to_words(number: int) -> str:
         return _TENS[tens] if ones == 0 else f"{_TENS[tens]}-{_ONES[ones]}"
     if number < 1000:
         hundreds, rest = divmod(number, 100)
-        return f"{_ONES[hundreds]} hundred" if rest == 0 else f"{_ONES[hundreds]} hundred {_int_to_words(rest)}"
+        return (
+            f"{_ONES[hundreds]} hundred"
+            if rest == 0
+            else f"{_ONES[hundreds]} hundred {_int_to_words(rest)}"
+        )
     if number < 1_000_000:
         thousands, rest = divmod(number, 1000)
-        return f"{_int_to_words(thousands)} thousand" if rest == 0 else f"{_int_to_words(thousands)} thousand {_int_to_words(rest)}"
+        return (
+            f"{_int_to_words(thousands)} thousand"
+            if rest == 0
+            else f"{_int_to_words(thousands)} thousand {_int_to_words(rest)}"
+        )
     millions, rest = divmod(number, 1_000_000)
-    return f"{_int_to_words(millions)} million" if rest == 0 else f"{_int_to_words(millions)} million {_int_to_words(rest)}"
+    return (
+        f"{_int_to_words(millions)} million"
+        if rest == 0
+        else f"{_int_to_words(millions)} million {_int_to_words(rest)}"
+    )
 
 
 def _segment_duration(segment: ScriptSegment) -> float:

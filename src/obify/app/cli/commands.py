@@ -10,14 +10,12 @@ from urllib.parse import urlparse
 import click
 import yaml
 
-from obify.agents import (
-    AgentRegistry,
-)
+from obify.agents import AgentRegistry
+from obify.agents.runtime import DEFAULT_AGENT_TIMEOUT_SEC
 from obify.agents.providers import (
-    AnthropicAgentProviderClient,
-    AnthropicCreativeAgent,
-    OpenAIAgentProviderClient,
-    OpenAICreativeAgent,
+    AnthropicMessagesClient,
+    ModelRoleAgent,
+    OpenAIResponsesClient,
 )
 from obify.app.production import (
     GenerationPolicyError,
@@ -1184,6 +1182,76 @@ def v2_plan_cmd(
 ) -> None:
     """Plan the video: research, brief, script, and scenes."""
 
+    run_guided_plan_entrypoint(
+        ctx,
+        episode,
+        title=title,
+        prompt=prompt,
+        prompt_file=prompt_file,
+        production_mode=production_mode,
+    )
+
+
+def _resolve_plan_episode_path(
+    episode: Path,
+    *,
+    content_root: Path,
+    allow_uninitialized: bool = False,
+) -> Path:
+    requested = episode.expanduser()
+    direct = requested.resolve()
+    if (direct / "obify.yaml").is_file():
+        return direct
+
+    root = content_root.expanduser().resolve()
+    candidates: list[Path] = []
+    if not requested.is_absolute():
+        candidates.append((root / requested).resolve())
+    channels_root = root / "channels"
+    if channels_root.is_dir():
+        candidates.extend(
+            path.resolve() for path in sorted(channels_root.glob(f"*/videos/{requested.name}"))
+        )
+    initialized = tuple(
+        dict.fromkeys(path for path in candidates if (path / "obify.yaml").is_file())
+    )
+    if len(initialized) == 1:
+        return initialized[0]
+    if len(initialized) > 1:
+        choices = "\n".join(f"- {path}" for path in initialized)
+        raise click.ClickException(
+            f"Episode name {requested.name!r} exists in multiple channels. "
+            f"Use one complete episode path:\n{choices}"
+        )
+    if allow_uninitialized:
+        return direct
+    raise click.ClickException(
+        f"Not an initialized Obify episode: {direct}. "
+        "Use the complete episode path shown by `obify next-video`, or provide --prompt "
+        "when intentionally planning a new standalone directory."
+    )
+
+
+def run_guided_plan_entrypoint(
+    ctx: click.Context,
+    episode: Path,
+    *,
+    title: str | None = None,
+    prompt: str | None = None,
+    prompt_file: Path | None = None,
+    production_mode: str | None = None,
+) -> None:
+    """Run the shared guided planning workflow for creator-facing commands."""
+
+    direct_episode = episode.expanduser().resolve()
+    episode = _resolve_plan_episode_path(
+        episode,
+        content_root=project_settings(ctx).content_root,
+        allow_uninitialized=prompt is not None or prompt_file is not None,
+    )
+    if episode != direct_episode:
+        click.secho(f"Resolved episode: {episode}", fg="cyan")
+
     context, options = _guided_pipeline_context_and_options(
         ctx,
         episode,
@@ -1235,9 +1303,8 @@ def v2_preproduction_summary_cmd(episode: Path) -> None:
     context, state = _preproduction_context_and_state(episode)
     checkpoint = build_preproduction_checkpoint(context, state)
     forecast = checkpoint["cost"]["forecast"]
-    updated = (
-        state.with_artifact(FORECAST_ARTIFACT, forecast)
-        .with_artifact(CHECKPOINT_ARTIFACT, checkpoint)
+    updated = state.with_artifact(FORECAST_ARTIFACT, forecast).with_artifact(
+        CHECKPOINT_ARTIFACT, checkpoint
     )
     context.manifests.write_json(context.cache.plan_artifact(FORECAST_PLAN), forecast)
     context.manifests.write_json(context.cache.plan_artifact(CHECKPOINT_PLAN), checkpoint)
@@ -1352,6 +1419,7 @@ def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | Non
         stop_after="motion",
     )
     initial_state = _load_required_pipeline_state(context, command="prepare", episode=episode)
+    initial_state = _approve_preproduction_when_preparing(context, initial_state)
     result = _run_guided_until(
         context,
         options=options,
@@ -1371,6 +1439,44 @@ def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | Non
     _print_upload_package_summary(context, result.publish_package)
     _print_motion_prepare_command_summary(result)
     _print_command_next("render", episode)
+
+
+def _approve_preproduction_when_preparing(
+    context: PipelineContext,
+    state: PipelineState,
+) -> PipelineState:
+    """Treat an explicit prepare command as creator approval for a ready checkpoint."""
+
+    checkpoint = build_preproduction_checkpoint(context, state)
+    if checkpoint.get("approval_required") is not True:
+        return state
+    if checkpoint.get("approval_status") == "approved":
+        return state
+    if not checkpoint.get("ready"):
+        return state
+    updated = apply_preproduction_decision(
+        context,
+        state,
+        decision="approved",
+        note="Creator proceeded to prepare; approved for production.",
+        reviewer="creator",
+    )
+    PipelineStatePersistence().persist(
+        context,
+        updated,
+        stage_name="preproduction_approval",
+        prune_missing_plans=False,
+    )
+    approved_checkpoint = updated.artifacts.get(CHECKPOINT_ARTIFACT, {})
+    if isinstance(approved_checkpoint, dict):
+        click.secho(
+            "pre-production approved: recorded from prepare command",
+            fg="green",
+        )
+        click.echo(
+            f"pre-production approval: required=true status={approved_checkpoint.get('approval_status', 'approved')}"
+        )
+    return updated
 
 
 @v2_group.command(name="render")
@@ -2138,6 +2244,7 @@ _v2_discover_ideas_alias.name = "ideas"
 _v2_discover_ideas_alias.hidden = True
 v2_discover_group.add_command(_v2_discover_ideas_alias)
 
+
 @v2_discover_group.command(name="use")
 @click.argument("channel_id")
 @click.argument("idea_number", type=click.IntRange(1, 20))
@@ -2177,7 +2284,7 @@ def v2_discover_use_cmd(
     click.secho(f"episode ready from idea: {episode_slug}", fg="green")
     click.echo(f"path: {episode}")
     click.echo(f"input: {episode / 'input.md'}")
-    click.echo(f"next: obify plan {episode}")
+    click.echo(f'next: obify plan "{episode.resolve()}"')
 
 
 @v2_group.command(name="approve")
@@ -2520,6 +2627,7 @@ def _create_episode_workspace(
     title: str,
     prompt: str | None,
     production_mode: str,
+    selected_opportunity_id: str | None = None,
     force: bool,
 ) -> None:
     _ensure_directories(
@@ -2538,6 +2646,7 @@ def _create_episode_workspace(
             episode_id=episode_id,
             title=title,
             production_mode=production_mode,
+            selected_opportunity_id=selected_opportunity_id,
         ),
         force=force,
     )
@@ -2641,9 +2750,7 @@ def _channel_yaml_template(data: dict) -> str:
     quality = data.get("quality") if isinstance(data.get("quality"), dict) else {}
     visual_quality = quality.get("visual") if isinstance(quality.get("visual"), dict) else {}
     preproduction_quality = (
-        quality.get("preproduction")
-        if isinstance(quality.get("preproduction"), dict)
-        else {}
+        quality.get("preproduction") if isinstance(quality.get("preproduction"), dict) else {}
     )
     cost_forecast = (
         preproduction_quality.get("cost_forecast")
@@ -2653,12 +2760,24 @@ def _channel_yaml_template(data: dict) -> str:
     forecast_pricing = (
         cost_forecast.get("pricing") if isinstance(cost_forecast.get("pricing"), dict) else {}
     )
-    voice_pricing = forecast_pricing.get("voice") if isinstance(forecast_pricing.get("voice"), dict) else {}
-    image_pricing = forecast_pricing.get("image") if isinstance(forecast_pricing.get("image"), dict) else {}
-    motion_pricing = forecast_pricing.get("motion") if isinstance(forecast_pricing.get("motion"), dict) else {}
-    music_pricing = forecast_pricing.get("music") if isinstance(forecast_pricing.get("music"), dict) else {}
-    sfx_pricing = forecast_pricing.get("sfx") if isinstance(forecast_pricing.get("sfx"), dict) else {}
-    review_pricing = forecast_pricing.get("review") if isinstance(forecast_pricing.get("review"), dict) else {}
+    voice_pricing = (
+        forecast_pricing.get("voice") if isinstance(forecast_pricing.get("voice"), dict) else {}
+    )
+    image_pricing = (
+        forecast_pricing.get("image") if isinstance(forecast_pricing.get("image"), dict) else {}
+    )
+    motion_pricing = (
+        forecast_pricing.get("motion") if isinstance(forecast_pricing.get("motion"), dict) else {}
+    )
+    music_pricing = (
+        forecast_pricing.get("music") if isinstance(forecast_pricing.get("music"), dict) else {}
+    )
+    sfx_pricing = (
+        forecast_pricing.get("sfx") if isinstance(forecast_pricing.get("sfx"), dict) else {}
+    )
+    review_pricing = (
+        forecast_pricing.get("review") if isinstance(forecast_pricing.get("review"), dict) else {}
+    )
     readiness = data.get("readiness") if isinstance(data.get("readiness"), dict) else {}
     stage_cache = data.get("stage_cache") if isinstance(data.get("stage_cache"), dict) else {}
     visual_identity = (
@@ -2683,7 +2802,6 @@ name: {_yaml_value(data.get("name"))}
 language: {_yaml_value(data.get("language", "en"))}
 audience: {_yaml_value(data.get("audience"))}
 tone: {_yaml_value(data.get("tone"))}
-format: {_yaml_value(data.get("format"))} # documentary explainer | news explainer | history documentary | story documentary
 
 visual_identity:
   preset: {_yaml_value(visual_identity.get("preset"))} # illustrated_documentary | cinematic_realism | archival_documentary | news_editorial | motion_graphic_explainer
@@ -2698,10 +2816,14 @@ visual_identity:
     composition: {_yaml_value(art_direction.get("composition"))}
   channel_rules:
     no_readable_text: {_yaml_value(channel_rules.get("no_readable_text"))}
-    recurring_characters: {_yaml_value(channel_rules.get("recurring_characters"))}
     use_split_panels: {_yaml_value(channel_rules.get("use_split_panels"))}
     use_symbolic_props: {_yaml_value(channel_rules.get("use_symbolic_props"))}
     avoid: {_yaml_value(channel_rules.get("avoid", []))}
+
+# Characters listed here are available across episodes.
+# Obify decides when they should appear.
+characters:
+  channel: {_yaml_value((data.get("characters") if isinstance(data.get("characters"), dict) else {}).get("channel", {}))}
 
 # ============================================================
 # Production
@@ -2730,7 +2852,7 @@ models:
     review:
       model: {_yaml_value(creative_review.get("model"))} # used for quality/review roles
       temperature: {_yaml_value(creative_review.get("temperature"))}
-    roles: {{}} # optional per-role overrides, e.g. scene_writer: {{model: anthropic:claude-sonnet-4-5}}
+    roles: {_yaml_value(creative.get("roles", {}))} # optional per-role model, temperature, and output budget overrides
   research:
     scanner: {_yaml_value(research_models.get("scanner"))}
     reasoning: {_yaml_value(research_models.get("reasoning"))}
@@ -2772,8 +2894,15 @@ research:
 agents:
   enabled: {_yaml_value(agents.get("enabled"))}
   fallback_policy: {_yaml_value(agents.get("fallback_policy"))} # block | warn
+  timeout_sec: {_yaml_value(agents.get("timeout_sec"))} # applies to every agent role
+  prompt_cache: {_yaml_value(agents.get("prompt_cache"))} # Anthropic system prompts
+  durable_requests: {_yaml_value(agents.get("durable_requests"))} # auto | true | false
+  poll_interval_sec: {_yaml_value(agents.get("poll_interval_sec"))} # provider job status interval
+  max_concurrent_requests: {_yaml_value(agents.get("max_concurrent_requests"))} # shared provider limit
   visual_director:
     max_parallel_scene_batches: {_yaml_value((agents.get("visual_director") if isinstance(agents.get("visual_director"), dict) else {}).get("max_parallel_scene_batches"))}
+  motion_director:
+    max_parallel_batches: {_yaml_value((agents.get("motion_director") if isinstance(agents.get("motion_director"), dict) else {}).get("max_parallel_batches"))}
   roles:
     plan_director: {_yaml_value(roles.get("plan_director"))}
     niche_strategist: {_yaml_value(roles.get("niche_strategist"))}
@@ -2958,6 +3087,13 @@ stage_cache:
 
 def _episode_yaml_template(data: dict) -> str:
     research = data.get("research") if isinstance(data.get("research"), dict) else {}
+    intelligence = data.get("intelligence") if isinstance(data.get("intelligence"), dict) else {}
+    selected_opportunity_id = intelligence.get("selected_opportunity_id")
+    intelligence_block = (
+        f"\nintelligence:\n  selected_opportunity_id: {_yaml_value(selected_opportunity_id)}\n"
+        if selected_opportunity_id
+        else ""
+    )
     return f"""# ============================================================
 # Episode Identity
 # ============================================================
@@ -2974,7 +3110,6 @@ source_file: {_yaml_value(data.get("source_file"))}
 production_mode: {_yaml_value(data.get("production_mode"))} # ffmpeg
 target_duration_sec: {_yaml_value(data.get("target_duration_sec"))}
 research_need: {_yaml_value(data.get("research_need"))} # auto | always | never
-format: {_yaml_value(data.get("format"))} # documentary explainer | news explainer | history documentary | story documentary
 layout_strategy: {_yaml_value(data.get("layout_strategy"))} # inherit | channel-defined strategy
 
 # ============================================================
@@ -2985,6 +3120,7 @@ research:
   query: {_yaml_value(research.get("query"))}
   missing_policy: {_yaml_value(research.get("missing_policy"))} # inherit | placeholder | block
 
+{intelligence_block}
 # Episode files should stay lean. Add motion, captions, generation,
 # quality, cache, clip_planning, or media_library here only when this
 # episode needs to override the channel defaults.
@@ -3029,7 +3165,6 @@ def _build_discovery_search_query(*, prompt: str, channel_config: dict, discover
     template = _string_or_none(discovery.get("idea_prompt_template"))
     values = {
         "prompt": prompt.strip(),
-        "format": _string_or_none(channel_config.get("format")) or "video",
         "audience": _string_or_none(channel_config.get("audience")) or "general viewers",
         "tone": _string_or_none(channel_config.get("tone")) or "clear and engaging",
         "channel_name": _string_or_none(channel_config.get("name"))
@@ -3047,7 +3182,6 @@ def _build_discovery_search_query(*, prompt: str, channel_config: dict, discover
     return (
         "Find strong YouTube video topic ideas for a channel.\n"
         f"Channel: {values['channel_name']}\n"
-        f"Format: {values['format']}\n"
         f"Audience: {values['audience']}\n"
         f"Tone: {values['tone']}\n"
         f"Visual identity: {values['visual_identity']}\n"
@@ -3117,7 +3251,6 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
         "language": "en",
         "tone": "cinematic documentary",
         "audience": "viewers looking for clear explanations and strong storytelling",
-        "format": "documentary explainer",
         "visual_identity": {
             "preset": "illustrated_documentary",
             "variant": "psychological_explainer",
@@ -3132,7 +3265,6 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
             },
             "channel_rules": {
                 "no_readable_text": True,
-                "recurring_characters": True,
                 "use_split_panels": True,
                 "use_symbolic_props": True,
                 "avoid": [
@@ -3146,6 +3278,7 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                 ],
             },
         },
+        "characters": {"channel": {}},
         "production_mode": "ffmpeg",
         "models": {
             "default_provider": "openai",
@@ -3163,7 +3296,26 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                     "model": "gpt-4.1-mini",
                     "temperature": 0.1,
                 },
-                "roles": {},
+                "roles": {
+                    "plan_director": {
+                        "model": "gpt-4.1",
+                        "temperature": 0.25,
+                        "max_output_tokens": 12_288,
+                    },
+                    "scene_writer": {
+                        "max_output_tokens": 12_288,
+                    },
+                    "visual_director": {
+                        "model": "gpt-4.1",
+                        "temperature": 0.25,
+                        "max_output_tokens": 8_192,
+                    },
+                    "publisher": {
+                        "model": "gpt-4.1",
+                        "temperature": 0.2,
+                        "max_output_tokens": 4_096,
+                    },
+                },
             },
             "research": {
                 "scanner": "gpt-4.1-mini",
@@ -3299,8 +3451,16 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
         "agents": {
             "enabled": True,
             "fallback_policy": "block",
+            "prompt_cache": True,
+            "durable_requests": "auto",
+            "poll_interval_sec": 1.0,
+            "max_concurrent_requests": 4,
+            "timeout_sec": DEFAULT_AGENT_TIMEOUT_SEC,
             "visual_director": {
                 "max_parallel_scene_batches": 4,
+            },
+            "motion_director": {
+                "max_parallel_batches": 2,
             },
             "roles": {
                 "plan_director": True,
@@ -3309,7 +3469,7 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                 "opportunity_strategist": True,
                 "scene_writer": True,
                 "voice_director": True,
-                "creative_director": True,
+                "creative_director": False,
                 "visual_director": True,
                 "motion_director": True,
                 "sound_director": True,
@@ -3391,6 +3551,7 @@ def _episode_config(
     episode_id: str,
     title: str,
     production_mode: str,
+    selected_opportunity_id: str | None = None,
 ) -> dict:
 
     return {
@@ -3401,45 +3562,153 @@ def _episode_config(
         "production_mode": production_mode,
         "target_duration_sec": 480,
         "research_need": "auto",
-        "format": "documentary explainer",
         "layout_strategy": "inherit",
         "research": {
             "query": None,
             "missing_policy": "placeholder",
         },
+        **(
+            {"intelligence": {"selected_opportunity_id": selected_opportunity_id}}
+            if selected_opportunity_id
+            else {}
+        ),
     }
 
 
 def _strategy_readme(channel_id: str) -> str:
-    return (
-        "# Channel Intelligence Configuration\n\n"
-        "This folder starts with the two intelligence files a channel owner needs to "
-        "configure. Obify creates advanced memory and operations files only when they "
-        "become relevant.\n\n"
-        "## What To Edit\n\n"
-        "- `channel-strategy.yaml`: the channel promise, audience, pillars, principles, "
-        "and manually selected opportunities.\n"
-        "- `market-profile.yaml`: the niche, regions, formats, topics, queries, your own "
-        "public channel ID, and reference channels Obify should investigate.\n\n"
-        "## Created On Demand\n\n"
-        "- `market-operations.yaml` is created by `obify strategy market-ops configure`.\n"
-        "- `topic-map.yaml`, `packaging-patterns.yaml`, `retention-lessons.yaml`, and "
-        "`audience-questions.yaml` are created when reviewed memory is written.\n"
-        "- Scans, evidence maps, decisions, queues, experiments, lessons, and analytics "
-        "are generated outside these editable setup files.\n\n"
-        "## Settings Outside This Folder\n\n"
-        "The YouTube public API key belongs in global `settings.yaml` or "
-        "`OBIFY_YOUTUBE_PUBLIC_API_KEY`. Agent provider keys also belong in global "
-        "settings. Enable or route `market_researcher` under `agents.roles` and "
-        "`models.creative.roles` in `channel.yaml`. Never place credentials in this "
-        "folder.\n\n"
-        "## First Run\n\n"
-        f"1. Complete `market-profile.yaml` for `{channel_id}`.\n"
-        f"2. Run `obify discover market {channel_id} --dry-run`.\n"
-        f"3. Run `obify discover market {channel_id}` when the plan looks correct.\n"
-        f"4. Run `obify discover market-map {channel_id} --agent` for agent-assisted "
-        "evidence interpretation.\n"
-    )
+    return f"""# Channel Intelligence Guide
+
+This guide explains how Obify helps choose what this channel should make next. For the
+normal production workflow, return to `../README.md`.
+
+## The Easy Way
+
+Run one command:
+
+```powershell
+obify next-video {channel_id}
+```
+
+On the first run, Obify asks what the channel is about, who it serves, what viewers
+should gain, and optionally the public YouTube channel ID. It then checks YouTube,
+keeps a ranked pool of opportunities, and shows the strongest three first. Type `more`
+to reveal the next page, or enter comma-separated choices such as `1,3,5`. You may leave
+without selecting anything; cancellation does not change the channel.
+
+Selections are saved in `content-backlog.yaml` without invalidating the recommendation
+cache. Obify can create one or several episodes from those choices. Every episode pins
+its own opportunity, and Obify asks separately before starting provider-backed planning.
+The planning answer defaults to No.
+
+Fresh evidence is reused automatically. Use `--refresh` only when you deliberately want
+a new public YouTube collection:
+Accepted analysis batches are checkpointed as they finish. If a later batch fails or
+the run is interrupted, retrying reuses completed batches for the same scan and setup.
+Requesting `more` reuses the scan, market analysis, and ranking, then prepares only
+creative previews that have not already been saved.
+
+
+```powershell
+obify next-video {channel_id} --refresh
+```
+
+For automation, JSON output never prompts. Selection and episode creation must be
+explicit:
+
+```powershell
+obify next-video {channel_id} --json
+obify next-video {channel_id} --json --limit 9
+obify next-video {channel_id} --json --choose 1,3
+obify next-video {channel_id} --json --choose 2 --episode-id my-next-video
+```
+
+## Files You Edit
+
+- `channel-strategy.yaml`: the channel promise, audience, pillars, exclusions, creative
+  principles, goals, and priorities.
+- `market-profile.yaml`: the niche, regions, formats, seed topics, search queries, your
+  public channel ID, and reference channels Obify should investigate.
+
+These are the only intelligence files you normally edit. Obify creates scans, evidence
+maps, signals, decisions, queues, previews, `content-backlog.yaml`, lessons, and memory
+files when needed.
+
+## Credentials And Agents
+
+Keep the YouTube public API key in global `settings.yaml` or the
+`OBIFY_YOUTUBE_PUBLIC_API_KEY` environment variable. For owner analytics, configure the
+OAuth Desktop app JSON path with `youtube.owner.client_secrets_file` or
+`OBIFY_YOUTUBE_OAUTH_CLIENT_SECRETS`. Keep agent provider keys in global settings too.
+Never put credentials in this folder or `channel.yaml`.
+
+Agent-assisted interpretation uses `market_researcher`; creator-ready opportunity
+previews use `opportunity_strategist`. Their enablement and model routing live under
+`agents.roles` and `models.creative.roles` in `channel.yaml`.
+
+## Advanced/Manual Workflow
+
+Use these commands when you need to inspect or control each intelligence artifact:
+
+```powershell
+obify discover market {channel_id} --dry-run
+obify discover market {channel_id}
+obify discover market-map {channel_id} --agent
+obify discover market-signals {channel_id}
+obify strategy recommend {channel_id}
+obify strategy preview {channel_id}
+obify strategy select {channel_id} <opportunity-id>
+```
+
+The flow is:
+
+```text
+Configure -> Scan -> Analyze -> Recommend -> Preview -> Select -> Produce -> Learn
+```
+
+The market agent interprets collected records; it does not invent statistics. Without
+an active approval, Obify uses qualitative catalog evidence and does not describe it as
+trends, demand, expected views, CTR, or retention. Public YouTube references are
+opportunity-discovery evidence, not factual sources for the final script.
+
+## Optional Learning
+
+Creator-channel analytics are optional. Connect the channel once:
+
+```powershell
+obify youtube connect {channel_id}
+```
+
+After that, `obify next-video {channel_id}` automatically reuses or synchronizes the
+configured rolling owner window before ranking. The default is a rolling 90-day window
+with a two-day reporting lag. `next-video --refresh` deliberately refreshes both public
+and connected owner evidence. Advanced inspection and custom windows remain available:
+
+```powershell
+obify youtube sync {channel_id}
+obify youtube status {channel_id}
+obify youtube disconnect {channel_id}
+```
+
+Owner snapshots never silently change channel strategy or creator selection; their
+bounded influence is explained on each creator card.
+
+A YouTube Studio CSV remains available as a manual fallback:
+
+```powershell
+obify youtube import-csv {channel_id} <youtube-studio.csv>
+obify strategy postmortem videos/<episode-id>
+```
+
+Imports can create candidate lessons, but only reviewed and accepted lessons influence
+future videos. Use `obify strategy lessons {channel_id}` to inspect them and
+`obify strategy experiment --help` for controlled creative tests.
+
+## Advanced Operations
+
+`market-operations.yaml` is not created by default. It appears only after you opt into
+market scheduling with `obify strategy market-ops configure`. Leave scheduling disabled
+until manual scans consistently produce useful recommendations.
+"""
 
 
 def _channel_strategy_template(channel_id: str, name: str) -> str:
@@ -3454,7 +3723,7 @@ def _channel_strategy_template(channel_id: str, name: str) -> str:
         "target_audience: viewers looking for clear explanations and strong storytelling\n"
         "content_pillars: []\n"
         "exclusions: []\n"
-        "preferred_formats: [documentary explainer]\n"
+        "preferred_formats: [long_form]\n"
         "duration_bands_sec: []\n"
         "voice_principles: []\n"
         "evidence_principles: []\n"
@@ -3463,6 +3732,8 @@ def _channel_strategy_template(channel_id: str, name: str) -> str:
         "retention_principles: []\n"
         "goals: []\n"
         "priorities: []\n"
+        "metadata:\n"
+        "  setup_state: starter\n"
         "selected_opportunity_id: null\n"
         "opportunities: []\n"
     )
@@ -3470,7 +3741,7 @@ def _channel_strategy_template(channel_id: str, name: str) -> str:
 
 def _market_profile_template(channel_id: str) -> str:
     return (
-        f"# Configure this file before running `obify discover market {channel_id}`.\n"
+        f"# Configure this file before running `obify next-video {channel_id}`.\n"
         "# The YouTube public API key belongs in global settings.yaml or\n"
         "# OBIFY_YOUTUBE_PUBLIC_API_KEY; never place credentials in this file.\n"
         "schema_version: 1\n"
@@ -3490,6 +3761,8 @@ def _market_profile_template(channel_id: str) -> str:
         "tracked_channel_ids: []\n"
         "objectives: []\n"
         "max_queries: 20\n"
+        "metadata:\n"
+        "  setup_state: starter\n"
     )
 
 
@@ -3515,11 +3788,63 @@ You approve it or ask Obify to revise it.
 
 ```text
 channel.yaml      Your channel defaults
+strategy/         Channel direction and YouTube market-intelligence setup
 assets/           Reusable images, clips, music, and sound effects
 videos/           Your episodes
 ```
 
 Use `assets/` for files you may want to reuse across many videos. Use each episode's own `assets/` folder for files that belong to one video only.
+
+## Let Intelligence Help Choose The Next Video
+
+When you do not already have an idea, run:
+
+```powershell
+obify next-video {channel_id}
+```
+
+Obify guides first-time setup, studies fresh or cached public YouTube evidence, and
+shows the strongest three plain-language choices first. Type `more` for later choices,
+or enter commas such as `1,3,5` to save several ideas to
+`strategy/content-backlog.yaml`. Create episodes when ready, and decide separately
+whether planning should begin. Press Enter to cancel without changing the channel.
+
+While Obify works, it shows progress for YouTube searches and evidence enrichment,
+then reports how many searches, videos, and channels were checked or reused.
+Successful analysis batches are saved immediately, so a retry resumes unfinished work.
+Showing more or rerunning after a selection reuses unchanged scans, analysis, rankings,
+and existing previews. Only missing creative preview pages are generated.
+
+
+Use `--refresh` for deliberate fresh public and connected owner evidence. For
+prompt-free automation, use `--json`; use `--limit 9` to return more choices,
+comma-separated `--choose` values to save several ideas, and `--episode-id` when
+creating one selected episode.
+
+After publishing, connect the owned channel once with
+`obify youtube connect {channel_id}`. Future `next-video` runs automatically reuse or
+synchronize its read-only rolling performance window. Manual `youtube sync` and YouTube
+Studio CSV import remain available for custom windows and troubleshooting. Owner
+evidence never silently changes accepted strategy or creator selections; it provides a
+bounded, explained channel-fit adjustment, never market demand or predicted views.
+
+Read `strategy/README.md` for cache behavior, configuration, optional learning, and the
+advanced one-command-at-a-time workflow.
+
+## Start Another Channel From A Niche
+
+To discover a promising channel direction and create another complete scaffold, run:
+
+```powershell
+obify new-channel
+```
+
+Obify asks what you want to create and who it should serve, checks public YouTube
+evidence, ranks up to eight channel directions, and shows three at a time. Type `more`
+to continue, or select several with commas and confirm each scaffold separately.
+Matching fresh discovery reports are reused automatically; `--refresh` deliberately
+starts a new discovery. Every new scaffold includes this guide plus its starter channel
+and strategy settings.
 
 ## Step 1: Create A Video Episode
 
@@ -4017,7 +4342,6 @@ def _v2_project_settings(
     }
     for key in (
         "audience",
-        "format",
         "models",
         "ai",
         "research_need",
@@ -4210,6 +4534,15 @@ def _bool_or_none(value) -> bool | None:
         if normalized in {"false", "no", "off", "0"}:
             return False
     return None
+
+
+def _durable_requests_for_provider(provider: str, value) -> bool:
+    if isinstance(value, str) and value.strip().lower() == "auto":
+        return provider == "openai"
+    parsed = _bool_or_none(value)
+    if parsed is not None:
+        return parsed
+    return provider == "openai"
 
 
 def _requires_media_ready(settings: dict, *, cli_required: bool) -> bool:
@@ -4446,6 +4779,12 @@ def _bounded_int_setting(settings: dict, key: str, *, minimum: int, maximum: int
     return None
 
 
+def _bounded_int_value(value, *, minimum: int, maximum: int) -> int | None:
+    if isinstance(value, bool):
+        return None
+    return value if isinstance(value, int) and minimum <= value <= maximum else None
+
+
 def _v2_voiceover_provider_for_settings(
     settings: dict, system_settings, *, require_configured: bool = True
 ):
@@ -4561,7 +4900,18 @@ def _merged_agent_config(settings: dict, agents_config: dict) -> dict:
     )
     if provider:
         merged["provider"] = provider
-    for key in ("model", "temperature", "base_url"):
+    for key in (
+        "model",
+        "temperature",
+        "base_url",
+        "prompt_cache",
+        "durable_requests",
+        "poll_interval_sec",
+        "max_concurrent_requests",
+        "request_timeout_sec",
+        "max_output_tokens",
+        "max_retries",
+    ):
         if key in creative_models and creative_models[key] is not None:
             merged[key] = creative_models[key]
     for key in ("planning", "writing", "review"):
@@ -4801,7 +5151,6 @@ def _run_agent_acceptance_probe(
         "visual_director: accepted",
         f"  visual_requests: {len(visual_requests)}",
         f"  first_asset_action: {visual_requests[0].metadata.get('visual_director_asset_action')}",
-        f"  first_generation_priority: {visual_requests[0].metadata.get('visual_director_generation_priority')}",
         f"  first_prompt: {visual_requests[0].prompt}",
         f"  asset_decisions: {len(state.asset_decisions.decisions) if state.asset_decisions is not None else 0}",
         *(
@@ -4904,7 +5253,6 @@ def _run_visual_director_acceptance_probe(
         "visual_director: accepted",
         f"  visual_requests: {len(result.assets.requests)}",
         f"  first_asset_action: {action}",
-        f"  first_generation_priority: {request.metadata.get('visual_director_generation_priority')}",
         f"  first_prompt: {request.prompt}",
         f"  asset_decisions: {len(result.asset_decisions.decisions) if result.asset_decisions is not None else 0}",
     )
@@ -5080,7 +5428,7 @@ def _with_model_backed_agents(
     if system_settings is None:
         raise click.ClickException("configured model-backed agents require global settings")
     default_temperature = _float_or_default(agents_config.get("temperature"), default=0.2)
-    provider_clients: dict[str, tuple[type, object]] = {}
+    provider_clients: dict[str, object] = {}
     for role, role_config in roles.items():
         resolved_provider, model = _agent_model_for_role(
             role, role_config, agents_config, default_provider=provider
@@ -5092,12 +5440,13 @@ def _with_model_backed_agents(
             provider_clients[resolved_provider] = _agent_provider_factory(
                 resolved_provider, agents_config, system_settings
             )
-        agent_class, client = provider_clients[resolved_provider]
+        client = provider_clients[resolved_provider]
         registry = registry.with_agent(
-            agent_class(
+            ModelRoleAgent(
                 role=role,
                 model=model,
                 client=client,
+                provider=resolved_provider,
                 temperature=temperature,
                 name=f"{resolved_provider}_{role}",
             )
@@ -5152,6 +5501,46 @@ def _agent_model_bucket(role: str) -> str:
     return "planning"
 
 
+_DEFAULT_ROLE_MAX_OUTPUT_TOKENS = {
+    "plan_director": 12_288,
+    "scene_writer": 12_288,
+    "niche_strategist": 8_192,
+    "market_researcher": 8_192,
+    "opportunity_strategist": 8_192,
+    "visual_director": 8_192,
+    "producer": 6_144,
+    "story_editor": 6_144,
+    "retention_director": 6_144,
+    "voice_director": 4_096,
+    "creative_director": 4_096,
+    "publisher": 4_096,
+    "motion_director": 3_072,
+    "sound_director": 3_072,
+    "quality_reviewer": 3_072,
+}
+
+
+def _agent_role_output_token_limits(
+    agents_config: dict,
+    *,
+    global_limit_is_explicit: bool,
+) -> dict[str, int]:
+    limits: dict[str, int] = {}
+    for role, role_config in _configured_agent_roles(agents_config).items():
+        value = _agent_policy_value_for_role(
+            role,
+            role_config,
+            agents_config,
+            "max_output_tokens",
+        )
+        configured = _bounded_int_value(value, minimum=256, maximum=65_536)
+        if configured is not None:
+            limits[role] = configured
+        elif not global_limit_is_explicit and role in _DEFAULT_ROLE_MAX_OUTPUT_TOKENS:
+            limits[role] = _DEFAULT_ROLE_MAX_OUTPUT_TOKENS[role]
+    return limits
+
+
 def _split_provider_model(value, *, default_provider: str) -> tuple[str, str]:
     raw = _string_or_none(value)
     if raw is None:
@@ -5173,25 +5562,87 @@ def _split_provider_model(value, *, default_provider: str) -> tuple[str, str]:
 
 
 def _agent_provider_factory(provider: str, agents_config: dict, system_settings):
+    runtime_timeout = _float_or_default(
+        agents_config.get("timeout_sec"),
+        default=DEFAULT_AGENT_TIMEOUT_SEC,
+    )
+    requested_timeout = _float_or_default(
+        agents_config.get("request_timeout_sec"),
+        default=min(600.0, runtime_timeout),
+    )
+    request_timeout = max(1.0, min(requested_timeout, runtime_timeout))
+    configured_max_output_tokens = _bounded_int_setting(
+        agents_config,
+        "max_output_tokens",
+        minimum=256,
+        maximum=65_536,
+    )
+    max_output_tokens = configured_max_output_tokens or 16_384
+    role_max_output_tokens = _agent_role_output_token_limits(
+        agents_config,
+        global_limit_is_explicit=configured_max_output_tokens is not None,
+    )
+    configured_retries = _bounded_int_setting(
+        agents_config,
+        "max_retries",
+        minimum=0,
+        maximum=3,
+    )
+    max_retries = 1 if configured_retries is None else configured_retries
+    max_concurrent_requests = (
+        _bounded_int_setting(
+            agents_config,
+            "max_concurrent_requests",
+            minimum=1,
+            maximum=16,
+        )
+        or 4
+    )
+    prompt_cache = _bool_or_none(agents_config.get("prompt_cache"))
+    durable_requests = _durable_requests_for_provider(
+        provider, agents_config.get("durable_requests")
+    )
+    poll_interval_sec = max(
+        0.1,
+        min(
+            _float_or_default(agents_config.get("poll_interval_sec"), default=1.0),
+            30.0,
+        ),
+    )
     if provider == "openai":
         api_key = system_settings.providers.openai.api_key
         if not api_key:
             raise click.ClickException(
                 "configured model-backed agents require providers.openai.api_key in settings.yaml"
             )
-        return (
-            OpenAICreativeAgent,
-            OpenAIAgentProviderClient(
-                api_key=api_key,
-                base_url=_string_or_none(agents_config.get("base_url")),
-            ),
+        return OpenAIResponsesClient(
+            api_key=api_key,
+            base_url=_string_or_none(agents_config.get("base_url")),
+            request_timeout_sec=request_timeout,
+            max_output_tokens=max_output_tokens,
+            role_max_output_tokens=role_max_output_tokens,
+            max_concurrent_requests=max_concurrent_requests,
+            max_retries=max_retries,
+            durable_requests=durable_requests,
+            poll_interval_sec=poll_interval_sec,
         )
     api_key = system_settings.providers.anthropic.api_key
     if not api_key:
         raise click.ClickException(
             "configured model-backed agents require providers.anthropic.api_key in settings.yaml"
         )
-    return AnthropicCreativeAgent, AnthropicAgentProviderClient(api_key=api_key)
+    return AnthropicMessagesClient(
+        api_key=api_key,
+        base_url=_string_or_none(agents_config.get("base_url")),
+        cache_system_prompt=True if prompt_cache is None else prompt_cache,
+        request_timeout_sec=request_timeout,
+        max_output_tokens=max_output_tokens,
+        role_max_output_tokens=role_max_output_tokens,
+        max_concurrent_requests=max_concurrent_requests,
+        max_retries=max_retries,
+        durable_requests=durable_requests,
+        poll_interval_sec=poll_interval_sec,
+    )
 
 
 def _configured_agent_roles(agents_config: dict) -> dict:
@@ -5934,6 +6385,9 @@ def _print_acceptance_inspect_summary(episode: Path, *, include_publish_gate: bo
 def v2_inspect_cmd(project: Path) -> None:
     """Inspect persisted pipeline state and plan artifacts."""
 
+    project_config = load_project_config(project)
+    for warning in project_config.migration_warnings:
+        click.secho(f"config migration: {warning}", fg="yellow")
     context = PipelineContext(
         project_root=project, episode_id=project.name, settings=_v2_project_settings(project)
     )
@@ -6255,18 +6709,22 @@ def _print_preproduction_checkpoint_summary(
     )
     packaging = payload.get("packaging") if isinstance(payload.get("packaging"), dict) else {}
     click.echo(f"package title: {packaging.get('title') or '-'}")
-    concepts = packaging.get("thumbnail_concepts") if isinstance(packaging.get("thumbnail_concepts"), list) else []
+    concepts = (
+        packaging.get("thumbnail_concepts")
+        if isinstance(packaging.get("thumbnail_concepts"), list)
+        else []
+    )
     if concepts:
         overlays = ", ".join(
-            str(item.get("overlay_text") or "-")
-            for item in concepts
-            if isinstance(item, dict)
+            str(item.get("overlay_text") or "-") for item in concepts if isinstance(item, dict)
         )
         click.echo(f"thumbnail options: {overlays}")
     cost = payload.get("cost") if isinstance(payload.get("cost"), dict) else {}
     remaining = cost.get("estimated_remaining_cost_usd")
     upper = cost.get("estimated_remaining_upper_usd")
-    remaining_text = f"USD {float(remaining):.4f}" if isinstance(remaining, (int, float)) else "unknown"
+    remaining_text = (
+        f"USD {float(remaining):.4f}" if isinstance(remaining, (int, float)) else "unknown"
+    )
     upper_text = f"USD {float(upper):.4f}" if isinstance(upper, (int, float)) else "unknown"
     click.echo(
         "cost checkpoint: "
@@ -6276,15 +6734,15 @@ def _print_preproduction_checkpoint_summary(
     )
     forecast = cost.get("forecast") if isinstance(cost.get("forecast"), dict) else {}
     components = (
-        forecast.get("components")
-        if isinstance(forecast.get("components"), (list, tuple))
-        else ()
+        forecast.get("components") if isinstance(forecast.get("components"), (list, tuple)) else ()
     )
     for item in components:
         if not isinstance(item, dict):
             continue
         amount = item.get("expected_cost_usd")
-        amount_text = f"USD {float(amount):.4f}" if isinstance(amount, (int, float)) else "price unknown"
+        amount_text = (
+            f"USD {float(amount):.4f}" if isinstance(amount, (int, float)) else "price unknown"
+        )
         click.echo(
             f"- {item.get('component')}: {item.get('provider')} "
             f"{item.get('expected_quantity')} {item.get('unit')} = {amount_text}"
@@ -6310,7 +6768,9 @@ def _print_preproduction_checkpoint_summary(
         click.echo(f"failed checkpoint checks: {len(failed)}")
         for item in failed:
             click.echo(f"- {item.get('id')}: {item.get('detail')}")
-    click.echo(f"pre-production report: {context.project.relative_path(context.cache.plan_artifact(CHECKPOINT_PLAN))}")
+    click.echo(
+        f"pre-production report: {context.project.relative_path(context.cache.plan_artifact(CHECKPOINT_PLAN))}"
+    )
     if include_next:
         click.echo(f"next: {payload.get('next_action') or 'Inspect the checkpoint.'}")
 
@@ -6893,3 +7353,5 @@ from obify.app.cli import market_map_commands as _market_map_commands  # noqa: E
 from obify.app.cli import market_signal_commands as _market_signal_commands  # noqa: E402,F401
 from obify.app.cli import market_validation_commands as _market_validation_commands  # noqa: E402,F401
 from obify.app.cli import market_operations_commands as _market_operations_commands  # noqa: E402,F401
+from obify.app.cli import creator_commands as _creator_commands  # noqa: E402,F401
+from obify.app.cli import new_channel_commands as _new_channel_commands  # noqa: E402,F401

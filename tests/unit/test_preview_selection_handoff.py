@@ -92,10 +92,7 @@ def test_preview_selection_enriches_queue_and_planning_contract(tmp_path: Path) 
     brief = build_episode_strategy_brief(memory, persisted_selected)
     assert brief.metadata["opportunity_preview_contract"]["preview_id"] == "preview-market-1"
     assert episode_strategy_payload(brief)["opportunity_preview_contract"] == persisted_contract
-    assert (
-        strategy_alignment_contract(brief)["opportunity_preview_contract"]
-        == persisted_contract
-    )
+    assert strategy_alignment_contract(brief)["opportunity_preview_contract"] == persisted_contract
 
     production = apply_strategy_to_production_brief(
         ProductionBrief(title="Draft", premise="Draft premise"),
@@ -108,14 +105,41 @@ def test_preview_selection_enriches_queue_and_planning_contract(tmp_path: Path) 
 
 def test_preview_selection_rejects_stale_queue(tmp_path: Path) -> None:
     channel, queue, _ = _write_fixtures(tmp_path)
-    write_next_video_queue(channel, queue, expected_version=1)
+    write_next_video_queue(
+        channel,
+        replace(
+            queue,
+            metadata={**queue.metadata, "input_fingerprint": "changed-fingerprint"},
+        ),
+        expected_version=1,
+    )
 
-    with pytest.raises(PreviewSelectionError, match="queue changed"):
+    with pytest.raises(PreviewSelectionError, match="recommendations changed"):
         select_previewed_opportunity(
             channel,
             "market-1",
             current_evidence_map_id="evidence-map-1",
         )
+
+
+def test_preview_selection_can_repeat_without_invalidating_same_recommendations(
+    tmp_path: Path,
+) -> None:
+    channel, _, _ = _write_fixtures(tmp_path)
+
+    first = select_previewed_opportunity(
+        channel,
+        "market-1",
+        current_evidence_map_id="evidence-map-1",
+    )
+    second = select_previewed_opportunity(
+        channel,
+        "market-1",
+        current_evidence_map_id="evidence-map-1",
+    )
+
+    assert second.document_version == first.document_version + 1
+    assert second.selected_opportunity_id == "market-1"
 
 
 def test_preview_selection_rejects_changed_evidence_map(tmp_path: Path) -> None:
@@ -166,6 +190,7 @@ def _write_fixtures(
         metadata={
             "candidate_source": "market_evidence",
             "quality_gate_status": "accepted",
+            "input_fingerprint": "candidate-fingerprint",
         },
     )
     queue = write_next_video_queue(
@@ -175,6 +200,7 @@ def _write_fixtures(
             opportunities=(opportunity,),
             source_memory_version="memory-v1",
             generated_at="2026-07-16T10:00:00Z",
+            metadata={"input_fingerprint": "recommendation-fingerprint"},
         ),
         expected_version=0,
     )
@@ -238,6 +264,7 @@ def _write_fixtures(
             previews=(preview,),
             generated_at="2026-07-16T10:05:00Z",
             analysis_version="opportunity-preview-v1",
+            queue_input_fingerprint="recommendation-fingerprint",
         ),
         expected_version=0,
     )

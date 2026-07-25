@@ -3,7 +3,14 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any
 
-from obify.agents import AgentContractError, AgentInput, AgentRegistry, agent_failure_diagnostic, agent_trace_metadata, validated_intent
+from obify.agents import (
+    AgentContractError,
+    AgentInput,
+    AgentRegistry,
+    agent_failure_diagnostic,
+    agent_trace_metadata,
+    validated_intent,
+)
 from obify.agents.runtime import agent_timeout_sec, run_agent_with_timeout
 from obify.domain import ScriptPlan, ScriptSegment
 from obify.pipeline.context import PipelineContext
@@ -44,7 +51,9 @@ class ScriptQualityStage:
                             "original_script_score": report.get("script_score"),
                         },
                     }
-                    working = candidate_state.with_script(_with_script_quality_metadata(rewritten, report))
+                    working = candidate_state.with_script(
+                        _with_script_quality_metadata(rewritten, report)
+                    )
                 else:
                     report = {
                         **report,
@@ -57,7 +66,11 @@ class ScriptQualityStage:
                     }
             elif diagnostic is not None:
                 report = {**report, "rewrite": {"accepted": False, "diagnostic": diagnostic}}
-        elif self.max_rewrite_attempts > 0 and state.script is not None and report.get("status") in {"revise", "blocked"}:
+        elif (
+            self.max_rewrite_attempts > 0
+            and state.script is not None
+            and report.get("status") in {"revise", "blocked"}
+        ):
             report = {
                 **report,
                 "rewrite": {
@@ -108,7 +121,7 @@ class ScriptQualityStage:
                         "do not add production metadata such as music_note, sfx_note, or timing_risk",
                     ),
                 ),
-                timeout_sec=agent_timeout_sec(context.settings, "scene_writer"),
+                timeout_sec=agent_timeout_sec(context.settings),
             )
             intent = validated_intent(result, role="scene_writer")
             script = _script_from_intent(intent, fallback=state.script)
@@ -121,7 +134,11 @@ class ScriptQualityStage:
                         **state.script.metadata,
                         **script.metadata,
                         **evidence_packet_handoff_metadata(research_packet),
-                        **agent_trace_metadata(result, role="scene_writer", source="scene_writer_script_quality_rewrite"),
+                        **agent_trace_metadata(
+                            result,
+                            role="scene_writer",
+                            source="scene_writer_script_quality_rewrite",
+                        ),
                     },
                 ),
                 None,
@@ -168,9 +185,13 @@ def _script_from_intent(intent: dict[str, Any], *, fallback: ScriptPlan | None) 
         if text is None:
             raise AgentContractError(f"scene_writer rewrite segment {index} must include text.")
         if visual_anchor is None:
-            raise AgentContractError(f"scene_writer rewrite segment {index} must include visual_anchor.")
+            raise AgentContractError(
+                f"scene_writer rewrite segment {index} must include visual_anchor."
+            )
         if _contains_spoken_evidence_id(text):
-            raise AgentContractError(f"scene_writer rewrite segment {index} must not include claim/source IDs inside spoken text.")
+            raise AgentContractError(
+                f"scene_writer rewrite segment {index} must not include claim/source IDs inside spoken text."
+            )
         metadata = {
             key: item[key]
             for key in (
@@ -189,21 +210,21 @@ def _script_from_intent(intent: dict[str, Any], *, fallback: ScriptPlan | None) 
             )
             if key in item and item[key] not in (None, "", ())
         }
-        segment_id = _string_or_none(item.get("segment_id")) or f"seg-{index:03d}"
-        scene_id = _string_or_none(item.get("scene_id")) or f"scene-{index:03d}"
         segments.append(
             ScriptSegment(
-                segment_id=segment_id,
-                scene_id=scene_id,
+                segment_id=f"seg-{index:03d}",
+                scene_id=f"scene-{index:03d}",
                 text=text,
-                estimated_duration_sec=_float_or_none(item.get("estimated_duration_sec")) or _estimate_spoken_duration(text),
-                speaker=_string_or_none(item.get("speaker")),
+                estimated_duration_sec=_estimate_spoken_duration(text),
+                speaker=None,
                 metadata=metadata,
             )
         )
     return ScriptPlan(
-        title=_string_or_none(intent.get("title")) or (fallback.title if fallback is not None else "Untitled"),
-        synopsis=_string_or_none(intent.get("synopsis")) or (fallback.synopsis if fallback is not None else None),
+        title=_string_or_none(intent.get("title"))
+        or (fallback.title if fallback is not None else "Untitled"),
+        synopsis=_string_or_none(intent.get("synopsis"))
+        or (fallback.synopsis if fallback is not None else None),
         segments=tuple(segments),
         metadata={"source": "scene_writer_agent"},
     )
@@ -246,7 +267,6 @@ def _should_attempt_agent_rewrite(report: dict[str, Any]) -> bool:
         "retention_hook_mismatch",
         "closing_payoff_mismatch",
         "thin_payoff",
-        "opening_role_mismatch",
         "missing_transition_hooks",
         "missing_viewer_question",
         "missing_visual_anchor",
@@ -261,7 +281,11 @@ def _should_attempt_agent_rewrite(report: dict[str, Any]) -> bool:
 def _contains_spoken_evidence_id(text: str) -> bool:
     import re
 
-    return bool(re.search(r"(?:\[|\b)(?:claim|source)[-_][A-Za-z0-9_-]+(?:\]|\b)", text, flags=re.IGNORECASE))
+    return bool(
+        re.search(
+            r"(?:\[|\b)(?:claim|source)[-_][A-Za-z0-9_-]+(?:\]|\b)", text, flags=re.IGNORECASE
+        )
+    )
 
 
 def _estimate_spoken_duration(text: str) -> float:

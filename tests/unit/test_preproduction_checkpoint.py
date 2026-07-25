@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from obify.app.cli import commands as commands_module
 from obify.app.cli.commands import v2_group
 from obify.domain import (
     EpisodePlan,
@@ -126,6 +127,29 @@ def test_preproduction_stages_precede_voice_direction_and_resume_waits() -> None
         },
     )
     assert plan_resume_dry_run(state, stage_order=order).next_stage == "voiceover_direction"
+
+
+def test_prepare_command_records_implicit_preproduction_approval(
+    tmp_path: Path,
+) -> None:
+    context = _context(tmp_path)
+    state = _ready_state()
+    PipelineStatePersistence().persist(
+        context,
+        state,
+        stage_name="preproduction_checkpoint",
+        prune_missing_plans=False,
+    )
+
+    updated = commands_module._approve_preproduction_when_preparing(context, state)
+
+    decision = updated.artifacts[DECISION_ARTIFACT]
+    assert decision["approved"] is True
+    assert decision["decision"] == "approved"
+    assert decision["note"] == "Creator proceeded to prepare; approved for production."
+    assert updated.artifacts[CHECKPOINT_ARTIFACT]["approval_status"] == "approved"
+    reloaded = load_state_from_plans(context)
+    assert reloaded.artifacts[DECISION_ARTIFACT]["approved"] is True
 
 
 def test_preproduction_cli_summarizes_and_approves_persisted_plan(

@@ -11,7 +11,7 @@ Turn narration chunks into ElevenLabs-ready performed narration while preserving
 - Give each chunk a delivery intent: curiosity, pressure, restraint, empathy, reveal, warning, payoff, or transition.
 - Vary rhythm across chunks so narration does not repeat one emotional pattern.
 - Use pauses for clarity and tension, not theatrical decoration.
-- Put pronunciation help in pronunciation_notes unless phonetic rewriting is necessary.
+- Put any necessary phonetic rewrite directly in performed_text.
 - Do not add SFX, music notes, visual directions, stage directions, or new spoken content.
 
 Prefer natural rhythm, selective tags, clean pronunciation, and delivery that fits channel, genre, scene purpose, and tone.

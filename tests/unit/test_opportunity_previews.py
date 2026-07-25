@@ -92,6 +92,10 @@ class PreviewAgent:
                     "unknowns": ["Audience demand is unknown."],
                     "selection_case": "Strong practical stakes and visible proof potential.",
                     "selection_risk": "Requires a concrete verified case to avoid abstraction.",
+                    "confidence": 0.86 - (index * 0.07),
+                    "confidence_basis": (
+                        "Channel fit and evidence support assessed for this specific preview."
+                    ),
                 }
             )
         return AgentResult(
@@ -125,6 +129,8 @@ def test_agent_builds_ready_preselection_comparisons() -> None:
     assert all(item.status == "ready" for item in result.previews)
     assert all(len(item.title_directions) == 3 for item in result.previews)
     assert all(len(item.thumbnail_concepts) == 2 for item in result.previews)
+    assert [item.confidence for item in result.previews] == [0.79, 0.72]
+    assert all(item.metadata["confidence_basis"] for item in result.previews)
     assert result.previews[0].source_record_ids == ("record-1", "record-2")
     assert agent.calls[0].context["approved_market_metrics"] is None
     assert agent.calls[0].context["creator_selection_required"] is True
@@ -132,6 +138,28 @@ def test_agent_builds_ready_preselection_comparisons() -> None:
         agent.calls[0].context["shortlist"][0]["own_channel_reference"]["title"]
         == "Public reference title 5"
     )
+
+
+def test_preview_offset_builds_only_the_requested_later_page() -> None:
+    queue, evidence_map, memory = _fixtures()
+    agent = PreviewAgent()
+
+    result = build_opportunity_previews(
+        queue,
+        evidence_map,
+        memory=memory,
+        agent=agent,
+        options=OpportunityPreviewOptions(
+            limit=1,
+            offset=1,
+            generated_at="2026-07-16T12:00:00Z",
+        ),
+    )
+
+    assert [item.opportunity_id for item in result.previews] == ["opportunity-2"]
+    assert [item["opportunity_id"] for item in agent.calls[0].context["shortlist"]] == [
+        "opportunity-2"
+    ]
 
 
 def test_preview_rejects_copied_public_title() -> None:

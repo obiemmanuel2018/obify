@@ -4,18 +4,20 @@ import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from functools import lru_cache
 from typing import Any, Protocol
+from uuid import uuid4
 
 from obify.agents.base import AgentInput, AgentMedia, AgentMessage, AgentResult, AgentRole
-from obify.agents.structured_outputs import output_model_for_role, output_schema_for_role
+from obify.agents.structured_outputs import output_model_for_input, output_schema_for_input
 
 
-class AgentProviderError(RuntimeError):
-    """Raised when an external agent provider cannot produce valid intent."""
+class ModelProviderError(RuntimeError):
+    """Raised when a direct model API cannot produce valid intent."""
 
 
-class AgentProviderClient(Protocol):
-    """Provider SDK boundary for model-backed creative agents."""
+class ModelClient(Protocol):
+    """Transport boundary for direct model API clients."""
 
     def run(
         self,
@@ -33,43 +35,105 @@ class AgentProviderClient(Protocol):
 
 
 @dataclass(frozen=True)
-class ProviderBackedCreativeAgent:
-    """Model-backed creative agent that speaks Obify's AgentResult contract."""
+class ModelRoleAgent:
+    """Adapt a direct model client to Obify's AgentResult contract."""
 
     role: AgentRole
     model: str
-    client: AgentProviderClient
+    client: ModelClient
     provider: str
     temperature: float = 0.2
-    name: str = "provider_backed_creative_agent"
+    name: str = "model_role_agent"
 
     def run(self, inputs: AgentInput) -> AgentResult:
         if inputs.role != self.role:
-            raise AgentProviderError(f"{self.role} agent received input for role {inputs.role}")
+            raise ModelProviderError(f"{self.role} agent received input for role {inputs.role}")
         started = time.perf_counter()
-        raw = self.client.run(
-            role=self.role,
-            model=self.model,
-            prompt=prompt_for_input(inputs),
-            instructions=instructions_for_role(inputs.role),
-            temperature=self.temperature,
-            output_model=output_model_for_role(self.role),
-            output_schema=output_schema_for_role(self.role),
-            media=inputs.media,
-        )
-        normalized = parse_json_response(raw, provider=self.provider)
+        call_id = str(uuid4())
+        prompt = prompt_for_input(inputs)
+        instructions = instructions_for_role(inputs.role)
+        output_model = output_model_for_input(inputs)
+        output_schema = output_schema_for_input(inputs)
+        request_metadata = {
+            "agent_call_id": call_id,
+            "prompt_chars": len(prompt),
+            "instructions_chars": len(instructions),
+            "request_chars": len(prompt) + len(instructions),
+            "output_schema_chars": _serialized_size(output_schema),
+        }
+        provider_started = time.perf_counter()
+        try:
+            raw = self.client.run(
+                role=self.role,
+                model=self.model,
+                prompt=prompt,
+                instructions=instructions,
+                temperature=self.temperature,
+                output_model=output_model,
+                output_schema=output_schema,
+                media=inputs.media,
+            )
+        except Exception as exc:
+            _attach_error_metadata(
+                exc,
+                {
+                    **request_metadata,
+                    "provider": self.provider,
+                    "model": self.model,
+                    "role": self.role,
+                    "agent_status": "failed",
+                    "provider_latency_sec": round(time.perf_counter() - provider_started, 3),
+                    "latency_sec": round(time.perf_counter() - started, 3),
+                },
+            )
+            raise
+        provider_latency_sec = time.perf_counter() - provider_started
+        parse_started = time.perf_counter()
+        try:
+            normalized = parse_json_response(raw, provider=self.provider)
+        except Exception as exc:
+            _attach_error_metadata(
+                exc,
+                {
+                    **request_metadata,
+                    "provider": self.provider,
+                    "model": self.model,
+                    "role": self.role,
+                    "agent_status": "failed",
+                    "provider_latency_sec": round(provider_latency_sec, 3),
+                    "response_parse_sec": round(time.perf_counter() - parse_started, 3),
+                    "response_chars": _serialized_size(raw),
+                    "latency_sec": round(time.perf_counter() - started, 3),
+                },
+            )
+            raise
+        response_parse_sec = time.perf_counter() - parse_started
+        mapping_started = time.perf_counter()
         result = agent_result_from_response(
             normalized, role=self.role, model=self.model, provider=self.provider
         )
+        response_mapping_sec = time.perf_counter() - mapping_started
         return AgentResult(
             intent=result.intent,
             notes=result.notes,
             messages=result.messages,
             confidence=result.confidence,
-            metadata={**result.metadata, "latency_sec": round(time.perf_counter() - started, 3)},
+            metadata={
+                **result.metadata,
+                **request_metadata,
+                "agent_status": "failed"
+                if result.metadata.get("provider_is_error") is True
+                else "succeeded",
+                "provider_latency_sec": round(provider_latency_sec, 3),
+                "response_parse_sec": round(response_parse_sec, 3),
+                "response_mapping_sec": round(response_mapping_sec, 3),
+                "response_chars": _serialized_size(normalized),
+                "latency_sec": round(time.perf_counter() - started, 3),
+            },
         )
 
 
+@lru_cache(maxsize=None)
 def instructions_for_role(role: AgentRole) -> str:
     base = (
         f"You are Obify's {role}. "
@@ -82,8 +146,8 @@ def instructions_for_role(role: AgentRole) -> str:
         "and the specific fields the schema requires.\n"
         "- Return executable creative decisions, not decorative language. Every important field should tell the next "
         "stage what to do, why it fits, or what constraint it must preserve.\n"
-        "- If inputs are thin, make the safest useful decision from the supplied context and put assumptions or gaps "
-        "in notes or warnings instead of inventing facts.\n"
+        "- If inputs are thin, make the safest useful decision from supplied context; express uncertainty only "
+        "through a schema field that downstream code consumes.\n"
         "- Separate supported facts, uncertainty, and creative inference. Preserve source boundaries for factual, "
         "historical, religious, health, legal, finance, news, or real-person topics.\n"
         "- Prefer one coherent direction over several vague options unless the schema explicitly asks for alternatives.\n"
@@ -107,21 +171,50 @@ def prompt_for_input(inputs: AgentInput) -> str:
     payload = {
         "role": inputs.role,
         "task": inputs.task,
-        "context": inputs.context,
+        "context": _compact_prompt_context(inputs.context),
         "constraints": inputs.constraints,
         "prior_intent": inputs.prior_intent,
         "media": tuple(_media_payload(item) for item in inputs.media),
         "response_contract": {
-            "intent": "schema-shaped creative decision payload for this role",
-            "role_contract": _role_contract(inputs.role),
-            "contract_authority": "native provider structured-output schema when available; role_contract is guidance",
-            "notes": "array of short strings",
-            "messages": "array of {level, message, code}",
-            "confidence": "number from 0 to 1 or null",
-            "metadata": "object",
+            "intent": "schema-shaped decision payload; this is the only top-level response field",
+            "role_contract": _input_contract(inputs),
+            "contract_authority": "native provider structured-output schema; role_contract is guidance",
         },
     }
     return json.dumps(payload, ensure_ascii=False, default=_json_default)
+
+
+_CREATIVE_SETTING_KEYS = (
+    "audience",
+    "category",
+    "content",
+    "genre",
+    "language",
+    "mode",
+    "production_mode",
+    "prompt",
+    "research_need",
+    "source_constraints",
+    "source_prompt",
+    "source_url",
+    "target_duration_sec",
+    "title",
+    "tone",
+    "topic_type",
+    "visual_identity",
+)
+
+
+def _compact_prompt_context(context: dict[str, Any]) -> dict[str, Any]:
+    settings = context.get("settings")
+    if not isinstance(settings, dict):
+        return context
+    compact_settings = {
+        key: settings[key]
+        for key in _CREATIVE_SETTING_KEYS
+        if key in settings and settings[key] not in (None, "", (), {}, [])
+    }
+    return {**context, "settings": compact_settings}
 
 
 def _media_payload(media: AgentMedia) -> dict[str, Any]:
@@ -132,6 +225,58 @@ def _media_payload(media: AgentMedia) -> dict[str, Any]:
         "mime_type": media.mime_type,
         "metadata": media.metadata,
     }
+
+
+def _input_contract(inputs: AgentInput) -> dict[str, Any]:
+    if inputs.role == "niche_strategist":
+        if inputs.context.get("stage") == "evidence_review":
+            return {
+                "required_intent_fields": ("stage", "angles"),
+                "stage": "evidence_review",
+                "angles": (
+                    "one evidence delta per supplied angle_id: {angle_id, evidence_record_ids, "
+                    "evidence_summary, risks, unknowns}"
+                ),
+                "selection_fields": (
+                    "recommended_angle_id, alternative_angle_ids, recommendation_rationale, unknowns"
+                ),
+            }
+        return {
+            "required_intent_fields": ("stage", "angles"),
+            "stage": "candidate_generation",
+            "angles": (
+                "3-8 candidate objects with angle_id, name, niche, target_audience, channel_promise, "
+                "differentiation, seed_queries, content_pillars, first_video_ideas, "
+                "suggested_channel_names, production_fit, risks, and unknowns"
+            ),
+            "selection_boundary": "Do not recommend or rank a winner during candidate generation.",
+        }
+    if inputs.role == "motion_director":
+        provider = str(inputs.context.get("provider") or "").strip().lower()
+        if provider == "depthflow":
+            return {
+                "required_intent_fields": ("clip_directions",),
+                "clip_directions": "one {clip_id, preset, reason} object per supplied clip",
+                "provider_boundary": "Provider is source-owned context; do not return it.",
+            }
+        if provider == "fal":
+            return {
+                "required_intent_fields": ("clip_directions",),
+                "clip_directions": (
+                    "one {clip_id, prompt, negative_prompt, options, reason} object per supplied clip"
+                ),
+                "provider_boundary": "Provider is source-owned context; do not return it.",
+            }
+    if inputs.role == "quality_reviewer" and inputs.context.get("asset_id"):
+        return {
+            "required_intent_fields": ("status", "reason"),
+            "status": {
+                "type": "string",
+                "enum": ("approved", "retry", "blocked", "needs_human_review"),
+            },
+            "optional_fields": ("repair_prompt", "hard_constraint_misses"),
+        }
+    return _role_contract(inputs.role)
 
 
 def _role_contract(role: AgentRole) -> dict[str, Any]:
@@ -159,7 +304,8 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "one object per supplied opportunity ID with channel_fit, target_viewer, "
                 "viewer_tension, viewer_promise, click_trigger, exactly three title_directions, "
                 "exactly two thumbnail_concepts, opening_hook, a 3-5 beat retention_path, "
-                "differentiation, evidence_requirements, risks, unknowns, selection_case, and selection_risk"
+                "differentiation, evidence_requirements, creative_risks, unknowns, "
+                "selection_case, selection_risk, confidence, and confidence_basis"
             ),
             "selection_boundary": "Compare every candidate but never choose or select a winner.",
             "evidence_boundary": (
@@ -169,14 +315,14 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
         }
     if role == "market_researcher":
         return {
-            "required_intent_fields": ("clusters", "unclustered_record_ids"),
+            "required_intent_fields": ("clusters",),
             "clusters": (
                 "non-empty array of {label, summary, source_record_ids, "
                 "counter_evidence_record_ids, audience_phrases}"
             ),
             "source_rule": (
-                "Use only supplied record IDs. Every supplied record must appear exactly once "
-                "as cluster support or as unclustered. Audience phrases must be exact source excerpts."
+                "Use only supplied record IDs and assign each record to at most one cluster. "
+                "Obify derives unclustered IDs from omitted records. Audience phrases must be exact source excerpts."
             ),
             "analysis_boundary": (
                 "Return an editorial taxonomy only. Do not calculate scores, ratios, rankings, "
@@ -232,14 +378,13 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "claim_ids",
                 "viewer_question",
                 "tension",
-                "turn",
                 "lower_third",
                 "title_card",
             ),
             "quality_bar": (
                 "Build a real reveal ladder. For an 8 minute episode, use roughly 6 to 10 beats: hook, setup, "
                 "evidence, contradiction, escalation, truth boundary, payoff. Every beat needs a visual anchor and a viewer question, "
-                "tension, or turn. Do not plan music, SFX, detailed visual rendering, or render mechanics."
+                "or tension. Do not plan music, SFX, detailed visual rendering, or render mechanics."
             ),
         }
     if role == "retention_director":
@@ -253,7 +398,7 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "closing_payoff",
             ),
             "scene_beats": (
-                "non-empty array of {beat_id, role, viewer_question, tension, transition_hook, devices}"
+                "non-empty array of {role, viewer_question, tension, transition_hook, devices}"
             ),
             "quality_bar": (
                 "Create a retention spine with direct viewer address where useful, reveal escalation, "
@@ -267,21 +412,10 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "segments": "non-empty array of scene objects",
             "segment_required_fields": ("text", "visual_anchor"),
             "segment_optional_fields": (
-                "segment_id",
-                "scene_id",
-                "estimated_duration_sec",
-                "speaker",
                 "character_ids",
                 "source_notes",
                 "source_ids",
                 "claim_ids",
-                "lower_third",
-                "title_card",
-                "retention_role",
-                "viewer_question",
-                "tension",
-                "transition_hook",
-                "retention_devices",
             ),
             "research_rule": "when research is supplied, include source_notes, source_ids, or claim_ids for factual segments",
             "duration_rule": "write enough narration and scene turns to fit target_duration_sec within about 15 percent",
@@ -294,7 +428,7 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
     if role == "voice_director":
         return {
             "required_intent_fields": ("chunks",),
-            "chunks": "non-empty array of {chunk_id, performed_text, delivery_intent, tags_used, pacing_note, pronunciation_notes}",
+            "chunks": "non-empty array of {chunk_id, performed_text}",
             "rule": (
                 "Rewrite each supplied chunk into ElevenLabs-ready performed narration. Keep the meaning intact. "
                 "Use valid ElevenLabs audio tags freely when they improve delivery, but do not stuff every sentence with tags."
@@ -310,18 +444,13 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "asset_action": {"type": "string", "enum": ("reuse_existing", "import", "generate")},
             "clip_directions": (
                 "optional array for batched scene direction; each item is "
-                "{clip_id, prompt, asset_action, source_path, negative_prompt, composition_notes, "
-                "continuity_notes, generation_priority, provider_model}"
+                "{clip_id, prompt, visible_character_ids, asset_action, source_path}"
             ),
-            "optional_fields": (
-                "source_path",
-                "negative_prompt",
-                "composition_notes",
-                "continuity_notes",
-                "generation_priority",
-                "provider_model",
-                "scene_visual_identity",
-                "scene_continuity_notes",
+            "optional_fields": ("source_path",),
+            "casting_rule": (
+                "Treat the character catalog as available cast, never mandatory cast. Return "
+                "visible_character_ids for every clip direction; an empty list means no continuity-managed "
+                "character is visible. Use only catalog IDs or that clip's candidate_character_ids."
             ),
             "batch_rule": "when context.clips is supplied, return clip_directions with one item for each supplied clip_id",
             "clip_rhythm_rule": (
@@ -338,13 +467,12 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
         }
     if role == "motion_director":
         return {
-            "required_intent_fields": ("provider", "clip_directions"),
-            "provider_rule": "Use the selected provider from context. Do not choose or change providers.",
-            "provider": {"type": "string", "enum": ("depthflow", "fal")},
+            "required_intent_fields": ("clip_directions",),
+            "provider_rule": "The selected provider is source-owned context; return only its supported fields.",
             "clip_directions": (
                 "non-empty array using the selected provider shape. Depthflow items are "
-                "{clip_id, provider, preset, reason}. Fal items are "
-                "{clip_id, provider, prompt, negative_prompt, options, reason}."
+                "{clip_id, preset, reason}. Fal items are "
+                "{clip_id, prompt, negative_prompt, options, reason}."
             ),
             "provider_guidance_rule": (
                 "Use context.provider_capabilities and context.provider_guidance to shape provider-specific fields. "
@@ -368,20 +496,9 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
     if role == "sound_director":
         return {
             "required_intent_fields": ("music_beds or ambience_beds or sfx_moments",),
-            "music_beds": "array of {id, start_sec, end_sec, prompt, mood, duck_under_voiceover, target_lufs, required}",
-            "ambience_beds": "array of {scene_id, start_sec, end_sec, prompt, mood, duck_under_voiceover, target_lufs, required}",
-            "sfx_moments": (
-                "array of {scene_id, time_hint, anchor_text, start_sec, duration_sec, prompt, mood, "
-                "intent, mix_priority, duck_under_voiceover, target_lufs, required}; use target_lufs around -19 "
-                "for short accents that should poke through music"
-            ),
-            "mix_notes": {
-                "voice_priority": "string",
-                "music_lufs": "number",
-                "ambience_lufs": "number",
-                "sfx_lufs": "number",
-                "avoid": "array of distracting sound choices to avoid",
-            },
+            "music_beds": "array of {prompt, mood}",
+            "ambience_beds": "array of {prompt, scene_id, mood}",
+            "sfx_moments": "array of {prompt, scene_id, time_hint, anchor_text, duration_sec, mood}",
             "rule": "voiceover clarity is always highest priority; use silence when sound would distract.",
         }
     if role == "creative_director":
@@ -411,7 +528,7 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "required_intent_fields": ("title", "description", "thumbnail_concepts"),
             "alternate_titles": "array of paste-ready YouTube titles",
             "thumbnail_concepts": (
-                "non-empty array of {concept_id, overlay_text, visual_direction, source_hint, rationale}; "
+                "non-empty array of {overlay_text, visual_direction, source_hint, rationale}; "
                 "return exactly context.thumbnail_concept_target distinct concepts when supplied, otherwise 3; "
                 "overlay_text should usually be 1 to 4 complete words"
             ),
@@ -419,8 +536,6 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "hashtags",
                 "tags",
                 "pinned_comment",
-                "packaging_rationale",
-                "warnings",
             ),
             "tag_strategy_rule": (
                 "Tags should be flexible YouTube discovery phrases from the actual topic, audience problem, research "
@@ -495,13 +610,13 @@ def parse_json_response(value: object, *, provider: str) -> dict[str, Any]:
     if isinstance(value, dict):
         return value
     if not isinstance(value, str) or not value.strip():
-        raise AgentProviderError(f"{provider} agent returned an empty response")
+        raise ModelProviderError(f"{provider} agent returned an empty response")
     try:
         result = json.loads(value)
     except json.JSONDecodeError as exc:
-        raise AgentProviderError(f"{provider} agent did not return valid JSON") from exc
+        raise ModelProviderError(f"{provider} agent did not return valid JSON") from exc
     if not isinstance(result, dict):
-        raise AgentProviderError(f"{provider} agent returned a non-object response")
+        raise ModelProviderError(f"{provider} agent returned a non-object response")
     return result
 
 
@@ -523,3 +638,23 @@ def _message_from_raw(raw: dict[str, Any]) -> AgentMessage:
 
 def _json_default(value: Any) -> str:
     return str(value)
+
+
+def _serialized_size(value: object) -> int:
+    if value is None:
+        return 0
+    if isinstance(value, str):
+        return len(value)
+    try:
+        return len(json.dumps(value, ensure_ascii=False, default=_json_default))
+    except (TypeError, ValueError):
+        return len(str(value))
+
+
+def _attach_error_metadata(error: Exception, metadata: dict[str, Any]) -> None:
+    existing = getattr(error, "metadata", None)
+    merged = {**(existing if isinstance(existing, dict) else {}), **metadata}
+    try:
+        setattr(error, "metadata", merged)
+    except (AttributeError, TypeError):
+        return

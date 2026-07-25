@@ -49,7 +49,6 @@ class NicheAngle:
     content_pillars: tuple[str, ...]
     first_video_ideas: tuple[str, ...]
     suggested_channel_names: tuple[str, ...]
-    production_format: str
     production_fit: str
     risks: tuple[str, ...] = ()
     evidence_record_ids: tuple[str, ...] = ()
@@ -65,7 +64,6 @@ class NicheAngle:
             ("target_audience", self.target_audience),
             ("channel_promise", self.channel_promise),
             ("differentiation", self.differentiation),
-            ("production_format", self.production_format),
             ("production_fit", self.production_fit),
         ):
             if not value.strip():

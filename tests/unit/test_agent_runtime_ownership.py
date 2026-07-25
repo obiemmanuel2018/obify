@@ -5,7 +5,11 @@ import time
 import pytest
 
 from obify.agents import AgentInput, AgentResult
-from obify.agents.runtime import run_agent_with_timeout
+from obify.agents.runtime import (
+    DEFAULT_AGENT_TIMEOUT_SEC,
+    agent_timeout_sec,
+    run_agent_with_timeout,
+)
 
 
 class _ImmediateAgent:
@@ -26,6 +30,13 @@ class _SlowAgent:
         return AgentResult()
 
 
+def test_agent_timeout_uses_one_general_setting() -> None:
+    settings = {"agents": {"timeout_sec": 275, "timeouts": {"publisher_sec": 0.01}}}
+
+    assert agent_timeout_sec(settings) == 275.0
+    assert agent_timeout_sec({}) == DEFAULT_AGENT_TIMEOUT_SEC
+
+
 def test_agent_runtime_records_timeout_ownership_and_elapsed_time() -> None:
     result = run_agent_with_timeout(
         _ImmediateAgent(),
@@ -44,4 +55,3 @@ def test_agent_runtime_raises_role_specific_timeout() -> None:
             AgentInput(role="publisher", task="Package the episode."),
             timeout_sec=0.01,
         )
-

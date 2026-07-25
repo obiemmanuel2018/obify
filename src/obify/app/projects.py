@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ class ProjectConfig:
     channel_config: dict[str, Any]
     video_config: dict[str, Any]
     effective_config: dict[str, Any]
+    migration_warnings: tuple[str, ...] = ()
 
 
 def load_project_config(video_dir: Path) -> ProjectConfig:
@@ -23,12 +25,19 @@ def load_project_config(video_dir: Path) -> ProjectConfig:
     channel_dir = _channel_dir_for_video(video_dir)
     channel_config = _read_yaml_mapping(channel_dir / "channel.yaml") if channel_dir else {}
     video_config = _read_yaml_mapping(video_dir / "obify.yaml")
+    effective_config = _deep_merge(channel_config, video_config)
     return ProjectConfig(
         video_dir=video_dir,
         channel_dir=channel_dir,
         channel_config=channel_config,
         video_config=video_config,
-        effective_config=_deep_merge(channel_config, video_config),
+        effective_config=_normalized_effective_config(effective_config),
+        migration_warnings=_migration_warnings(
+            channel_config,
+            video_config,
+            channel_path=channel_dir / "channel.yaml" if channel_dir else None,
+            video_path=video_dir / "obify.yaml",
+        ),
     )
 
 
@@ -57,3 +66,57 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
             else override_value
         )
     return merged
+
+
+_OBSOLETE_CONFIG_PATHS = (
+    ("format",),
+    ("v2", "format"),
+    ("visual_identity", "channel_rules", "recurring_characters"),
+    ("v2", "visual_identity", "channel_rules", "recurring_characters"),
+)
+
+
+def _normalized_effective_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Return runtime configuration without obsolete production-treatment controls."""
+
+    normalized = deepcopy(config)
+    for path in _OBSOLETE_CONFIG_PATHS:
+        _remove_nested_key(normalized, path)
+    return normalized
+
+
+def _migration_warnings(
+    channel_config: dict[str, Any],
+    video_config: dict[str, Any],
+    *,
+    channel_path: Path | None,
+    video_path: Path,
+) -> tuple[str, ...]:
+    warnings: list[str] = []
+    for source, path in ((channel_config, channel_path), (video_config, video_path)):
+        if path is None:
+            continue
+        for key_path in _OBSOLETE_CONFIG_PATHS:
+            if _has_nested_key(source, key_path):
+                dotted = ".".join(key_path)
+                warnings.append(f"{path}: {dotted} is obsolete and ignored; remove it from YAML")
+    return tuple(dict.fromkeys(warnings))
+
+
+def _has_nested_key(config: dict[str, Any], path: tuple[str, ...]) -> bool:
+    current: object = config
+    for key in path[:-1]:
+        if not isinstance(current, dict) or key not in current:
+            return False
+        current = current[key]
+    return isinstance(current, dict) and path[-1] in current
+
+
+def _remove_nested_key(config: dict[str, Any], path: tuple[str, ...]) -> None:
+    current: object = config
+    for key in path[:-1]:
+        if not isinstance(current, dict):
+            return
+        current = current.get(key)
+    if isinstance(current, dict):
+        current.pop(path[-1], None)

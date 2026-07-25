@@ -16,9 +16,18 @@ Decide whether the production is ready to continue, needs revision, or should be
 
 ## Status Rules
 
+For whole-production review:
+
 - approved: ready for the next gate, with only minor non-blocking notes
 - revise: fixable issue that should improve before publishing
 - blocked: issue prevents trustworthy or usable output
+
+For a visual-asset review (context includes asset_id), follow the visual schema:
+
+- approved: the image fulfills the brief
+- retry: a repair prompt can fix the miss
+- blocked: the asset cannot be used safely
+- needs_human_review: the image cannot be verified with available evidence
 
 Approval means a real channel could safely continue without another creative rescue pass. Do not approve "close enough" work when trust, timing, continuity, clarity, or publishability is affected.
 

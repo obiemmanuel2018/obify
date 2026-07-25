@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, replace
-from datetime import datetime, timezone
+from dataclasses import asdict
+
 from pathlib import Path
 from typing import Callable, TypeVar
 
@@ -15,6 +15,7 @@ import yaml
 from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec
 from obify.app.cli.root import cli, project_settings
 from obify.app.projects import load_project_config
+from obify.app.settings import default_settings_path
 from obify.intelligence import (
     EXPERIMENT_CATEGORIES,
     EXPERIMENT_METRICS,
@@ -35,7 +36,6 @@ from obify.intelligence import (
     YouTubeCsvImportError,
     audit_intelligence_channel,
     build_episode_postmortem,
-    build_next_video_recommendations,
     build_pilot_readiness_report,
     build_strategy_quality_report,
     channel_memory_summary,
@@ -64,30 +64,44 @@ from obify.intelligence import (
     select_topic_opportunity,
     strategy_quality_payload,
     write_episode_postmortem,
-    write_next_video_queue,
     write_opportunity_previews,
+)
+from obify.intelligence.youtube.owner import (
+    GoogleOwnerYouTubeAuthorizer,
+    KeyringOwnerCredentialStore,
+    OwnerAnalyticsApiError,
+    OwnerAnalyticsSyncError,
+    OwnerAnalyticsSyncOptions,
+    OwnerConnectionError,
+    OwnerCredentialStoreError,
+    OwnerOAuthError,
+    build_owner_analytics_api,
+    connect_owner_youtube,
+    disconnect_owner_youtube,
+    load_latest_owner_geography,
+    load_owner_sync_state,
+    load_reusable_owner_sync,
+    owner_connection_status,
+    require_owner_credential_session,
+    sync_owner_analytics,
 )
 from obify.intelligence.market import (
     MarketComplianceError,
     MarketOpportunityDecisionError,
-    MarketOpportunityDecisionOptions,
     OpportunityPreviewError,
     OpportunityPreviewOptions,
-    build_market_opportunity_decision,
     build_opportunity_previews,
     load_market_evidence_map,
+    load_market_profile,
     load_market_signal_set,
     resolve_market_analysis_access,
-    write_market_opportunity_decision,
 )
-from obify.intelligence.market.analysis.channel_grounding import build_own_channel_grounding
-from obify.intelligence.market.analysis.discovery_adapter import evidence_map_to_discovery_result
+from obify.intelligence.strategy.recommendation_service import build_channel_recommendations
+
 from obify.intelligence.market.collection.store import (
     MarketStoreError,
-    load_market_catalog,
 )
 from obify.storage import ChannelRef
-
 
 T = TypeVar("T")
 
@@ -105,6 +119,11 @@ _CLI_ERRORS = (
     OpportunityPreviewStoreError,
     PreviewSelectionError,
     OpportunityScoringError,
+    OwnerAnalyticsApiError,
+    OwnerAnalyticsSyncError,
+    OwnerConnectionError,
+    OwnerCredentialStoreError,
+    OwnerOAuthError,
     PostmortemError,
     RecommendationError,
     RecommendationQueueError,
@@ -153,7 +172,291 @@ def _channel_memory(ctx: click.Context, channel_id: str):
 
 @cli.group(name="youtube")
 def youtube_group() -> None:
-    """Import creator-owned YouTube evidence."""
+    """Connect and import creator-owned YouTube evidence."""
+
+
+def _owner_authorizer():
+    return GoogleOwnerYouTubeAuthorizer()
+
+
+def _owner_credential_store():
+    return KeyringOwnerCredentialStore()
+
+
+def _owner_analytics_api(credential_json: str, *, num_retries: int):
+    return build_owner_analytics_api(credential_json, num_retries=num_retries)
+
+
+@youtube_group.command(name="connect")
+@click.argument("channel_id")
+@click.option(
+    "--client-secrets",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Override the global Google OAuth desktop client JSON path.",
+)
+@click.option("--replace", is_flag=True, help="Replace an existing or incomplete connection.")
+@click.pass_context
+def youtube_connect_cmd(
+    ctx: click.Context,
+    channel_id: str,
+    client_secrets: Path | None,
+    replace: bool,
+) -> None:
+    """Connect a creator-owned YouTube channel through Google OAuth."""
+
+    channel = _channel_ref(ctx, channel_id)
+    loaded_profile = _friendly(lambda: load_market_profile(channel))
+    if loaded_profile is None or loaded_profile.profile.own_channel_id is None:
+        raise click.ClickException(
+            "Set own_channel_id in strategy/market-profile.yaml before connecting YouTube."
+        )
+    settings = project_settings(ctx)
+    client_file = (
+        client_secrets
+        or settings.youtube.owner.client_secrets_file
+        or _discover_owner_client_secrets(ctx)
+    )
+    if client_file is None:
+        expected_path = _owner_config_directory(ctx) / "youtube-oauth-client.json"
+        raise click.ClickException(
+            "No Google OAuth Desktop client JSON was found. Download it to "
+            f"{expected_path}, configure youtube.owner.client_secrets_file, or pass "
+            "--client-secrets."
+        )
+
+    click.echo("Opening Google authorization in your browser...")
+    connection = _friendly(
+        lambda: connect_owner_youtube(
+            channel,
+            expected_channel_id=loaded_profile.profile.own_channel_id or "",
+            client_secrets_file=client_file,
+            authorizer=_owner_authorizer(),
+            credential_store=_owner_credential_store(),
+            replace_existing=replace,
+        )
+    )
+    click.secho(f"Connected YouTube channel: {connection.channel_title}", fg="green")
+    click.echo(f"channel id: {connection.youtube_channel_id}")
+    click.echo("access: read-only analytics")
+    click.echo("credential: Windows Credential Manager")
+
+
+def _discover_owner_client_secrets(ctx: click.Context) -> Path | None:
+    directory = _owner_config_directory(ctx)
+    preferred = directory / "youtube-oauth-client.json"
+    try:
+        if preferred.is_file():
+            if _is_google_desktop_oauth_client(preferred):
+                return preferred
+            raise click.ClickException(
+                f"{preferred} is not a valid Google OAuth Desktop client JSON."
+            )
+        candidates = tuple(
+            sorted(
+                path
+                for path in directory.glob("*.json")
+                if path.is_file() and _is_google_desktop_oauth_client(path)
+            )
+        )
+    except OSError as exc:
+        raise click.ClickException(
+            f"Could not inspect the Obify config directory {directory}: {exc}"
+        ) from exc
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        names = ", ".join(path.name for path in candidates)
+        raise click.ClickException(
+            "Multiple Google OAuth Desktop client files were found in "
+            f"{directory}: {names}. Rename the intended file to "
+            "youtube-oauth-client.json or pass --client-secrets."
+        )
+    return None
+
+
+def _owner_config_directory(ctx: click.Context) -> Path:
+    configured = ctx.find_root().params.get("settings_path")
+    settings_path = Path(configured) if configured is not None else default_settings_path()
+    return settings_path.expanduser().resolve().parent
+
+
+def _is_google_desktop_oauth_client(path: Path) -> bool:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeError):
+        return False
+    installed = payload.get("installed") if isinstance(payload, dict) else None
+    if not isinstance(installed, dict):
+        return False
+    required = ("client_id", "client_secret", "auth_uri", "token_uri")
+    return all(
+        isinstance(installed.get(key), str) and installed[key].strip()
+        for key in required
+    )
+
+
+@youtube_group.command(name="sync")
+@click.argument("channel_id")
+@click.option(
+    "--days",
+    type=click.IntRange(1, 3650),
+    default=None,
+    help="Override the configured rolling lookback window.",
+)
+@click.option("--start-date", default=None, help="Custom window start in YYYY-MM-DD.")
+@click.option("--end-date", default=None, help="Custom window end in YYYY-MM-DD.")
+@click.option("--refresh", is_flag=True, help="Download the current window again.")
+@click.option("--json", "as_json", is_flag=True, help="Print a prompt-free JSON result.")
+@click.pass_context
+def youtube_sync_cmd(
+    ctx: click.Context,
+    channel_id: str,
+    days: int | None,
+    start_date: str | None,
+    end_date: str | None,
+    refresh: bool,
+    as_json: bool,
+) -> None:
+    """Synchronize read-only performance data for the owned channel."""
+
+    channel = _channel_ref(ctx, channel_id)
+    settings = project_settings(ctx)
+    credential_store = _owner_credential_store()
+    session = _friendly(
+        lambda: require_owner_credential_session(
+            channel,
+            credential_store=credential_store,
+        )
+    )
+    options = OwnerAnalyticsSyncOptions(
+        lookback_days=days or settings.youtube.owner.lookback_days,
+        reporting_lag_days=settings.youtube.owner.reporting_lag_days,
+        max_videos=settings.youtube.owner.max_videos,
+        start_date=start_date,
+        end_date=end_date,
+        refresh=refresh,
+    )
+    result = _friendly(
+        lambda: load_reusable_owner_sync(
+            channel,
+            connection=session.connection,
+            options=options,
+        )
+    )
+    if result is None:
+        api = _friendly(
+            lambda: _owner_analytics_api(
+                session.credential_json,
+                num_retries=settings.youtube.max_retries,
+            )
+        )
+        progress = None if as_json else lambda message: click.echo(f"- {message}")
+        try:
+            result = _friendly(
+                lambda: sync_owner_analytics(
+                    channel,
+                    connection=session.connection,
+                    api=api,
+                    options=options,
+                    progress=progress,
+                )
+            )
+            _friendly(
+                lambda: credential_store.set(
+                    session.connection.credential_username,
+                    api.credential_json(),
+                )
+            )
+        finally:
+            api.close()
+
+    payload = {
+        "status": "reused" if result.reused else "synced",
+        "channel_id": channel.channel_id,
+        "youtube_channel_id": session.connection.youtube_channel_id,
+        "sync_id": result.sync_id,
+        "captured_at": result.captured_at,
+        "start_date": result.start_date,
+        "end_date": result.end_date,
+        "observation_window": result.observation_window,
+        "video_count": len(result.snapshots),
+        "country_count": len(result.geography.countries),
+        "manifest_path": channel.relative_path(result.manifest_path),
+    }
+    if as_json:
+        click.echo(json.dumps(payload, indent=2, sort_keys=True))
+        return
+    action = "reused" if result.reused else "synchronized"
+    click.secho(f"YouTube owner analytics {action}: {channel.channel_id}", fg="green")
+    click.echo(f"window: {result.start_date} through {result.end_date}")
+    click.echo(f"videos: {len(result.snapshots)}")
+    click.echo(f"countries: {len(result.geography.countries)}")
+    click.echo(f"manifest: {result.manifest_path}")
+
+
+@youtube_group.command(name="status")
+@click.argument("channel_id")
+@click.option("--json", "as_json", is_flag=True, help="Print connection status as JSON.")
+@click.pass_context
+def youtube_status_cmd(ctx: click.Context, channel_id: str, as_json: bool) -> None:
+    """Show the local owner-channel OAuth connection status."""
+
+    channel = _channel_ref(ctx, channel_id)
+    status = _friendly(
+        lambda: owner_connection_status(
+            channel,
+            credential_store=_owner_credential_store(),
+        )
+    )
+    sync_state = _friendly(lambda: load_owner_sync_state(channel))
+    if as_json:
+        payload = asdict(status)
+        payload["analytics_sync"] = asdict(sync_state) if sync_state is not None else None
+        click.echo(json.dumps(payload, indent=2, sort_keys=True))
+        return
+    color = "green" if status.state == "connected" else "yellow"
+    click.secho(f"YouTube owner connection: {status.state}", fg=color)
+    if status.connection is not None:
+        click.echo(f"channel: {status.connection.channel_title}")
+        click.echo(f"channel id: {status.connection.youtube_channel_id}")
+        click.echo(f"connected: {status.connection.connected_at}")
+    click.echo(status.detail)
+    if sync_state is None:
+        click.echo("analytics sync: never")
+    else:
+        click.echo(f"analytics sync: {sync_state.synced_at}")
+        click.echo(
+            f"last window: {sync_state.start_date} through {sync_state.end_date} "
+            f"({sync_state.video_count} videos)"
+        )
+
+
+@youtube_group.command(name="disconnect")
+@click.argument("channel_id")
+@click.option("--yes", is_flag=True, help="Disconnect without an interactive confirmation.")
+@click.pass_context
+def youtube_disconnect_cmd(ctx: click.Context, channel_id: str, yes: bool) -> None:
+    """Remove the channel OAuth credential without deleting analytics history."""
+
+    channel = _channel_ref(ctx, channel_id)
+    if not yes:
+        click.confirm(
+            f"Disconnect owner analytics for {channel.channel_id}?",
+            default=False,
+            abort=True,
+        )
+    result = _friendly(
+        lambda: disconnect_owner_youtube(
+            channel,
+            credential_store=_owner_credential_store(),
+        )
+    )
+    if result.changed:
+        click.secho(f"YouTube owner connection removed: {channel.channel_id}", fg="green")
+    else:
+        click.echo(f"YouTube owner connection was already absent: {channel.channel_id}")
+    click.echo("Existing analytics imports and learning history were not deleted.")
 
 
 @youtube_group.command(name="import-csv")
@@ -719,162 +1022,32 @@ def strategy_recommend_cmd(
     intelligence = intelligence if isinstance(intelligence, dict) else {}
 
     def recommend():
-        existing = load_next_video_queue(channel)
-        evidence_map = load_market_evidence_map(channel) if market else None
-        signal_set = load_market_signal_set(channel) if market else None
-        decision_artifact = None
-        decision_path = None
-        recommendation_mode = "standard"
-        as_of = (
-            datetime.fromisoformat(generated_at.replace("Z", "+00:00"))
-            if generated_at
-            else datetime.now(timezone.utc)
-        )
-        if evidence_map is not None or signal_set is not None:
-            if evidence_map is None:
-                raise MarketOpportunityDecisionError(
-                    f"Approved market signals exist without a current evidence map. Run: "
-                    f"obify discover market-map {channel_id}"
-                )
-            if signal_set is None:
-                if datetime.fromisoformat(evidence_map.expires_at.replace("Z", "+00:00")) <= as_of:
-                    raise MarketOpportunityDecisionError(
-                        f"The market evidence map is expired. Run: obify discover market {channel_id} "
-                        f"--refresh, then obify discover market-map {channel_id}"
-                    )
-                catalog = load_market_catalog(channel, evidence_map.scan_id)
-                if catalog is None:
-                    raise MarketOpportunityDecisionError(
-                        f"The catalog for evidence scan {evidence_map.scan_id} is missing. Run: "
-                        f"obify discover market {channel_id} --refresh"
-                    )
-                discovery = evidence_map_to_discovery_result(evidence_map, catalog=catalog)
-                grounding = build_own_channel_grounding(catalog)
-                queue = build_next_video_recommendations(
-                    channel,
-                    memory,
-                    discovery=discovery,
-                    existing_queue=existing,
-                    additional_references=grounding.references,
-                    options=RecommendationOptions(
-                        shortlist_size=limit,
-                        max_candidates=max(50, limit),
-                        duplicate_threshold=duplicate_threshold,
-                        weights=configured_opportunity_weights(
-                            intelligence.get("opportunity_weights")
-                        ),
-                    ),
-                )
-                eligible = tuple(
-                    item for item in queue.opportunities if item.status == "shortlisted"
-                )
-                leader = eligible[0] if eligible else None
-                runner_up = eligible[1] if len(eligible) > 1 else None
-                ranking_margin = (
-                    round(
-                        (leader.overall_score or 0) - (runner_up.overall_score or 0),
-                        4,
-                    )
-                    if leader is not None and runner_up is not None
-                    else None
-                )
-                qualitative_status = (
-                    "recommended"
-                    if leader is not None
-                    and len(eligible) >= 3
-                    and (leader.confidence or 0) >= 0.55
-                    and ranking_margin is not None
-                    and ranking_margin >= 0.03
-                    else "manual_review"
-                )
-                queue = replace(
-                    queue,
-                    metadata={
-                        **queue.metadata,
-                        "recommendation_mode": "catalog_qualitative",
-                        "evidence_map_id": evidence_map.evidence_map_id,
-                        "scan_id": evidence_map.scan_id,
-                        "contains_derived_market_metrics": False,
-                        "creator_selection_required": True,
-                        "qualitative_decision_status": qualitative_status,
-                        "qualitative_top_candidate_id": (
-                            leader.opportunity_id if leader is not None else None
-                        ),
-                        "strongest_opportunity_id": (
-                            leader.opportunity_id
-                            if leader is not None and qualitative_status == "recommended"
-                            else None
-                        ),
-                        "ranking_margin": ranking_margin,
-                        "own_channel_id": grounding.own_channel_id,
-                        "own_channel_catalog_grounded": grounding.grounded,
-                        "own_channel_video_count": len(grounding.video_ids),
-                        "own_channel_reference_count": len(grounding.references),
-                        "own_channel_grounding_warnings": grounding.warnings,
-                    },
-                )
-                recommendation_mode = "catalog_qualitative"
-            else:
-                catalog = load_market_catalog(channel, evidence_map.scan_id)
-                grounding = build_own_channel_grounding(catalog) if catalog is not None else None
-                access = resolve_market_analysis_access(
-                    project_settings(ctx).youtube.public.approval_path,
-                    as_of=as_of.date(),
-                )
-                market_result = build_market_opportunity_decision(
-                    channel,
-                    memory,
-                    evidence_map,
-                    signal_set,
-                    access=access,
-                    performance_snapshots=load_performance_snapshots(channel),
-                    existing_queue=existing,
-                    additional_references=(grounding.references if grounding is not None else ()),
-                    generated_at=generated_at,
-                    options=MarketOpportunityDecisionOptions(
-                        shortlist_size=limit,
-                        max_candidates=max(50, limit),
-                        duplicate_threshold=duplicate_threshold,
-                        opportunity_weights=configured_opportunity_weights(
-                            intelligence.get("opportunity_weights")
-                        ),
-                    ),
-                )
-                queue = market_result.queue
-                if grounding is not None:
-                    queue = replace(
-                        queue,
-                        metadata={
-                            **queue.metadata,
-                            "own_channel_id": grounding.own_channel_id,
-                            "own_channel_catalog_grounded": grounding.grounded,
-                            "own_channel_video_count": len(grounding.video_ids),
-                            "own_channel_reference_count": len(grounding.references),
-                            "own_channel_grounding_warnings": grounding.warnings,
-                        },
-                    )
-                decision_artifact = market_result.artifact
-                decision_path = write_market_opportunity_decision(channel, decision_artifact)
-                recommendation_mode = "approved_market_signals"
-        else:
-            queue = build_next_video_recommendations(
-                channel,
-                memory,
-                discovery=load_discovery_result(channel),
-                existing_queue=existing,
-                options=RecommendationOptions(
-                    shortlist_size=limit,
-                    max_candidates=max(50, limit),
-                    duplicate_threshold=duplicate_threshold,
-                    weights=configured_opportunity_weights(intelligence.get("opportunity_weights")),
-                ),
-            )
-        persisted = write_next_video_queue(
+        result = build_channel_recommendations(
             channel,
-            queue,
-            expected_version=existing.document_version if existing else 0,
+            memory,
+            evidence_map=load_market_evidence_map(channel) if market else None,
+            signal_set=load_market_signal_set(channel) if market else None,
+            access=resolve_market_analysis_access(
+                project_settings(ctx).youtube.public.approval_path
+            ),
+            performance_snapshots=load_performance_snapshots(channel),
+            owner_geography=load_latest_owner_geography(channel),
+            discovery=load_discovery_result(channel),
+            market=market,
+            generated_at=generated_at,
+            options=RecommendationOptions(
+                shortlist_size=limit,
+                max_candidates=max(50, limit),
+                duplicate_threshold=duplicate_threshold,
+                weights=configured_opportunity_weights(intelligence.get("opportunity_weights")),
+            ),
         )
-        return persisted, decision_artifact, decision_path, recommendation_mode
+        return (
+            result.queue,
+            result.decision_artifact,
+            result.decision_path,
+            result.mode,
+        )
 
     persisted, decision_artifact, decision_path, recommendation_mode = _friendly(recommend)
     click.secho(f"next-video queue: {channel.channel_id}", fg="green")
@@ -1013,11 +1186,7 @@ def strategy_preview_cmd(
             options=OpportunityPreviewOptions(
                 limit=limit,
                 generated_at=generated_at or "",
-                agent_timeout_sec=agent_timeout_sec(
-                    config,
-                    "opportunity_strategist",
-                    default=300.0,
-                ),
+                agent_timeout_sec=agent_timeout_sec(config),
                 agent_fallback=agent_fallback or agent_fallback_policy(config),
             ),
         )

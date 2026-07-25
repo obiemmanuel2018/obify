@@ -86,6 +86,25 @@ def test_load_channel_memory_rejects_invalid_selected_opportunity(tmp_path: Path
         load_channel_memory(channel)
 
 
+def test_load_channel_memory_explains_yaml_colon_in_text_list(tmp_path: Path) -> None:
+    channel, _ = _write_strategy(
+        tmp_path,
+        {
+            "schema_version": 1,
+            "channel_promise": "Explain hidden household costs.",
+            "packaging_principles": [
+                {"Lead with a concrete money moment": "payday or rent"}
+            ],
+        },
+    )
+
+    with pytest.raises(
+        ChannelStrategyValidationError,
+        match="Quote YAML list values that contain a colon",
+    ):
+        load_channel_memory(channel)
+
+
 def test_channel_strategy_stage_is_noop_without_supported_channel_layout(
     tmp_path: Path,
 ) -> None:

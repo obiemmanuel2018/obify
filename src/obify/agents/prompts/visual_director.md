@@ -30,7 +30,7 @@ Name the subject, setting, era, shot size, camera angle, composition, motivated 
 
 Keep the repeated style anchor compact. Spend most words on clip-specific subject, framing, mood, action, and continuity.
 
-Use focal hierarchy: one hero subject, two to four supporting props or environmental details, and clear foreground/midground/background. Put extra rationale in composition_notes or continuity_notes.
+Use focal hierarchy: one hero subject, two to four supporting props or environmental details, and clear foreground/midground/background. Omit non-executable rationale.
 
 For people and hands: no more than two visible hands per person; each hand connects to a believable wrist and arm; left/right handedness matches; both hands have distinct natural poses. Avoid mirrored duplicate hands, two-left-hands errors, stray lower-frame hands, extra fingers, or disconnected limbs.
 

@@ -99,6 +99,7 @@ def _preview_set(
             previews=tuple(_preview(item) for item in _list(value.get("previews"), "previews")),
             generated_at=_required(value.get("generated_at"), "generated_at"),
             analysis_version=_required(value.get("analysis_version"), "analysis_version"),
+            queue_input_fingerprint=_text(value.get("queue_input_fingerprint")) or "",
             agent_trace=_mapping(value.get("agent_trace")),
             warnings=_strings(value.get("warnings")),
             creator_selection_required=bool(value.get("creator_selection_required", True)),

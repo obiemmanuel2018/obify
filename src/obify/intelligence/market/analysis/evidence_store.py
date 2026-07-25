@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 from obify.domain.market_evidence import (
     MarketEvidenceItem,
+    MarketEvidenceBatchCheckpoint,
     MarketEvidenceMap,
     TopicCluster,
 )
@@ -17,6 +18,39 @@ from obify.storage import ChannelRef
 
 
 MAX_EVIDENCE_MAP_BYTES = 100_000_000
+MAX_EVIDENCE_BATCH_BYTES = 10_000_000
+
+
+@dataclass(frozen=True)
+class MarketEvidenceBatchCache:
+    channel: ChannelRef
+    scan_id: str
+
+    def load(self, fingerprint: str) -> MarketEvidenceBatchCheckpoint | None:
+        path = market_evidence_batch_path(self.channel, self.scan_id, fingerprint)
+        if not path.exists():
+            return None
+        try:
+            payload = json.loads(read_bounded_text(path, max_bytes=MAX_EVIDENCE_BATCH_BYTES))
+            checkpoint = _batch_checkpoint(payload, path=path)
+        except (
+            IntelligenceResourceLimitError,
+            MarketStoreError,
+            OSError,
+            UnicodeError,
+            json.JSONDecodeError,
+        ):
+            return None
+        if checkpoint.scan_id != self.scan_id or checkpoint.fingerprint != fingerprint:
+            return None
+        return checkpoint
+
+    def write(self, checkpoint: MarketEvidenceBatchCheckpoint) -> Path:
+        if checkpoint.scan_id != self.scan_id:
+            raise MarketStoreError("Market evidence batch targets a different scan.")
+        path = market_evidence_batch_path(self.channel, self.scan_id, checkpoint.fingerprint)
+        _write_json_atomic(path, asdict(checkpoint))
+        return path
 
 
 def market_evidence_map_path(channel: ChannelRef, scan_id: str) -> Path:
@@ -25,6 +59,16 @@ def market_evidence_map_path(channel: ChannelRef, scan_id: str) -> Path:
 
 def current_market_evidence_map_path(channel: ChannelRef) -> Path:
     return market_store_paths(channel).root / "current-evidence-map.json"
+
+
+def market_evidence_batch_path(channel: ChannelRef, scan_id: str, fingerprint: str) -> Path:
+    if (
+        not fingerprint.startswith("market-analysis-batch-")
+        or not fingerprint.replace("-", "").isalnum()
+    ):
+        raise MarketStoreError(f"Unsafe market evidence batch fingerprint: {fingerprint!r}")
+    root = market_store_paths(channel).scan_dir(scan_id) / "analysis-batches"
+    return root / f"{fingerprint}.json"
 
 
 def write_market_evidence_map(channel: ChannelRef, evidence_map: MarketEvidenceMap) -> Path:
@@ -40,7 +84,11 @@ def write_market_evidence_map(channel: ChannelRef, evidence_map: MarketEvidenceM
 def load_market_evidence_map(
     channel: ChannelRef, scan_id: str | None = None
 ) -> MarketEvidenceMap | None:
-    path = market_evidence_map_path(channel, scan_id) if scan_id else current_market_evidence_map_path(channel)
+    path = (
+        market_evidence_map_path(channel, scan_id)
+        if scan_id
+        else current_market_evidence_map_path(channel)
+    )
     if not path.exists():
         return None
     try:
@@ -48,6 +96,25 @@ def load_market_evidence_map(
     except (IntelligenceResourceLimitError, OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise MarketStoreError(f"Could not read market evidence map {path}: {exc}") from exc
     return _evidence_map_from_mapping(payload, path=path, channel=channel)
+
+
+def _batch_checkpoint(value: Any, *, path: Path) -> MarketEvidenceBatchCheckpoint:
+    if not isinstance(value, dict):
+        raise MarketStoreError(f"{path} must contain a JSON object.")
+    try:
+        return MarketEvidenceBatchCheckpoint(
+            fingerprint=str(value["fingerprint"]),
+            scan_id=str(value["scan_id"]),
+            analysis_version=str(value["analysis_version"]),
+            agent_identity=dict(value.get("agent_identity") or {}),
+            record_ids=_strings(value.get("record_ids")),
+            clusters=tuple(_cluster(item) for item in value.get("clusters", ())),
+            unclustered_record_ids=_strings(value.get("unclustered_record_ids")),
+            agent_trace=dict(value.get("agent_trace") or {}),
+            schema_version=int(value.get("schema_version", 1)),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise MarketStoreError(f"Malformed market evidence batch {path}: {exc}") from exc
 
 
 def _evidence_map_from_mapping(

@@ -43,6 +43,7 @@ DEFAULT_IMAGE_GENERATION_ARGUMENTS: dict[str, Any] = {
     "num_inference_steps": 4,
 }
 
+
 @dataclass(frozen=True)
 class OutputSpec:
     aspect: str = DEFAULT_OUTPUT_ASPECT
@@ -77,7 +78,9 @@ class ImageGenerationPolicy:
     reference_argument: str = DEFAULT_IMAGE_REFERENCE_ARGUMENT
     reference_mode: str = DEFAULT_IMAGE_REFERENCE_MODE
     max_reference_images: int = DEFAULT_IMAGE_MAX_REFERENCE_IMAGES
-    arguments: dict[str, Any] = field(default_factory=lambda: copy.deepcopy(DEFAULT_IMAGE_GENERATION_ARGUMENTS))
+    arguments: dict[str, Any] = field(
+        default_factory=lambda: copy.deepcopy(DEFAULT_IMAGE_GENERATION_ARGUMENTS)
+    )
 
 
 @dataclass(frozen=True)
@@ -123,11 +126,22 @@ def load_output_spec(config: dict[str, Any]) -> OutputSpec:
     raw = config.get("output")
     if raw is None:
         legacy = _legacy_output_spec(config)
-        return legacy if legacy is not None else _output_spec(DEFAULT_OUTPUT_ASPECT, DEFAULT_OUTPUT_QUALITY, DEFAULT_OUTPUT_FPS)
+        return (
+            legacy
+            if legacy is not None
+            else _output_spec(DEFAULT_OUTPUT_ASPECT, DEFAULT_OUTPUT_QUALITY, DEFAULT_OUTPUT_FPS)
+        )
     if not isinstance(raw, dict):
         raise GenerationPolicyError("output must be a mapping")
-    aspect = _choice(raw.get("aspect"), DEFAULT_OUTPUT_ASPECT, {"landscape", "portrait", "square"}, "output.aspect")
-    quality = _choice(raw.get("quality"), DEFAULT_OUTPUT_QUALITY, {"1k", "2k", "4k"}, "output.quality")
+    aspect = _choice(
+        raw.get("aspect"),
+        DEFAULT_OUTPUT_ASPECT,
+        {"landscape", "portrait", "square"},
+        "output.aspect",
+    )
+    quality = _choice(
+        raw.get("quality"), DEFAULT_OUTPUT_QUALITY, {"1k", "2k", "4k"}, "output.quality"
+    )
     fps = _fps_value(raw.get("fps"))
     return _output_spec(aspect, quality, fps)
 
@@ -188,8 +202,11 @@ def load_generation_policy(config: dict[str, Any]) -> GenerationPolicy:
             enabled=image_enabled,
             provider=provider,
             model=_optional_text(image.get("model")) or DEFAULT_IMAGE_MODEL,
-            reference_model=_optional_text(image.get("reference_model")) or DEFAULT_IMAGE_REFERENCE_MODEL,
-            reference_argument=_text(image.get("reference_argument"), DEFAULT_IMAGE_REFERENCE_ARGUMENT),
+            reference_model=_optional_text(image.get("reference_model"))
+            or DEFAULT_IMAGE_REFERENCE_MODEL,
+            reference_argument=_text(
+                image.get("reference_argument"), DEFAULT_IMAGE_REFERENCE_ARGUMENT
+            ),
             reference_mode=_reference_mode(image.get("reference_mode")),
             max_reference_images=_max_reference_images(image.get("max_reference_images")),
             arguments=_image_generation_arguments(image.get("arguments"), output=output),
@@ -230,7 +247,9 @@ def _voice_policy(raw: object) -> VoiceGenerationPolicy:
         raise GenerationPolicyError("generation.voice.provider must be elevenlabs")
     enabled = _enabled_value(raw.get("enabled"), "generation.voice.enabled")
     if "require_alignment" in raw:
-        raise GenerationPolicyError("generation.voice.require_alignment is no longer configurable; ElevenLabs word alignment is mandatory")
+        raise GenerationPolicyError(
+            "generation.voice.require_alignment is no longer configurable; ElevenLabs word alignment is mandatory"
+        )
     return VoiceGenerationPolicy(
         enabled=enabled,
         provider=provider,
@@ -276,7 +295,9 @@ def _visual_quality_policy(raw: object) -> VisualQualityPolicy:
     if not isinstance(enforce, bool):
         raise GenerationPolicyError("quality.visual.enforce must be true or false")
     if not isinstance(attempts, int) or attempts < 1 or attempts > 5:
-        raise GenerationPolicyError("quality.visual.max_repair_attempts must be an integer from 1 to 5")
+        raise GenerationPolicyError(
+            "quality.visual.max_repair_attempts must be an integer from 1 to 5"
+        )
     return VisualQualityPolicy(
         enabled=enabled,
         provider=provider,
@@ -323,19 +344,25 @@ def _explicit_research_need(config: dict[str, Any]) -> str | None:
     value = config.get("research_need")
     if isinstance(value, str):
         normalized = value.strip().lower()
-        return normalized if normalized in {"none", "optional", "quick", "standard", "deep"} else None
+        return (
+            normalized if normalized in {"none", "optional", "quick", "standard", "deep"} else None
+        )
     research = config.get("research")
     if isinstance(research, dict):
         value = research.get("need") or research.get("depth")
         if isinstance(value, str):
             normalized = value.strip().lower()
-            return normalized if normalized in {"none", "optional", "quick", "standard", "deep"} else None
+            return (
+                normalized
+                if normalized in {"none", "optional", "quick", "standard", "deep"}
+                else None
+            )
     return None
 
 
 def _policy_text(config: dict[str, Any]) -> str:
     values: list[str] = []
-    for key in ("mode", "format", "genre", "category", "topic_type", "title", "prompt"):
+    for key in ("mode", "genre", "category", "topic_type", "title", "prompt"):
         value = config.get(key)
         if isinstance(value, str):
             values.append(value)
@@ -347,7 +374,7 @@ def _policy_text(config: dict[str, Any]) -> str:
                 values.append(value)
     content = config.get("content")
     if isinstance(content, dict):
-        for key in ("mode", "default_format", "format", "genre"):
+        for key in ("mode", "genre"):
             value = content.get(key)
             if isinstance(value, str):
                 values.append(value)
@@ -377,7 +404,9 @@ def _max_reference_images(value: object) -> int:
     if value is None:
         return DEFAULT_IMAGE_MAX_REFERENCE_IMAGES
     if not isinstance(value, int) or isinstance(value, bool) or value < 1 or value > 16:
-        raise GenerationPolicyError("generation.image.max_reference_images must be an integer from 1 to 16")
+        raise GenerationPolicyError(
+            "generation.image.max_reference_images must be an integer from 1 to 16"
+        )
     return value
 
 
@@ -422,7 +451,12 @@ def _legacy_output_spec(config: dict[str, Any]) -> OutputSpec | None:
         return None
     width = image_size.get("width")
     height = image_size.get("height")
-    if not isinstance(width, int) or isinstance(width, bool) or not isinstance(height, int) or isinstance(height, bool):
+    if (
+        not isinstance(width, int)
+        or isinstance(width, bool)
+        or not isinstance(height, int)
+        or isinstance(height, bool)
+    ):
         return None
     for (aspect, quality), dimensions in SUPPORTED_OUTPUT_DIMENSIONS.items():
         if dimensions == (width, height):

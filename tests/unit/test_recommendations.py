@@ -8,7 +8,8 @@ import yaml
 from click.testing import CliRunner
 
 from obify.app.cli.main import cli
-from obify.domain import TopicOpportunity
+from obify.domain import TopicOpportunity, VideoPerformanceSnapshot
+from obify.domain.market_intelligence import MarketAnalysisAccess
 from obify.intelligence import (
     RecommendationOptions,
     RecommendationQueueVersionConflict,
@@ -24,6 +25,7 @@ from obify.intelligence import (
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 from obify.pipeline.stages import ChannelStrategyStage
+from obify.intelligence.strategy.recommendation_service import build_channel_recommendations
 from obify.storage import ChannelRef
 
 
@@ -274,6 +276,198 @@ def test_cli_recommend_select_and_stage_handoff(tmp_path: Path) -> None:
     assert result.artifacts["episode_strategy_brief"].opportunity_id == opportunity_id
     assert result.artifacts["channel_memory"].recommendation_queue is not None
 
+
+def test_channel_recommendation_cache_invalidates_when_episode_is_added(
+    tmp_path: Path,
+) -> None:
+    channel, _ = _create_channel(tmp_path)
+    _write_discovery(channel)
+    memory = load_channel_memory(channel)
+    discovery = load_discovery_result(channel)
+    assert memory is not None
+    assert discovery is not None
+    access = MarketAnalysisAccess(mode="catalog", reason="test")
+
+    first = build_channel_recommendations(
+        channel,
+        memory,
+        evidence_map=None,
+        signal_set=None,
+        access=access,
+        discovery=discovery,
+        market=False,
+    )
+    reused = build_channel_recommendations(
+        channel,
+        memory,
+        evidence_map=None,
+        signal_set=None,
+        access=access,
+        discovery=discovery,
+        market=False,
+    )
+    assert reused.reused is True
+
+    episode = channel.root / "videos" / "hidden-paycheck-fees"
+    episode.mkdir()
+    (episode / "input.md").write_text(
+        "# The Hidden Fees Quietly Draining Your Paycheck\n\n"
+        "Topic: recurring paycheck fees and how to stop them.\n",
+        encoding="utf-8",
+    )
+
+    refreshed = build_channel_recommendations(
+        channel,
+        memory,
+        evidence_map=None,
+        signal_set=None,
+        access=access,
+        discovery=discovery,
+        market=False,
+    )
+
+    assert refreshed.reused is False
+    assert refreshed.queue.metadata["input_fingerprint"] != first.queue.metadata["input_fingerprint"]
+    repeated = next(
+        item
+        for item in refreshed.queue.opportunities
+        if item.topic == "The Hidden Fees Quietly Draining Your Paycheck"
+    )
+    assert repeated.status == "rejected"
+    assert repeated.metadata["scorecard"]["coverage_reference_id"] == (
+        "episode:hidden-paycheck-fees"
+    )
+
+
+def test_saved_backlog_choice_is_removed_from_future_recommendations(tmp_path: Path) -> None:
+    channel, _ = _create_channel(tmp_path)
+    _write_discovery(channel)
+    memory = load_channel_memory(channel)
+    discovery = load_discovery_result(channel)
+    assert memory is not None
+    assert discovery is not None
+    access = MarketAnalysisAccess(mode="catalog", reason="test")
+    first = build_channel_recommendations(
+        channel,
+        memory,
+        evidence_map=None,
+        signal_set=None,
+        access=access,
+        discovery=discovery,
+        market=False,
+    )
+    chosen = next(item for item in first.queue.opportunities if item.status == "shortlisted")
+    (channel.strategy_dir / "content-backlog.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "document_version": 1,
+                "channel_id": channel.channel_id,
+                "active_opportunity_id": chosen.opportunity_id,
+                "items": [
+                    {
+                        "opportunity_id": chosen.opportunity_id,
+                        "preview_id": "preview-1",
+                        "evidence_map_id": "map-1",
+                        "topic": chosen.topic,
+                        "starting_title": chosen.title_directions[0],
+                        "viewer_promise": chosen.viewer_promise or "Explain the hidden cost.",
+                        "saved_at": "2026-07-22T00:00:00Z",
+                        "status": "saved",
+                        "episode_ids": [],
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    refreshed = build_channel_recommendations(
+        channel,
+        memory,
+        evidence_map=None,
+        signal_set=None,
+        access=access,
+        discovery=discovery,
+        market=False,
+    )
+
+    assert refreshed.reused is False
+    assert chosen.opportunity_id not in {
+        item.opportunity_id for item in refreshed.queue.opportunities
+    }
+    assert refreshed.queue.metadata["excluded_opportunity_count"] == 1
+
+
+def test_channel_recommendation_cache_invalidates_for_new_owner_analytics(
+    tmp_path: Path,
+) -> None:
+    channel, _ = _create_channel(tmp_path)
+    _write_discovery(channel)
+    memory = load_channel_memory(channel)
+    discovery = load_discovery_result(channel)
+    assert memory is not None
+    assert discovery is not None
+    access = MarketAnalysisAccess(mode="catalog", reason="test")
+
+    def snapshots(sync_id: str, captured_at: str) -> tuple[VideoPerformanceSnapshot, ...]:
+        return tuple(
+            VideoPerformanceSnapshot(
+                snapshot_id=f"{sync_id}-{index}",
+                channel_id="demo",
+                video_id=f"video-{index}",
+                title=f"Hidden household cost {index}",
+                captured_at=captured_at,
+                observation_window="rolling_90_days",
+                views=100 * index,
+                watch_time_hours=10 * index,
+                average_percentage_viewed=0.4 + index / 20,
+                subscribers_gained=index,
+                source_type="youtube_analytics_api",
+                metadata={"sync_id": sync_id},
+            )
+            for index in range(1, 4)
+        )
+
+    first = build_channel_recommendations(
+        channel,
+        memory,
+        evidence_map=None,
+        signal_set=None,
+        access=access,
+        performance_snapshots=snapshots("sync-1", "2026-07-20T00:00:00Z"),
+        discovery=discovery,
+        market=False,
+    )
+    reused = build_channel_recommendations(
+        channel,
+        memory,
+        evidence_map=None,
+        signal_set=None,
+        access=access,
+        performance_snapshots=snapshots("sync-1", "2026-07-20T00:00:00Z"),
+        discovery=discovery,
+        market=False,
+    )
+    refreshed = build_channel_recommendations(
+        channel,
+        memory,
+        evidence_map=None,
+        signal_set=None,
+        access=access,
+        performance_snapshots=snapshots("sync-2", "2026-07-21T00:00:00Z"),
+        discovery=discovery,
+        market=False,
+    )
+
+    assert first.reused is False
+    assert reused.reused is True
+    assert refreshed.reused is False
+    assert (
+        refreshed.queue.metadata["owner_performance_profile_id"]
+        != first.queue.metadata["owner_performance_profile_id"]
+    )
 
 def _create_channel(tmp_path: Path) -> tuple[ChannelRef, Path]:
     channel_root = tmp_path / "content" / "channels" / "demo"

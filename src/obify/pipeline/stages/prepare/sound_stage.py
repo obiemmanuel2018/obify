@@ -417,7 +417,7 @@ def _sfx_request(*, moment: dict[str, Any], index: int, state: PipelineState, de
             "end_sec": round(end_sec, 3),
             "time_hint": _string_or_none(moment.get("time_hint")),
             "anchor_text": _string_or_none(moment.get("anchor_text")),
-            "placement_source": "explicit_start_sec" if _is_number(moment.get("start_sec")) else "time_hint",
+            "placement_source": "derived_time_hint",
             "duck_under_voiceover": _bool_or_default(moment.get("duck_under_voiceover"), default=False),
             "target_lufs": _float_or_default(moment.get("target_lufs"), default=-19.0),
             "standout_policy": "short_editorial_accent_above_music_below_voiceover",
@@ -537,7 +537,7 @@ def _normalize_agent_sound_design(intent: dict[str, Any], *, state: PipelineStat
         "music_beds": tuple(_normalize_music_bed(item, index=index, state=state) for index, item in enumerate(_list_of_dicts(intent.get("music_beds")), start=1)),
         "ambience_beds": tuple(_normalize_ambience_bed(item, state=state) for item in _list_of_dicts(intent.get("ambience_beds"))),
         "sfx_moments": tuple(_normalize_sfx_moment(item, state=state) for item in _list_of_dicts(intent.get("sfx_moments"))),
-        "mix_notes": _normalize_mix_notes(intent.get("mix_notes")),
+        "mix_notes": _default_mix_notes(),
     }
     if not design["music_beds"] and not design["ambience_beds"] and not design["sfx_moments"]:
         raise AgentContractError("sound_director agent must return music_beds, ambience_beds, or sfx_moments.")
@@ -558,22 +558,22 @@ def _legacy_prompt_sound_design(intent: dict[str, Any], *, state: PipelineState)
 
 def _normalize_music_bed(item: dict[str, Any], *, index: int, state: PipelineState) -> dict[str, Any]:
     timing = state.require_timing()
-    start_sec = _float_or_default(item.get("start_sec"), default=0.0)
-    end_sec = _float_or_default(item.get("end_sec"), default=timing.duration_sec)
+    start_sec = 0.0
+    end_sec = timing.duration_sec
     if end_sec <= start_sec:
         end_sec = timing.duration_sec if timing.duration_sec > start_sec else start_sec + 1.0
     prompt = _string_or_none(item.get("prompt"))
     if not prompt:
         raise AgentContractError(f"music_beds[{index}] is missing prompt.")
     return {
-        "id": _string_or_none(item.get("id")) or f"music-{index:03d}",
+        "id": f"music-{index:03d}",
         "start_sec": max(0.0, start_sec),
         "end_sec": min(max(end_sec, start_sec + 0.5), max(timing.duration_sec, start_sec + 0.5)),
         "prompt": _instrumental_music_prompt(prompt),
         "mood": _string_or_none(item.get("mood")),
-        "duck_under_voiceover": _bool_or_default(item.get("duck_under_voiceover"), default=True),
-        "target_lufs": _float_or_default(item.get("target_lufs"), default=-24.0),
-        "required": _bool_or_default(item.get("required"), default=True),
+        "duck_under_voiceover": True,
+        "target_lufs": -24.0,
+        "required": True,
     }
 
 
@@ -589,9 +589,9 @@ def _normalize_ambience_bed(item: dict[str, Any], *, state: PipelineState) -> di
         "end_sec": end_sec,
         "prompt": prompt,
         "mood": _string_or_none(item.get("mood")),
-        "duck_under_voiceover": _bool_or_default(item.get("duck_under_voiceover"), default=True),
-        "target_lufs": _float_or_default(item.get("target_lufs"), default=-30.0),
-        "required": _bool_or_default(item.get("required"), default=False),
+        "duck_under_voiceover": True,
+        "target_lufs": -30.0,
+        "required": False,
     }
 
 
@@ -610,24 +610,29 @@ def _normalize_sfx_moment(item: dict[str, Any], *, state: PipelineState) -> dict
         "anchor_text": _string_or_none(item.get("anchor_text")),
         "prompt": prompt,
         "mood": _string_or_none(item.get("mood")),
-        "duck_under_voiceover": _bool_or_default(item.get("duck_under_voiceover"), default=False),
-        "target_lufs": _float_or_default(item.get("target_lufs"), default=-19.0),
-        "mix_priority": _string_or_none(item.get("mix_priority")) or "accent",
-        "intent": _string_or_none(item.get("intent")) or _string_or_none(item.get("mood")),
-        "required": _bool_or_default(item.get("required"), default=False),
+        "duck_under_voiceover": False,
+        "target_lufs": -19.0,
+        "mix_priority": "accent",
+        "intent": _string_or_none(item.get("mood")),
+        "required": False,
     }
 
 
-def _normalize_mix_notes(value: object) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        return {
-            "voice_priority": "highest",
-            "music_lufs": -24,
-            "ambience_lufs": -30,
-            "sfx_lufs": -19,
-            "avoid": ("vocals", "singing", "lyrics", "spoken words", "busy percussion", "sharp transients under narration"),
-        }
-    return dict(value)
+def _default_mix_notes() -> dict[str, Any]:
+    return {
+        "voice_priority": "highest",
+        "music_lufs": -24,
+        "ambience_lufs": -30,
+        "sfx_lufs": -19,
+        "avoid": (
+            "vocals",
+            "singing",
+            "lyrics",
+            "spoken words",
+            "busy percussion",
+            "sharp transients under narration",
+        ),
+    }
 
 
 def _scene_sound_context(scene: ScenePlan) -> dict[str, Any]:
@@ -662,16 +667,14 @@ def _scene_end(scene: ScenePlan) -> float:
 
 
 def _bed_times(item: dict[str, Any], *, scene: ScenePlan | None) -> tuple[float, float]:
-    start_sec = _float_or_default(item.get("start_sec"), default=_scene_start(scene) if scene else 0.0)
-    end_sec = _float_or_default(item.get("end_sec"), default=_scene_end(scene) if scene else start_sec + 5.0)
+    start_sec = _scene_start(scene) if scene else 0.0
+    end_sec = _scene_end(scene) if scene else start_sec + 5.0
     if end_sec <= start_sec:
         end_sec = start_sec + 0.5
     return round(max(0.0, start_sec), 3), round(end_sec, 3)
 
 
 def _moment_start_sec(item: dict[str, Any], *, scene: ScenePlan | None, duration_sec: float) -> float:
-    if _is_number(item.get("start_sec")):
-        return max(0.0, float(item["start_sec"]))
     if scene is None:
         return 0.0
     scene_start = _scene_start(scene)

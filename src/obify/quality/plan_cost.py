@@ -174,6 +174,7 @@ def _cost_item(
     usage = usage or _usage_metadata(metadata)
     input_tokens, output_tokens, total_tokens = _token_counts(usage)
     item = {
+        "call_id": metadata.get("agent_call_id"),
         "stage": stage,
         "role": role,
         "provider": provider,
@@ -189,6 +190,7 @@ def _cost_item(
 
 
 def _report(context: PipelineContext, items: list[dict[str, Any]], *, status: str) -> dict[str, Any]:
+    items = _deduplicate_agent_calls(items)
     known_total = sum(float(item.get("estimated_cost_usd") or 0.0) for item in items)
     unknown_items = tuple(item for item in items if item.get("estimated_cost_usd") is None and not item.get("cached"))
     cached_items = tuple(item for item in items if item.get("cached") is True)
@@ -198,7 +200,7 @@ def _report(context: PipelineContext, items: list[dict[str, Any]], *, status: st
         "Items without provider usage are listed as unknown instead of guessed.",
     ]
     if unknown_items:
-        notes.append("Some agent SDK calls did not report token usage through the current provider adapter.")
+        notes.append("Some direct model API calls did not report token usage.")
     if cached_items:
         notes.append("Cached stages are listed for traceability and should not add new provider cost.")
     return {
@@ -217,6 +219,22 @@ def _report(context: PipelineContext, items: list[dict[str, Any]], *, status: st
         "summary": _summary(known_total, unknown_items),
         "notes": notes,
     }
+
+
+def _deduplicate_agent_calls(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    unique: list[dict[str, Any]] = []
+    seen_call_ids: set[str] = set()
+    for item in items:
+        call_id = item.get("call_id")
+        if not isinstance(call_id, str) or not call_id.strip():
+            unique.append(item)
+            continue
+        normalized = call_id.strip()
+        if normalized in seen_call_ids:
+            continue
+        seen_call_ids.add(normalized)
+        unique.append(item)
+    return unique
 
 
 def _summary(known_total: float, unknown_items: tuple[dict[str, Any], ...]) -> str:

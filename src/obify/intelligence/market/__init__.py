@@ -22,6 +22,7 @@ from obify.intelligence.market.analysis.decision_store import (
     write_market_opportunity_decision,
 )
 from obify.intelligence.market.analysis.evidence_store import (
+    MarketEvidenceBatchCache,
     load_market_evidence_map,
     write_market_evidence_map,
 )
@@ -49,6 +50,7 @@ from obify.intelligence.market.analysis.opportunity_preview import (
     OpportunityPreviewError,
     OpportunityPreviewOptions,
     build_opportunity_previews,
+    eligible_opportunity_preview_candidates,
 )
 from obify.intelligence.market.analysis.opportunity_decision import (
     MarketOpportunityDecisionError,
@@ -117,6 +119,7 @@ __all__ = [
     "MarketComplianceError",
     "MarketCreativeStrategyError",
     "MarketOpportunityDecisionError",
+    "MarketEvidenceBatchCache",
     "MarketOpportunityDecisionOptions",
     "MarketOpportunityDecisionResult",
     "MarketOpportunitySynthesisError",
@@ -143,6 +146,7 @@ __all__ = [
     "build_market_evidence_map",
     "build_market_opportunity_decision",
     "build_opportunity_previews",
+    "eligible_opportunity_preview_candidates",
     "build_market_calibration_report",
     "build_market_pilot_outcome",
     "build_market_stability_report",

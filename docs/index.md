@@ -37,6 +37,8 @@ Obify has one supported architecture: the V2 production pipeline.
 - [Production cost forecasting and budget guardrails](75-production-cost-forecasting-and-budget-guardrails.md)
 - [Niche angle discovery and channel creation](76-niche-angle-discovery-and-channel-creation.md)
 - [Web discovery and Tavily organization](77-web-discovery-and-tavily-organization.md)
+- [Owner YouTube OAuth](78-owner-youtube-oauth.md)
+- [Owner YouTube analytics synchronization](79-owner-youtube-analytics-sync.md)
 - [Agent role model recommendations](42-agent-role-model-recommendations.md)
 - [Agent preset snippets](43-agent-preset-snippets.md)
 - [Production contract map](37-production-contract-map.md)

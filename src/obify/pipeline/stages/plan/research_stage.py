@@ -49,13 +49,20 @@ class ResearchStage:
         if manual_dossier is not None:
             raw_path = _write_raw_research_artifact(context)
             requirement = _research_requirement(context, state.production_brief)
-            validation_issues = research_validation_issues(dossier=manual_dossier, required=requirement["need"] != "none")
+            validation_issues = research_validation_issues(
+                dossier=manual_dossier, required=requirement["need"] != "none"
+            )
             if validation_issues and _missing_policy(context, self.missing_policy) == "block":
-                raise ResearchRequiredError("Research dossier is not source-grounded enough: " + "; ".join(validation_issues))
+                raise ResearchRequiredError(
+                    "Research dossier is not source-grounded enough: "
+                    + "; ".join(validation_issues)
+                )
             enriched = _with_stage_metadata(
                 manual_dossier,
                 provider_name=ManualResearchProvider.name,
-                raw_artifact_path=context.project.relative_path(raw_path) if raw_path is not None else None,
+                raw_artifact_path=context.project.relative_path(raw_path)
+                if raw_path is not None
+                else None,
                 requirement=requirement,
                 validation_issues=validation_issues,
             )
@@ -69,7 +76,11 @@ class ResearchStage:
             return state
 
         if missing_policy == "block":
-            reasons = ", ".join(requirement["reasons"]) if requirement["reasons"] else "explicit research requirement"
+            reasons = (
+                ", ".join(requirement["reasons"])
+                if requirement["reasons"]
+                else "explicit research requirement"
+            )
             raise ResearchRequiredError(
                 f"Research is required for this episode ({need}) but no dossier was supplied. Reason: {reasons}."
             )
@@ -188,8 +199,7 @@ class BriefResearchStage:
             if contract_issues:
                 raise ResearchRequiredError(_selected_contract_message(contract_issues))
             raise ResearchRequiredError(
-                "Research dossier is not source-grounded enough: "
-                + "; ".join(validation_issues)
+                "Research dossier is not source-grounded enough: " + "; ".join(validation_issues)
             )
         emit_stage_activity(
             context,
@@ -204,6 +214,7 @@ class BriefResearchStage:
             focus_text=_focus_text(context, state),
         )
         return state.with_research(enriched)
+
 
 def _with_stage_metadata(
     dossier: ResearchDossier,
@@ -286,9 +297,7 @@ def _focus_text(context: PipelineContext, state: PipelineState) -> str:
             context.settings.get("prompt"),
             context.settings.get("story_text"),
             state.production_brief.premise if state.production_brief is not None else None,
-            " ".join(
-                selected_opportunity_research_requirements(state.production_brief)
-            ),
+            " ".join(selected_opportunity_research_requirements(state.production_brief)),
         )
     ).strip()
 
@@ -307,9 +316,7 @@ def _research_requirement(context: PipelineContext, brief: ProductionBrief | Non
     if isinstance(preview_contract, dict) and preview_requirements:
         return {
             "need": "standard",
-            "reasons": (
-                "creator-selected opportunity requires independent factual verification",
-            ),
+            "reasons": ("creator-selected opportunity requires independent factual verification",),
             "policy": "selected_opportunity_preview",
             "opportunity_id": str(
                 preview_contract.get("opportunity_id")
@@ -329,15 +336,11 @@ def _research_requirement(context: PipelineContext, brief: ProductionBrief | Non
         requirements = market_strategy.get("research_requirements")
         return {
             "need": "standard",
-            "reasons": (
-                "selected market opportunity requires independent factual verification",
-            ),
+            "reasons": ("selected market opportunity requires independent factual verification",),
             "policy": "market_creative_strategy",
             "market_strategy_id": str(market_strategy.get("strategy_id") or ""),
             "market_research_requirements": tuple(
-                str(item)
-                for item in requirements
-                if isinstance(item, str) and item.strip()
+                str(item) for item in requirements if isinstance(item, str) and item.strip()
             )
             if isinstance(requirements, (list, tuple))
             else (),
@@ -351,7 +354,12 @@ def _research_requirement(context: PipelineContext, brief: ProductionBrief | Non
     if brief is not None:
         return {"need": "none", "reasons": (), "policy": "brief"}
     explicit = context.settings.get("research_need")
-    if isinstance(explicit, str) and explicit.strip().lower() in {"none", "quick", "standard", "deep"}:
+    if isinstance(explicit, str) and explicit.strip().lower() in {
+        "none",
+        "quick",
+        "standard",
+        "deep",
+    }:
         need = explicit.strip().lower()
         return {
             "need": need,
@@ -367,7 +375,6 @@ def _research_requirement(context: PipelineContext, brief: ProductionBrief | Non
             "story_text",
             "content",
             "mode",
-            "format",
             "genre",
             "category",
             "topic_type",
@@ -402,7 +409,9 @@ def _research_requirement(context: PipelineContext, brief: ProductionBrief | Non
     return {"need": "none", "reasons": (), "policy": "inferred"}
 
 
-def _missing_policy(context: PipelineContext, default: ResearchMissingPolicy) -> ResearchMissingPolicy:
+def _missing_policy(
+    context: PipelineContext, default: ResearchMissingPolicy
+) -> ResearchMissingPolicy:
     raw = context.settings.get("research_missing_policy")
     if raw is None and isinstance(context.settings.get("research"), dict):
         raw = context.settings["research"].get("missing_policy")
@@ -430,13 +439,21 @@ def _research_required_dossier(context: PipelineContext, requirement: dict) -> R
 
 
 def _research_is_source_grounded(dossier: ResearchDossier | None) -> bool:
-    if dossier and dossier.metadata.get("source") == "normalized" and dossier.metadata.get("normalizer_version") != NORMALIZER_VERSION:
+    if (
+        dossier
+        and dossier.metadata.get("source") == "normalized"
+        and dossier.metadata.get("normalizer_version") != NORMALIZER_VERSION
+    ):
         return False
     return bool(dossier and not research_validation_issues(dossier, required=True))
 
 
 def _missing_research_message(need: str, requirement: dict, *, provider_configured: bool) -> str:
-    reasons = ", ".join(requirement["reasons"]) if requirement["reasons"] else "producer requested source grounding"
+    reasons = (
+        ", ".join(requirement["reasons"])
+        if requirement["reasons"]
+        else "producer requested source grounding"
+    )
     if provider_configured:
         return f"Research is required for this episode ({need}) but the configured provider returned no dossier. Reason: {reasons}."
     return (

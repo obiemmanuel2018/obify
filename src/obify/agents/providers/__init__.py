@@ -1,19 +1,17 @@
-"""Provider-backed creative agents for Obify V2."""
+"""Direct model API clients and Obify's provider-neutral role adapter."""
 
-from obify.agents.providers.base import AgentProviderClient, AgentProviderError, ProviderBackedCreativeAgent
-from obify.agents.providers.anthropic import AnthropicAgentProviderClient, AnthropicCreativeAgent
-from obify.agents.providers.configured import ConfiguredCreativeDirectorAgent
-from obify.agents.providers.fake import FakeAgentProviderClient
-from obify.agents.providers.openai import OpenAIAgentProviderClient, OpenAICreativeAgent
+from obify.agents.providers.anthropic import AnthropicMessagesClient, AnthropicMessagesError
+from obify.agents.providers.openai import OpenAIResponsesClient, OpenAIResponsesError
+from obify.agents.providers.role_agent import ModelClient, ModelProviderError, ModelRoleAgent
+from obify.agents.providers.testing import FakeModelClient
 
 __all__ = [
-    "AgentProviderClient",
-    "AgentProviderError",
-    "AnthropicAgentProviderClient",
-    "AnthropicCreativeAgent",
-    "ConfiguredCreativeDirectorAgent",
-    "FakeAgentProviderClient",
-    "OpenAIAgentProviderClient",
-    "OpenAICreativeAgent",
-    "ProviderBackedCreativeAgent",
+    "AnthropicMessagesClient",
+    "AnthropicMessagesError",
+    "FakeModelClient",
+    "ModelClient",
+    "ModelProviderError",
+    "ModelRoleAgent",
+    "OpenAIResponsesClient",
+    "OpenAIResponsesError",
 ]

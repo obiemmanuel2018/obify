@@ -126,6 +126,7 @@ def build_next_video_recommendations(
     discovery: DiscoveryResult | None = None,
     existing_queue: NextVideoQueue | None = None,
     additional_references: tuple[TopicReference, ...] = (),
+    excluded_opportunity_ids: tuple[str, ...] = (),
     options: RecommendationOptions | None = None,
 ) -> NextVideoQueue:
     """Create a ranked queue from saved discovery and durable channel memory."""
@@ -140,6 +141,10 @@ def build_next_video_recommendations(
     weights = configured_opportunity_weights(options.weights)
     candidates = _candidate_opportunities(
         memory, discovery=discovery, existing_queue=existing_queue
+    )
+    excluded_ids = set(excluded_opportunity_ids)
+    candidates = tuple(
+        candidate for candidate in candidates if candidate.opportunity_id not in excluded_ids
     )
     if not candidates:
         raise RecommendationError(
@@ -170,6 +175,8 @@ def build_next_video_recommendations(
         if existing_queue is not None and existing_queue.selected_opportunity_id
         else memory.selected_opportunity_id
     )
+    if selected_id in excluded_ids:
+        selected_id = None
     ranked = sorted(
         scored,
         key=lambda item: (
@@ -236,6 +243,7 @@ def build_next_video_recommendations(
             "topic_map_count": len(memory.topics),
             "duplicate_threshold": options.duplicate_threshold,
             "additional_reference_count": len(additional_references),
+            "excluded_opportunity_count": len(excluded_ids),
             "quality_gate_rejection_counts": quality_gate_rejection_counts,
             "coverage_classification_counts": coverage_counts,
             "experiment_follow_up_clusters": _learning_follow_up_clusters(channel),
@@ -255,11 +263,13 @@ def load_episode_topic_references(channel: ChannelRef) -> tuple[TopicReference, 
             continue
         text = _episode_topic_text(episode)
         if text:
+            coverage_text = _episode_coverage_text(episode, fallback=text)
             references.append(
                 TopicReference(
                     reference_id=f"episode:{episode.name}",
                     text=text,
                     source="episode",
+                    coverage_text=coverage_text,
                 )
             )
     return tuple(references)
@@ -489,6 +499,19 @@ def _episode_topic_text(episode: Path) -> str:
     if not parts:
         parts.append(episode.name.replace("-", " "))
     return " ".join(dict.fromkeys(parts))
+
+
+def _episode_coverage_text(episode: Path, *, fallback: str) -> str:
+    parts = [fallback]
+    input_path = episode / "input.md"
+    if input_path.exists():
+        try:
+            content = input_path.read_text(encoding="utf-8")[:8_000]
+        except (OSError, UnicodeError):
+            content = ""
+        if content.strip():
+            parts.append(content)
+    return " ".join(dict.fromkeys(part.strip() for part in parts if part.strip()))
 
 
 def _closest_audience_question(text: str, memory: ChannelMemory) -> str:

@@ -11,6 +11,14 @@ from obify.motion.duration import FFmpegMotionDurationAdapter, MotionDurationAda
 from obify.motion.providers.base import MotionProviderError
 from obify.motion.registry import FAL_MOTION_CAPABILITIES
 
+__all__ = [
+    "FalMotionClient",
+    "FalMotionProvider",
+    "FalMotionProviderError",
+    "FalSdkMotionClient",
+]
+
+
 
 class FalMotionProviderError(MotionProviderError):
     """Raised when Fal image-to-video motion rendering fails."""

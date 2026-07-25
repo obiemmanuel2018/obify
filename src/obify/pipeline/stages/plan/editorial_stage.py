@@ -276,14 +276,10 @@ def _beats_from_intent(value: Any, *, research=None) -> tuple[EditorialBeat, ...
                     "character_ids",
                     "lower_third",
                     "title_card",
-                    "music_note",
-                    "sfx_note",
-                    "timing_risk",
                     "source_ids",
                     "claim_ids",
                     "viewer_question",
                     "tension",
-                    "turn",
                 )
                 if key in item
             }
@@ -296,7 +292,7 @@ def _beats_from_intent(value: Any, *, research=None) -> tuple[EditorialBeat, ...
             )
             metadata = _with_research_fallback_metadata(
                 metadata,
-                focus=" ".join(str(item.get(key) or "") for key in ("summary", "text", "purpose", "visual_anchor", "tension", "turn")),
+                focus=" ".join(str(item.get(key) or "") for key in ("summary", "text", "purpose", "visual_anchor", "tension")),
                 research=research,
             )
         else:

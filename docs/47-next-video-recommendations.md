@@ -1,8 +1,9 @@
 # Next-Video Recommendations
 
 Obify can turn durable channel memory and already-saved discovery ideas into an
-explainable next-video queue. This workflow is local and deterministic: it does
-not call YouTube, fetch analytics, or silently choose a topic.
+explainable next-video queue. The advanced `strategy recommend` workflow is local and
+deterministic: it does not call YouTube or silently choose a topic, but it can read
+previously synchronized owner analytics from the channel workspace.
 
 ## Inputs
 
@@ -13,10 +14,20 @@ The recommendation engine combines available inputs from:
 - saved discovery ideas in `cache/discovery/ideas.json`
 - existing episode topics under `videos/`
 - the previous recommendation queue
+- the latest comparable owner analytics cohort, when available
 
 Missing discovery data is allowed. A channel can operate entirely from manual
 memory. Exact candidate topics from multiple sources are merged while retaining
 their origins and evidence identifiers.
+
+## Creator Command And Automatic Analytics
+
+`obify next-video <channel-id>` checks a connected owner channel before ranking. It
+reuses the current analytics window without constructing a Google client, or downloads
+the configured rolling window when needed. `--refresh` deliberately refreshes both
+public market evidence and connected owner analytics. Missing or broken OAuth remains
+optional: Obify reports one corrective command and continues with saved and public
+evidence.
 
 ## Queue Workflow
 
@@ -83,6 +94,20 @@ intelligence:
 
 Unspecified factors retain their defaults. Unknown factor names, negative
 weights, and configurations with no positive scoring weight are rejected.
+
+## Owner Performance Adjustment
+
+When at least three comparable owner snapshots exist, Obify builds a channel-relative
+profile from the latest observation window. It compares views, watch time, average
+percentage viewed, subscriber conversion, available engagement, and a small
+audience-country alignment signal. Similar past uploads can move close candidates, but
+the adjustment is capped at 15% and reduced when evidence coverage or title relevance
+is weak.
+
+Owner performance is never labeled market demand and is not a success forecast. One
+related upload has capped confidence; no related upload leaves the score unchanged.
+The queue records the profile ID, formula version, source snapshot IDs, pre-adjustment
+score, component fit, explanation, and unknowns for auditability.
 
 ## Duplicate Protection
 

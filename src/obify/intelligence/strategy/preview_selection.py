@@ -40,7 +40,9 @@ def select_previewed_opportunity(
 
     queue = load_next_video_queue(channel)
     if queue is None:
-        raise PreviewSelectionError(f"No next-video queue exists at {next_video_queue_path(channel)}.")
+        raise PreviewSelectionError(
+            f"No next-video queue exists at {next_video_queue_path(channel)}."
+        )
     previews = load_opportunity_previews(channel)
     if previews is None:
         raise PreviewSelectionError(
@@ -110,9 +112,7 @@ def select_previewed_opportunity(
         channel,
         updated,
         expected_version=(
-            queue.document_version
-            if expected_queue_version is None
-            else expected_queue_version
+            queue.document_version if expected_queue_version is None else expected_queue_version
         ),
     )
 
@@ -126,7 +126,14 @@ def _validate_preview_set(
 ) -> None:
     if previews.channel_id != channel.channel_id or queue.channel_id != channel.channel_id:
         raise PreviewSelectionError("Preview, queue, and target channel must match.")
-    if previews.queue_document_version != queue.document_version:
+    queue_fingerprint = str(queue.metadata.get("input_fingerprint") or "")
+    if previews.queue_input_fingerprint and queue_fingerprint:
+        if previews.queue_input_fingerprint != queue_fingerprint:
+            raise PreviewSelectionError(
+                "The opportunity preview is stale because the recommendations changed. "
+                f"Run 'obify strategy preview {channel.channel_id}' again."
+            )
+    elif previews.queue_document_version != queue.document_version:
         raise PreviewSelectionError(
             "The opportunity preview is stale because the next-video queue changed. "
             f"Run 'obify strategy preview {channel.channel_id}' again."
@@ -134,11 +141,6 @@ def _validate_preview_set(
     if previews.evidence_map_id != current_evidence_map_id:
         raise PreviewSelectionError(
             "The opportunity preview is stale because the market evidence map changed. "
-            f"Run 'obify strategy preview {channel.channel_id}' again."
-        )
-    if previews.selected_opportunity_id != queue.selected_opportunity_id:
-        raise PreviewSelectionError(
-            "The opportunity preview no longer matches the queue selection state. "
             f"Run 'obify strategy preview {channel.channel_id}' again."
         )
 
@@ -171,6 +173,8 @@ def _apply_preview(
         "differentiation": preview.differentiation,
         "selection_case": preview.selection_case,
         "selection_risk": preview.selection_risk,
+        "confidence": preview.confidence,
+        "confidence_basis": preview.metadata.get("confidence_basis"),
         "source_record_ids": preview.source_record_ids,
         "source_urls": preview.source_urls,
         "thumbnail_concepts": thumbnails,

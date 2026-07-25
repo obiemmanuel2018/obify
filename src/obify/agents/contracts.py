@@ -48,10 +48,37 @@ def agent_trace_metadata(result: AgentResult, *, role: AgentRole, source: str) -
         trace["agent_model"] = trace_metadata["model"]
     if isinstance(trace_metadata.get("usage"), dict):
         trace["agent_usage"] = trace_metadata["usage"]
+    if isinstance(trace_metadata.get("model_usage"), dict):
+        trace["agent_model_usage"] = trace_metadata["model_usage"]
     if trace_metadata.get("latency_sec") is not None:
         trace["agent_latency_sec"] = trace_metadata["latency_sec"]
-    if trace_metadata.get("estimated_cost_usd") is not None:
-        trace["agent_estimated_cost_usd"] = trace_metadata["estimated_cost_usd"]
+    for source_key, trace_key in (
+        ("agent_call_id", "agent_call_id"),
+        ("agent_status", "agent_status"),
+        ("provider_latency_sec", "agent_provider_latency_sec"),
+        ("provider_duration_sec", "agent_provider_duration_sec"),
+        ("provider_api_latency_sec", "agent_provider_api_latency_sec"),
+        ("response_parse_sec", "agent_response_parse_sec"),
+        ("response_mapping_sec", "agent_response_mapping_sec"),
+        ("runtime_elapsed_sec", "agent_runtime_elapsed_sec"),
+        ("runtime_timeout_sec", "agent_runtime_timeout_sec"),
+        ("prompt_chars", "agent_prompt_chars"),
+        ("instructions_chars", "agent_instructions_chars"),
+        ("request_chars", "agent_request_chars"),
+        ("response_chars", "agent_response_chars"),
+        ("output_schema_chars", "agent_output_schema_chars"),
+        ("provider_turn_count", "agent_provider_turn_count"),
+        ("provider_stop_reason", "agent_provider_stop_reason"),
+        ("provider_session_id", "agent_provider_session_id"),
+        ("provider_request_id", "agent_provider_request_id"),
+    ):
+        if trace_metadata.get(source_key) is not None:
+            trace[trace_key] = trace_metadata[source_key]
+    cost = trace_metadata.get("cost_usd")
+    if cost is None:
+        cost = trace_metadata.get("estimated_cost_usd")
+    if cost is not None:
+        trace["agent_estimated_cost_usd"] = cost
     return trace
 
 
@@ -66,6 +93,11 @@ def agent_failure_diagnostic(
 ) -> dict[str, Any]:
     """Creator-facing diagnostic for rejected agent output."""
 
+    error_metadata = getattr(error, "metadata", None)
+    metadata = {
+        **result.metadata,
+        **(error_metadata if isinstance(error_metadata, dict) else {}),
+    }
     return {
         "stage": stage,
         "role": role,
@@ -80,5 +112,5 @@ def agent_failure_diagnostic(
             {"level": item.level, "code": item.code, "message": item.message}
             for item in result.messages
         ),
-        "metadata": dict(result.metadata),
+        "metadata": metadata,
     }

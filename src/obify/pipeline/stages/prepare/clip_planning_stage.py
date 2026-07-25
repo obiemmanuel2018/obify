@@ -44,7 +44,9 @@ class ClipPlanningStage:
                     cue_index=cue_index,
                     scene=scene,
                     segment=segment,
-                    agent_result=_agent_clip_intent(self.agents, cue=cue, scene=scene, segment=segment),
+                    agent_result=_agent_clip_intent(
+                        self.agents, cue=cue, scene=scene, segment=segment
+                    ),
                     max_clip_duration_sec=density["max_clip_duration_sec"],
                     min_clip_duration_sec=density["min_clip_duration_sec"],
                 )
@@ -85,11 +87,17 @@ def _clips_from_cue(
     chunks = tuple(item["text"] for item in chunk_plan)
     word_anchored_spans = _allocate_word_anchored_spans(cue, chunks)
     spans = word_anchored_spans or _allocate_spans(cue.start_sec, cue.end_sec, chunks)
-    anchor_source = "elevenlabs_word_alignment" if word_anchored_spans else "proportional_text_allocation"
+    anchor_source = (
+        "elevenlabs_word_alignment" if word_anchored_spans else "proportional_text_allocation"
+    )
     scene_id = cue.scene_id
     metadata = _merged_direction_metadata(scene=scene, segment=segment, cue=cue)
     visual_brief_override = _clean_optional(agent_result.get("visual_brief"))
-    base_motion_style = _clean_optional(agent_result.get("motion_style")) or metadata.get("motion_style") or "slow_push"
+    base_motion_style = (
+        _clean_optional(agent_result.get("motion_style"))
+        or metadata.get("motion_style")
+        or "slow_push"
+    )
 
     clips: list[Clip] = []
     for chunk_index, (chunk, span) in enumerate(zip(chunks, spans, strict=True), start=1):
@@ -135,11 +143,14 @@ def _clips_from_cue(
                 kind=kind,
                 narration=chunk,
                 visual_brief=visual_brief,
-                character_ids=_character_ids(metadata),
+                character_ids=_visible_character_ids(metadata),
                 motion_style=motion_style,
                 asset_request_ids=(f"visual-{clip_id}",),
                 metadata={
                     **metadata,
+                    "candidate_character_ids": _character_ids(metadata),
+                    "character_ids": _visible_character_ids(metadata),
+                    "visible_characters": _visible_character_ids(metadata),
                     "cue_id": cue.cue_id,
                     "cue_index": cue_index,
                     "clip_index": chunk_index,
@@ -238,7 +249,9 @@ def _narration_chunk_plan(
     semantic = _semantic_chunks(cleaned, target_count=target_count)
     expanded: list[tuple[str, str]] = list(semantic)
     if not expanded:
-        sentence_chunks = tuple(chunk.strip() for chunk in re.split(r"(?<=[.!?;])\s+", cleaned) if chunk.strip())
+        sentence_chunks = tuple(
+            chunk.strip() for chunk in re.split(r"(?<=[.!?;])\s+", cleaned) if chunk.strip()
+        )
         chunks = sentence_chunks or (cleaned,)
         expanded = []
         for chunk in chunks:
@@ -249,7 +262,10 @@ def _narration_chunk_plan(
             for start in range(0, len(words), 24):
                 expanded.append((" ".join(words[start : start + 24]), "long_sentence"))
     if target_count < len(expanded):
-        expanded = [(text, "merged_semantic") for text in _merge_evenly(tuple(text for text, _source in expanded), target_count)]
+        expanded = [
+            (text, "merged_semantic")
+            for text in _merge_evenly(tuple(text for text, _source in expanded), target_count)
+        ]
     if target_count > len(expanded):
         split = _split_semantically(cleaned, target_count)
         expanded = [(text, "semantic_even_split") for text in split]
@@ -259,12 +275,18 @@ def _narration_chunk_plan(
     )
 
 
-def _target_clip_count(duration_sec: float, *, max_clip_duration_sec: float, min_clip_duration_sec: float) -> int:
+def _target_clip_count(
+    duration_sec: float, *, max_clip_duration_sec: float, min_clip_duration_sec: float
+) -> int:
     duration = max(0.0, duration_sec)
     if duration <= 0:
         return 1
     minimum = max(1, ceil(duration / max_clip_duration_sec))
-    maximum = max(minimum, floor(duration / min_clip_duration_sec)) if min_clip_duration_sec > 0 else minimum
+    maximum = (
+        max(minimum, floor(duration / min_clip_duration_sec))
+        if min_clip_duration_sec > 0
+        else minimum
+    )
     return min(maximum, minimum)
 
 
@@ -310,7 +332,9 @@ def _semantic_candidates(text: str) -> tuple[str, ...]:
 
 
 def _split_on_commas_or_evenly(text: str) -> tuple[str, ...]:
-    comma_chunks = tuple(chunk.strip(" ,") for chunk in re.split(r",\s+", text) if chunk.strip(" ,"))
+    comma_chunks = tuple(
+        chunk.strip(" ,") for chunk in re.split(r",\s+", text) if chunk.strip(" ,")
+    )
     if len(comma_chunks) > 1 and all(len(chunk.split()) >= 4 for chunk in comma_chunks):
         return comma_chunks
     return _split_evenly(text, max(2, ceil(len(text.split()) / 20)))
@@ -350,7 +374,10 @@ def _semantic_role(text: str, *, index: int, count: int) -> tuple[str, str]:
         return "opening_hook", "first visual beat should earn attention quickly"
     if re.search(r"\b(but|however|yet|instead|until|except)\b", lowered):
         return "contrast_turn", "narration changes direction or reveals contradiction"
-    if re.search(r"\b(according|data|study|report|record|document|source|evidence|found|showed|revealed)\b", lowered):
+    if re.search(
+        r"\b(according|data|study|report|record|document|source|evidence|found|showed|revealed)\b",
+        lowered,
+    ):
         return "evidence", "narration introduces proof or source material"
     if re.search(r"\b(so|because|therefore|which means|as a result|that is why)\b", lowered):
         return "consequence", "narration explains cause or consequence"
@@ -384,7 +411,9 @@ def _clip_density_settings(settings: dict[str, Any]) -> dict[str, float]:
     }
 
 
-def _allocate_spans(start_sec: float, end_sec: float, chunks: tuple[str, ...]) -> tuple[tuple[float, float], ...]:
+def _allocate_spans(
+    start_sec: float, end_sec: float, chunks: tuple[str, ...]
+) -> tuple[tuple[float, float], ...]:
     duration = max(0.0, end_sec - start_sec)
     if not chunks:
         return ((round(start_sec, 3), round(end_sec, 3)),)
@@ -401,7 +430,9 @@ def _allocate_spans(start_sec: float, end_sec: float, chunks: tuple[str, ...]) -
     return tuple(spans)
 
 
-def _allocate_word_anchored_spans(cue: TimingCue, chunks: tuple[str, ...]) -> tuple[tuple[float, float], ...]:
+def _allocate_word_anchored_spans(
+    cue: TimingCue, chunks: tuple[str, ...]
+) -> tuple[tuple[float, float], ...]:
     """Anchor each visual handoff to the real ElevenLabs word timeline when present."""
     raw_words = cue.metadata.get("word_timings")
     if not isinstance(raw_words, (tuple, list)) or not raw_words:
@@ -553,7 +584,9 @@ def _clip_purpose(
         return "turn"
     if any(word in lowered for word in ("no ", "nothing", "empty", "silence", "absent", "absence")):
         return "absence"
-    if any(word in lowered for word in ("map", "record", "letter", "source", "document", "evidence")):
+    if any(
+        word in lowered for word in ("map", "record", "letter", "source", "document", "evidence")
+    ):
         return "evidence"
     if index == count and count > 1:
         return "hold"
@@ -628,7 +661,11 @@ def _split_visual_anchor(value: str) -> tuple[str, ...]:
         return ()
     pieces = [
         piece.strip(" .")
-        for piece in re.split(r"\s*;\s*|\s+then\s+|\s+cut to\s+|\s+dissolving into\s+|\s+beside\s+", cleaned, flags=re.IGNORECASE)
+        for piece in re.split(
+            r"\s*;\s*|\s+then\s+|\s+cut to\s+|\s+dissolving into\s+|\s+beside\s+",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
         if piece.strip(" .")
     ]
     return tuple(pieces) if len(pieces) > 1 else (cleaned,)
@@ -641,7 +678,18 @@ def _character_ids(metadata: dict[str, Any]) -> tuple[str, ...]:
     return tuple(str(item) for item in value)
 
 
-def _motion_style_for_clip(base_style: str, *, clip_purpose: str, clip_index: int, clip_count: int) -> str:
+def _visible_character_ids(metadata: dict[str, Any]) -> tuple[str, ...]:
+    value = metadata.get("visible_character_ids") or ()
+    if isinstance(value, str):
+        return (value,)
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(str(item) for item in value if str(item).strip())
+
+
+def _motion_style_for_clip(
+    base_style: str, *, clip_purpose: str, clip_index: int, clip_count: int
+) -> str:
     if clip_purpose == "hook":
         return "slow_push"
     if clip_purpose == "turn":

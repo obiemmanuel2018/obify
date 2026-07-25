@@ -30,6 +30,7 @@ from obify.intelligence.market.analysis.discovery_adapter import (
     write_market_discovery_result,
 )
 from obify.intelligence.market.analysis.evidence_store import (
+    MarketEvidenceBatchCache,
     load_market_evidence_map,
     write_market_evidence_map,
 )
@@ -78,7 +79,6 @@ class BatchingMarketResearcher:
                         "source_record_ids": record_ids,
                     }
                 ],
-                "unclustered_record_ids": [],
             },
             confidence=0.85,
             metadata={"provider": "fake", "model": "market-batch-test"},
@@ -169,7 +169,6 @@ def test_market_researcher_output_is_accepted_only_with_exact_source_language() 
                     "audience_phrases": ["fees quietly drain your paycheck"],
                 }
             ],
-            "unclustered_record_ids": ["youtube-video-video-3"],
         }
     )
 
@@ -211,11 +210,6 @@ def test_market_researcher_sanitizes_safe_contract_defects() -> None:
                     ],
                 }
             ],
-            "unclustered_record_ids": [
-                "youtube-video-video-1",
-                "youtube-video-video-2",
-                "youtube-video-video-2",
-            ],
         }
     )
 
@@ -242,9 +236,6 @@ def test_market_researcher_sanitizes_safe_contract_defects() -> None:
         "cluster_1:duplicate_counter_ids_removed",
         "cluster_1:support_counter_overlap_removed",
         "cluster_1:invalid_audience_phrase_removed",
-        "duplicate_unclustered_ids_removed",
-        "clustered_ids_removed_from_unclustered",
-        "omitted_ids_added_to_unclustered",
     }
     assert len(agent.inputs) == 1
 
@@ -253,24 +244,30 @@ def test_market_researcher_batches_large_catalogs(monkeypatch: pytest.MonkeyPatc
     profile, plan, catalog = _fixtures()
     agent = BatchingMarketResearcher()
     monkeypatch.setattr(topic_clustering, "DEFAULT_AGENT_BATCH_SIZE", 2)
+    progress: list[tuple[int, int]] = []
 
     evidence_map = build_market_evidence_map(
         catalog,
         profile=profile,
         research_plan=plan,
         agent=agent,
-        options=TopicClusteringOptions(generated_at="2026-07-15T13:00:00Z"),
+        options=TopicClusteringOptions(
+            generated_at="2026-07-15T13:00:00Z",
+            batch_progress=lambda current, total: progress.append((current, total)),
+        ),
     )
 
     assigned = {
         record_id for cluster in evidence_map.clusters for record_id in cluster.source_record_ids
     }
-    assert len(agent.inputs) == 2
+    assert len(agent.inputs) == 3
     assert assigned == {item.record_id for item in evidence_map.evidence_items}
     assert evidence_map.agent_trace["status"] == "accepted"
     assert evidence_map.agent_trace["agent_batches"] == 2
     assert evidence_map.agent_trace["agent_attempts"] == 2
     assert evidence_map.agent_trace["agent_model"] == "market-batch-test"
+
+    assert progress == [(1, 2), (2, 2)]
 
 
 def test_warn_fallback_is_scoped_to_one_failed_batch(
@@ -301,6 +298,147 @@ def test_warn_fallback_is_scoped_to_one_failed_batch(
     assert any("deterministic clustering used" in warning for warning in evidence_map.warnings)
 
 
+def test_partial_agent_map_retry_reuses_accepted_clusters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile, plan, catalog = _fixtures()
+    monkeypatch.setattr(topic_clustering, "DEFAULT_AGENT_BATCH_SIZE", 2)
+    partial = build_market_evidence_map(
+        catalog,
+        profile=profile,
+        research_plan=plan,
+        agent=PartiallyFailingMarketResearcher(),
+        options=TopicClusteringOptions(
+            generated_at="2026-07-15T13:00:00Z",
+            agent_fallback="warn",
+        ),
+    )
+    retry_agent = BatchingMarketResearcher()
+
+    completed = build_market_evidence_map(
+        catalog,
+        profile=profile,
+        research_plan=plan,
+        agent=retry_agent,
+        base_evidence_map=partial,
+        options=TopicClusteringOptions(
+            generated_at="2026-07-15T13:05:00Z",
+            agent_fallback="warn",
+        ),
+    )
+
+    assert len(retry_agent.inputs) == 1
+    assert len(retry_agent.inputs[0].context["records"]) == 1
+    assert completed.agent_trace["status"] == "accepted"
+    assert completed.agent_trace["preserved_agent_records"] == 2
+    assert all(
+        cluster.interpretation_source == "market_researcher_agent" for cluster in completed.clusters
+    )
+
+
+def test_batch_checkpoints_resume_without_a_completed_evidence_map(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile, plan, catalog = _fixtures()
+    monkeypatch.setattr(topic_clustering, "DEFAULT_AGENT_BATCH_SIZE", 2)
+    channel = ChannelRef(root=tmp_path / "channels" / "demo", channel_id="demo")
+    cache = MarketEvidenceBatchCache(channel, catalog.scan_id)
+    agent = PartiallyFailingMarketResearcher()
+
+    partial = build_market_evidence_map(
+        catalog,
+        profile=profile,
+        research_plan=plan,
+        agent=agent,
+        options=TopicClusteringOptions(
+            generated_at="2026-07-15T13:00:00Z",
+            agent_fallback="warn",
+            batch_cache=cache,
+        ),
+    )
+
+    checkpoint_dir = (
+        channel.root
+        / "cache"
+        / "intelligence"
+        / "public-youtube"
+        / "scans"
+        / catalog.scan_id
+        / "analysis-batches"
+    )
+    assert len(tuple(checkpoint_dir.glob("*.json"))) == 1
+    assert partial.agent_trace["status"] == "partial"
+
+    agent.inputs.clear()
+    reused: list[tuple[int, int]] = []
+    completed = build_market_evidence_map(
+        catalog,
+        profile=profile,
+        research_plan=plan,
+        agent=agent,
+        options=TopicClusteringOptions(
+            generated_at="2026-07-15T13:05:00Z",
+            agent_fallback="warn",
+            batch_cache=cache,
+            batch_reuse_progress=lambda current, total: reused.append((current, total)),
+        ),
+    )
+
+    assert len(agent.inputs) == 1
+    assert len(agent.inputs[0].context["records"]) == 1
+    assert reused == [(1, 2)]
+    assert completed.agent_trace["reused_batches"] == 1
+    assert completed.agent_trace["executed_batches"] == 1
+    assert completed.agent_trace["status"] == "accepted"
+    assert all(
+        cluster.interpretation_source == "market_researcher_agent" for cluster in completed.clusters
+    )
+    assert len(tuple(checkpoint_dir.glob("*.json"))) == 2
+
+
+def test_batch_checkpoint_invalidates_when_agent_model_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile, plan, catalog = _fixtures()
+    monkeypatch.setattr(topic_clustering, "DEFAULT_AGENT_BATCH_SIZE", 2)
+    channel = ChannelRef(root=tmp_path / "channels" / "demo", channel_id="demo")
+    cache = MarketEvidenceBatchCache(channel, catalog.scan_id)
+    first_agent = BatchingMarketResearcher()
+    first_agent.model = "market-model-a"
+    build_market_evidence_map(
+        catalog,
+        profile=profile,
+        research_plan=plan,
+        agent=first_agent,
+        options=TopicClusteringOptions(
+            generated_at="2026-07-15T13:00:00Z",
+            batch_cache=cache,
+        ),
+    )
+
+    second_agent = BatchingMarketResearcher()
+    second_agent.model = "market-model-b"
+    reused: list[tuple[int, int]] = []
+    result = build_market_evidence_map(
+        catalog,
+        profile=profile,
+        research_plan=plan,
+        agent=second_agent,
+        options=TopicClusteringOptions(
+            generated_at="2026-07-15T13:05:00Z",
+            batch_cache=cache,
+            batch_reuse_progress=lambda current, total: reused.append((current, total)),
+        ),
+    )
+
+    assert len(second_agent.inputs) == 3
+    assert reused == []
+    assert result.agent_trace["reused_batches"] == 0
+    assert result.agent_trace["executed_batches"] == 2
+
+
 def test_market_researcher_unclusters_cross_cluster_duplicates() -> None:
     profile, plan, catalog = _fixtures()
     agent = FakeMarketResearcher(
@@ -323,7 +461,6 @@ def test_market_researcher_unclusters_cross_cluster_duplicates() -> None:
                     ],
                 },
             ],
-            "unclustered_record_ids": [],
         }
     )
 
@@ -355,7 +492,6 @@ def test_market_researcher_unclusters_cross_cluster_duplicates() -> None:
                         "source_record_ids": ["youtube-video-invented"],
                     }
                 ],
-                "unclustered_record_ids": [],
             },
             "unknown record IDs",
         ),
@@ -391,7 +527,6 @@ def test_warn_policy_records_rejection_and_uses_deterministic_fallback() -> None
                     "source_record_ids": ["unknown"],
                 }
             ],
-            "unclustered_record_ids": [],
         }
     )
 

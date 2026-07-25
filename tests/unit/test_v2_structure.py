@@ -8,9 +8,9 @@ import shutil
 import subprocess
 import sys
 import time
-import zipfile
 from dataclasses import replace
 from pathlib import Path
+from threading import Lock
 from typing import get_args
 
 import pytest
@@ -20,27 +20,28 @@ from click.testing import CliRunner
 
 from obify.agents import AgentInput, AgentMedia, AgentRegistry, AgentResult
 from obify.agents.providers import (
-    AnthropicCreativeAgent,
-    FakeAgentProviderClient,
-    OpenAICreativeAgent,
-    ProviderBackedCreativeAgent,
+    AnthropicMessagesClient,
+    OpenAIResponsesClient,
+    FakeModelClient,
+    ModelRoleAgent,
 )
 from obify.agents.structured_outputs import (
     ProducerAgentOutput,
-    QualityReviewerAgentOutput,
-    RetentionDirectorAgentOutput,
-    VoiceDirectorAgentOutput,
+    output_model_for_input,
     output_model_for_role,
+    output_schema_for_input,
     output_schema_for_role,
 )
-from obify.app.production import GenerationPolicyError, load_generation_policy, load_output_spec, load_readiness_policy
+from obify.app.production import (
+    GenerationPolicyError,
+    load_generation_policy,
+    load_output_spec,
+)
 from obify.app.projects import load_project_config
 from obify.app.creator_review import build_creator_review_actions
 from obify.app.release_candidate import (
-    ReleaseCandidateOptions,
     build_release_candidate_fixture_dry_run,
     build_real_channel_candidate_selection,
-    build_release_candidate_runbook,
     write_live_provider_approval,
 )
 from obify.app.settings import (
@@ -53,7 +54,6 @@ from obify.app.settings import (
     load_settings,
 )
 from obify.domain import (
-    ApprovalRecord,
     AssemblyPlan,
     AssetDecision,
     AssetDecisionPlan,
@@ -160,7 +160,6 @@ from obify.pipeline.stages import (
     SceneStage,
     ScriptStage,
     ScriptQualityStage,
-    SourceGroundingRepairStage,
     SoundStage,
     SubtitleStage,
     EditorialStage,
@@ -184,7 +183,9 @@ from obify.quality.approval import (
     readiness_policy_for_profile,
     write_human_approval,
 )
-from obify.quality.acceptance import build_production_acceptance_matrix, evaluate_acceptance_release_bar
+from obify.quality.acceptance import (
+    build_production_acceptance_matrix,
+)
 from obify.quality.fixtures import create_publish_profile_fixtures
 from obify.quality.proof import evaluate_proof_video_gate
 from obify.research import (
@@ -197,7 +198,7 @@ from obify.research import (
     research_validation_issues,
     tavily_response_to_dossier,
 )
-from obify.storage import ArtifactRef, ArtifactRegistry, CachePaths, ManifestStore, ProjectRef
+from obify.storage import ArtifactRef, ManifestStore, ProjectRef
 from obify.renderers.v2 import FakeV2Renderer, RenderJobRequest, RendererContext
 from obify.renderers.ffmpeg import FFmpegV2Renderer
 from obify.generation.providers.elevenlabs import (
@@ -218,7 +219,13 @@ from obify.motion.providers.fal import FalMotionProvider, FalMotionProviderError
 from obify.motion.duration import MotionDurationFitResult, split_target_duration
 from obify.motion.quality import MotionOutputInspection
 from obify.generation.providers.openai_vision import OpenAIVisionQualityReviewer
-from obify.generation.subtitles import SubtitleCue, build_subtitle_cues, format_ass, format_srt, write_subtitle_files
+from obify.generation.subtitles import (
+    SubtitleCue,
+    build_subtitle_cues,
+    format_ass,
+    format_srt,
+    write_subtitle_files,
+)
 from obify.app.cli.main import cli as public_cli
 
 
@@ -236,7 +243,10 @@ class _FakeVisualAgent:
     def run(self, inputs: AgentInput) -> AgentResult:
         return (
             AgentResult(confidence=0.9)
-            .with_intent(prompt=f"{inputs.context['scene_title']} cinematic establishing image")
+            .with_intent(
+                prompt=f"{inputs.context['scene_title']} cinematic establishing image",
+                visible_character_ids=[],
+            )
             .with_message("Visual direction created.", code="visual.intent")
         )
 
@@ -250,7 +260,9 @@ class _FakeSoundAgent:
         scene = scenes[0] if scenes else {}
         scene_id = scene.get("scene_id") if isinstance(scene, dict) else "scene-001"
         title = scene.get("title") if isinstance(scene, dict) else "episode"
-        end_sec = scene.get("end_sec") if isinstance(scene, dict) else inputs.context.get("duration_sec")
+        end_sec = (
+            scene.get("end_sec") if isinstance(scene, dict) else inputs.context.get("duration_sec")
+        )
         return (
             AgentResult(confidence=0.8)
             .with_intent(
@@ -269,7 +281,9 @@ class _FakeSoundAgent:
                 ambience_beds=(
                     {
                         "scene_id": scene_id,
-                        "start_sec": scene.get("start_sec", 0.0) if isinstance(scene, dict) else 0.0,
+                        "start_sec": scene.get("start_sec", 0.0)
+                        if isinstance(scene, dict)
+                        else 0.0,
                         "end_sec": end_sec,
                         "prompt": f"low dry wind ambience for {title}",
                         "mood": "sparse",
@@ -311,6 +325,7 @@ class _FakeVoiceDirectorAgent:
 
     def run(self, inputs: AgentInput) -> AgentResult:
         chunks = inputs.context.get("chunks") or ()
+
         def performed_text(chunk: dict) -> str:
             spoken = str(chunk["spoken_text"])
             directed = spoken.replace(" But ", "...\n\n[exhales] But ")
@@ -346,9 +361,8 @@ class _FakeCreativeAgent:
 
     def run(self, inputs: AgentInput) -> AgentResult:
         self.calls += 1
-        return (
-            AgentResult(intent=self.intent, confidence=self.confidence)
-            .with_message("Visual recommendation created.", code="visual.recommendation")
+        return AgentResult(intent=self.intent, confidence=self.confidence).with_message(
+            "Visual recommendation created.", code="visual.recommendation"
         )
 
 
@@ -577,8 +591,6 @@ def test_v2_domain_contracts_import_and_construct() -> None:
     assert assembly.output_path == "dist/final.mp4"
 
 
-
-
 def test_v2_pipeline_orchestrator_runs_stages() -> None:
     context = PipelineContext(project_root=Path("."), episode_id="ep-001")
     result = PipelineOrchestrator([_RecordingStage()], persist_state=False).run(context)
@@ -738,7 +750,9 @@ def test_v2_rich_progress_reporter_renders_fixed_focus_block() -> None:
 
     console = Console(width=72, record=True, color_system=None)
     reporter = RichProductionProgressReporter(console=console)
-    run = ProgressRunContext(command="prepare", episode_id="ep-001", project_root=".", stage_count=3)
+    run = ProgressRunContext(
+        command="prepare", episode_id="ep-001", project_root=".", stage_count=3
+    )
     reporter.emit(progress_event("run_started", "prepare started", run=run, command="prepare"))
     reporter.emit(
         progress_event(
@@ -842,7 +856,9 @@ def test_v2_rich_progress_reporter_uses_encoding_safe_bar(monkeypatch: pytest.Mo
     assert "=" not in bar_plain
 
 
-def test_v2_rich_progress_reporter_uses_encoding_safe_spinner(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v2_rich_progress_reporter_uses_encoding_safe_spinner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     class _LegacyConsole:
         width = 72
         encoding = "cp1252"
@@ -1202,7 +1218,10 @@ def test_v2_rich_progress_reporter_formats_deep_research_activity() -> None:
     console.print(reporter.renderable())
     lines = console.export_text(styles=False).rstrip("\n").splitlines()
 
-    assert lines[3] == "Work  discovering and reading sources: searching, scraping, and summarizing (elapsed=42s) - captured=18.0KB"
+    assert (
+        lines[3]
+        == "Work  discovering and reading sources: searching, scraping, and summarizing (elapsed=42s) - captured=18.0KB"
+    )
 
 
 def test_v2_stage_message_updates_snapshot_and_four_line_dashboard(tmp_path: Path) -> None:
@@ -1229,7 +1248,9 @@ def test_v2_stage_message_updates_snapshot_and_four_line_dashboard(tmp_path: Pat
         )
     )
 
-    snapshot = json.loads(context.cache.plan_artifact("pipeline-progress").read_text(encoding="utf-8"))
+    snapshot = json.loads(
+        context.cache.plan_artifact("pipeline-progress").read_text(encoding="utf-8")
+    )
     assert snapshot["current_work"] == {
         "kind": "stage_activity",
         "stage": "visual",
@@ -1257,7 +1278,9 @@ def test_v2_rich_progress_reporter_keeps_focus_block_stable_when_text_changes() 
 
     console = Console(width=110, record=True, color_system=None)
     reporter = RichProductionProgressReporter(console=console)
-    run = ProgressRunContext(command="prepare", episode_id="episode-001", project_root=".", stage_count=1)
+    run = ProgressRunContext(
+        command="prepare", episode_id="episode-001", project_root=".", stage_count=1
+    )
     reporter.emit(progress_event("run_started", "prepare started", run=run, command="prepare"))
     reporter.emit(
         progress_event(
@@ -1372,7 +1395,10 @@ def test_v2_stage_activity_helper_updates_progress_state(tmp_path: Path) -> None
     state = store.apply(recorder.events[0])
     state = store.apply(recorder.events[1])
 
-    assert recorder.events[0].message == "Audio Mix mixing audio: 3 input(s) (1/1) - dist/final.audio.mp4"
+    assert (
+        recorder.events[0].message
+        == "Audio Mix mixing audio: 3 input(s) (1/1) - dist/final.audio.mp4"
+    )
     assert state.activity.stage == "audio_mix"
     assert state.activity.action == "mixing audio"
     assert state.activity.subject == "3 input(s)"
@@ -1382,7 +1408,9 @@ def test_v2_stage_activity_helper_updates_progress_state(tmp_path: Path) -> None
 
 def test_v2_progress_state_clears_activity_when_new_stage_starts() -> None:
     store = ProgressStateStore()
-    run = ProgressRunContext(command="produce", episode_id="ep-001", project_root=".", stage_count=2)
+    run = ProgressRunContext(
+        command="produce", episode_id="ep-001", project_root=".", stage_count=2
+    )
 
     store.apply(
         progress_event(
@@ -1406,7 +1434,11 @@ def test_v2_progress_state_clears_activity_when_new_stage_starts() -> None:
             "stage_message",
             "Visual Director asking visual director scene-001",
             stage="visual",
-            metadata={"stage": "visual", "action": "asking visual director", "subject": "scene-001"},
+            metadata={
+                "stage": "visual",
+                "action": "asking visual director",
+                "subject": "scene-001",
+            },
         )
     )
     state = store.apply(
@@ -1507,7 +1539,10 @@ def test_v2_motion_plan_persists_and_rehydrates(tmp_path: Path) -> None:
                 end_sec=4.2,
                 duration_sec=4.2,
                 motion_intent="slow investigative push-in",
-                params={"prompt": "Slow push-in on a phone screen.", "negative_prompt": "text, watermark"},
+                params={
+                    "prompt": "Slow push-in on a phone screen.",
+                    "negative_prompt": "text, watermark",
+                },
             ),
         ),
         requests=(
@@ -1563,47 +1598,46 @@ def test_v2_motion_provider_registry_resolves_capabilities() -> None:
 def test_v2_motion_provider_registry_rejects_unknown_provider() -> None:
     from obify.motion import MotionProviderRegistryError, resolve_motion_provider_capabilities
 
-    with pytest.raises(MotionProviderRegistryError, match="motion.provider must be one of: depthflow, fal"):
+    with pytest.raises(
+        MotionProviderRegistryError, match="motion.provider must be one of: depthflow, fal"
+    ):
         resolve_motion_provider_capabilities("unknown")
 
 
-def test_v2_motion_director_structured_output_schema_is_registered() -> None:
+def test_v2_motion_director_uses_provider_specific_structured_output_schema() -> None:
     from obify.motion.providers.depthflow.presets import DepthFlowPresetName, depthflow_preset_names
 
-    output_model = output_model_for_role("motion_director")
-    output_schema = output_schema_for_role("motion_director")
+    inputs = AgentInput(role="motion_director", task="Direct motion.", context={"provider": "depthflow"})
+    output_model = output_model_for_input(inputs)
+    output_schema = output_schema_for_input(inputs)
 
     assert output_model is not None
-    assert output_model.__name__ == "MotionDirectorAgentOutput"
+    assert output_model.__name__ == "DepthFlowMotionDirectorAgentOutput"
     assert output_schema is not None
-    assert "intent" in output_schema["properties"]
-    provider_values = output_schema["$defs"]["MotionDirectorIntentOutput"]["properties"]["provider"]["enum"]
-    assert provider_values == ["depthflow", "fal"]
-    model_schema = output_model.model_json_schema()
-    model_clip_props = model_schema["$defs"]["MotionDirectorClipDirectionOutput"]["properties"]
-    clip_props = output_schema["$defs"]["MotionDirectorClipDirectionOutput"]["properties"]
-    assert "preset" in clip_props
+    intent_props = output_schema["$defs"]["DepthFlowMotionDirectorIntentOutput"]["properties"]
+    clip_props = output_schema["$defs"]["DepthFlowMotionDirectorClipOutput"]["properties"]
+    assert set(intent_props) == {"clip_directions"}
+    assert set(clip_props) == {"clip_id", "reason", "preset"}
+    assert "provider" not in clip_props
     assert get_args(DepthFlowPresetName) == depthflow_preset_names()
-    assert model_clip_props["preset"]["anyOf"][0]["enum"] == list(depthflow_preset_names())
-    assert clip_props["preset"]["anyOf"][0]["enum"] == list(depthflow_preset_names())
-    assert "camera" not in clip_props
+    assert clip_props["preset"]["enum"] == list(depthflow_preset_names())
 
 
 def test_v2_motion_director_structured_output_rejects_unknown_depthflow_preset() -> None:
     from pydantic import ValidationError
 
-    output_model = output_model_for_role("motion_director")
+    output_model = output_model_for_input(
+        AgentInput(role="motion_director", task="Direct motion.", context={"provider": "depthflow"})
+    )
     assert output_model is not None
 
     with pytest.raises(ValidationError, match="Input should be"):
         output_model.model_validate(
             {
                 "intent": {
-                    "provider": "depthflow",
                     "clip_directions": [
                         {
                             "clip_id": "clip-001",
-                            "provider": "depthflow",
                             "preset": "static_hold",
                             "reason": "Keep the evidence still.",
                         }
@@ -1613,29 +1647,31 @@ def test_v2_motion_director_structured_output_rejects_unknown_depthflow_preset()
         )
 
 
-def test_v2_motion_director_structured_output_wraps_root_intent_fields() -> None:
-    output_model = output_model_for_role("motion_director")
+def test_v2_motion_director_structured_output_keeps_only_executable_fields() -> None:
+    output_model = output_model_for_input(
+        AgentInput(role="motion_director", task="Direct motion.", context={"provider": "depthflow"})
+    )
     assert output_model is not None
 
     parsed = output_model.model_validate(
         {
-            "provider": "depthflow",
-            "clip_directions": [
-                {
-                    "clip_id": "clip-001",
-                    "provider": "depthflow",
-                    "preset": "ambient_depth_drift",
-                    "reason": "Keep it atmospheric.",
-                }
-            ],
+            "intent": {
+                "clip_directions": [
+                    {
+                        "clip_id": "clip-001",
+                        "preset": "ambient_depth_drift",
+                        "reason": "Keep it atmospheric.",
+                    }
+                ],
+            }
         }
     )
 
-    assert parsed.intent.provider == "depthflow"
     assert parsed.intent.clip_directions[0].preset == "ambient_depth_drift"
+    assert "provider" not in parsed.intent.model_dump()
 
 
-def test_v2_creative_and_sound_director_structured_output_schemas_are_registered() -> None:
+def test_v2_retired_creative_and_slim_sound_director_schemas() -> None:
     creative_model = output_model_for_role("creative_director")
     creative_schema = output_schema_for_role("creative_director")
     sound_model = output_model_for_role("sound_director")
@@ -1643,23 +1679,22 @@ def test_v2_creative_and_sound_director_structured_output_schemas_are_registered
     publisher_model = output_model_for_role("publisher")
     publisher_schema = output_schema_for_role("publisher")
 
-    assert creative_model is not None
-    assert creative_model.__name__ == "CreativeDirectorAgentOutput"
-    assert creative_schema is not None
-    creative_ref = creative_schema["properties"]["intent"]["$ref"]
-    assert creative_ref.endswith("CreativeDirectorIntentOutput")
+    assert creative_model is None
+    assert creative_schema is None
 
     assert sound_model is not None
     assert sound_model.__name__ == "SoundDirectorAgentOutput"
     assert sound_schema is not None
     sound_props = sound_schema["$defs"]["SoundDirectorIntentOutput"]["properties"]
-    assert {"music_beds", "ambience_beds", "sfx_moments", "mix_notes"}.issubset(sound_props)
+    assert set(sound_props) == {"music_beds", "ambience_beds", "sfx_moments"}
 
     assert publisher_model is not None
     assert publisher_model.__name__ == "PublisherAgentOutput"
     assert publisher_schema is not None
     publisher_props = publisher_schema["$defs"]["PublisherIntentOutput"]["properties"]
-    assert {"title", "description", "thumbnail_concepts", "alternate_titles"}.issubset(publisher_props)
+    assert {"title", "description", "thumbnail_concepts", "alternate_titles"}.issubset(
+        publisher_props
+    )
 
 
 def test_v2_publisher_prompt_defines_upload_packaging_boundary() -> None:
@@ -1678,7 +1713,9 @@ def test_v2_publisher_prompt_defines_upload_packaging_boundary() -> None:
 def test_v2_prompt_polish_pack_reinforces_concrete_non_generic_output() -> None:
     producer = Path("src/obify/agents/prompts/producer.md").read_text(encoding="utf-8")
     scene_writer = Path("src/obify/agents/prompts/scene_writer.md").read_text(encoding="utf-8")
-    visual_director = Path("src/obify/agents/prompts/visual_director.md").read_text(encoding="utf-8")
+    visual_director = Path("src/obify/agents/prompts/visual_director.md").read_text(
+        encoding="utf-8"
+    )
     publisher = Path("src/obify/agents/prompts/publisher.md").read_text(encoding="utf-8")
 
     assert "concrete object, number, document, location, or image" in producer
@@ -1691,24 +1728,37 @@ def test_v2_prompt_polish_pack_reinforces_concrete_non_generic_output() -> None:
     assert "one inspectable visual object or human reaction" in publisher
     assert "THE TRUTH" in publisher
 
+
 def test_v2_visual_director_prompt_treats_character_references_as_identity_anchors() -> None:
     prompt = (Path("src/obify/agents/prompts/visual_director.md")).read_text(encoding="utf-8")
 
     assert "identity anchors only" in prompt
-    assert "Obify appends character-reference control rules separately under a dedicated heading" in prompt
+    assert (
+        "Obify appends character-reference control rules separately under a dedicated heading"
+        in prompt
+    )
     assert "do not copy the reference outfit" in prompt.lower()
     assert "pose, expression, gaze, lighting, background, or framing" in prompt
     assert "Do not copy the reference outfit, outfit color, pose, expression, gaze" in prompt
     assert "exact outfit or same-moment continuity" in prompt
     assert "Compose wardrobe, posture, hands, camera, and emotion" in prompt
-    assert "Never show, redraw, collage, panel, grid, or pin the reference image/sheet itself" in prompt
-    assert "Panel or grid scenes may contain only requested scene content or abstract unreadable UI shapes" in prompt
+    assert (
+        "Never show, redraw, collage, panel, grid, or pin the reference image/sheet itself"
+        in prompt
+    )
+    assert (
+        "Panel or grid scenes may contain only requested scene content or abstract unreadable UI shapes"
+        in prompt
+    )
 
 
 def test_v2_visual_director_prompt_contract_includes_prompt_hygiene_rules() -> None:
     prompt = (Path("src/obify/agents/prompts/visual_director.md")).read_text(encoding="utf-8")
 
-    assert "do not use photo, photographic, photorealistic, or photorealism as positive style language" in prompt
+    assert (
+        "do not use photo, photographic, photorealistic, or photorealism as positive style language"
+        in prompt
+    )
     assert "Keep the repeated style anchor compact" in prompt
     assert "one hero subject, two to four supporting props" in prompt
     assert "stray lower-frame hands" in prompt
@@ -1761,7 +1811,10 @@ def test_v2_motion_director_intent_validation_accepts_fal_clip_directions() -> N
         expected_clip_ids=("clip-001",),
     )
 
-    assert validated["clip_directions"][0]["options"]["model"] == "fal-ai/kling-video/v2.1/master/image-to-video"
+    assert (
+        validated["clip_directions"][0]["options"]["model"]
+        == "fal-ai/kling-video/v2.1/master/image-to-video"
+    )
 
 
 def test_v2_motion_director_intent_validation_accepts_depthflow_preset() -> None:
@@ -1790,72 +1843,75 @@ def test_v2_motion_director_intent_validation_accepts_depthflow_preset() -> None
 
 
 def test_v2_motion_director_intent_validation_rejects_depthflow_text_video_fields() -> None:
-    from obify.motion import (
-        MotionDirectionValidationError,
-        resolve_motion_provider_capabilities,
-        validate_motion_director_intent,
+    from pydantic import ValidationError
+
+    output_model = output_model_for_input(
+        AgentInput(role="motion_director", task="Direct motion.", context={"provider": "depthflow"})
     )
-
-    intent = {
-        "provider": "depthflow",
-        "clip_directions": [
+    assert output_model is not None
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        output_model.model_validate(
             {
-                "clip_id": "clip-001",
-                "provider": "depthflow",
-                "motion_intent": "slow push",
-                "negative_prompt": "watermark",
+                "intent": {
+                    "clip_directions": [
+                        {
+                            "clip_id": "clip-001",
+                            "preset": "subject_focus_push",
+                            "reason": "Use restrained parallax.",
+                            "negative_prompt": "watermark",
+                        }
+                    ]
+                }
             }
-        ],
-    }
-
-    with pytest.raises(MotionDirectionValidationError, match="supplied a negative_prompt"):
-        validate_motion_director_intent(intent, capabilities=resolve_motion_provider_capabilities("depthflow"))
+        )
 
 
 def test_v2_motion_director_intent_validation_rejects_depthflow_provider_params() -> None:
-    from obify.motion import (
-        MotionDirectionValidationError,
-        resolve_motion_provider_capabilities,
-        validate_motion_director_intent,
+    from pydantic import ValidationError
+
+    output_model = output_model_for_input(
+        AgentInput(role="motion_director", task="Direct motion.", context={"provider": "depthflow"})
     )
-
-    intent = {
-        "provider": "depthflow",
-        "clip_directions": [
+    assert output_model is not None
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        output_model.model_validate(
             {
-                "clip_id": "clip-001",
-                "provider": "depthflow",
-                "motion_intent": "slow push",
-                "provider_params": {"camera": {"zoom_end": 4.0}},
+                "intent": {
+                    "clip_directions": [
+                        {
+                            "clip_id": "clip-001",
+                            "preset": "subject_focus_push",
+                            "reason": "Use restrained parallax.",
+                            "provider_params": {"camera": {"zoom_end": 4.0}},
+                        }
+                    ]
+                }
             }
-        ],
-    }
-
-    with pytest.raises(MotionDirectionValidationError, match="must not include provider_params"):
-        validate_motion_director_intent(intent, capabilities=resolve_motion_provider_capabilities("depthflow"))
+        )
 
 
 def test_v2_motion_director_intent_validation_rejects_raw_depthflow_camera_values() -> None:
-    from obify.motion import (
-        MotionDirectionValidationError,
-        resolve_motion_provider_capabilities,
-        validate_motion_director_intent,
+    from pydantic import ValidationError
+
+    output_model = output_model_for_input(
+        AgentInput(role="motion_director", task="Direct motion.", context={"provider": "depthflow"})
     )
-
-    intent = {
-        "provider": "depthflow",
-        "clip_directions": [
+    assert output_model is not None
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        output_model.model_validate(
             {
-                "clip_id": "clip-001",
-                "provider": "depthflow",
-                "motion_intent": "wide image parallax",
-                "camera": {"offset_x": 0.2},
+                "intent": {
+                    "clip_directions": [
+                        {
+                            "clip_id": "clip-001",
+                            "preset": "subject_focus_push",
+                            "reason": "Use restrained parallax.",
+                            "camera": {"offset_x": 0.2},
+                        }
+                    ]
+                }
             }
-        ],
-    }
-
-    with pytest.raises(MotionDirectionValidationError, match="must choose preset, not raw camera values"):
-        validate_motion_director_intent(intent, capabilities=resolve_motion_provider_capabilities("depthflow"))
+        )
 
 
 def test_v2_motion_director_intent_validation_rejects_unapproved_depthflow_preset() -> None:
@@ -1878,7 +1934,9 @@ def test_v2_motion_director_intent_validation_rejects_unapproved_depthflow_prese
     }
 
     with pytest.raises(MotionDirectionValidationError, match="must be one of"):
-        validate_motion_director_intent(intent, capabilities=resolve_motion_provider_capabilities("depthflow"))
+        validate_motion_director_intent(
+            intent, capabilities=resolve_motion_provider_capabilities("depthflow")
+        )
 
 
 def test_v2_motion_director_intent_validation_rejects_depthflow_preset_alias() -> None:
@@ -1901,53 +1959,52 @@ def test_v2_motion_director_intent_validation_rejects_depthflow_preset_alias() -
     }
 
     with pytest.raises(MotionDirectionValidationError, match="must be one of"):
-        validate_motion_director_intent(intent, capabilities=resolve_motion_provider_capabilities("depthflow"))
+        validate_motion_director_intent(
+            intent, capabilities=resolve_motion_provider_capabilities("depthflow")
+        )
 
 
 def test_v2_motion_director_intent_validation_rejects_depthflow_fake_camera_controls() -> None:
-    from obify.motion import (
-        MotionDirectionValidationError,
-        resolve_motion_provider_capabilities,
-        validate_motion_director_intent,
+    from pydantic import ValidationError
+
+    output_model = output_model_for_input(
+        AgentInput(role="motion_director", task="Direct motion.", context={"provider": "depthflow"})
     )
+    assert output_model is not None
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        output_model.model_validate(
+            {
+                "intent": {
+                    "clip_directions": [
+                        {
+                            "clip_id": "clip-001",
+                            "preset": "subject_focus_push",
+                            "reason": "Use restrained parallax.",
+                            "provider": "depthflow",
+                        }
+                    ]
+                }
+            }
+        )
+
+
+def test_v2_motion_director_intent_validation_uses_context_owned_provider() -> None:
+    from obify.motion import resolve_motion_provider_capabilities, validate_motion_director_intent
 
     intent = {
-        "provider": "depthflow",
         "clip_directions": [
             {
                 "clip_id": "clip-001",
-                "provider": "depthflow",
-                "motion_intent": "focus on the face",
-                "provider_params": {"camera": {"focus": "face"}},
+                "reason": "Use the selected text-to-video provider.",
+                "prompt": "Restrained documentary push.",
             }
         ],
     }
 
-    with pytest.raises(MotionDirectionValidationError, match="must not include provider_params"):
-        validate_motion_director_intent(intent, capabilities=resolve_motion_provider_capabilities("depthflow"))
-
-
-def test_v2_motion_director_intent_validation_rejects_provider_switch() -> None:
-    from obify.motion import (
-        MotionDirectionValidationError,
-        resolve_motion_provider_capabilities,
-        validate_motion_director_intent,
+    validated = validate_motion_director_intent(
+        intent, capabilities=resolve_motion_provider_capabilities("fal")
     )
-
-    intent = {
-        "provider": "depthflow",
-        "clip_directions": [
-            {
-                "clip_id": "clip-001",
-                "provider": "depthflow",
-                "motion_intent": "depth push",
-                "prompt": "Depth push.",
-            }
-        ],
-    }
-
-    with pytest.raises(MotionDirectionValidationError, match="provider must remain fal"):
-        validate_motion_director_intent(intent, capabilities=resolve_motion_provider_capabilities("fal"))
+    assert validated["clip_directions"][0]["prompt"] == "Restrained documentary push."
 
 
 def test_v2_motion_stage_creates_requests_from_resolved_image_assets(tmp_path: Path) -> None:
@@ -2156,6 +2213,7 @@ def test_v2_motion_stage_fal_carries_output_spec_dimensions(tmp_path: Path) -> N
     assert request.params["output_quality"] == "2k"
     assert request.metadata["output_spec"] == output_spec
 
+
 def test_v2_motion_stage_uses_motion_director_agent_directions(tmp_path: Path) -> None:
     class _FakeMotionDirectorAgent:
         name = "fake_motion_director"
@@ -2226,12 +2284,21 @@ def test_v2_motion_stage_uses_motion_director_agent_directions(tmp_path: Path) -
     result = MotionStage(agents=registry).run(context, state)
 
     assert result.motion is not None
-    assert result.motion.clips[0].motion_intent == "Close phone/face shot, so use a slow push-in without changing identity."
-    assert result.motion.clips[0].params["prompt"] == "A restrained push-in that makes the phone feel heavier in the hand."
+    assert (
+        result.motion.clips[0].motion_intent
+        == "Close phone/face shot, so use a slow push-in without changing identity."
+    )
+    assert (
+        result.motion.clips[0].params["prompt"]
+        == "A restrained push-in that makes the phone feel heavier in the hand."
+    )
     assert result.motion.clips[0].params["seed"] == 12
     assert "camera_behavior" not in result.motion.clips[0].params
     assert "stage" not in result.motion.clips[0].metadata
-    assert result.motion.clips[0].metadata["reason"] == "Close phone/face shot, so use a slow push-in without changing identity."
+    assert (
+        result.motion.clips[0].metadata["reason"]
+        == "Close phone/face shot, so use a slow push-in without changing identity."
+    )
     assert result.motion.clips[0].metadata["direction_source"] == "motion_director"
 
 
@@ -2247,7 +2314,10 @@ def test_v2_motion_stage_uses_depthflow_motion_director_camera_params(tmp_path: 
             assert "camera_limits" not in inputs.context["provider_guidance"]
             assert "provider_params" not in inputs.context["provider_guidance"]
             assert "camera_behavior" not in inputs.context["provider_guidance"]
-            assert inputs.context["provider_guidance"]["preset_selection"]["mode"] == "validated_depthflow_presets"
+            assert (
+                inputs.context["provider_guidance"]["preset_selection"]["mode"]
+                == "validated_depthflow_presets"
+            )
             preset_options = inputs.context["provider_guidance"]["preset_options"]
             expected_names = [
                 "subject_focus_push",
@@ -2260,7 +2330,9 @@ def test_v2_motion_stage_uses_depthflow_motion_director_camera_params(tmp_path: 
                 "breathing_depth_sway",
                 "orbital_parallax",
             ]
-            assert inputs.context["provider_guidance"]["allowed_preset_names"] == tuple(expected_names)
+            assert inputs.context["provider_guidance"]["allowed_preset_names"] == tuple(
+                expected_names
+            )
             assert [item["name"] for item in preset_options] == expected_names
             assert all("camera" not in item for item in preset_options)
             assert all("approved" not in item for item in preset_options)
@@ -2344,7 +2416,10 @@ def test_v2_motion_stage_uses_depthflow_motion_director_camera_params(tmp_path: 
 
     assert result.motion is not None
     assert result.motion.provider == "depthflow"
-    assert result.motion.clips[0].motion_intent == "Close phone/face shot, so use validated subject-focused push-in."
+    assert (
+        result.motion.clips[0].motion_intent
+        == "Close phone/face shot, so use validated subject-focused push-in."
+    )
     assert result.motion.clips[0].params["estimator"] == "depth_anything_v2"
     assert result.motion.clips[0].params["preset"] == "subject_focus_push"
     assert result.motion.clips[0].params["depthflow_scene"] == "subject_focus_push"
@@ -2368,7 +2443,10 @@ def test_v2_motion_stage_uses_depthflow_motion_director_camera_params(tmp_path: 
     assert "camera_behavior" not in result.motion.clips[0].params
     assert "camera_behavior" not in result.motion.requests[0].params
     assert "stage" not in result.motion.clips[0].metadata
-    assert result.motion.clips[0].metadata["reason"] == "Close phone/face shot, so use validated subject-focused push-in."
+    assert (
+        result.motion.clips[0].metadata["reason"]
+        == "Close phone/face shot, so use validated subject-focused push-in."
+    )
     assert result.motion.clips[0].metadata["preset"] == "subject_focus_push"
     assert "preset_requires_overscan" not in result.motion.clips[0].metadata
     assert "preset_safe_crop" not in result.motion.clips[0].metadata
@@ -2385,34 +2463,52 @@ def test_v2_motion_stage_batches_multimodal_motion_director_inputs(tmp_path: Pat
 
         def __init__(self) -> None:
             self.calls: list[tuple[tuple[str, ...], tuple[str | None, ...], dict]] = []
+            self.active_calls = 0
+            self.max_active_calls = 0
+            self.lock = Lock()
 
         def run(self, inputs: AgentInput) -> AgentResult:
             clip_ids = tuple(str(clip["clip_id"]) for clip in inputs.context["clips"])
-            self.calls.append((clip_ids, tuple(media.label for media in inputs.media), inputs.context["batch"]))
-            return AgentResult(
-                intent={
-                    "provider": "depthflow",
-                    "clip_directions": [
-                        {
-                            "clip_id": clip_id,
-                            "provider": "depthflow",
-                            "reason": "Image supports gentle parallax.",
-                            "preset": "subject_focus_push",
-                        }
-                        for clip_id in clip_ids
-                    ],
-                }
-            )
+            with self.lock:
+                self.active_calls += 1
+                self.max_active_calls = max(self.max_active_calls, self.active_calls)
+            try:
+                time.sleep(0.05)
+                self.calls.append(
+                    (
+                        clip_ids,
+                        tuple(media.label for media in inputs.media),
+                        inputs.context["batch"],
+                    )
+                )
+                return AgentResult(
+                    intent={
+                        "provider": "depthflow",
+                        "clip_directions": [
+                            {
+                                "clip_id": clip_id,
+                                "provider": "depthflow",
+                                "reason": "Image supports gentle parallax.",
+                                "preset": "subject_focus_push",
+                            }
+                            for clip_id in clip_ids
+                        ],
+                    }
+                )
+            finally:
+                with self.lock:
+                    self.active_calls -= 1
 
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
         settings={
+            "agents": {"motion_director": {"max_parallel_batches": 2}},
             "motion": {
                 "enabled": True,
                 "provider": "depthflow",
                 "director": {"max_batch_clips": 2},
-            }
+            },
         },
     )
     clips = []
@@ -2444,28 +2540,34 @@ def test_v2_motion_stage_batches_multimodal_motion_director_inputs(tmp_path: Pat
         )
     agent = _BatchingMotionDirectorAgent()
     registry = AgentRegistry(agents={}).with_agent(agent)
-    state = PipelineState(clips=ClipPlan(clips=tuple(clips)), assets=AssetPlan(assets=tuple(assets)))
+    state = PipelineState(
+        clips=ClipPlan(clips=tuple(clips)), assets=AssetPlan(assets=tuple(assets))
+    )
 
     result = MotionStage(agents=registry).run(context, state)
 
-    assert [call[0] for call in agent.calls] == [
+    calls = sorted(agent.calls, key=lambda call: call[2]["index"])
+    assert agent.max_active_calls == 2
+    assert [call[0] for call in calls] == [
         ("clip-001", "clip-002"),
         ("clip-003", "clip-004"),
         ("clip-005",),
     ]
-    assert [call[1] for call in agent.calls] == [
+    assert [call[1] for call in calls] == [
         ("clip-001", "clip-002"),
         ("clip-003", "clip-004"),
         ("clip-005",),
     ]
-    assert [call[2] for call in agent.calls] == [
+    assert [call[2] for call in calls] == [
         {"index": 1, "total": 3},
         {"index": 2, "total": 3},
         {"index": 3, "total": 3},
     ]
     assert result.motion is not None
     assert len(result.motion.clips) == 5
-    assert all(clip.metadata["direction_source"] == "motion_director" for clip in result.motion.clips)
+    assert all(
+        clip.metadata["direction_source"] == "motion_director" for clip in result.motion.clips
+    )
     assert (context.project.plans_dir / "motion-director-clips" / "clip-001.json").exists()
 
     agent.calls.clear()
@@ -2474,7 +2576,10 @@ def test_v2_motion_stage_batches_multimodal_motion_director_inputs(tmp_path: Pat
     assert agent.calls == []
     assert cached_result.motion is not None
     assert len(cached_result.motion.clips) == 5
-    assert all(clip.metadata["direction_source"] == "motion_director" for clip in cached_result.motion.clips)
+    assert all(
+        clip.metadata["direction_source"] == "motion_director"
+        for clip in cached_result.motion.clips
+    )
 
 
 def test_v2_motion_stage_reuses_stale_depthflow_direction_cache(tmp_path: Path) -> None:
@@ -2550,7 +2655,9 @@ def test_v2_motion_stage_reuses_stale_depthflow_direction_cache(tmp_path: Path) 
     assert agent.calls == 1
     assert stale_result.motion is not None
     assert stale_result.motion.clips[0].params["preset"] == "subject_focus_push"
-    assert stale_result.motion.clips[0].metadata["direction_source"] == "motion_director_stale_cache"
+    assert (
+        stale_result.motion.clips[0].metadata["direction_source"] == "motion_director_stale_cache"
+    )
 
 
 def test_v2_motion_stage_skips_video_assets(tmp_path: Path) -> None:
@@ -2597,9 +2704,19 @@ def test_v2_standard_pipeline_runs_motion_after_visual_repair() -> None:
     names = tuple(stage.name for stage in build_production_stages(ProductionPipelineOptions()))
 
     assert "motion" in names
-    assert names.index("assets") < names.index("visual_quality") < names.index("visual_repair") < names.index("motion")
+    assert (
+        names.index("assets")
+        < names.index("visual_quality")
+        < names.index("visual_repair")
+        < names.index("motion")
+    )
     assert names.index("motion") < names.index("depth_maps") < names.index("motion_render")
-    assert names.index("assembly") < names.index("audio_mix") < names.index("subtitles") < names.index("review")
+    assert (
+        names.index("assembly")
+        < names.index("audio_mix")
+        < names.index("subtitles")
+        < names.index("review")
+    )
     assert names[-1] == "review"
 
 
@@ -2642,9 +2759,9 @@ def test_v2_resume_snapshot_reports_missing_state(tmp_path: Path) -> None:
     assert snapshot.state_index == {}
 
 
-
-
-def test_v2_load_state_from_plans_rehydrates_render_artifacts_after_execution(tmp_path: Path) -> None:
+def test_v2_load_state_from_plans_rehydrates_render_artifacts_after_execution(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="ep-001",
@@ -2671,7 +2788,9 @@ def test_v2_load_state_from_plans_rehydrates_render_artifacts_after_execution(tm
 def test_v2_load_state_from_plans_rejects_invalid_plan_shape(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     context.ensure_structure()
-    context.manifests.write_json(context.cache.plan_artifact("episode-plan"), {"title": "Missing id"})
+    context.manifests.write_json(
+        context.cache.plan_artifact("episode-plan"), {"title": "Missing id"}
+    )
 
     with pytest.raises(PipelineRehydrationError, match="missing required field 'episode_id'"):
         load_state_from_plans(context)
@@ -2740,7 +2859,10 @@ def test_v2_load_state_from_plans_migrates_legacy_clip_reference_fields(tmp_path
     clip = state.clips.clips[0]
     assert clip.metadata["existing"] is True
     assert clip.metadata["character_reference_mode"] == "identity_only"
-    assert clip.metadata["character_reference_rule"] == "Character reference rule: identity continuity only."
+    assert (
+        clip.metadata["character_reference_rule"]
+        == "Character reference rule: identity continuity only."
+    )
     assert state.continuity is not None
     assert state.continuity.characters[0].character_id == "elijah"
     assert state.continuity.bindings[0].request_id == "visual-001"
@@ -2825,9 +2947,9 @@ def test_v2_stage_cache_reuses_existing_outputs_when_inputs_change(tmp_path: Pat
         settings={"title": "Changed Brief", "prompt": "A different story seed."},
     )
 
-    result = PipelineOrchestrator([ProductionBriefStage(agents=AgentRegistry(agents={"producer": producer}))]).run(
-        second_context
-    )
+    result = PipelineOrchestrator(
+        [ProductionBriefStage(agents=AgentRegistry(agents={"producer": producer}))]
+    ).run(second_context)
 
     assert producer.calls == 0
     assert result.production_brief is not None
@@ -2842,11 +2964,13 @@ def test_v2_stage_cache_fingerprint_is_stable_for_same_inputs(tmp_path: Path) ->
         episode_id="ep-001",
         settings={"title": "The Dry Brook", "prompt": "Elijah waits beside a dry brook."},
     )
-    state = PipelineState(production_brief=ProductionBrief(title="The Dry Brook", premise="Elijah waits."))
+    state = PipelineState(
+        production_brief=ProductionBrief(title="The Dry Brook", premise="Elijah waits.")
+    )
 
-    assert stage_cache_fingerprint(context, state, "editorial") == stage_cache_fingerprint(context, state, "editorial")
-
-
+    assert stage_cache_fingerprint(context, state, "editorial") == stage_cache_fingerprint(
+        context, state, "editorial"
+    )
 
 
 def test_v2_resume_dry_run_reports_complete_pipeline(tmp_path: Path) -> None:
@@ -3106,8 +3230,20 @@ def test_v2_production_brief_stage_imports_supplied_research_dossier(tmp_path: P
             "research_dossier": {
                 "topic": "Battlefield Dispatch",
                 "summary": "Verified source notes.",
-                "sources": [{"source_id": "src-001", "title": "Archive Record", "url": "https://example.test"}],
-                "claims": [{"claim_id": "claim-001", "text": "The event began at dawn.", "source_ids": ["src-001"]}],
+                "sources": [
+                    {
+                        "source_id": "src-001",
+                        "title": "Archive Record",
+                        "url": "https://example.test",
+                    }
+                ],
+                "claims": [
+                    {
+                        "claim_id": "claim-001",
+                        "text": "The event began at dawn.",
+                        "source_ids": ["src-001"],
+                    }
+                ],
             },
         },
     )
@@ -3179,7 +3315,9 @@ def test_v2_producer_agent_receives_research_briefing(tmp_path: Path) -> None:
     )
     agent = _ResearchAwareProducerAgent()
 
-    result = PipelineOrchestrator([ProductionBriefStage(agents=AgentRegistry(agents={"producer": agent}))]).run(context, state)
+    result = PipelineOrchestrator(
+        [ProductionBriefStage(agents=AgentRegistry(agents={"producer": agent}))]
+    ).run(context, state)
 
     assert result.production_brief is not None
     assert result.production_brief.metadata["research_status"] == "supplied"
@@ -3241,7 +3379,7 @@ def test_v2_research_evidence_packet_selects_relevant_claims_and_sources() -> No
 
 
 def test_v2_provider_backed_creative_agent_maps_structured_result() -> None:
-    client = FakeAgentProviderClient(
+    client = FakeModelClient(
         {
             "intent": {"title": "Model Brief", "premise": "A model-shaped premise."},
             "notes": ["Keep it source grounded."],
@@ -3250,7 +3388,7 @@ def test_v2_provider_backed_creative_agent_maps_structured_result() -> None:
             "metadata": {"request_id": "req-001"},
         }
     )
-    agent = ProviderBackedCreativeAgent(
+    agent = ModelRoleAgent(
         role="producer",
         model="gpt-test",
         client=client,
@@ -3277,7 +3415,9 @@ def test_v2_provider_backed_creative_agent_maps_structured_result() -> None:
     assert client.calls[0]["model"] == "gpt-test"
     assert client.calls[0]["temperature"] == 0.3
     assert client.calls[0]["output_model"] is ProducerAgentOutput
-    assert client.calls[0]["output_schema"]["properties"]["intent"]["$ref"].endswith("ProducerIntentOutput")
+    assert client.calls[0]["output_schema"]["properties"]["intent"]["$ref"].endswith(
+        "ProducerIntentOutput"
+    )
     assert "response_contract" in client.calls[0]["prompt"]
     assert "research_need" in client.calls[0]["prompt"]
     assert "standard" in client.calls[0]["prompt"]
@@ -3294,10 +3434,9 @@ def test_v2_provider_backed_creative_agent_maps_pydantic_structured_result() -> 
             "story_arc": ["hook", "evidence"],
             "source_constraints": ["Use supplied research."],
         },
-        confidence=0.81,
     )
-    client = FakeAgentProviderClient(response=output)
-    agent = ProviderBackedCreativeAgent(
+    client = FakeModelClient(response=output)
+    agent = ModelRoleAgent(
         role="producer",
         model="gpt-test",
         client=client,
@@ -3308,12 +3447,12 @@ def test_v2_provider_backed_creative_agent_maps_pydantic_structured_result() -> 
 
     assert result.intent["title"] == "Typed Brief"
     assert result.intent["story_arc"] == ["hook", "evidence"]
-    assert result.confidence == 0.81
+    assert result.confidence is None
     assert result.metadata["provider"] == "test_agent_sdk"
 
 
 def test_v2_provider_backed_creative_agent_passes_media_manifest_to_provider() -> None:
-    client = FakeAgentProviderClient(
+    client = FakeModelClient(
         {
             "intent": {
                 "provider": "depthflow",
@@ -3327,7 +3466,7 @@ def test_v2_provider_backed_creative_agent_passes_media_manifest_to_provider() -
             },
         }
     )
-    agent = ProviderBackedCreativeAgent(
+    agent = ModelRoleAgent(
         role="motion_director",
         model="gpt-test",
         client=client,
@@ -3361,19 +3500,19 @@ def test_v2_provider_backed_creative_agent_passes_media_manifest_to_provider() -
     assert prompt_payload["media"][0]["metadata"]["asset_id"] == "visual-001"
 
 
-def test_v2_openai_agent_runner_input_keeps_text_only_prompt() -> None:
-    from obify.agents.providers.openai import _runner_input
+def test_v2_openai_responses_input_keeps_text_only_prompt() -> None:
+    from obify.agents.providers.openai import _response_input
 
-    assert _runner_input("plain prompt", media=()) == "plain prompt"
+    assert _response_input("plain prompt", media=()) == "plain prompt"
 
 
-def test_v2_openai_agent_runner_input_encodes_image_media(tmp_path: Path) -> None:
-    from obify.agents.providers.openai import _runner_input
+def test_v2_openai_responses_input_encodes_image_media(tmp_path: Path) -> None:
+    from obify.agents.providers.openai import _response_input
 
     image_path = tmp_path / "visual-001.png"
     image_path.write_bytes(b"image-bytes")
 
-    payload = _runner_input(
+    payload = _response_input(
         "motion prompt",
         media=(
             AgentMedia(
@@ -3391,8 +3530,6 @@ def test_v2_openai_agent_runner_input_encodes_image_media(tmp_path: Path) -> Non
     assert content[1] == {"type": "input_text", "text": "Attached image: clip-001"}
     assert content[2]["type"] == "input_image"
     assert content[2]["image_url"] == "data:image/png;base64,aW1hZ2UtYnl0ZXM="
-
-
 
 
 def test_v2_elevenlabs_tag_guide_is_not_a_small_whitelist() -> None:
@@ -3475,7 +3612,13 @@ def test_v2_research_stage_imports_manual_dossier_before_brief(tmp_path: Path) -
                 "topic": "The Dry Brook",
                 "summary": "Manual source notes.",
                 "sources": [{"source_id": "src-001", "title": "1 Kings 17"}],
-                "claims": [{"claim_id": "claim-001", "text": "The brook dried up.", "source_ids": ["src-001"]}],
+                "claims": [
+                    {
+                        "claim_id": "claim-001",
+                        "text": "The brook dried up.",
+                        "source_ids": ["src-001"],
+                    }
+                ],
             }
         },
     )
@@ -3488,9 +3631,13 @@ def test_v2_research_stage_imports_manual_dossier_before_brief(tmp_path: Path) -
     assert result.research.metadata["stage"] == "research"
     assert result.research.metadata["provider"] == "manual_research"
     assert result.research.metadata["raw_artifact_path"] == "cache/research/raw-research.json"
-    raw_research = context.manifests.read_json(context.project.cache_path("research", "raw-research.json"))
+    raw_research = context.manifests.read_json(
+        context.project.cache_path("research", "raw-research.json")
+    )
     assert raw_research["raw"]["topic"] == "The Dry Brook"
-    evidence_packets = context.manifests.read_json(context.cache.plan_artifact("research-evidence-packets"))
+    evidence_packets = context.manifests.read_json(
+        context.cache.plan_artifact("research-evidence-packets")
+    )
     assert evidence_packets["scene_writer"]["role"] == "scene_writer"
     assert evidence_packets["scene_writer"]["claims"][0]["claim_id"] == "claim-001"
     assert result.production_brief is not None
@@ -3536,12 +3683,16 @@ def test_v2_research_placeholder_records_requirement_reasons(tmp_path: Path) -> 
     assert "news" in result.research.metadata["requirement"]["reasons"]
 
 
-def test_v2_research_stage_does_not_call_configured_provider_when_initial_need_is_none(tmp_path: Path) -> None:
+def test_v2_research_stage_does_not_call_configured_provider_when_initial_need_is_none(
+    tmp_path: Path,
+) -> None:
     class _ExplodingResearchProvider:
         name = "exploding_research"
 
         def research(self, context: PipelineContext, state: PipelineState) -> ResearchDossier:
-            raise AssertionError("early research provider should not run without an initial research requirement")
+            raise AssertionError(
+                "early research provider should not run without an initial research requirement"
+            )
 
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
@@ -3554,7 +3705,9 @@ def test_v2_research_stage_does_not_call_configured_provider_when_initial_need_i
     assert result.research is None
 
 
-def test_v2_brief_research_stage_collects_and_normalizes_after_producer_decision(tmp_path: Path) -> None:
+def test_v2_brief_research_stage_collects_and_normalizes_after_producer_decision(
+    tmp_path: Path,
+) -> None:
     class _FakeBriefResearchProvider:
         name = "fake_brief_research"
 
@@ -3587,7 +3740,9 @@ def test_v2_brief_research_stage_collects_and_normalizes_after_producer_decision
             "prompt": "Create a documentary mystery about a village missing from modern maps.",
         },
     )
-    agents = AgentRegistry(agents={"producer": _FakeProducerAgent(), "story_editor": _FakeStoryEditorAgent()})
+    agents = AgentRegistry(
+        agents={"producer": _FakeProducerAgent(), "story_editor": _FakeStoryEditorAgent()}
+    )
 
     result = PipelineOrchestrator(
         [
@@ -3633,7 +3788,9 @@ def test_v2_brief_research_stage_replaces_link_only_research(tmp_path: Path) -> 
             )
 
     provider = _FakeBriefResearchProvider()
-    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001", settings={})
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001", episode_id="ep-001", settings={}
+    )
     state = PipelineState(
         production_brief=ProductionBrief(
             title="The Vanishing Village",
@@ -3642,7 +3799,13 @@ def test_v2_brief_research_stage_replaces_link_only_research(tmp_path: Path) -> 
         ),
         research=ResearchDossier(
             topic="The Vanishing Village",
-            sources=(ResearchSource(source_id="src-001", title="Loose search result", url="https://example.test/loose"),),
+            sources=(
+                ResearchSource(
+                    source_id="src-001",
+                    title="Loose search result",
+                    url="https://example.test/loose",
+                ),
+            ),
             metadata={"status": "needs_sources"},
         ),
     )
@@ -3663,7 +3826,11 @@ def test_v2_brief_research_stage_emits_normalization_progress(tmp_path: Path) ->
             return ResearchDossier(
                 topic="The Vanishing Village",
                 summary="A cited report claim is supported by the archive ([Archive](https://example.test/archive)).",
-                sources=(ResearchSource(source_id="archive", title="Archive", url="https://example.test/archive"),),
+                sources=(
+                    ResearchSource(
+                        source_id="archive", title="Archive", url="https://example.test/archive"
+                    ),
+                ),
                 metadata={"status": "needs_normalization"},
             )
 
@@ -3684,8 +3851,16 @@ def test_v2_brief_research_stage_emits_normalization_progress(tmp_path: Path) ->
 
     result = BriefResearchStage(provider=_FakeBriefResearchProvider()).run(context, state)
 
-    subjects = [event.metadata.get("subject") for event in recorder.events if event.event_type == "stage_message"]
-    actions = [event.metadata.get("action") for event in recorder.events if event.event_type == "stage_message"]
+    subjects = [
+        event.metadata.get("subject")
+        for event in recorder.events
+        if event.event_type == "stage_message"
+    ]
+    actions = [
+        event.metadata.get("action")
+        for event in recorder.events
+        if event.event_type == "stage_message"
+    ]
     assert result.research is not None
     assert "research_normalizer" in actions
     assert "evidence_packets" in actions
@@ -3705,12 +3880,18 @@ def test_v2_brief_research_stage_refreshes_old_normalized_research(tmp_path: Pat
             return ResearchDossier(
                 topic="The Vanishing Village",
                 summary="A cited report claim is supported by the archive ([Archive](https://example.test/archive)).",
-                sources=(ResearchSource(source_id="archive", title="Archive", url="https://example.test/archive"),),
+                sources=(
+                    ResearchSource(
+                        source_id="archive", title="Archive", url="https://example.test/archive"
+                    ),
+                ),
                 metadata={"status": "needs_normalization"},
             )
 
     provider = _FakeBriefResearchProvider()
-    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001", settings={})
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001", episode_id="ep-001", settings={}
+    )
     state = PipelineState(
         production_brief=ProductionBrief(
             title="The Vanishing Village",
@@ -3719,7 +3900,9 @@ def test_v2_brief_research_stage_refreshes_old_normalized_research(tmp_path: Pat
         ),
         research=ResearchDossier(
             topic="The Vanishing Village",
-            sources=(ResearchSource(source_id="old", title="Old Source", url="https://example.test/old"),),
+            sources=(
+                ResearchSource(source_id="old", title="Old Source", url="https://example.test/old"),
+            ),
             claims=(ResearchClaim(claim_id="claim-001", text="Old claim.", source_ids=("old",)),),
             metadata={"source": "normalized", "status": "ready", "normalizer_version": 1},
         ),
@@ -3780,7 +3963,11 @@ def test_v2_research_stage_blocks_unknown_claim_source_ids(tmp_path: Path) -> No
             "source_keyword",
         ),
         (
-            {"title": "The Clockwork Moon", "prompt": "Create an original fictional fantasy story.", "genre": "fiction"},
+            {
+                "title": "The Clockwork Moon",
+                "prompt": "Create an original fictional fantasy story.",
+                "genre": "fiction",
+            },
             "none",
             "inferred",
         ),
@@ -3792,7 +3979,9 @@ def test_v2_research_stage_classifies_content_genres(
     expected_need: str,
     expected_policy: str,
 ) -> None:
-    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001", settings=settings)
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001", episode_id="ep-001", settings=settings
+    )
 
     result = ResearchStage().run(context, PipelineState())
 
@@ -3808,9 +3997,19 @@ def test_v2_research_stage_classifies_content_genres(
     ("settings", "expected_need"),
     (
         ({"title": "Breaking News Update", "prompt": "Explain what changed today."}, "standard"),
-        ({"title": "The Hidden History Of A Battlefield", "prompt": "Create a documentary."}, "standard"),
+        (
+            {"title": "The Hidden History Of A Battlefield", "prompt": "Create a documentary."},
+            "standard",
+        ),
         ({"title": "The Widow Of Zarephath", "prompt": "Create a cinematic Bible story."}, "quick"),
-        ({"title": "The Clockwork Moon", "prompt": "Create an original fictional fantasy story.", "genre": "fiction"}, "none"),
+        (
+            {
+                "title": "The Clockwork Moon",
+                "prompt": "Create an original fictional fantasy story.",
+                "genre": "fiction",
+            },
+            "none",
+        ),
     ),
 )
 def test_v2_production_brief_infers_research_need_by_genre(
@@ -3818,7 +4017,9 @@ def test_v2_production_brief_infers_research_need_by_genre(
     settings: dict,
     expected_need: str,
 ) -> None:
-    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001", settings=settings)
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001", episode_id="ep-001", settings=settings
+    )
 
     result = ProductionBriefStage().run(context, PipelineState())
 
@@ -3863,7 +4064,10 @@ def test_v2_story_editor_agent_can_shape_editorial_beats(tmp_path: Path) -> None
 
     assert result.require_editorial().title == "Story Agent Editorial"
     assert result.require_editorial().metadata["source"] == "story_editor_agent"
-    assert result.require_editorial().beats[0].metadata["visual_anchor"] == "Elijah beside the shrinking brook"
+    assert (
+        result.require_editorial().beats[0].metadata["visual_anchor"]
+        == "Elijah beside the shrinking brook"
+    )
     assert result.require_editorial().beats[1].metadata["source_notes"] == ("1 Kings 17",)
 
 
@@ -3925,7 +4129,16 @@ def test_v2_retention_metadata_flows_to_editorial_script_scene_and_clips(tmp_pat
         ),
     )
 
-    result = PipelineOrchestrator([EditorialStage(), ScriptStage(), SceneStage(), VoiceoverStage(), TimingStage(), ClipPlanningStage()]).run(
+    result = PipelineOrchestrator(
+        [
+            EditorialStage(),
+            ScriptStage(),
+            SceneStage(),
+            VoiceoverStage(),
+            TimingStage(),
+            ClipPlanningStage(),
+        ]
+    ).run(
         context,
         state,
     )
@@ -3998,7 +4211,9 @@ def test_v2_story_editor_agent_requires_source_notes_when_research_supplied(tmp_
 
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     state = PipelineState(
-        production_brief=ProductionBrief(title="History", premise="A researched premise.", research_need="standard"),
+        production_brief=ProductionBrief(
+            title="History", premise="A researched premise.", research_need="standard"
+        ),
         research=ResearchDossier(
             topic="History",
             sources=(ResearchSource(source_id="src-001", title="Source"),),
@@ -4044,7 +4259,9 @@ def test_v2_editorial_stage_normalizes_source_notes_to_claim_and_source_ids(tmp_
 
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     state = PipelineState(
-        production_brief=ProductionBrief(title="The Dry Brook", premise="A researched premise.", research_need="quick"),
+        production_brief=ProductionBrief(
+            title="The Dry Brook", premise="A researched premise.", research_need="quick"
+        ),
         research=ResearchDossier(
             topic="The Dry Brook",
             sources=(ResearchSource(source_id="src-001", title="1 Kings 17"),),
@@ -4060,7 +4277,9 @@ def test_v2_editorial_stage_normalizes_source_notes_to_claim_and_source_ids(tmp_
     agent = _SourceNoteStoryEditorAgent()
     agents = AgentRegistry(agents={"story_editor": agent})
 
-    result = PipelineOrchestrator([EditorialStage(agents=agents), ScriptStage()]).run(context, state)
+    result = PipelineOrchestrator([EditorialStage(agents=agents), ScriptStage()]).run(
+        context, state
+    )
 
     assert agent.research_packet["role"] == "story_editor"
     assert agent.research_packet["claims"][0]["claim_id"] == "claim-001"
@@ -4096,7 +4315,9 @@ def test_v2_script_stage_adds_production_notes_from_editorial(tmp_path: Path) ->
     )
     state = PipelineState(
         episode=EpisodePlan(episode_id="ep-001", title="The Dry Brook"),
-        production_brief=ProductionBrief(title="The Dry Brook", premise="A produced story.", research_need="quick"),
+        production_brief=ProductionBrief(
+            title="The Dry Brook", premise="A produced story.", research_need="quick"
+        ),
         editorial=editorial,
         research=ResearchDossier(topic="The Dry Brook", metadata={"source": "settings"}),
     )
@@ -4112,12 +4333,6 @@ def test_v2_script_stage_adds_production_notes_from_editorial(tmp_path: Path) ->
     assert scene.beats[0].description == "Elijah beside a dry brook"
     assert scene.beats[0].metadata["lower_third"] == "The Dry Brook"
     assert scene.metadata["music_note"] == "quiet desert tension"
-
-
-
-
-
-
 
 
 def test_v2_script_stage_passes_promise_alignment_to_scene_writer(tmp_path: Path) -> None:
@@ -4168,6 +4383,7 @@ def test_v2_script_stage_passes_promise_alignment_to_scene_writer(tmp_path: Path
     assert agent.promise_alignment["visual_click_object"] == creative_brief["visual_click_object"]
     assert result.require_script().metadata["promise_alignment"]["thumbnail_angle"] == "$200 gone"
 
+
 def test_v2_script_stage_repairs_semantically_misaligned_claim_ids(tmp_path: Path) -> None:
     class _MisalignedSceneWriterAgent:
         name = "misaligned_scene_writer"
@@ -4193,7 +4409,9 @@ def test_v2_script_stage_repairs_semantically_misaligned_claim_ids(tmp_path: Pat
     agents = AgentRegistry(agents={"scene_writer": _MisalignedSceneWriterAgent()})
     state = PipelineState(
         episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost"),
-        production_brief=ProductionBrief(title="The Hidden Cost", premise="A sourced explainer.", research_need="standard"),
+        production_brief=ProductionBrief(
+            title="The Hidden Cost", premise="A sourced explainer.", research_need="standard"
+        ),
         editorial=EditorialPlan(
             title="The Hidden Cost",
             premise="A sourced explainer.",
@@ -4243,17 +4461,15 @@ def test_v2_script_stage_repairs_semantically_misaligned_claim_ids(tmp_path: Pat
     assert segment.metadata["source_alignment"]["dropped_claim_ids"] == ("claim-traffic",)
 
 
-
-
-
-
-
-
 def test_v2_evidence_binder_is_advisory_when_research_is_disabled(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     state = PipelineState(
-        episode=EpisodePlan(episode_id="ep-001", title="Original Opinion", target_duration_sec=90.0),
-        production_brief=ProductionBrief(title="Original Opinion", premise="A source-free opinion.", research_need="none"),
+        episode=EpisodePlan(
+            episode_id="ep-001", title="Original Opinion", target_duration_sec=90.0
+        ),
+        production_brief=ProductionBrief(
+            title="Original Opinion", premise="A source-free opinion.", research_need="none"
+        ),
         script=ScriptPlan(
             title="Original Opinion",
             segments=(
@@ -4272,7 +4488,13 @@ def test_v2_evidence_binder_is_advisory_when_research_is_disabled(tmp_path: Path
                 scene_id="scene-001",
                 title="Attention Slip",
                 narration="A small study of everyday habits can reveal how attention quietly slips away.",
-                beats=(SceneBeat(beat_id="beat-001", purpose="setup", description="Person checking a phone at night"),),
+                beats=(
+                    SceneBeat(
+                        beat_id="beat-001",
+                        purpose="setup",
+                        description="Person checking a phone at night",
+                    ),
+                ),
             ),
         ),
     )
@@ -4285,7 +4507,10 @@ def test_v2_evidence_binder_is_advisory_when_research_is_disabled(tmp_path: Path
     assert binder["ready"] is True
     assert binder["unbound_factual_count"] == 1
     plan_quality = result.artifacts["plan_quality"]
-    assert not any(finding["severity"] == "error" and finding["category"] == "evidence_binder" for finding in plan_quality["findings"])
+    assert not any(
+        finding["severity"] == "error" and finding["category"] == "evidence_binder"
+        for finding in plan_quality["findings"]
+    )
     assert context.cache.plan_artifact("evidence-binder").exists()
 
 
@@ -4293,7 +4518,9 @@ def test_v2_evidence_binder_blocks_researched_script_without_bindings(tmp_path: 
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     state = PipelineState(
         episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", target_duration_sec=90.0),
-        production_brief=ProductionBrief(title="The Hidden Cost", premise="A sourced explainer.", research_need="standard"),
+        production_brief=ProductionBrief(
+            title="The Hidden Cost", premise="A sourced explainer.", research_need="standard"
+        ),
         research=ResearchDossier(
             topic="The Hidden Cost",
             sources=(ResearchSource(source_id="src-001", title="Subscription Report"),),
@@ -4324,7 +4551,13 @@ def test_v2_evidence_binder_blocks_researched_script_without_bindings(tmp_path: 
                 scene_id="scene-001",
                 title="Subscription Creep",
                 narration="A subscription trial can quietly become a monthly fee.",
-                beats=(SceneBeat(beat_id="beat-001", purpose="setup", description="Phone showing subscription charge"),),
+                beats=(
+                    SceneBeat(
+                        beat_id="beat-001",
+                        purpose="setup",
+                        description="Phone showing subscription charge",
+                    ),
+                ),
             ),
         ),
     )
@@ -4346,7 +4579,9 @@ def test_v2_evidence_binder_maps_researched_script_to_claims_and_sources(tmp_pat
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     state = PipelineState(
         episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", target_duration_sec=90.0),
-        production_brief=ProductionBrief(title="The Hidden Cost", premise="A sourced explainer.", research_need="standard"),
+        production_brief=ProductionBrief(
+            title="The Hidden Cost", premise="A sourced explainer.", research_need="standard"
+        ),
         research=ResearchDossier(
             topic="The Hidden Cost",
             sources=(ResearchSource(source_id="src-001", title="Subscription Report"),),
@@ -4380,7 +4615,13 @@ def test_v2_evidence_binder_maps_researched_script_to_claims_and_sources(tmp_pat
                 scene_id="scene-001",
                 title="Subscription Creep",
                 narration="A subscription trial can quietly become a monthly fee.",
-                beats=(SceneBeat(beat_id="beat-001", purpose="setup", description="Phone showing subscription charge"),),
+                beats=(
+                    SceneBeat(
+                        beat_id="beat-001",
+                        purpose="setup",
+                        description="Phone showing subscription charge",
+                    ),
+                ),
             ),
         ),
     )
@@ -4393,10 +4634,6 @@ def test_v2_evidence_binder_maps_researched_script_to_claims_and_sources(tmp_pat
     assert binder["bindings"][0]["claim_ids"] == ("claim-001",)
     assert binder["bindings"][0]["source_ids"] == ("src-001",)
     assert result.artifacts["plan_quality"]["evidence_binder_ready"] is True
-
-
-
-
 
 
 def test_v2_script_stage_rejects_unsourced_researched_scene_writer_output(tmp_path: Path) -> None:
@@ -4426,7 +4663,11 @@ def test_v2_script_stage_rejects_unsourced_researched_scene_writer_output(tmp_pa
         research=ResearchDossier(
             topic="The Dry Brook",
             sources=(ResearchSource(source_id="src-001", title="1 Kings 17"),),
-            claims=(ResearchClaim(claim_id="claim-001", text="The brook dried up.", source_ids=("src-001",)),),
+            claims=(
+                ResearchClaim(
+                    claim_id="claim-001", text="The brook dried up.", source_ids=("src-001",)
+                ),
+            ),
         ),
     )
 
@@ -4488,7 +4729,11 @@ def test_v2_script_stage_rejects_evidence_ids_inside_spoken_text(tmp_path: Path)
         research=ResearchDossier(
             topic="The Dry Brook",
             sources=(ResearchSource(source_id="src-001", title="1 Kings 17"),),
-            claims=(ResearchClaim(claim_id="claim-001", text="The brook dried up.", source_ids=("src-001",)),),
+            claims=(
+                ResearchClaim(
+                    claim_id="claim-001", text="The brook dried up.", source_ids=("src-001",)
+                ),
+            ),
         ),
     )
 
@@ -4501,10 +4746,8 @@ def test_v2_script_stage_rejects_evidence_ids_inside_spoken_text(tmp_path: Path)
     assert "must not include claim/source IDs" in diagnostic["reason"]
 
 
-
-
 def test_v2_visual_director_prompt_contract_includes_clip_rhythm_context() -> None:
-    from obify.agents.providers.base import prompt_for_input
+    from obify.agents.providers.role_agent import prompt_for_input
 
     prompt = prompt_for_input(
         AgentInput(
@@ -4528,7 +4771,9 @@ def test_v2_visual_director_prompt_contract_includes_clip_rhythm_context() -> No
     assert "clip_directions" in contract["batch_rule"]
 
 
-def test_v2_script_quality_stage_flags_generic_opening_before_scene_planning(tmp_path: Path) -> None:
+def test_v2_script_quality_stage_flags_generic_opening_before_scene_planning(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     state = PipelineState(
         episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", target_duration_sec=60.0),
@@ -4571,6 +4816,53 @@ def test_v2_script_quality_stage_flags_generic_opening_before_scene_planning(tmp
     assert context.cache.plan_artifact("script-quality").exists()
 
 
+def test_v2_script_quality_accepts_open_loop_pattern_interrupt_as_hook(
+    tmp_path: Path,
+) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", target_duration_sec=20.0),
+        retention=RetentionPlan(
+            core_question="What hidden assumption changed the timeline?",
+            opening_hook="The timeline changed before the bill arrived.",
+            viewer_implication="The viewer may be planning against an old date.",
+            reveal_ladder=("timeline", "bill", "decision"),
+            closing_payoff="The safest plan is the one that survives the new timeline.",
+        ),
+        script=ScriptPlan(
+            title="The Hidden Cost",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="The timeline changed before the bill arrived, and one quiet assumption now controls the next decision.",
+                    estimated_duration_sec=10.0,
+                    metadata={
+                        "visual_anchor": "Calendar deadline over a tuition invoice",
+                        "retention_role": "pattern interrupt and open loop",
+                        "viewer_question": "What hidden assumption changed the timeline?",
+                    },
+                ),
+                ScriptSegment(
+                    segment_id="seg-002",
+                    scene_id="scene-002",
+                    text="The safest plan is the one that survives the new timeline, even if the old path looked cheaper.",
+                    estimated_duration_sec=10.0,
+                    metadata={"visual_anchor": "Budget plan beside revised departure date"},
+                ),
+            ),
+            metadata={"source": "scene_writer_agent", "retention": {}},
+        ),
+    )
+
+    result = ScriptQualityStage().run(context, state)
+
+    report = result.artifacts["script_quality"]
+    assert report["status"] == "approved"
+    assert not any(item["code"] == "opening_role_mismatch" for item in report["findings"])
+    assert "rewrite" not in report
+
+
 def test_v2_script_quality_stage_accepts_improving_scene_writer_rewrite(tmp_path: Path) -> None:
     class _RewriteSceneWriterAgent:
         name = "rewrite_scene_writer"
@@ -4609,7 +4901,7 @@ def test_v2_script_quality_stage_accepts_improving_scene_writer_rewrite(tmp_path
 
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     state = PipelineState(
-        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", target_duration_sec=40.0),
+        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", target_duration_sec=18.0),
         retention=RetentionPlan(
             core_question="What does convenience quietly cost you?",
             opening_hook="A single tap starts a cost chain you never see.",
@@ -4685,7 +4977,9 @@ def test_v2_voiceover_stage_creates_timing_spine_and_artifact(tmp_path: Path) ->
         },
     )
 
-    result = PipelineOrchestrator([EditorialStage(), ScriptStage(), SceneStage(), VoiceoverStage()]).run(context)
+    result = PipelineOrchestrator(
+        [EditorialStage(), ScriptStage(), SceneStage(), VoiceoverStage()]
+    ).run(context)
     voiceover = result.require_timing().voiceover
     artifact = result.artifact_registry.get("voiceover-main")
 
@@ -4718,7 +5012,10 @@ def test_v2_voiceover_direction_stage_prepares_elevenlabs_ready_chunks(tmp_path:
 
     assert result.voiceover_chunks is not None
     assert result.voiceover_chunks.mode == "chunked"
-    assert result.voiceover_chunks.metadata["elevenlabs_best_practice"]["normalize_text_for_speech"] is True
+    assert (
+        result.voiceover_chunks.metadata["elevenlabs_best_practice"]["normalize_text_for_speech"]
+        is True
+    )
     assert len(result.voiceover_chunks.chunks) >= 1
     assert result.script is not None
     tts_text = result.script.segments[0].metadata["tts_text"]
@@ -4757,7 +5054,9 @@ def test_v2_voiceover_direction_stage_can_use_voice_director_agent(tmp_path: Pat
     assert result.script.metadata["voiceover_direction"]["source"] == "voice_director_agent"
 
 
-def test_v2_voiceover_direction_stage_blocks_voice_director_fallback_when_policy_requires_it(tmp_path: Path) -> None:
+def test_v2_voiceover_direction_stage_blocks_voice_director_fallback_when_policy_requires_it(
+    tmp_path: Path,
+) -> None:
     class _SlowVoiceDirectorAgent:
         name = "slow_voice_director"
         role = "voice_director"
@@ -4772,7 +5071,7 @@ def test_v2_voiceover_direction_stage_blocks_voice_director_fallback_when_policy
         settings={
             "title": "The Vanishing Village",
             "prompt": "In 1945, the village vanished. But the records said nothing.",
-            "agents": {"fallback_policy": "block", "timeouts": {"voice_director_sec": 0.01}},
+            "agents": {"fallback_policy": "block", "timeout_sec": 0.01},
             "voiceover": {
                 "chunking": {"max_duration_sec": 30, "target_duration_sec": 20},
             },
@@ -4858,8 +5157,12 @@ def test_v2_voiceover_stage_executes_chunk_plan_and_stitches_master(tmp_path: Pa
     assert voiceover.path == "cache/assets/voiceover/voiceover.fake.txt"
     assert voiceover.metadata["chunked"] is True
     assert voiceover.metadata["chunk_count"] == 2
-    assert voiceover.metadata["chunks"][0]["path"] == "cache/assets/voiceover/chunks/vo-001.fake.txt"
-    assert (context.project.root / "cache" / "assets" / "voiceover" / "chunks" / "vo-001.fake.txt").exists()
+    assert (
+        voiceover.metadata["chunks"][0]["path"] == "cache/assets/voiceover/chunks/vo-001.fake.txt"
+    )
+    assert (
+        context.project.root / "cache" / "assets" / "voiceover" / "chunks" / "vo-001.fake.txt"
+    ).exists()
     transcript = context.project.resolve(voiceover.path).read_text(encoding="utf-8")
     assert "[curious] First scene." in transcript
     assert "[pause 0.50s]" in transcript
@@ -4900,7 +5203,9 @@ def test_v2_voiceover_stage_uses_voice_directed_chunk_text(tmp_path: Path) -> No
     assert "In nineteen forty-five, the village vanished.\n" not in transcript
 
 
-def test_v2_voiceover_stage_reuses_unchanged_chunks_and_regenerates_changed_chunk(tmp_path: Path) -> None:
+def test_v2_voiceover_stage_reuses_unchanged_chunks_and_regenerates_changed_chunk(
+    tmp_path: Path,
+) -> None:
     class _CountingChunkProvider:
         name = "counting"
         voice_id = "voice-123"
@@ -4912,7 +5217,9 @@ def test_v2_voiceover_stage_reuses_unchanged_chunks_and_regenerates_changed_chun
             return ".fake.txt"
 
         def synthesize(self, script: ScriptPlan, output_path: Path) -> VoiceoverPlan:
-            text = " ".join(segment.metadata.get("tts_text", segment.text) for segment in script.segments)
+            text = " ".join(
+                segment.metadata.get("tts_text", segment.text) for segment in script.segments
+            )
             self.calls.append(text)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_text(text + "\n", encoding="utf-8")
@@ -4973,12 +5280,26 @@ def test_v2_voiceover_stage_reuses_unchanged_chunks_and_regenerates_changed_chun
 
     assert provider.calls == ["First scene.", "Second scene.", "Second scene changed."]
     assert first.require_timing().voiceover.metadata["chunk_cache"] == {"reused": 0, "generated": 2}
-    assert second.require_timing().voiceover.metadata["chunk_cache"] == {"reused": 1, "generated": 1}
+    assert second.require_timing().voiceover.metadata["chunk_cache"] == {
+        "reused": 1,
+        "generated": 1,
+    }
     assert second.require_timing().voiceover.metadata["chunks"][0]["cached"] is True
     assert second.require_timing().voiceover.metadata["chunks"][1]["cached"] is False
-    assert (context.project.root / "cache" / "assets" / "voiceover" / "chunks" / "vo-001.fake.txt.obify.json").exists()
-    assert (context.project.root / "cache" / "assets" / "voiceover" / "voiceover.fake.txt.chunks.json").exists()
-    transcript = context.project.resolve(second.require_timing().voiceover.path).read_text(encoding="utf-8")
+    assert (
+        context.project.root
+        / "cache"
+        / "assets"
+        / "voiceover"
+        / "chunks"
+        / "vo-001.fake.txt.obify.json"
+    ).exists()
+    assert (
+        context.project.root / "cache" / "assets" / "voiceover" / "voiceover.fake.txt.chunks.json"
+    ).exists()
+    transcript = context.project.resolve(second.require_timing().voiceover.path).read_text(
+        encoding="utf-8"
+    )
     assert "First scene." in transcript
     assert "Second scene changed." in transcript
 
@@ -4993,7 +5314,9 @@ def test_v2_voiceover_stage_offsets_chunk_alignments_to_global_timeline(tmp_path
 
         def synthesize(self, script: ScriptPlan, output_path: Path) -> VoiceoverPlan:
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_text(" ".join(segment.text for segment in script.segments), encoding="utf-8")
+            output_path.write_text(
+                " ".join(segment.text for segment in script.segments), encoding="utf-8"
+            )
             first_word = script.segments[0].text.split()[0]
             return VoiceoverPlan(
                 asset_id="voiceover-main",
@@ -5055,7 +5378,13 @@ def test_v2_voiceover_stage_offsets_chunk_alignments_to_global_timeline(tmp_path
     assert result.voiceover_alignment.segments[1].start_sec == 2.5
     assert result.voiceover_alignment.segments[1].end_sec == 4.1
     assert result.require_timing().voiceover.metadata["chunks"][1]["offset_sec"] == 2.5
-    assert (context.project.root / "cache" / "assets" / "voiceover" / "voiceover.fake.txt.alignment.json").exists()
+    assert (
+        context.project.root
+        / "cache"
+        / "assets"
+        / "voiceover"
+        / "voiceover.fake.txt.alignment.json"
+    ).exists()
 
 
 def test_v2_voiceover_stage_creates_alignment_from_provider_words(tmp_path: Path) -> None:
@@ -5098,7 +5427,9 @@ def test_v2_voiceover_stage_creates_alignment_from_provider_words(tmp_path: Path
     )
     state = PipelineState(episode=EpisodePlan(episode_id="ep-001", title="Aligned"), script=script)
 
-    result = PipelineOrchestrator([VoiceoverStage(provider=_AlignedVoiceoverProvider()), TimingStage()]).run(context, state)
+    result = PipelineOrchestrator(
+        [VoiceoverStage(provider=_AlignedVoiceoverProvider()), TimingStage()]
+    ).run(context, state)
 
     assert result.voiceover_alignment is not None
     assert result.voiceover_alignment.source == "elevenlabs_forced_alignment"
@@ -5192,7 +5523,9 @@ def test_v2_subtitle_cues_keep_sentence_ending_words_with_the_sentence() -> None
         ),
     )
 
-    cues = build_subtitle_cues(voiceover_alignment=alignment, max_words_per_cue=7, max_duration_sec=3.0)
+    cues = build_subtitle_cues(
+        voiceover_alignment=alignment, max_words_per_cue=7, max_duration_sec=3.0
+    )
 
     assert cues[0].text == "Maybe you just checked it a minute ago."
     assert cues[1].text == "You know nothing urgent waits."
@@ -5425,7 +5758,9 @@ def test_v2_timing_stage_reconciles_voiceover_to_scene_cues(tmp_path: Path) -> N
         },
     )
 
-    result = PipelineOrchestrator([EditorialStage(), ScriptStage(), SceneStage(), VoiceoverStage(), TimingStage()]).run(context)
+    result = PipelineOrchestrator(
+        [EditorialStage(), ScriptStage(), SceneStage(), VoiceoverStage(), TimingStage()]
+    ).run(context)
     timing = result.require_timing()
 
     assert len(timing.cues) == 2
@@ -5450,7 +5785,14 @@ def test_v2_visual_stage_creates_timed_asset_requests(tmp_path: Path) -> None:
     )
 
     result = PipelineOrchestrator(
-        [EditorialStage(), ScriptStage(), SceneStage(), VoiceoverStage(), TimingStage(), VisualStage()]
+        [
+            EditorialStage(),
+            ScriptStage(),
+            SceneStage(),
+            VoiceoverStage(),
+            TimingStage(),
+            VisualStage(),
+        ]
     ).run(context)
 
     assert result.assets is not None
@@ -5461,10 +5803,6 @@ def test_v2_visual_stage_creates_timed_asset_requests(tmp_path: Path) -> None:
     assert "no modern objects unless explicitly required" in result.assets.requests[0].prompt
     assert "cinematic documentary" in result.assets.requests[0].style_tags
     assert result.assets.metadata["request_count"] == 2
-
-
-
-
 
 
 def test_v2_clip_planning_can_reduce_visual_density_for_long_proof_runs(tmp_path: Path) -> None:
@@ -5517,7 +5855,11 @@ def test_v2_clip_planning_labels_semantic_visual_beats_from_word_timing(tmp_path
     )
     words = text.replace(".", "").replace(",", "").split()
     word_timings = tuple(
-        {"word": word, "start_sec": round(index * 0.55, 2), "end_sec": round(index * 0.55 + 0.45, 2)}
+        {
+            "word": word,
+            "start_sec": round(index * 0.55, 2),
+            "end_sec": round(index * 0.55 + 0.45, 2),
+        }
         for index, word in enumerate(words)
     )
     state = PipelineState(
@@ -5532,7 +5874,9 @@ def test_v2_clip_planning_labels_semantic_visual_beats_from_word_timing(tmp_path
                 ),
             ),
         ),
-        scenes=(ScenePlan(scene_id="scene-001", title="The Hidden Cost", narration=text, role="intro"),),
+        scenes=(
+            ScenePlan(scene_id="scene-001", title="The Hidden Cost", narration=text, role="intro"),
+        ),
         timing=TimingPlan(
             duration_sec=18.0,
             cues=(
@@ -5591,8 +5935,6 @@ def test_v2_clip_planning_uses_semantic_beats_with_estimated_timing(tmp_path: Pa
     assert clips[2].metadata["clip_purpose"] == "turn"
 
 
-
-
 def test_v2_visual_stage_batches_visual_director_by_scene_for_clip_plan(tmp_path: Path) -> None:
     class _BatchVisualAgent:
         name = "batch_visual_director"
@@ -5606,7 +5948,7 @@ def test_v2_visual_stage_batches_visual_director_by_scene_for_clip_plan(tmp_path
             clips = inputs.context["clips"]
             return AgentResult(
                 intent={
-                        "scene_visual_identity": {"style": "cold blue documentary interiors"},
+                    "scene_visual_identity": {"style": "cold blue documentary interiors"},
                     "clip_directions": [
                         {
                             "clip_id": clip["clip_id"],
@@ -5615,6 +5957,7 @@ def test_v2_visual_stage_batches_visual_director_by_scene_for_clip_plan(tmp_path
                                 f"({clip['visual_beat_role']}): {clip['visual_brief']}"
                             ),
                             "asset_action": "generate",
+                            "visible_character_ids": [],
                             "composition_notes": ["leave safe lower third"],
                         }
                         for clip in clips
@@ -5630,7 +5973,9 @@ def test_v2_visual_stage_batches_visual_director_by_scene_for_clip_plan(tmp_path
         narration="A couch tap starts a hidden chain.",
     )
     state = PipelineState(
-        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", tone="cinematic documentary"),
+        episode=EpisodePlan(
+            episode_id="ep-001", title="The Hidden Cost", tone="cinematic documentary"
+        ),
         scenes=(scene,),
         timing=TimingPlan(duration_sec=12.0),
         clips=ClipPlan(
@@ -5684,8 +6029,14 @@ def test_v2_visual_stage_batches_visual_director_by_scene_for_clip_plan(tmp_path
     assert len(agent.calls) == 1
     assert len(agent.calls[0].context["clips"]) == 3
     assert agent.calls[0].context["clips"][0]["visual_beat_role"] == "opening_hook"
-    assert agent.calls[0].context["clips"][1]["visual_beat_reason"] == "narration explains cause or consequence"
-    assert agent.calls[0].context["clips"][2]["visual_moment"] == "warehouse system reveals hidden labor"
+    assert (
+        agent.calls[0].context["clips"][1]["visual_beat_reason"]
+        == "narration explains cause or consequence"
+    )
+    assert (
+        agent.calls[0].context["clips"][2]["visual_moment"]
+        == "warehouse system reveals hidden labor"
+    )
     assert result.assets is not None
     assert result.assets.metadata["visual_agent_call_count"] == 1
     assert [request.prompt for request in result.assets.requests] == [
@@ -5697,10 +6048,10 @@ def test_v2_visual_stage_batches_visual_director_by_scene_for_clip_plan(tmp_path
         "Directed prompt for scene-001-clip-02 (consequence): Delivery rider phone glowing at night.",
         "Directed prompt for scene-001-clip-03 (evidence): Warehouse conveyor belt in cold light.",
     ]
-    assert result.assets.requests[0].metadata["visual_director_composition_notes"] == ("leave safe lower third",)
+    assert "visual_director_composition_notes" not in result.assets.requests[0].metadata
 
 
-def test_v2_visual_stage_reuses_scene_cache_when_fingerprint_is_stale(tmp_path: Path) -> None:
+def test_v2_visual_stage_invalidates_scene_cache_when_fingerprint_is_stale(tmp_path: Path) -> None:
     class _BatchVisualAgent:
         name = "batch_visual_director"
         role = "visual_director"
@@ -5718,6 +6069,7 @@ def test_v2_visual_stage_reuses_scene_cache_when_fingerprint_is_stale(tmp_path: 
                             "clip_id": clip["clip_id"],
                             "prompt": f"Cached prompt for {clip['clip_id']}",
                             "asset_action": "generate",
+                            "visible_character_ids": [],
                         }
                         for clip in clips
                     ],
@@ -5747,25 +6099,25 @@ def test_v2_visual_stage_reuses_scene_cache_when_fingerprint_is_stale(tmp_path: 
 
     changed_state = PipelineState(
         episode=EpisodePlan(episode_id="ep-001", title="Changed Episode"),
-        scenes=(ScenePlan(scene_id="scene-001", title="Changed Scene", narration="Changed narration."),),
+        scenes=(
+            ScenePlan(scene_id="scene-001", title="Changed Scene", narration="Changed narration."),
+        ),
         timing=TimingPlan(duration_sec=4.0),
         clips=ClipPlan(clips=(clip,)),
         research=ResearchDossier(topic="Changed research"),
     )
 
-    class _ExplodingVisualAgent(_BatchVisualAgent):
-        def run(self, inputs: AgentInput) -> AgentResult:
-            raise AssertionError("visual_director should reuse the existing scene cache")
-
-    result = VisualStage(agents=AgentRegistry(agents={}).with_agent(_ExplodingVisualAgent())).run(
+    changed_agent = _BatchVisualAgent()
+    result = VisualStage(agents=AgentRegistry(agents={}).with_agent(changed_agent)).run(
         context,
         changed_state,
     )
 
     assert first_agent.calls == 1
+    assert changed_agent.calls == 1
     assert result.assets is not None
     assert result.assets.requests[0].prompt == "Cached prompt for scene-001-clip-01"
-    assert result.assets.metadata["visual_agent_call_count"] == 0
+    assert result.assets.metadata["visual_agent_call_count"] == 1
 
 
 def test_v2_visual_stage_sanitizes_visual_director_prompt_hygiene(tmp_path: Path) -> None:
@@ -5786,6 +6138,7 @@ def test_v2_visual_stage_sanitizes_visual_director_prompt_hygiene(tmp_path: Path
                     ),
                     "negative_prompt": "photorealism, readable text, logos",
                     "asset_action": "generate",
+                    "visible_character_ids": [],
                 },
                 confidence=0.7,
             )
@@ -5809,7 +6162,9 @@ def test_v2_visual_stage_sanitizes_visual_director_prompt_hygiene(tmp_path: Path
 
     request = result.assets.requests[0]  # type: ignore[union-attr]
     assert request.prompt is not None
-    assert request.prompt.startswith("Mature editorial documentary illustration: crisp ink outlines")
+    assert request.prompt.startswith(
+        "Mature editorial documentary illustration: crisp ink outlines"
+    )
     assert "documentary photo" not in request.prompt.lower()
     assert "observational documentary-style illustration" in request.prompt
     assert "photorealism" not in request.prompt.lower()
@@ -5819,11 +6174,7 @@ def test_v2_visual_stage_sanitizes_visual_director_prompt_hygiene(tmp_path: Path
     assert "left/right handedness must match the attached arm" in request.prompt
     assert "distinct natural poses" in request.prompt
     assert request.metadata["visual_director_prompt"] == request.prompt
-    assert request.metadata["visual_director_negative_prompt"] == (
-        "live-action realism, readable text, logos, distorted hands, extra hands, extra fingers, duplicated limbs, "
-        "stray hands, disconnected hands, third arm, lower-left sleeve, lower-left forearm, two left hands, "
-        "two right hands, mirrored hands, backwards hands, unnatural hand pose, matching hand poses, mirrored grip"
-    )
+    assert "visual_director_negative_prompt" not in request.metadata
 
 
 def test_v2_visual_stage_times_out_slow_visual_director_for_clip_plan(tmp_path: Path) -> None:
@@ -5838,9 +6189,11 @@ def test_v2_visual_stage_times_out_slow_visual_director_for_clip_plan(tmp_path: 
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="ep-001",
-        settings={"agents": {"fallback_policy": "warn", "timeouts": {"visual_director_sec": 0.01}}},
+        settings={"agents": {"fallback_policy": "warn", "timeout_sec": 0.01}},
     )
-    scene = ScenePlan(scene_id="scene-001", title="The Hidden Cost", narration="A hidden chain begins.")
+    scene = ScenePlan(
+        scene_id="scene-001", title="The Hidden Cost", narration="A hidden chain begins."
+    )
     state = PipelineState(
         episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost"),
         scenes=(scene,),
@@ -5859,16 +6212,23 @@ def test_v2_visual_stage_times_out_slow_visual_director_for_clip_plan(tmp_path: 
         ),
     )
 
-    result = VisualStage(agents=AgentRegistry(agents={}).with_agent(_SlowVisualAgent())).run(context, state)
+    result = VisualStage(agents=AgentRegistry(agents={}).with_agent(_SlowVisualAgent())).run(
+        context, state
+    )
 
     request = result.assets.requests[0]  # type: ignore[union-attr]
     assert request.prompt != "This should not be used."
     assert "Phone tap at night" in request.prompt
-    assert request.metadata["agent_diagnostics"][0]["reason"] == "visual_director agent timed out after 0.01s"
+    assert (
+        request.metadata["agent_diagnostics"][0]["reason"]
+        == "visual_director agent timed out after 0.01s"
+    )
     assert result.assets.metadata["agent_diagnostics"][0]["scene_id"] == "scene-001"  # type: ignore[union-attr]
 
 
-def test_v2_visual_stage_blocks_visual_director_fallback_when_policy_requires_it(tmp_path: Path) -> None:
+def test_v2_visual_stage_blocks_visual_director_fallback_when_policy_requires_it(
+    tmp_path: Path,
+) -> None:
     class _SlowVisualAgent:
         name = "slow_visual_director"
         role = "visual_director"
@@ -5880,9 +6240,11 @@ def test_v2_visual_stage_blocks_visual_director_fallback_when_policy_requires_it
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="ep-001",
-        settings={"agents": {"fallback_policy": "block", "timeouts": {"visual_director_sec": 0.01}}},
+        settings={"agents": {"fallback_policy": "block", "timeout_sec": 0.01}},
     )
-    scene = ScenePlan(scene_id="scene-001", title="The Hidden Cost", narration="A hidden chain begins.")
+    scene = ScenePlan(
+        scene_id="scene-001", title="The Hidden Cost", narration="A hidden chain begins."
+    )
     state = PipelineState(
         episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost"),
         scenes=(scene,),
@@ -5902,7 +6264,9 @@ def test_v2_visual_stage_blocks_visual_director_fallback_when_policy_requires_it
     )
 
     with pytest.raises(Exception, match="Visual Director failed"):
-        VisualStage(agents=AgentRegistry(agents={}).with_agent(_SlowVisualAgent())).run(context, state)
+        VisualStage(agents=AgentRegistry(agents={}).with_agent(_SlowVisualAgent())).run(
+            context, state
+        )
 
 
 def test_v2_visual_stage_can_use_visual_director_agent(tmp_path: Path) -> None:
@@ -5917,11 +6281,21 @@ def test_v2_visual_stage_can_use_visual_director_agent(tmp_path: Path) -> None:
     agents = AgentRegistry(agents={}).with_agent(_FakeVisualAgent())
 
     result = PipelineOrchestrator(
-        [EditorialStage(), ScriptStage(), SceneStage(), VoiceoverStage(), TimingStage(), VisualStage(agents=agents)]
+        [
+            EditorialStage(),
+            ScriptStage(),
+            SceneStage(),
+            VoiceoverStage(),
+            TimingStage(),
+            VisualStage(agents=agents),
+        ]
     ).run(context)
 
     assert result.assets is not None
-    assert result.assets.requests[0].prompt == "Elijah waits by a dry brook cinematic establishing image"
+    assert (
+        result.assets.requests[0].prompt
+        == "Elijah waits by a dry brook cinematic establishing image"
+    )
 
 
 def test_v2_visual_director_receives_scene_specific_research_packet(tmp_path: Path) -> None:
@@ -5937,6 +6311,7 @@ def test_v2_visual_director_receives_scene_specific_research_packet(tmp_path: Pa
             return AgentResult(
                 intent={
                     "prompt": "Cinematic archival-map inspired village visual with a legible village label.",
+                    "visible_character_ids": [],
                     "composition_notes": ["map texture", "river geography"],
                 },
                 confidence=0.82,
@@ -5992,10 +6367,12 @@ def test_v2_visual_director_receives_scene_specific_research_packet(tmp_path: Pa
     request = result.assets.requests[0]  # type: ignore[union-attr]
     assert request.metadata["claim_ids"] == ("claim-map",)
     assert request.metadata["source_ids"] == ("maps",)
-    assert request.metadata["visual_director_composition_notes"] == ("map texture", "river geography")
+    assert "visual_director_composition_notes" not in request.metadata
 
 
-def test_v2_visual_stage_reuses_cached_asset_requests_without_rerunning_agent(tmp_path: Path) -> None:
+def test_v2_visual_stage_reuses_cached_asset_requests_without_rerunning_agent(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     scene = ScenePlan(
         scene_id="scene-001",
@@ -6035,22 +6412,28 @@ def test_v2_visual_stage_reuses_cached_asset_requests_without_rerunning_agent(tm
     assert reused.artifacts["visual_stage_cache"]["request_count"] == 1
 
 
-def test_v2_visual_stage_cache_reuses_existing_requests_when_scene_inputs_change(tmp_path: Path) -> None:
+def test_v2_visual_stage_cache_reuses_existing_requests_when_scene_inputs_change(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     first_scene = ScenePlan(
         scene_id="scene-001",
         title="The Dry Brook",
         narration="Elijah waits by a dry brook.",
-        beats=(SceneBeat(beat_id="beat-001", purpose="establish", description="Elijah beside the brook."),),
+        beats=(
+            SceneBeat(
+                beat_id="beat-001", purpose="establish", description="Elijah beside the brook."
+            ),
+        ),
     )
     first_state = PipelineState(
         episode=EpisodePlan(episode_id="ep-001", title="The Dry Brook"),
         scenes=(first_scene,),
         timing=TimingPlan(duration_sec=6.0),
     )
-    PipelineOrchestrator([VisualStage(agents=AgentRegistry(agents={}).with_agent(_FakeVisualAgent()))]).run(
-        context, first_state
-    )
+    PipelineOrchestrator(
+        [VisualStage(agents=AgentRegistry(agents={}).with_agent(_FakeVisualAgent()))]
+    ).run(context, first_state)
 
     class _CountingVisualAgent(_FakeVisualAgent):
         def __init__(self) -> None:
@@ -6064,7 +6447,13 @@ def test_v2_visual_stage_cache_reuses_existing_requests_when_scene_inputs_change
         scene_id="scene-001",
         title="The Widow's House",
         narration="Elijah walks toward Zarephath.",
-        beats=(SceneBeat(beat_id="beat-001", purpose="establish", description="Elijah approaches the city gate."),),
+        beats=(
+            SceneBeat(
+                beat_id="beat-001",
+                purpose="establish",
+                description="Elijah approaches the city gate.",
+            ),
+        ),
     )
     changed_state = PipelineState(
         episode=EpisodePlan(episode_id="ep-001", title="The Dry Brook"),
@@ -6073,9 +6462,9 @@ def test_v2_visual_stage_cache_reuses_existing_requests_when_scene_inputs_change
     )
     agent = _CountingVisualAgent()
 
-    result = PipelineOrchestrator([VisualStage(agents=AgentRegistry(agents={}).with_agent(agent))]).run(
-        context, changed_state
-    )
+    result = PipelineOrchestrator(
+        [VisualStage(agents=AgentRegistry(agents={}).with_agent(agent))]
+    ).run(context, changed_state)
 
     assert agent.calls == 0
     assert result.assets is not None
@@ -6090,7 +6479,10 @@ def test_v2_visual_stage_keeps_existing_requests_when_fingerprint_is_stale(tmp_p
         kind="image",
         scene_id="scene-001",
         prompt="Use the already generated image request.",
-        metadata={"stage": "visual", "stage_cache": {"stage": "visual", "input_fingerprint": "old"}},
+        metadata={
+            "stage": "visual",
+            "stage_cache": {"stage": "visual", "input_fingerprint": "old"},
+        },
     )
     state = PipelineState(assets=AssetPlan(requests=(request,)))
 
@@ -6098,13 +6490,13 @@ def test_v2_visual_stage_keeps_existing_requests_when_fingerprint_is_stale(tmp_p
         def run(self, inputs: AgentInput) -> AgentResult:
             raise AssertionError("visual_director should not rerun when output media exists")
 
-    result = VisualStage(agents=AgentRegistry(agents={}).with_agent(_ExplodingVisualAgent())).run(context, state)
+    result = VisualStage(agents=AgentRegistry(agents={}).with_agent(_ExplodingVisualAgent())).run(
+        context, state
+    )
 
     assert result.assets is not None
     assert result.assets.requests == (request,)
     assert "visual_stage_cache" not in result.artifacts
-
-
 
 
 def test_v2_visual_stage_rejects_invalid_visual_director_prompt(tmp_path: Path) -> None:
@@ -6127,7 +6519,14 @@ def test_v2_visual_stage_rejects_invalid_visual_director_prompt(tmp_path: Path) 
     agents = AgentRegistry(agents={}).with_agent(_InvalidVisualAgent())
 
     result = PipelineOrchestrator(
-        [EditorialStage(), ScriptStage(), SceneStage(), VoiceoverStage(), TimingStage(), VisualStage(agents=agents)]
+        [
+            EditorialStage(),
+            ScriptStage(),
+            SceneStage(),
+            VoiceoverStage(),
+            TimingStage(),
+            VisualStage(agents=agents),
+        ]
     ).run(context)
 
     assert result.assets is not None
@@ -6165,7 +6564,14 @@ def test_v2_visual_stage_rejects_import_without_source_path(tmp_path: Path) -> N
     agents = AgentRegistry(agents={}).with_agent(_UnsafeVisualAgent())
 
     result = PipelineOrchestrator(
-        [EditorialStage(), ScriptStage(), SceneStage(), VoiceoverStage(), TimingStage(), VisualStage(agents=agents)]
+        [
+            EditorialStage(),
+            ScriptStage(),
+            SceneStage(),
+            VoiceoverStage(),
+            TimingStage(),
+            VisualStage(agents=agents),
+        ]
     ).run(context)
 
     request = result.assets.requests[0]  # type: ignore[union-attr]
@@ -6213,7 +6619,9 @@ def test_v2_scene_stage_marks_video_sources_as_video_beats(tmp_path: Path) -> No
     assert beat.metadata["source_path"] == str(source)
 
 
-def test_v2_scene_stage_selects_episode_media_before_generation_when_inherited(tmp_path: Path) -> None:
+def test_v2_scene_stage_selects_episode_media_before_generation_when_inherited(
+    tmp_path: Path,
+) -> None:
     episode = tmp_path / "channels" / "history" / "videos" / "episode-001"
     source = episode / "assets" / "stills" / "elijah-dry-brook.png"
     source.parent.mkdir(parents=True)
@@ -6262,7 +6670,9 @@ def test_v2_scene_stage_selects_channel_media_when_episode_media_missing(tmp_pat
     assert beat.metadata["media_library_scope"] == "channel"
 
 
-def test_v2_scene_stage_keeps_explicit_visual_sources_ahead_of_media_library(tmp_path: Path) -> None:
+def test_v2_scene_stage_keeps_explicit_visual_sources_ahead_of_media_library(
+    tmp_path: Path,
+) -> None:
     channel = tmp_path / "channels" / "history"
     episode = channel / "videos" / "episode-001"
     explicit = episode / "media" / "explicit.png"
@@ -6288,7 +6698,9 @@ def test_v2_scene_stage_keeps_explicit_visual_sources_ahead_of_media_library(tmp
     assert "selected_existing_media" not in beat.metadata
 
 
-def test_v2_scene_stage_leaves_generation_open_when_no_existing_media_matches(tmp_path: Path) -> None:
+def test_v2_scene_stage_leaves_generation_open_when_no_existing_media_matches(
+    tmp_path: Path,
+) -> None:
     channel = tmp_path / "channels" / "history"
     episode = channel / "videos" / "episode-001"
     source = channel / "assets" / "stills" / "city-skyline.png"
@@ -6377,12 +6789,24 @@ def test_v2_sound_stage_appends_music_and_sfx_asset_requests(tmp_path: Path) -> 
     )
 
     result = PipelineOrchestrator(
-        [EditorialStage(), ScriptStage(), SceneStage(), VoiceoverStage(), TimingStage(), VisualStage(), SoundStage()]
+        [
+            EditorialStage(),
+            ScriptStage(),
+            SceneStage(),
+            VoiceoverStage(),
+            TimingStage(),
+            VisualStage(),
+            SoundStage(),
+        ]
     ).run(context)
 
     assert result.assets is not None
-    visual_requests = [request for request in result.assets.requests if request.metadata.get("stage") == "visual"]
-    sound_requests = [request for request in result.assets.requests if request.metadata.get("stage") == "sound"]
+    visual_requests = [
+        request for request in result.assets.requests if request.metadata.get("stage") == "visual"
+    ]
+    sound_requests = [
+        request for request in result.assets.requests if request.metadata.get("stage") == "sound"
+    ]
     music_requests = [request for request in sound_requests if request.kind == "music"]
     sfx_requests = [request for request in sound_requests if request.kind == "sfx"]
 
@@ -6414,7 +6838,9 @@ def test_v2_sound_stage_caps_long_sfx_prompts_for_provider_limits(tmp_path: Path
         ),
     )
 
-    result = SoundStage().run(PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001"), state)
+    result = SoundStage().run(
+        PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001"), state
+    )
 
     request = [item for item in result.assets.requests if item.kind == "sfx"][0]  # type: ignore[union-attr]
     assert len(request.prompt) <= 450
@@ -6435,11 +6861,24 @@ def test_v2_sound_stage_can_use_sound_director_agent(tmp_path: Path) -> None:
     agents = AgentRegistry(agents={}).with_agent(_FakeSoundAgent())
 
     result = PipelineOrchestrator(
-        [EditorialStage(), ScriptStage(), SceneStage(), VoiceoverStage(), TimingStage(), SoundStage(agents=agents)]
+        [
+            EditorialStage(),
+            ScriptStage(),
+            SceneStage(),
+            VoiceoverStage(),
+            TimingStage(),
+            SoundStage(agents=agents),
+        ]
     ).run(context)
-    sound_requests = [request for request in result.assets.requests if request.metadata.get("stage") == "sound"]
+    sound_requests = [
+        request for request in result.assets.requests if request.metadata.get("stage") == "sound"
+    ]
 
-    assert tuple(request.metadata["audio_role"] for request in sound_requests) == ("music_bed", "ambience_bed", "sfx_moment")
+    assert tuple(request.metadata["audio_role"] for request in sound_requests) == (
+        "music_bed",
+        "ambience_bed",
+        "sfx_moment",
+    )
     assert sound_requests[0].prompt.startswith("restrained investigative music arc under narration")
     assert "Instrumental score only" in sound_requests[0].prompt
     assert sound_requests[1].prompt == "low dry wind ambience for Elijah waits by a dry brook"
@@ -6448,7 +6887,10 @@ def test_v2_sound_stage_can_use_sound_director_agent(tmp_path: Path) -> None:
     assert sound_requests[2].metadata["target_lufs"] == -19.0
     assert sound_requests[2].metadata["duck_under_voiceover"] is False
     assert sound_requests[2].metadata["mix_priority"] == "accent"
-    assert sound_requests[2].metadata["standout_policy"] == "short_editorial_accent_above_music_below_voiceover"
+    assert (
+        sound_requests[2].metadata["standout_policy"]
+        == "short_editorial_accent_above_music_below_voiceover"
+    )
     assert result.assets.metadata["sound_design_source"] == "sound_director_agent"
     assert result.assets.metadata["sound_design"]["agent_trace"]["agent_role"] == "sound_director"
     sound_plan = context.manifests.read_json(context.cache.plan_artifact("sound-director-plan"))
@@ -6477,8 +6919,12 @@ def test_v2_sound_stage_reuses_sound_director_plan_without_asset_plan(tmp_path: 
         def run(self, inputs: AgentInput) -> AgentResult:
             raise AssertionError("sound_director should have been reused from sound-director-plan")
 
-    rebuilt = SoundStage(agents=AgentRegistry(agents={}).with_agent(_ExplodingSoundAgent())).run(context, state)
-    sound_requests = [request for request in rebuilt.assets.requests if request.metadata.get("stage") == "sound"]  # type: ignore[union-attr]
+    rebuilt = SoundStage(agents=AgentRegistry(agents={}).with_agent(_ExplodingSoundAgent())).run(
+        context, state
+    )
+    sound_requests = [
+        request for request in rebuilt.assets.requests if request.metadata.get("stage") == "sound"
+    ]  # type: ignore[union-attr]
 
     assert tuple(request.prompt for request in sound_requests) == (
         "restrained investigative music arc under narration. Instrumental score only. No vocals, no singing, no lyrics, no spoken words, no choir, no humming.",
@@ -6490,7 +6936,9 @@ def test_v2_sound_stage_reuses_sound_director_plan_without_asset_plan(tmp_path: 
     assert context.cache.plan_artifact("asset-plan").exists() is False
 
 
-def test_v2_sound_stage_reuses_cached_asset_requests_without_rerunning_agent(tmp_path: Path) -> None:
+def test_v2_sound_stage_reuses_cached_asset_requests_without_rerunning_agent(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     state = PipelineState(
         episode=EpisodePlan(episode_id="ep-001", title="The Dry Brook"),
@@ -6515,7 +6963,9 @@ def test_v2_sound_stage_reuses_cached_asset_requests_without_rerunning_agent(tmp
     second_agents = AgentRegistry(agents={}).with_agent(_ExplodingSoundAgent())
 
     reused = PipelineOrchestrator([SoundStage(agents=second_agents)]).run(context, state)
-    sound_requests = [request for request in reused.assets.requests if request.metadata.get("stage") == "sound"]  # type: ignore[union-attr]
+    sound_requests = [
+        request for request in reused.assets.requests if request.metadata.get("stage") == "sound"
+    ]  # type: ignore[union-attr]
 
     assert tuple(request.prompt for request in sound_requests) == (
         "restrained investigative music arc under narration. Instrumental score only. No vocals, no singing, no lyrics, no spoken words, no choir, no humming.",
@@ -6535,20 +6985,26 @@ def test_v2_sound_stage_keeps_existing_requests_when_fingerprint_is_stale(tmp_pa
         prompt="Use the existing music request.",
         metadata={"stage": "sound", "stage_cache": {"stage": "sound", "input_fingerprint": "old"}},
     )
-    state = PipelineState(timing=TimingPlan(duration_sec=8.0), assets=AssetPlan(requests=(request,)))
+    state = PipelineState(
+        timing=TimingPlan(duration_sec=8.0), assets=AssetPlan(requests=(request,))
+    )
 
     class _ExplodingSoundAgent(_FakeSoundAgent):
         def run(self, inputs: AgentInput) -> AgentResult:
             raise AssertionError("sound_director should not rerun when a sound request exists")
 
-    result = SoundStage(agents=AgentRegistry(agents={}).with_agent(_ExplodingSoundAgent())).run(context, state)
+    result = SoundStage(agents=AgentRegistry(agents={}).with_agent(_ExplodingSoundAgent())).run(
+        context, state
+    )
 
     assert result.assets is not None
     assert result.assets.requests == (request,)
     assert "sound_stage_cache" not in result.artifacts
 
 
-def test_v2_sound_stage_backfills_sound_director_plan_from_existing_asset_metadata(tmp_path: Path) -> None:
+def test_v2_sound_stage_backfills_sound_director_plan_from_existing_asset_metadata(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     request = AssetRequest(
         request_id="sound-music-001",
@@ -6606,9 +7062,18 @@ def test_v2_sound_stage_rejects_invalid_sound_director_prompt(tmp_path: Path) ->
     agents = AgentRegistry(agents={}).with_agent(_InvalidSoundAgent())
 
     result = PipelineOrchestrator(
-        [EditorialStage(), ScriptStage(), SceneStage(), VoiceoverStage(), TimingStage(), SoundStage(agents=agents)]
+        [
+            EditorialStage(),
+            ScriptStage(),
+            SceneStage(),
+            VoiceoverStage(),
+            TimingStage(),
+            SoundStage(agents=agents),
+        ]
     ).run(context)
-    sound_requests = [request for request in result.assets.requests if request.metadata.get("stage") == "sound"]
+    sound_requests = [
+        request for request in result.assets.requests if request.metadata.get("stage") == "sound"
+    ]
 
     assert sound_requests[0].prompt.startswith("subtle background score")
     assert sound_requests[1].prompt.startswith("subtle ambience")
@@ -6630,7 +7095,12 @@ def test_v2_asset_decision_stage_records_import_cache_generate_and_block(tmp_pat
         episode_id="episode-001",
         settings={
             "approved_media": [
-                {"kind": "image", "scene_id": "scene-002", "source_path": "media/approved.png", "source": "channel"}
+                {
+                    "kind": "image",
+                    "scene_id": "scene-002",
+                    "source_path": "media/approved.png",
+                    "source": "channel",
+                }
             ],
             "estimated_asset_costs": {"image": 0.04},
         },
@@ -6678,7 +7148,9 @@ def test_v2_asset_decision_stage_records_import_cache_generate_and_block(tmp_pat
     assert decided.assets.requests[4].metadata["blocked"] is True  # type: ignore[union-attr]
 
 
-def test_v2_asset_decision_stage_reuses_cached_output_when_references_are_required(tmp_path: Path) -> None:
+def test_v2_asset_decision_stage_reuses_cached_output_when_references_are_required(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
@@ -6809,7 +7281,9 @@ def test_v2_asset_decision_stage_rejects_wrong_character_approved_media(tmp_path
     assert decision.source_path == elijah.as_posix()
 
 
-def test_v2_asset_decision_stage_generates_when_only_wrong_character_media_matches(tmp_path: Path) -> None:
+def test_v2_asset_decision_stage_generates_when_only_wrong_character_media_matches(
+    tmp_path: Path,
+) -> None:
     episode = tmp_path / "episode-001"
     widow = episode / "media" / "dry-brook-widow.png"
     widow.parent.mkdir(parents=True)
@@ -6863,7 +7337,11 @@ def test_v2_asset_decision_stage_prefers_episode_media_on_tie(tmp_path: Path) ->
         episode_id="episode-001",
         settings={
             "approved_media": [
-                {"kind": "image", "source_path": "media/channel-dry-brook.png", "source": "channel"},
+                {
+                    "kind": "image",
+                    "source_path": "media/channel-dry-brook.png",
+                    "source": "channel",
+                },
                 {"kind": "image", "source_path": "media/dry-brook.png", "source": "episode"},
             ]
         },
@@ -6885,7 +7363,9 @@ def test_v2_asset_decision_stage_prefers_episode_media_on_tie(tmp_path: Path) ->
     assert decided.asset_decisions.decisions[0].source_path == episode_media.as_posix()  # type: ignore[union-attr]
 
 
-def test_v2_asset_decision_stage_scans_episode_media_library_before_generation(tmp_path: Path) -> None:
+def test_v2_asset_decision_stage_scans_episode_media_library_before_generation(
+    tmp_path: Path,
+) -> None:
     episode = tmp_path / "channels" / "history" / "videos" / "episode-001"
     source = episode / "assets" / "stills" / "elijah-dry-brook.png"
     source.parent.mkdir(parents=True)
@@ -6921,7 +7401,9 @@ def test_v2_asset_decision_stage_scans_episode_media_library_before_generation(t
     assert decided.asset_decisions.metadata["estimated_paid_cost"] == 0.0  # type: ignore[union-attr]
 
 
-def test_v2_asset_decision_stage_scans_channel_media_library_before_generation(tmp_path: Path) -> None:
+def test_v2_asset_decision_stage_scans_channel_media_library_before_generation(
+    tmp_path: Path,
+) -> None:
     channel = tmp_path / "channels" / "history"
     episode = channel / "videos" / "episode-001"
     source = channel / "assets" / "stills" / "elijah-dry-brook.png"
@@ -6948,10 +7430,6 @@ def test_v2_asset_decision_stage_scans_channel_media_library_before_generation(t
 
     assert decided.asset_decisions.decisions[0].source_path == source.as_posix()  # type: ignore[union-attr]
     assert decided.asset_decisions.decisions[0].metadata["media_library_scope"] == "channel"  # type: ignore[union-attr]
-
-
-
-
 
 
 def test_v2_asset_decision_stage_scans_existing_music_before_generation(tmp_path: Path) -> None:
@@ -6989,7 +7467,9 @@ def test_v2_asset_decision_stage_scans_existing_music_before_generation(tmp_path
     assert decided.asset_decisions.metadata["safety_review"]["cost_risk"] == "none"  # type: ignore[union-attr]
 
 
-def test_v2_asset_decision_stage_force_regenerate_overrides_media_library_scan(tmp_path: Path) -> None:
+def test_v2_asset_decision_stage_force_regenerate_overrides_media_library_scan(
+    tmp_path: Path,
+) -> None:
     episode = tmp_path / "channels" / "history" / "videos" / "episode-001"
     source = episode / "assets" / "stills" / "elijah-dry-brook.png"
     source.parent.mkdir(parents=True)
@@ -7005,7 +7485,11 @@ def test_v2_asset_decision_stage_force_regenerate_overrides_media_library_scan(t
     )
     state = PipelineState(
         assets=AssetPlan(
-            requests=(AssetRequest(request_id="visual-001", kind="image", prompt="Elijah by the dry brook."),)
+            requests=(
+                AssetRequest(
+                    request_id="visual-001", kind="image", prompt="Elijah by the dry brook."
+                ),
+            )
         )
     )
 
@@ -7029,8 +7513,12 @@ def test_v2_asset_decision_stage_blocks_paid_generation_over_budget(tmp_path: Pa
     state = PipelineState(
         assets=AssetPlan(
             requests=(
-                AssetRequest(request_id="visual-001", kind="image", prompt="First generated image."),
-                AssetRequest(request_id="visual-002", kind="image", prompt="Second generated image."),
+                AssetRequest(
+                    request_id="visual-001", kind="image", prompt="First generated image."
+                ),
+                AssetRequest(
+                    request_id="visual-002", kind="image", prompt="Second generated image."
+                ),
             )
         )
     )
@@ -7048,7 +7536,9 @@ def test_v2_asset_decision_stage_blocks_paid_generation_over_budget(tmp_path: Pa
     assert decided.asset_decisions.metadata["decision_summary"][1]["kind"] == "blocked"  # type: ignore[union-attr]
 
 
-def test_v2_asset_decision_stage_warn_only_budget_keeps_generation_with_summary(tmp_path: Path) -> None:
+def test_v2_asset_decision_stage_warn_only_budget_keeps_generation_with_summary(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
@@ -7058,7 +7548,11 @@ def test_v2_asset_decision_stage_warn_only_budget_keeps_generation_with_summary(
         },
     )
     state = PipelineState(
-        assets=AssetPlan(requests=(AssetRequest(request_id="visual-001", kind="image", prompt="Generated image."),))
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(request_id="visual-001", kind="image", prompt="Generated image."),
+            )
+        )
     )
 
     decided = AssetDecisionStage().run(context, state)
@@ -7115,7 +7609,9 @@ def test_v2_asset_stage_imports_selected_audio_instead_of_generating(tmp_path: P
     assert result.assets.metadata["generated_asset_count"] == 1  # type: ignore[union-attr]
 
 
-def test_v2_asset_stage_preserves_decision_metadata_and_skips_blocked_requests(tmp_path: Path) -> None:
+def test_v2_asset_stage_preserves_decision_metadata_and_skips_blocked_requests(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
     request = AssetRequest(
         request_id="visual-001",
@@ -7204,7 +7700,10 @@ def test_v2_asset_stage_emits_deep_asset_progress_events(tmp_path: Path) -> None
                     request_id="visual-cache",
                     kind="image",
                     scene_id="scene-002",
-                    metadata={"asset_decision_id": "asset-decision-002", "asset_decision_kind": "cache"},
+                    metadata={
+                        "asset_decision_id": "asset-decision-002",
+                        "asset_decision_kind": "cache",
+                    },
                 ),
                 AssetRequest(
                     request_id="visual-generate",
@@ -7213,7 +7712,10 @@ def test_v2_asset_stage_emits_deep_asset_progress_events(tmp_path: Path) -> None
                     prompt="Elijah waits by a dry brook with a restrained documentary composition.",
                     metadata={
                         "clip_id": "clip-003",
-                        "reference_images": ("characters/elijah/front.png", "characters/elijah/profile.png"),
+                        "reference_images": (
+                            "characters/elijah/front.png",
+                            "characters/elijah/profile.png",
+                        ),
                         "visible_characters": ("elijah",),
                         "asset_decision_id": "asset-decision-003",
                         "asset_decision_kind": "generate",
@@ -7251,7 +7753,9 @@ def test_v2_asset_stage_emits_deep_asset_progress_events(tmp_path: Path) -> None
                     "Use selected image.",
                     source_path=import_source.as_posix(),
                 ),
-                AssetDecision("asset-decision-002", "visual-cache", "cache", "image", "Reuse cached output."),
+                AssetDecision(
+                    "asset-decision-002", "visual-cache", "cache", "image", "Reuse cached output."
+                ),
                 AssetDecision(
                     "asset-decision-003",
                     "visual-generate",
@@ -7277,7 +7781,11 @@ def test_v2_asset_stage_emits_deep_asset_progress_events(tmp_path: Path) -> None
     assert [event.event_type for event in recorder.events].count("asset_request_started") == 3
     assert [event.event_type for event in recorder.events].count("asset_request_finished") == 3
     assert [event.event_type for event in recorder.events].count("asset_request_skipped") == 2
-    finished = {event.metadata["request_id"]: event.metadata for event in recorder.events if event.event_type == "asset_request_finished"}
+    finished = {
+        event.metadata["request_id"]: event.metadata
+        for event in recorder.events
+        if event.event_type == "asset_request_finished"
+    }
     assert finished["visual-import"]["action"] == "import"
     assert finished["visual-import"]["imported"] is True
     assert finished["visual-cache"]["action"] == "cache"
@@ -7285,14 +7793,20 @@ def test_v2_asset_stage_emits_deep_asset_progress_events(tmp_path: Path) -> None
     assert finished["visual-generate"]["action"] == "generate"
     assert finished["visual-generate"]["placeholder"] is True
     started_generate = [
-        event.metadata for event in recorder.events
-        if event.event_type == "asset_request_started" and event.metadata["request_id"] == "visual-generate"
+        event.metadata
+        for event in recorder.events
+        if event.event_type == "asset_request_started"
+        and event.metadata["request_id"] == "visual-generate"
     ][0]
     assert started_generate["clip_id"] == "clip-003"
     assert started_generate["reference_image_count"] == 2
     assert started_generate["decision_estimated_cost"] == 0.04
     assert started_generate["prompt_preview"].startswith("Elijah waits by a dry brook")
-    skipped = {event.metadata["request_id"]: event.metadata for event in recorder.events if event.event_type == "asset_request_skipped"}
+    skipped = {
+        event.metadata["request_id"]: event.metadata
+        for event in recorder.events
+        if event.event_type == "asset_request_skipped"
+    }
     assert skipped["visual-existing"]["reason"] == "already_resolved"
     assert skipped["visual-blocked"]["action"] == "blocked"
 
@@ -7434,7 +7948,6 @@ def test_v2_asset_stage_preserves_real_images_before_motion(tmp_path: Path) -> N
     assert "image_normalization_mode" not in asset.metadata
 
 
-
 def test_v2_asset_stage_blocks_visual_image_output_size_mismatch(tmp_path: Path) -> None:
     Image = pytest.importorskip("PIL.Image")
     from obify.pipeline.stages.prepare.asset_stage import AssetDimensionError
@@ -7462,7 +7975,15 @@ def test_v2_asset_stage_blocks_visual_image_output_size_mismatch(tmp_path: Path)
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="ep-001",
-        settings={"output_spec": {"width": 1920, "height": 1080, "aspect": "landscape", "quality": "2k", "fps": 30}},
+        settings={
+            "output_spec": {
+                "width": 1920,
+                "height": 1080,
+                "aspect": "landscape",
+                "quality": "2k",
+                "fps": 30,
+            }
+        },
     )
     state = PipelineState(
         assets=AssetPlan(
@@ -7496,14 +8017,29 @@ def test_v2_asset_stage_reuses_same_aspect_visual_when_quality_changes(tmp_path:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="ep-001",
-        settings={"output_spec": {"width": 1920, "height": 1080, "aspect": "landscape", "quality": "2k", "fps": 30}},
+        settings={
+            "output_spec": {
+                "width": 1920,
+                "height": 1080,
+                "aspect": "landscape",
+                "quality": "2k",
+                "fps": 30,
+            }
+        },
     )
     image_path = context.project.root / "cache" / "assets" / "image" / "visual-001.png"
     image_path.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (1280, 720), (20, 40, 80)).save(image_path)
     state = PipelineState(
         assets=AssetPlan(
-            requests=(AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook", scene_id="scene-001"),),
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    prompt="A dry brook",
+                    scene_id="scene-001",
+                ),
+            ),
             assets=(
                 AssetRef(
                     asset_id="visual-001",
@@ -7556,14 +8092,29 @@ def test_v2_asset_stage_regenerates_visual_when_aspect_changes(tmp_path: Path) -
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="ep-001",
-        settings={"output_spec": {"width": 1920, "height": 1080, "aspect": "landscape", "quality": "2k", "fps": 30}},
+        settings={
+            "output_spec": {
+                "width": 1920,
+                "height": 1080,
+                "aspect": "landscape",
+                "quality": "2k",
+                "fps": 30,
+            }
+        },
     )
     image_path = context.project.root / "cache" / "assets" / "image" / "visual-001.png"
     image_path.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (1024, 1024), (80, 40, 20)).save(image_path)
     state = PipelineState(
         assets=AssetPlan(
-            requests=(AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook", scene_id="scene-001"),),
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    prompt="A dry brook",
+                    scene_id="scene-001",
+                ),
+            ),
             assets=(
                 AssetRef(
                     asset_id="visual-001",
@@ -7586,6 +8137,7 @@ def test_v2_asset_stage_regenerates_visual_when_aspect_changes(tmp_path: Path) -
     assert result.assets.metadata["generated_asset_count"] == 1
     assert result.assets.metadata["output_same_aspect_reused_asset_count"] == 0
     assert result.assets.metadata["output_aspect_stale_asset_count"] == 1
+
 
 def test_v2_asset_stage_preserves_thumbnail_dimensions(tmp_path: Path) -> None:
     Image = pytest.importorskip("PIL.Image")
@@ -7703,7 +8255,9 @@ def test_v2_voiceover_stage_reuses_existing_cached_voiceover(tmp_path: Path) -> 
     state = PipelineState(
         script=ScriptPlan(
             title="Cached",
-            segments=(ScriptSegment(segment_id="seg-001", scene_id="scene-001", text="Cached narration."),),
+            segments=(
+                ScriptSegment(segment_id="seg-001", scene_id="scene-001", text="Cached narration."),
+            ),
         )
     )
 
@@ -7765,7 +8319,14 @@ def test_v2_imported_image_provider_copies_user_media(tmp_path: Path) -> None:
         metadata={"source_path": str(source)},
     )
     provider = ImportedImageProvider()
-    output_path = tmp_path / "episode-001" / "cache" / "assets" / "image" / f"visual-001{provider.output_suffix(request)}"
+    output_path = (
+        tmp_path
+        / "episode-001"
+        / "cache"
+        / "assets"
+        / "image"
+        / f"visual-001{provider.output_suffix(request)}"
+    )
 
     asset = provider.generate(request, output_path)
 
@@ -7788,7 +8349,14 @@ def test_v2_imported_video_provider_copies_user_media(tmp_path: Path) -> None:
         metadata={"source_path": str(source)},
     )
     provider = ImportedVideoProvider()
-    output_path = tmp_path / "episode-001" / "cache" / "assets" / "video" / f"visual-001{provider.output_suffix(request)}"
+    output_path = (
+        tmp_path
+        / "episode-001"
+        / "cache"
+        / "assets"
+        / "video"
+        / f"visual-001{provider.output_suffix(request)}"
+    )
 
     asset = provider.generate(request, output_path)
 
@@ -7853,10 +8421,6 @@ def test_v2_asset_stage_preserves_imported_video_provenance(tmp_path: Path) -> N
     assert artifact.metadata["source_path"] == source.as_posix()
 
 
-
-
-
-
 def test_v2_imported_image_provider_falls_back_without_valid_source(tmp_path: Path) -> None:
     request = AssetRequest(
         request_id="visual-001",
@@ -7865,7 +8429,14 @@ def test_v2_imported_image_provider_falls_back_without_valid_source(tmp_path: Pa
         metadata={"source_path": str(tmp_path / "missing.jpg")},
     )
     provider = ImportedImageProvider()
-    output_path = tmp_path / "episode-001" / "cache" / "assets" / "image" / f"visual-001{provider.output_suffix(request)}"
+    output_path = (
+        tmp_path
+        / "episode-001"
+        / "cache"
+        / "assets"
+        / "image"
+        / f"visual-001{provider.output_suffix(request)}"
+    )
 
     asset = provider.generate(request, output_path)
 
@@ -7885,7 +8456,14 @@ def test_v2_imported_video_provider_falls_back_without_valid_source(tmp_path: Pa
         metadata={"source_path": str(tmp_path / "missing.mp4")},
     )
     provider = ImportedVideoProvider()
-    output_path = tmp_path / "episode-001" / "cache" / "assets" / "video" / f"visual-001{provider.output_suffix(request)}"
+    output_path = (
+        tmp_path
+        / "episode-001"
+        / "cache"
+        / "assets"
+        / "video"
+        / f"visual-001{provider.output_suffix(request)}"
+    )
 
     asset = provider.generate(request, output_path)
 
@@ -7897,86 +8475,14 @@ def test_v2_imported_video_provider_falls_back_without_valid_source(tmp_path: Pa
     assert asset.metadata["placeholder"] is True
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_v2_production_mode_policy_prefers_safe_ffmpeg_defaults() -> None:
-    policy = production_policy_for_options(ProductionPipelineOptions(production_mode="ffmpeg"), renderers={})
+    policy = production_policy_for_options(
+        ProductionPipelineOptions(production_mode="ffmpeg"), renderers={}
+    )
 
     assert policy.mode == "ffmpeg"
     assert policy.available_renderers == ("ffmpeg",)
     assert policy.unavailable_renderer_policy == "fallback"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_v2_ffmpeg_renderer_uses_image_asset_when_available(
@@ -8023,28 +8529,6 @@ def test_v2_ffmpeg_renderer_uses_image_asset_when_available(
     assert not any("color=c=" in part for part in commands[0])
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_v2_ffmpeg_renderer_normalizes_timed_clips_before_concat(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -8064,10 +8548,26 @@ def test_v2_ffmpeg_renderer_normalizes_timed_clips_before_concat(
         input_asset_ids=("motion:clip-a", "motion:clip-b"),
         status="ready",
         metadata={
-            "output_spec": {"width": 1920, "height": 1080, "aspect": "landscape", "quality": "2k", "fps": 30},
+            "output_spec": {
+                "width": 1920,
+                "height": 1080,
+                "aspect": "landscape",
+                "quality": "2k",
+                "fps": 30,
+            },
             "timed_clips": (
-                {"asset_id": "motion:clip-a", "clip_id": "clip-a", "start_sec": 0.0, "end_sec": 4.0},
-                {"asset_id": "motion:clip-b", "clip_id": "clip-b", "start_sec": 4.0, "end_sec": 8.0},
+                {
+                    "asset_id": "motion:clip-a",
+                    "clip_id": "clip-a",
+                    "start_sec": 0.0,
+                    "end_sec": 4.0,
+                },
+                {
+                    "asset_id": "motion:clip-b",
+                    "clip_id": "clip-b",
+                    "start_sec": 4.0,
+                    "end_sec": 8.0,
+                },
             ),
         },
     )
@@ -8100,6 +8600,7 @@ def test_v2_ffmpeg_renderer_normalizes_timed_clips_before_concat(
     assert filter_complex.count("scale=1920:1080:force_original_aspect_ratio=increase") == 2
     assert filter_complex.count("crop=1920:1080") == 2
     assert "concat=n=2:v=1:a=0" in filter_complex
+
 
 def test_v2_render_stage_fails_missing_input_artifacts(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
@@ -8296,7 +8797,9 @@ def test_v2_render_stage_prefers_rendered_motion_clips_for_timed_images(tmp_path
     assert job.metadata["motion_clip_count"] == 1
 
 
-def test_v2_motion_quality_stage_persists_passed_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v2_motion_quality_stage_persists_passed_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from obify.pipeline.stages.render import motion_quality_stage as motion_quality_module
 
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
@@ -8359,7 +8862,9 @@ def test_v2_motion_quality_stage_persists_passed_report(tmp_path: Path, monkeypa
     assert report["metadata"]["checked_count"] == 1
 
 
-def test_v2_motion_quality_stage_blocks_failed_motion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v2_motion_quality_stage_blocks_failed_motion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from obify.pipeline.stages.render import motion_quality_stage as motion_quality_module
 
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
@@ -8629,7 +9134,9 @@ def test_v2_motion_render_stage_reuses_cache_when_output_quality_changes(tmp_pat
     stage = MotionRenderStage(providers={"fal": _FakeMotionProvider()}, execute=True)
 
     first = stage.run(context, PipelineState(motion=motion))
-    second = stage.run(context, first.with_motion(replace(first.motion, requests=(smaller_request,))))
+    second = stage.run(
+        context, first.with_motion(replace(first.motion, requests=(smaller_request,)))
+    )
 
     assert calls == [original_request.params]
     assert second.motion is not None
@@ -8666,12 +9173,26 @@ def test_v2_motion_render_stage_rerenders_when_output_aspect_changes(tmp_path: P
         source_path="cache/assets/image/visual-001.png",
         output_path="cache/motion/clips/clip-001.motion.mp4",
         duration_sec=4.0,
-        params={"model": "fal-model", "prompt": "slow push", "width": 1920, "height": 1080, "output_aspect": "landscape", "output_quality": "2k"},
+        params={
+            "model": "fal-model",
+            "prompt": "slow push",
+            "width": 1920,
+            "height": 1080,
+            "output_aspect": "landscape",
+            "output_quality": "2k",
+        },
         metadata={"source_asset_id": "visual-001", "scene_id": "scene-001"},
     )
     portrait_request = replace(
         original_request,
-        params={"model": "fal-model", "prompt": "slow push", "width": 1080, "height": 1920, "output_aspect": "portrait", "output_quality": "2k"},
+        params={
+            "model": "fal-model",
+            "prompt": "slow push",
+            "width": 1080,
+            "height": 1920,
+            "output_aspect": "portrait",
+            "output_quality": "2k",
+        },
     )
     motion = MotionPlan(
         provider="fal",
@@ -8693,14 +9214,19 @@ def test_v2_motion_render_stage_rerenders_when_output_aspect_changes(tmp_path: P
     stage = MotionRenderStage(providers={"fal": _FakeMotionProvider()}, execute=True)
 
     first = stage.run(context, PipelineState(motion=motion))
-    second = stage.run(context, first.with_motion(replace(first.motion, requests=(portrait_request,))))
+    second = stage.run(
+        context, first.with_motion(replace(first.motion, requests=(portrait_request,)))
+    )
 
     assert calls == ["landscape", "portrait"]
     assert second.motion is not None
     assert second.motion.results[0].metadata["motion_cache"]["status"] == "rendered"
     assert second.motion.metadata["motion_render_reused_count"] == 0
 
-def test_v2_motion_render_stage_rerenders_when_cached_provider_report_is_missing(tmp_path: Path) -> None:
+
+def test_v2_motion_render_stage_rerenders_when_cached_provider_report_is_missing(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     image_path = context.project.root / "cache" / "assets" / "image" / "visual-001.png"
     image_path.parent.mkdir(parents=True)
@@ -8713,7 +9239,9 @@ def test_v2_motion_render_stage_rerenders_when_cached_provider_report_is_missing
             output_path = context.project.resolve(request.output_path)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"motion mp4")
-            report_path = context.project.cache_path("motion", "provider", f"{request.clip_id}.depthflow.json")
+            report_path = context.project.cache_path(
+                "motion", "provider", f"{request.clip_id}.depthflow.json"
+            )
             report_path.parent.mkdir(parents=True, exist_ok=True)
             report_path.write_text('{"status":"rendered"}', encoding="utf-8")
             return MotionProviderResult(
@@ -8832,7 +9360,9 @@ def test_v2_depthflow_preset_registry_exposes_approved_safe_moves() -> None:
         "quality": 0.65,
         "encoder_preset": "slow",
     }
-    assert resolve_depthflow_preset("subject_focus_push").render_settings == DEPTHFLOW_RENDER_DEFAULTS
+    assert (
+        resolve_depthflow_preset("subject_focus_push").render_settings == DEPTHFLOW_RENDER_DEFAULTS
+    )
     subject = resolve_depthflow_preset("subject_focus_push")
     parallax = resolve_depthflow_preset("horizontal_parallax")
     vertical = resolve_depthflow_preset("vertical_parallax")
@@ -8860,7 +9390,9 @@ def test_v2_depthflow_preset_registry_exposes_approved_safe_moves() -> None:
     assert sway.scene_name == "breathing_depth_sway"
     assert orbital.scene is None
     assert orbital.scene_name == "orbital_parallax"
-    renderer_source = Path("src/obify/motion/providers/depthflow/scene_renderer.py").read_text(encoding="utf-8")
+    renderer_source = Path("src/obify/motion/providers/depthflow/scene_renderer.py").read_text(
+        encoding="utf-8"
+    )
     for name in names:
         assert f'"{name}"' not in renderer_source
     assert "def _move_t(" in renderer_source
@@ -8886,7 +9418,14 @@ def test_v2_depthflow_preset_registry_rejects_removed_presets() -> None:
         "breathing_depth_sway",
         "orbital_parallax",
     )
-    for removed in ("hold_still", "subtle_dolly_in", "gentle_dolly_in", "slow_pressure_push", "subtle_dolly_out", "micro_parallax_left"):
+    for removed in (
+        "hold_still",
+        "subtle_dolly_in",
+        "gentle_dolly_in",
+        "slow_pressure_push",
+        "subtle_dolly_out",
+        "micro_parallax_left",
+    ):
         with pytest.raises(DepthFlowPresetError, match="must be one of"):
             resolve_depthflow_preset(removed)
 
@@ -8900,7 +9439,9 @@ def test_v2_depthflow_preset_camera_resolution_returns_empty_copy_for_depth_scen
     assert resolve_depthflow_preset("subject_focus_push").camera == {}
 
 
-def test_v2_motion_render_stage_supports_legacy_depthflow_executable_setting(tmp_path: Path) -> None:
+def test_v2_motion_render_stage_supports_legacy_depthflow_executable_setting(
+    tmp_path: Path,
+) -> None:
     from obify.motion.providers import DepthFlowMotionProvider
     from obify.pipeline.stages.render.motion_render_stage import _providers_for_context
 
@@ -8923,7 +9464,9 @@ def test_v2_motion_render_stage_supports_legacy_depthflow_executable_setting(tmp
     assert provider.executable == "legacy-depthflow"
 
 
-def test_v2_motion_render_stage_auto_locates_depthflow_local_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v2_motion_render_stage_auto_locates_depthflow_local_bin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import obify.pipeline.stages.render.motion_render_stage as motion_render_stage
 
     home = tmp_path / "home"
@@ -9044,11 +9587,18 @@ def test_v2_cli_motion_summaries_show_provider_engine(capsys: pytest.CaptureFixt
 
     output = capsys.readouterr().out
     assert "motion: provider=depthflow engine=local planned=1 skipped=0" in output
-    assert "motion render: provider=depthflow engine=local clips=1 reused=2 rendered=1 failed=0 quality=passed" in output
-    assert "motion cache: quality changes reuse same-aspect clips; aspect changes rerender" in output
+    assert (
+        "motion render: provider=depthflow engine=local clips=1 reused=2 rendered=1 failed=0 quality=passed"
+        in output
+    )
+    assert (
+        "motion cache: quality changes reuse same-aspect clips; aspect changes rerender" in output
+    )
 
 
-def test_v2_cli_output_summaries_show_visual_reuse_and_final_normalization(capsys: pytest.CaptureFixture[str]) -> None:
+def test_v2_cli_output_summaries_show_visual_reuse_and_final_normalization(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     from obify.app.cli import commands as commands_module
 
     state = PipelineState(
@@ -9080,9 +9630,14 @@ def test_v2_cli_output_summaries_show_visual_reuse_and_final_normalization(capsy
     commands_module._print_final_video_command_summary(state)
 
     output = capsys.readouterr().out
-    assert "visual output: reusing same-aspect assets=3; aspect changed, regenerating visuals=2" in output
-    assert "final video: target=1920x1080@30 source=output_spec normalization=cover reason=output_spec_mismatch" in output
-
+    assert (
+        "visual output: reusing same-aspect assets=3; aspect changed, regenerating visuals=2"
+        in output
+    )
+    assert (
+        "final video: target=1920x1080@30 source=output_spec normalization=cover reason=output_spec_mismatch"
+        in output
+    )
 
 
 def test_v2_audio_mix_stage_skips_without_real_audio_inputs(tmp_path: Path) -> None:
@@ -9099,7 +9654,9 @@ def test_v2_audio_mix_stage_skips_without_real_audio_inputs(tmp_path: Path) -> N
     assert result.artifacts["audio_mix"]["status"] == "skipped"
 
 
-def test_v2_audio_mix_stage_maps_sound_design_metadata_to_mix_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v2_audio_mix_stage_maps_sound_design_metadata_to_mix_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from obify.pipeline.stages.render import audio_mix_stage as audio_mix_module
 
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
@@ -9160,16 +9717,31 @@ def test_v2_audio_mix_stage_maps_sound_design_metadata_to_mix_inputs(tmp_path: P
                 ),
             ),
             assets=(
-                AssetRef(asset_id="sound-music-001", kind="music", path="cache/assets/music/sound-music-001.mp3"),
-                AssetRef(asset_id="sound-ambience-001", kind="sfx", path="cache/assets/sfx/sound-ambience-001.mp3"),
-                AssetRef(asset_id="sound-sfx-001", kind="sfx", path="cache/assets/sfx/sound-sfx-001.mp3"),
+                AssetRef(
+                    asset_id="sound-music-001",
+                    kind="music",
+                    path="cache/assets/music/sound-music-001.mp3",
+                ),
+                AssetRef(
+                    asset_id="sound-ambience-001",
+                    kind="sfx",
+                    path="cache/assets/sfx/sound-ambience-001.mp3",
+                ),
+                AssetRef(
+                    asset_id="sound-sfx-001", kind="sfx", path="cache/assets/sfx/sound-sfx-001.mp3"
+                ),
             ),
         ),
     )
 
     inputs = audio_mix_module._audio_inputs(context, state)
 
-    assert tuple(item.audio_role for item in inputs) == ("voiceover", "music_bed", "ambience_bed", "sfx_moment")
+    assert tuple(item.audio_role for item in inputs) == (
+        "voiceover",
+        "music_bed",
+        "ambience_bed",
+        "sfx_moment",
+    )
     assert inputs[1].duration_sec == 30.0
     assert inputs[2].start_sec == 5.0
     assert inputs[2].duration_sec == 10.0
@@ -9223,7 +9795,11 @@ def test_v2_subtitle_stage_burns_captioned_video_and_writes_report(
     state = PipelineState(
         script=ScriptPlan(
             title="Captioned",
-            segments=(ScriptSegment(segment_id="seg-001", scene_id="scene-001", text="First caption lands cleanly."),),
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001", scene_id="scene-001", text="First caption lands cleanly."
+                ),
+            ),
         ),
         voiceover_alignment=alignment,
         assembly=AssemblyPlan(
@@ -9256,12 +9832,20 @@ def test_v2_subtitle_stage_burns_captioned_video_and_writes_report(
             context.project.root / "dist" / "final.audio.captioned.mp4",
         )
     ]
-    assert (context.project.root / "dist" / "final.audio.captioned.mp4").read_bytes() == b"captioned-video"
-    assert (context.project.root / "dist" / "final.srt").read_text(encoding="utf-8").startswith(
-        "1\n00:00:00,000 --> 00:00:02,500"
+    assert (
+        context.project.root / "dist" / "final.audio.captioned.mp4"
+    ).read_bytes() == b"captioned-video"
+    assert (
+        (context.project.root / "dist" / "final.srt")
+        .read_text(encoding="utf-8")
+        .startswith("1\n00:00:00,000 --> 00:00:02,500")
     )
-    assert "First caption lands cleanly." in (context.project.root / "dist" / "final.ass").read_text(encoding="utf-8")
-    report = json.loads((context.project.root / "cache" / "reviews" / "subtitles.json").read_text(encoding="utf-8"))
+    assert "First caption lands cleanly." in (
+        context.project.root / "dist" / "final.ass"
+    ).read_text(encoding="utf-8")
+    report = json.loads(
+        (context.project.root / "cache" / "reviews" / "subtitles.json").read_text(encoding="utf-8")
+    )
     assert report["status"] == "burned_in"
     assert report["source"] == "word_alignment"
     assert report["cue_count"] == 1
@@ -9284,7 +9868,9 @@ def test_v2_subtitle_stage_keeps_sidecars_when_video_source_is_missing(tmp_path:
                 ),
             ),
         ),
-        assembly=AssemblyPlan(output_path="dist/final.audio.mp4", metadata={"audio_mix_status": "mixed"}),
+        assembly=AssemblyPlan(
+            output_path="dist/final.audio.mp4", metadata={"audio_mix_status": "mixed"}
+        ),
     )
 
     result = SubtitleStage().run(context, state)
@@ -9297,7 +9883,9 @@ def test_v2_subtitle_stage_keeps_sidecars_when_video_source_is_missing(tmp_path:
     assert result.assembly.metadata["subtitle_burn_skip_reason"] == "missing_video_source"
     assert (context.project.root / "dist" / "final.srt").exists()
     assert (context.project.root / "dist" / "final.ass").exists()
-    report = json.loads((context.project.root / "cache" / "reviews" / "subtitles.json").read_text(encoding="utf-8"))
+    report = json.loads(
+        (context.project.root / "cache" / "reviews" / "subtitles.json").read_text(encoding="utf-8")
+    )
     assert report["status"] == "written"
     assert report["burn_status"] == "skipped"
     assert report["burn_skip_reason"] == "missing_video_source"
@@ -9316,7 +9904,9 @@ def test_v2_subtitle_stage_records_burn_failure_without_losing_sidecars(
 
     def _fake_burn(ffmpeg_exe: str, *, source_path: Path, subtitle_path: Path, output_path: Path):
         del ffmpeg_exe, source_path, subtitle_path, output_path
-        return subprocess.CompletedProcess(["ffmpeg"], 1, stdout="", stderr="subtitle filter failed")
+        return subprocess.CompletedProcess(
+            ["ffmpeg"], 1, stdout="", stderr="subtitle filter failed"
+        )
 
     monkeypatch.setattr(subtitle_module, "_burn_in_subtitles", _fake_burn)
     state = PipelineState(
@@ -9331,7 +9921,9 @@ def test_v2_subtitle_stage_records_burn_failure_without_losing_sidecars(
                 ),
             ),
         ),
-        assembly=AssemblyPlan(output_path="dist/final.audio.mp4", metadata={"audio_mix_status": "mixed"}),
+        assembly=AssemblyPlan(
+            output_path="dist/final.audio.mp4", metadata={"audio_mix_status": "mixed"}
+        ),
     )
 
     result = SubtitleStage().run(context, state)
@@ -9344,7 +9936,9 @@ def test_v2_subtitle_stage_records_burn_failure_without_losing_sidecars(
     assert result.artifact_registry.get("assembly-final-captioned") is None
     assert (context.project.root / "dist" / "final.srt").exists()
     assert (context.project.root / "dist" / "final.ass").exists()
-    report = json.loads((context.project.root / "cache" / "reviews" / "subtitles.json").read_text(encoding="utf-8"))
+    report = json.loads(
+        (context.project.root / "cache" / "reviews" / "subtitles.json").read_text(encoding="utf-8")
+    )
     assert report["status"] == "written"
     assert report["burn_status"] == "failed"
     assert report["burn_error"] == "subtitle filter failed"
@@ -9361,7 +9955,9 @@ def test_v2_subtitle_stage_skips_when_no_cues_are_available(tmp_path: Path) -> N
     assert result.assembly.metadata["subtitle_status"] == "skipped"
     assert result.assembly.metadata["subtitle_cue_count"] == 0
     assert result.artifacts["subtitles"]["reason"] == "no_subtitle_cues"
-    report = json.loads((context.project.root / "cache" / "reviews" / "subtitles.json").read_text(encoding="utf-8"))
+    report = json.loads(
+        (context.project.root / "cache" / "reviews" / "subtitles.json").read_text(encoding="utf-8")
+    )
     assert report["status"] == "skipped"
     assert report["skip_reason"] == "no_subtitle_cues"
 
@@ -9376,7 +9972,9 @@ def test_v2_human_approval_records_publishable_final(tmp_path: Path) -> None:
         review=ReviewReport(passed=True, summary="Review passed."),
     )
 
-    path = write_human_approval(context, state, decision="approve_with_notes", note="Ready for scheduling.")
+    path = write_human_approval(
+        context, state, decision="approve_with_notes", note="Ready for scheduling."
+    )
 
     approval = json.loads(path.read_text(encoding="utf-8"))
     assert approval["publishable"] is True
@@ -9394,7 +9992,9 @@ def test_v2_human_approval_records_publishable_final(tmp_path: Path) -> None:
     assert approval["publish_gate"]["creative_approved"] is True
 
 
-def test_v2_human_approval_requires_passed_automated_review_for_publish_decisions(tmp_path: Path) -> None:
+def test_v2_human_approval_requires_passed_automated_review_for_publish_decisions(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     final_path = context.project.final_output_path
     final_path.parent.mkdir(parents=True)
@@ -9405,7 +10005,9 @@ def test_v2_human_approval_requires_passed_automated_review_for_publish_decision
     )
 
     with pytest.raises(ValueError, match="Automated review must pass"):
-        write_human_approval(context, state, decision="approve_with_notes", note="Looks okay anyway.")
+        write_human_approval(
+            context, state, decision="approve_with_notes", note="Looks okay anyway."
+        )
 
 
 def test_v2_revision_request_records_non_publishable_gate(tmp_path: Path) -> None:
@@ -9418,7 +10020,9 @@ def test_v2_revision_request_records_non_publishable_gate(tmp_path: Path) -> Non
         review=ReviewReport(passed=True, summary="Review passed."),
     )
 
-    path = write_human_approval(context, state, decision="revision_requested", note="Needs a stronger thumbnail.")
+    path = write_human_approval(
+        context, state, decision="revision_requested", note="Needs a stronger thumbnail."
+    )
 
     approval = json.loads(path.read_text(encoding="utf-8"))
     assert approval["publishable"] is False
@@ -9503,12 +10107,6 @@ def test_v2_publish_gate_reports_blocked_for_technical_or_reviewer_failure(tmp_p
     assert "Final output file is missing." in missing_gate["final_decision"]["blockers"]
     assert blocked_gate["final_status"] == "blocked"
     assert "Voiceover is unintelligible." in blocked_gate["final_decision"]["blockers"]
-
-
-
-
-
-
 
 
 def test_v2_publish_policy_blocks_approval_when_zero_warning_required(tmp_path: Path) -> None:
@@ -9599,8 +10197,6 @@ def test_v2_publish_policy_accepts_cited_source_grounding(tmp_path: Path) -> Non
     assert approval["publish_gate"]["readiness_policy"]["require_source_grounding"] is True
 
 
-
-
 def test_v2_publish_readiness_report_includes_source_grounding_check(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     state = _review_ready_state(context.project.root).with_review(
@@ -9624,22 +10220,6 @@ def test_v2_publish_readiness_report_includes_source_grounding_check(tmp_path: P
     assert source_check["detail"] == "No research dossier."
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_v2_acceptance_release_bar_fails_known_failing_fixture(tmp_path: Path) -> None:
     fixtures = create_publish_profile_fixtures(tmp_path / "fixtures")
     failing = next(fixture for fixture in fixtures if fixture.name == "publish-failing")
@@ -9651,7 +10231,10 @@ def test_v2_acceptance_release_bar_fails_known_failing_fixture(tmp_path: Path) -
 
     assert release_bar["status"] == "failed"
     assert "publish/ffmpeg" in {case["case_id"] for case in release_bar["failed_required_cases"]}
-    assert release_bar["next_action"] == "Fix the failed required acceptance case(s), then rerun obify acceptance matrix."
+    assert (
+        release_bar["next_action"]
+        == "Fix the failed required acceptance case(s), then rerun obify acceptance matrix."
+    )
 
 
 def test_v2_acceptance_matrix_includes_character_continuity_check(tmp_path: Path) -> None:
@@ -9661,7 +10244,9 @@ def test_v2_acceptance_matrix_includes_character_continuity_check(tmp_path: Path
     matrix = build_production_acceptance_matrix(context, state)
 
     draft_case = next(case for case in matrix["cases"] if case["profile"] == "draft")
-    continuity_check = next(check for check in draft_case["checks"] if check["id"] == "character_continuity")
+    continuity_check = next(
+        check for check in draft_case["checks"] if check["id"] == "character_continuity"
+    )
     assert continuity_check["status"] == "passed"
     assert continuity_check["proof_status"] == "ready"
     assert continuity_check["character_request_count"] == 0
@@ -9678,12 +10263,16 @@ def test_v2_acceptance_matrix_fails_blocked_character_continuity(tmp_path: Path)
             "character_ids": ("elijah",),
         },
     )
-    state = base.with_assets(replace(base.assets, requests=(request,))).with_continuity(ContinuityPlan())
+    state = base.with_assets(replace(base.assets, requests=(request,))).with_continuity(
+        ContinuityPlan()
+    )
 
     matrix = build_production_acceptance_matrix(context, state)
 
     draft_case = next(case for case in matrix["cases"] if case["profile"] == "draft")
-    continuity_check = next(check for check in draft_case["checks"] if check["id"] == "character_continuity")
+    continuity_check = next(
+        check for check in draft_case["checks"] if check["id"] == "character_continuity"
+    )
     assert continuity_check["status"] == "failed"
     assert continuity_check["proof_status"] == "blocked"
     assert continuity_check["character_request_count"] == 1
@@ -9702,8 +10291,6 @@ def test_public_cli_acceptance_matrix_prints_release_bar(tmp_path: Path) -> None
     report_path = publish_ready.path / "cache" / "reviews" / "production-acceptance-matrix.json"
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["release_bars"]["publish"]["status"] == "passed"
-
-
 
 
 def test_public_cli_pilot_release_candidate_prints_command_path(tmp_path: Path) -> None:
@@ -9731,9 +10318,9 @@ def test_public_cli_pilot_release_candidate_prints_command_path(tmp_path: Path) 
     assert "success:" in result.output
 
 
-
-
-def test_v2_project_settings_inherit_channel_research_without_episode_config(tmp_path: Path) -> None:
+def test_v2_project_settings_inherit_channel_research_without_episode_config(
+    tmp_path: Path,
+) -> None:
     from obify.app.cli import commands as commands_module
 
     channel = tmp_path / "channels" / "history-lab"
@@ -9801,8 +10388,7 @@ def test_v2_project_settings_reports_missing_source_file(tmp_path: Path) -> None
     episode = tmp_path / "channels" / "studio" / "videos" / "missing-source"
     episode.mkdir(parents=True)
     (episode / "obify.yaml").write_text(
-        "title: Missing Source\n"
-        "source_file: input.md\n",
+        "title: Missing Source\nsource_file: input.md\n",
         encoding="utf-8",
     )
 
@@ -9816,8 +10402,7 @@ def test_v2_project_settings_cli_prompt_overrides_missing_source_file(tmp_path: 
     episode = tmp_path / "channels" / "studio" / "videos" / "prompt-override"
     episode.mkdir(parents=True)
     (episode / "obify.yaml").write_text(
-        "title: Prompt Override\n"
-        "source_file: input.md\n",
+        "title: Prompt Override\nsource_file: input.md\n",
         encoding="utf-8",
     )
 
@@ -9826,14 +10411,15 @@ def test_v2_project_settings_cli_prompt_overrides_missing_source_file(tmp_path: 
     assert settings["prompt"] == "Use this direct prompt."
 
 
-def test_v2_project_settings_falls_back_to_legacy_yaml_prompt_when_no_source_file(tmp_path: Path) -> None:
+def test_v2_project_settings_falls_back_to_legacy_yaml_prompt_when_no_source_file(
+    tmp_path: Path,
+) -> None:
     from obify.app.cli import commands as commands_module
 
     episode = tmp_path / "channels" / "studio" / "videos" / "legacy-prompt"
     episode.mkdir(parents=True)
     (episode / "obify.yaml").write_text(
-        "title: Legacy Prompt\n"
-        "prompt: Use this old YAML prompt as a fallback.\n",
+        "title: Legacy Prompt\nprompt: Use this old YAML prompt as a fallback.\n",
         encoding="utf-8",
     )
 
@@ -9848,8 +10434,7 @@ def test_v2_project_settings_rejects_scaffold_input_guide_text(tmp_path: Path) -
     episode = tmp_path / "channels" / "studio" / "videos" / "starter-guide"
     episode.mkdir(parents=True)
     (episode / "obify.yaml").write_text(
-        "title: Starter Guide\n"
-        "source_file: input.md\n",
+        "title: Starter Guide\nsource_file: input.md\n",
         encoding="utf-8",
     )
     (episode / "input.md").write_text(
@@ -9875,10 +10460,7 @@ def test_v2_project_settings_episode_research_overrides_channel_defaults(tmp_pat
         encoding="utf-8",
     )
     (episode / "obify.yaml").write_text(
-        "title: Episode 001\n"
-        "research:\n"
-        "  depth: deep\n"
-        "  query: episode-specific research query\n",
+        "title: Episode 001\nresearch:\n  depth: deep\n  query: episode-specific research query\n",
         encoding="utf-8",
     )
 
@@ -9893,10 +10475,7 @@ def test_v2_real_channel_candidate_selection_blocks_wrong_profile(tmp_path: Path
     episode = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-001"
     episode.mkdir(parents=True)
     (episode / "obify.yaml").write_text(
-        "title: Episode 001\n"
-        "prompt: A real release candidate.\n"
-        "readiness:\n"
-        "  profile: draft\n",
+        "title: Episode 001\nprompt: A real release candidate.\nreadiness:\n  profile: draft\n",
         encoding="utf-8",
     )
 
@@ -9911,10 +10490,7 @@ def test_public_cli_pilot_select_candidate_prints_selection_report(tmp_path: Pat
     episode = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-001"
     episode.mkdir(parents=True)
     (episode / "obify.yaml").write_text(
-        "title: Episode 001\n"
-        "prompt: A real release candidate.\n"
-        "readiness:\n"
-        "  profile: publish\n",
+        "title: Episode 001\nprompt: A real release candidate.\nreadiness:\n  profile: publish\n",
         encoding="utf-8",
     )
 
@@ -9931,10 +10507,7 @@ def test_public_cli_pilot_select_candidate_strict_fails_blocked_candidate(tmp_pa
     episode = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-001"
     episode.mkdir(parents=True)
     (episode / "obify.yaml").write_text(
-        "title: Episode 001\n"
-        "prompt: A real release candidate.\n"
-        "readiness:\n"
-        "  profile: draft\n",
+        "title: Episode 001\nprompt: A real release candidate.\nreadiness:\n  profile: draft\n",
         encoding="utf-8",
     )
 
@@ -9977,10 +10550,7 @@ def test_v2_write_live_provider_approval_blocks_unselected_candidate(tmp_path: P
     episode = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-001"
     episode.mkdir(parents=True)
     (episode / "obify.yaml").write_text(
-        "title: Episode 001\n"
-        "prompt: A selected release candidate.\n"
-        "readiness:\n"
-        "  profile: draft\n",
+        "title: Episode 001\nprompt: A selected release candidate.\nreadiness:\n  profile: draft\n",
         encoding="utf-8",
     )
 
@@ -10059,7 +10629,9 @@ def test_v2_release_candidate_fixture_dry_run_fails_known_failing_fixture(tmp_pa
 
     assert report["status"] == "failed"
     assert report["fixture"]["name"] == "publish-failing"
-    assert "publish/ffmpeg" in {case["case_id"] for case in report["release_bar"]["failed_required_cases"]}
+    assert "publish/ffmpeg" in {
+        case["case_id"] for case in report["release_bar"]["failed_required_cases"]
+    }
     assert "Fix the dry-run fixture" in report["next_action"]
 
 
@@ -10070,9 +10642,15 @@ def test_public_cli_acceptance_release_candidate_dry_run_prints_verdict(tmp_path
     )
 
     assert result.exit_code == 0, result.output
-    assert "release candidate dry-run: status=passed fixture=publish-ready target=publish" in result.output
+    assert (
+        "release candidate dry-run: status=passed fixture=publish-ready target=publish"
+        in result.output
+    )
     assert "release bar: status=passed" in result.output
-    assert "next: Use this same release-candidate command path on a real channel episode." in result.output
+    assert (
+        "next: Use this same release-candidate command path on a real channel episode."
+        in result.output
+    )
 
 
 def test_public_cli_acceptance_fixtures_creates_profile_projects(tmp_path: Path) -> None:
@@ -10085,10 +10663,6 @@ def test_public_cli_acceptance_fixtures_creates_profile_projects(tmp_path: Path)
     assert "publish-ready: profile=publish expected=publish_ready" in result.output
     assert output_dir.joinpath("publish-ready", "cache", "plans", "approval-record.json").exists()
     assert output_dir.joinpath("publish-failing", "cache", "plans", "review-report.json").exists()
-
-
-
-
 
 
 def test_v2_review_stage_does_not_warn_for_resolved_visual_repair(tmp_path: Path) -> None:
@@ -10166,7 +10740,9 @@ def test_v2_plan_upload_package_uses_publisher_agent(tmp_path: Path) -> None:
                 ),
             )
 
-    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(context, state)
+    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(
+        context, state
+    )
 
     assert result.publish_package is not None
     assert result.publish_package.title == "Why The Brook Went Dry"
@@ -10180,7 +10756,9 @@ def test_v2_plan_upload_package_uses_publisher_agent(tmp_path: Path) -> None:
     assert "overall" in intent_trace["passes"][0]["quality_score"]
 
 
-def test_v2_publisher_agent_description_does_not_duplicate_template_sections(tmp_path: Path) -> None:
+def test_v2_publisher_agent_description_does_not_duplicate_template_sections(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
@@ -10198,7 +10776,11 @@ def test_v2_publisher_agent_description_does_not_duplicate_template_sections(tmp
     state = _review_ready_state(context.project.root).with_research(
         ResearchDossier(
             topic="The Dry Brook",
-            sources=(ResearchSource(source_id="src-001", title="1 Kings 17", url="https://example.test/source"),),
+            sources=(
+                ResearchSource(
+                    source_id="src-001", title="1 Kings 17", url="https://example.test/source"
+                ),
+            ),
         )
     )
 
@@ -10227,7 +10809,9 @@ def test_v2_publisher_agent_description_does_not_duplicate_template_sections(tmp
                 ),
             )
 
-    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(context, state)
+    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(
+        context, state
+    )
 
     assert result.publish_package is not None
     description = result.publish_package.description
@@ -10240,7 +10824,12 @@ def test_v2_publisher_agent_description_does_not_duplicate_template_sections(tmp
     )
     assert result.publish_package.chapters
     assert result.publish_package.metadata["publisher_upload_description_includes_metadata"] is True
-    assert result.publish_package.metadata["publisher_quality_score"]["no_duplicate_or_embedded_metadata"] == 1.0
+    assert (
+        result.publish_package.metadata["publisher_quality_score"][
+            "no_duplicate_or_embedded_metadata"
+        ]
+        == 1.0
+    )
 
 
 def test_v2_publisher_upload_description_uses_single_subscribe_cta(tmp_path: Path) -> None:
@@ -10277,7 +10866,9 @@ def test_v2_publisher_upload_description_uses_single_subscribe_cta(tmp_path: Pat
                 ),
             )
 
-    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(context, state)
+    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(
+        context, state
+    )
 
     assert result.publish_package is not None
     assert result.publish_package.description.count("Subscribe for") == 1
@@ -10286,19 +10877,33 @@ def test_v2_publisher_upload_description_uses_single_subscribe_cta(tmp_path: Pat
 
 def test_v2_publisher_replaces_generic_tags_with_flexible_discovery_tags(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
-    state = _review_ready_state(context.project.root).with_retention(
-        RetentionPlan(
-            core_question="Why does a bigger salary abroad still feel smaller after rent, tax, and exchange rates?",
-            opening_hook="You moved for a better number, but payday still feels tight.",
-            viewer_implication="The viewer needs a better comparison than salary alone.",
+    state = (
+        _review_ready_state(context.project.root)
+        .with_retention(
+            RetentionPlan(
+                core_question="Why does a bigger salary abroad still feel smaller after rent, tax, and exchange rates?",
+                opening_hook="You moved for a better number, but payday still feels tight.",
+                viewer_implication="The viewer needs a better comparison than salary alone.",
+            )
         )
-    ).with_research(
-        ResearchDossier(
-            topic="Cost of living abroad and expat salary pressure",
-            sources=(
-                ResearchSource(source_id="src-001", title="Cost of Living Index", publisher="Numbeo", url="https://example.test"),
-                ResearchSource(source_id="src-002", title="Cost of Living Calculator", publisher="RentCafe", url="https://example.test"),
-            ),
+        .with_research(
+            ResearchDossier(
+                topic="Cost of living abroad and expat salary pressure",
+                sources=(
+                    ResearchSource(
+                        source_id="src-001",
+                        title="Cost of Living Index",
+                        publisher="Numbeo",
+                        url="https://example.test",
+                    ),
+                    ResearchSource(
+                        source_id="src-002",
+                        title="Cost of Living Calculator",
+                        publisher="RentCafe",
+                        url="https://example.test",
+                    ),
+                ),
+            )
         )
     )
 
@@ -10324,7 +10929,9 @@ def test_v2_publisher_replaces_generic_tags_with_flexible_discovery_tags(tmp_pat
                 ),
             )
 
-    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(context, state)
+    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(
+        context, state
+    )
 
     assert result.publish_package is not None
     tags = result.publish_package.tags
@@ -10339,7 +10946,9 @@ def test_v2_publisher_replaces_generic_tags_with_flexible_discovery_tags(tmp_pat
     assert "#CostOfLiving" in hashtags
 
 
-def test_v2_publish_markdown_skips_duplicate_chapters_section_when_description_has_chapters() -> None:
+def test_v2_publish_markdown_skips_duplicate_chapters_section_when_description_has_chapters() -> (
+    None
+):
     package = PublishPackage(
         episode_id="episode-001",
         title="Why More Money Still Feels Tight Abroad",
@@ -10358,11 +10967,17 @@ def test_v2_publish_markdown_skips_duplicate_chapters_section_when_description_h
     assert "\n## Thumbnail Concepts\n" in markdown
 
 
-def test_v2_publisher_agent_repairs_internal_description_with_quality_feedback(tmp_path: Path) -> None:
+def test_v2_publisher_agent_repairs_internal_description_with_quality_feedback(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
-        settings={"publish": {"description_template": {"include_chapters": False, "include_sources": False}}},
+        settings={
+            "publish": {
+                "description_template": {"include_chapters": False, "include_sources": False}
+            }
+        },
     )
     state = _review_ready_state(context.project.root).with_retention(
         RetentionPlan(
@@ -10407,7 +11022,9 @@ def test_v2_publisher_agent_repairs_internal_description_with_quality_feedback(t
                 ),
             )
 
-    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(context, state)
+    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(
+        context, state
+    )
 
     assert result.publish_package is not None
     assert len(calls) == 2
@@ -10418,11 +11035,17 @@ def test_v2_publisher_agent_repairs_internal_description_with_quality_feedback(t
     assert "You got the bigger salary" in result.publish_package.description
 
 
-def test_v2_publisher_agent_repairs_weak_thumbnail_pair_and_description_opening(tmp_path: Path) -> None:
+def test_v2_publisher_agent_repairs_weak_thumbnail_pair_and_description_opening(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
-        settings={"publish": {"description_template": {"include_chapters": False, "include_sources": False}}},
+        settings={
+            "publish": {
+                "description_template": {"include_chapters": False, "include_sources": False}
+            }
+        },
     )
     state = _review_ready_state(context.project.root).with_retention(
         RetentionPlan(
@@ -10468,7 +11091,9 @@ def test_v2_publisher_agent_repairs_weak_thumbnail_pair_and_description_opening(
                 ),
             )
 
-    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(context, state)
+    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(
+        context, state
+    )
 
     assert result.publish_package is not None
     assert len(calls) == 2
@@ -10479,7 +11104,10 @@ def test_v2_publisher_agent_repairs_weak_thumbnail_pair_and_description_opening(
     assert result.publish_package.description.startswith("You got the bigger salary")
     intent_trace = context.manifests.read_json(context.cache.plan_artifact("publisher-intent"))
     assert [item["pass"] for item in intent_trace["passes"]] == ["initial", "repair"]
-    assert intent_trace["passes"][0]["quality_score"]["overall"] < intent_trace["passes"][1]["quality_score"]["overall"]
+    assert (
+        intent_trace["passes"][0]["quality_score"]["overall"]
+        < intent_trace["passes"][1]["quality_score"]["overall"]
+    )
 
 
 def test_v2_publisher_agent_repairs_and_fills_thumbnail_concept_count(tmp_path: Path) -> None:
@@ -10526,7 +11154,9 @@ def test_v2_publisher_agent_repairs_and_fills_thumbnail_concept_count(tmp_path: 
                 ),
             )
 
-    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(context, state)
+    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(_FakePublisher())).run(
+        context, state
+    )
 
     assert result.publish_package is not None
     assert len(calls) == 2
@@ -10538,11 +11168,17 @@ def test_v2_publisher_agent_repairs_and_fills_thumbnail_concept_count(tmp_path: 
     assert intent_trace["passes"][0]["quality_findings"][-1]["code"] == "too_few_thumbnail_concepts"
 
 
-def test_v2_publisher_agent_keeps_repair_with_nonblocking_thumbnail_rationale_warning(tmp_path: Path) -> None:
+def test_v2_publisher_agent_keeps_repair_with_nonblocking_thumbnail_rationale_warning(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
-        settings={"publish": {"description_template": {"include_chapters": False, "include_sources": False}}},
+        settings={
+            "publish": {
+                "description_template": {"include_chapters": False, "include_sources": False}
+            }
+        },
     )
     state = _review_ready_state(context.project.root).with_retention(
         RetentionPlan(
@@ -10589,14 +11225,19 @@ def test_v2_publisher_agent_keeps_repair_with_nonblocking_thumbnail_rationale_wa
             )
 
     fake = _FakePublisher()
-    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(fake)).run(context, state)
+    result = UploadPackageStage(agents=AgentRegistry(agents={}).with_agent(fake)).run(
+        context, state
+    )
 
     assert result.publish_package is not None
     assert fake.calls == 2
     assert result.publish_package.title == "Why Your Bigger Salary Abroad Still Feels Like Less"
     assert result.publish_package.thumbnail_concepts[0].overlay_text == "WHERE DID IT GO?"
     assert result.publish_package.metadata["publisher_repair_status"] == "applied"
-    assert result.publish_package.metadata["publisher_repair_remaining_findings"][0]["code"] == "weak_thumbnail_rationale"
+    assert (
+        result.publish_package.metadata["publisher_repair_remaining_findings"][0]["code"]
+        == "weak_thumbnail_rationale"
+    )
 
 
 def test_v2_prepare_asset_decisions_add_planned_thumbnail_requests(tmp_path: Path) -> None:
@@ -10612,7 +11253,8 @@ def test_v2_prepare_asset_decisions_add_planned_thumbnail_requests(tmp_path: Pat
     thumbnail_requests = tuple(
         request
         for request in result.assets.requests
-        if request.metadata.get("stage") == "thumbnail" and request.metadata.get("publish_thumbnail") is True
+        if request.metadata.get("stage") == "thumbnail"
+        and request.metadata.get("publish_thumbnail") is True
     )
     assert len(thumbnail_requests) == 1
     assert thumbnail_requests[0].request_id == "thumbnail-01"
@@ -10621,8 +11263,12 @@ def test_v2_prepare_asset_decisions_add_planned_thumbnail_requests(tmp_path: Pat
     assert "exact established episode visual style" in (thumbnail_request.prompt or "")
     assert "mature editorial documentary illustration" in (thumbnail_request.prompt or "")
     assert "Do not switch to live-action realism" in (thumbnail_request.prompt or "")
-    assert "Render this exact thumbnail overlay text on the image" in (thumbnail_request.prompt or "")
-    assert "copy the quoted overlay text character-for-character" in (thumbnail_request.prompt or "")
+    assert "Render this exact thumbnail overlay text on the image" in (
+        thumbnail_request.prompt or ""
+    )
+    assert "copy the quoted overlay text character-for-character" in (
+        thumbnail_request.prompt or ""
+    )
     assert "Do not paraphrase it" in (thumbnail_request.prompt or "")
     assert "Typography hierarchy" in (thumbnail_request.prompt or "")
     assert "Mobile readability without oversizing" in (thumbnail_request.prompt or "")
@@ -10635,14 +11281,20 @@ def test_v2_prepare_asset_decisions_add_planned_thumbnail_requests(tmp_path: Pat
     assert "Avoid poster-block typography" in (thumbnail_request.prompt or "")
     assert "no misspellings, no extra words" in (thumbnail_request.prompt or "")
     assert "Do not include extra readable text" in (thumbnail_request.prompt or "")
-    assert thumbnail_request.metadata["thumbnail_style_lock"] == "match_episode_visual_director_style"
+    assert (
+        thumbnail_request.metadata["thumbnail_style_lock"] == "match_episode_visual_director_style"
+    )
     assert thumbnail_request.metadata["generation_arguments"] == {
         "image_size": {"width": 1280, "height": 720},
     }
     assert thumbnail_request.metadata["reference_images"] == (
         (context.project.root / "cache" / "assets" / "image" / "visual-001.png").as_posix(),
     )
-    thumbnail_decision = next(decision for decision in result.asset_decisions.decisions if decision.request_id == "thumbnail-01")
+    thumbnail_decision = next(
+        decision
+        for decision in result.asset_decisions.decisions
+        if decision.request_id == "thumbnail-01"
+    )
     assert thumbnail_decision.kind == "generate"
     assert thumbnail_decision.metadata["publish_thumbnail"] is True
 
@@ -10665,10 +11317,12 @@ def test_v2_thumbnail_requests_accept_disabled_callout_device_override(tmp_path:
     thumbnail_request = next(
         request
         for request in result.assets.requests
-        if request.metadata.get("stage") == "thumbnail" and request.metadata.get("publish_thumbnail") is True
+        if request.metadata.get("stage") == "thumbnail"
+        and request.metadata.get("publish_thumbnail") is True
     )
     assert "Callout device: do not add arrows" in (thumbnail_request.prompt or "")
     assert "curved arrow, circle, or underline only" not in (thumbnail_request.prompt or "")
+
 
 def test_v2_thumbnail_requests_accept_custom_callout_instruction(tmp_path: Path) -> None:
     context = PipelineContext(
@@ -10691,10 +11345,14 @@ def test_v2_thumbnail_requests_accept_custom_callout_instruction(tmp_path: Path)
     thumbnail_request = next(
         request
         for request in result.assets.requests
-        if request.metadata.get("stage") == "thumbnail" and request.metadata.get("publish_thumbnail") is True
+        if request.metadata.get("stage") == "thumbnail"
+        and request.metadata.get("publish_thumbnail") is True
     )
-    assert "Callout device: Use one subtle bracket line, never an arrow." in (thumbnail_request.prompt or "")
+    assert "Callout device: Use one subtle bracket line, never an arrow." in (
+        thumbnail_request.prompt or ""
+    )
     assert "curved arrow, circle, or underline only" not in (thumbnail_request.prompt or "")
+
 
 def test_v2_thumbnail_requests_accept_generation_quality_override(tmp_path: Path) -> None:
     context = PipelineContext(
@@ -10716,7 +11374,9 @@ def test_v2_thumbnail_requests_accept_generation_quality_override(tmp_path: Path
     result = AssetDecisionStage().run(context, state)
 
     thumbnail_request = next(
-        request for request in result.assets.requests if request.metadata.get("stage") == "thumbnail"
+        request
+        for request in result.assets.requests
+        if request.metadata.get("stage") == "thumbnail"
     )
     assert thumbnail_request.metadata["generation_arguments"] == {
         "image_size": {"width": 1280, "height": 720},
@@ -10728,7 +11388,16 @@ def test_v2_thumbnail_quality_report_recommends_stronger_candidate(tmp_path: Pat
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
-        settings={"publish": {"thumbnail": {"candidate_count": 2, "selected_candidate": 1, "width": 1280, "height": 720}}},
+        settings={
+            "publish": {
+                "thumbnail": {
+                    "candidate_count": 2,
+                    "selected_candidate": 1,
+                    "width": 1280,
+                    "height": 720,
+                }
+            }
+        },
     )
     package = PublishPackage(
         episode_id="episode-001",
@@ -10780,13 +11449,25 @@ def test_v2_thumbnail_quality_report_recommends_stronger_candidate(tmp_path: Pat
     assert report["candidates"][1]["mobile_readability"] == "pass"
     assert report["candidates"][1]["ctr_risk"] == "low"
 
+
 def test_v2_prepare_assets_attach_generated_thumbnail_to_publish_package(tmp_path: Path) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
-        settings={"publish": {"thumbnail": {"candidate_count": 1, "selected_candidate": 1, "width": 1280, "height": 720}}},
+        settings={
+            "publish": {
+                "thumbnail": {
+                    "candidate_count": 1,
+                    "selected_candidate": 1,
+                    "width": 1280,
+                    "height": 720,
+                }
+            }
+        },
     )
-    state = AssetDecisionStage().run(context, UploadPackageStage().run(context, _review_ready_state(context.project.root)))
+    state = AssetDecisionStage().run(
+        context, UploadPackageStage().run(context, _review_ready_state(context.project.root))
+    )
 
     class _FakeImageProvider:
         name = "fake_imagegen"
@@ -10810,7 +11491,9 @@ def test_v2_prepare_assets_attach_generated_thumbnail_to_publish_package(tmp_pat
 
     assert result.publish_package is not None
     assert result.publish_package.thumbnail_candidates[0].candidate_id == "thumbnail-01"
-    assert result.publish_package.thumbnail_candidates[0].path == "cache/assets/image/thumbnail-01.png"
+    assert (
+        result.publish_package.thumbnail_candidates[0].path == "cache/assets/image/thumbnail-01.png"
+    )
     assert result.publish_package.selected_thumbnail_path == "cache/assets/image/thumbnail-01.png"
     assert result.publish_package.metadata["thumbnail_generation_provider"] == "fake_imagegen"
     assert (context.project.root / "cache" / "assets" / "image" / "thumbnail-01.png").exists()
@@ -10820,9 +11503,20 @@ def test_v2_publish_handoff_exports_upload_bundle_from_cached_thumbnail(tmp_path
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
-        settings={"publish": {"thumbnail": {"candidate_count": 1, "selected_candidate": 1, "width": 1280, "height": 720}}},
+        settings={
+            "publish": {
+                "thumbnail": {
+                    "candidate_count": 1,
+                    "selected_candidate": 1,
+                    "width": 1280,
+                    "height": 720,
+                }
+            }
+        },
     )
-    state = AssetDecisionStage().run(context, UploadPackageStage().run(context, _review_ready_state(context.project.root)))
+    state = AssetDecisionStage().run(
+        context, UploadPackageStage().run(context, _review_ready_state(context.project.root))
+    )
 
     class _FakeImageProvider:
         name = "fake_imagegen"
@@ -10869,7 +11563,9 @@ def _review_ready_state(project_root: Path) -> PipelineState:
     (project_root / "cache" / "rendered" / "scene-001.mp4").write_bytes(b"fake-segment")
     (project_root / "dist" / "final.mp4").write_bytes(b"fake-final")
     return PipelineState(
-        episode=EpisodePlan(episode_id="episode-001", title="The Dry Brook", tone="cinematic documentary"),
+        episode=EpisodePlan(
+            episode_id="episode-001", title="The Dry Brook", tone="cinematic documentary"
+        ),
         editorial=EditorialPlan(
             title="The Dry Brook",
             premise="Elijah waits beside a drying brook.",
@@ -11120,12 +11816,15 @@ def test_v2_review_stage_blocks_researched_script_without_evidence(tmp_path: Pat
     assert result.review.passed is False
     assert result.review.metadata["source_grounding_status"] == "blocked"
     assert result.review.metadata["source_grounding_ready"] == "false"
-    assert any("without valid source_ids or claim_ids" in finding.message for finding in result.review.findings)
-    report = json.loads(context.cache.review_artifact("source-grounding").read_text(encoding="utf-8"))
+    assert any(
+        "without valid source_ids or claim_ids" in finding.message
+        for finding in result.review.findings
+    )
+    report = json.loads(
+        context.cache.review_artifact("source-grounding").read_text(encoding="utf-8")
+    )
     assert report["required"] is True
     assert report["issue_count"] > 0
-
-
 
 
 def test_v2_review_stage_reports_aligned_promise_without_warning(tmp_path: Path) -> None:
@@ -11146,39 +11845,45 @@ def test_v2_review_stage_reports_aligned_promise_without_warning(tmp_path: Path)
             metadata={"creative_brief": creative_brief},
         )
     )
-    state = state.with_script(
-        ScriptPlan(
-            title="The Missing $200",
-            segments=state.require_script().segments,
-            metadata={"promise_alignment": promise_alignment},
+    state = (
+        state.with_script(
+            ScriptPlan(
+                title="The Missing $200",
+                segments=state.require_script().segments,
+                metadata={"promise_alignment": promise_alignment},
+            )
         )
-    ).with_assets(
-        AssetPlan(
-            requests=(
-                AssetRequest(
-                    request_id="visual-001",
-                    kind="image",
-                    prompt="A highlighted receipt beside a worried face and phone bank balance.",
-                    metadata={"promise_alignment": promise_alignment},
+        .with_assets(
+            AssetPlan(
+                requests=(
+                    AssetRequest(
+                        request_id="visual-001",
+                        kind="image",
+                        prompt="A highlighted receipt beside a worried face and phone bank balance.",
+                        metadata={"promise_alignment": promise_alignment},
+                    ),
                 ),
-            ),
-            assets=state.assets.assets if state.assets else (),
-            metadata={"promise_alignment": promise_alignment},
+                assets=state.assets.assets if state.assets else (),
+                metadata={"promise_alignment": promise_alignment},
+            )
         )
-    ).with_publish_package(
-        PublishPackage(
-            episode_id="episode-001",
-            title="Why Your Paycheck Feels $200 Smaller",
-            description="The receipt shows where the money disappeared.",
-            thumbnail_concepts=(
-                ThumbnailConcept(
-                    concept_id="thumb-001",
-                    overlay_text="$200 GONE",
-                    visual_direction="A highlighted receipt beside a worried face.",
-                    rationale="Matches the click promise.",
+        .with_publish_package(
+            PublishPackage(
+                episode_id="episode-001",
+                title="Why Your Paycheck Feels $200 Smaller",
+                description="The receipt shows where the money disappeared.",
+                thumbnail_concepts=(
+                    ThumbnailConcept(
+                        concept_id="thumb-001",
+                        overlay_text="$200 GONE",
+                        visual_direction="A highlighted receipt beside a worried face.",
+                        rationale="Matches the click promise.",
+                    ),
                 ),
-            ),
-            metadata={"publisher_strategy": {"viewer_promise": creative_brief["viewer_promise"]}},
+                metadata={
+                    "publisher_strategy": {"viewer_promise": creative_brief["viewer_promise"]}
+                },
+            )
         )
     )
 
@@ -11187,7 +11892,9 @@ def test_v2_review_stage_reports_aligned_promise_without_warning(tmp_path: Path)
     assert result.review is not None
     assert result.review.passed is True
     assert result.review.metadata["promise_review_status"] == "aligned"
-    assert not any("production viewer promise" in finding.message for finding in result.review.findings)
+    assert not any(
+        "production viewer promise" in finding.message for finding in result.review.findings
+    )
 
 
 def test_v2_review_stage_promise_review_is_advisory(tmp_path: Path) -> None:
@@ -11200,20 +11907,23 @@ def test_v2_review_stage_promise_review_is_advisory(tmp_path: Path) -> None:
         "visual_click_object": "a highlighted receipt beside a worried face",
         "retention_promise": "The ending shows the hidden leak and how to spot it.",
     }
-    state = _review_ready_state(context.project.root).with_production_brief(
-        ProductionBrief(
-            title="The Missing $200",
-            premise="A personal finance explainer.",
-            metadata={"creative_brief": creative_brief},
+    state = (
+        _review_ready_state(context.project.root)
+        .with_production_brief(
+            ProductionBrief(
+                title="The Missing $200",
+                premise="A personal finance explainer.",
+                metadata={"creative_brief": creative_brief},
+            )
         )
-    ).with_assets(
-        AssetPlan(requests=(), assets=(), metadata={})
-    ).with_publish_package(
-        PublishPackage(
-            episode_id="episode-001",
-            title="A Generic Finance Story",
-            description="A general money explainer.",
-            thumbnail_concepts=(),
+        .with_assets(AssetPlan(requests=(), assets=(), metadata={}))
+        .with_publish_package(
+            PublishPackage(
+                episode_id="episode-001",
+                title="A Generic Finance Story",
+                description="A general money explainer.",
+                thumbnail_concepts=(),
+            )
         )
     )
 
@@ -11222,8 +11932,15 @@ def test_v2_review_stage_promise_review_is_advisory(tmp_path: Path) -> None:
     assert result.review is not None
     assert result.review.passed is True
     assert result.review.metadata["promise_review_status"] == "advisory"
-    assert any(finding.severity == "warning" and "Visual requests" in finding.message for finding in result.review.findings)
-    assert not any(finding.severity == "error" and "promise" in finding.message.lower() for finding in result.review.findings)
+    assert any(
+        finding.severity == "warning" and "Visual requests" in finding.message
+        for finding in result.review.findings
+    )
+    assert not any(
+        finding.severity == "error" and "promise" in finding.message.lower()
+        for finding in result.review.findings
+    )
+
 
 def test_v2_review_stage_passes_reviewer_media_inputs_to_agent(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
@@ -11243,16 +11960,22 @@ def test_v2_review_stage_passes_reviewer_media_inputs_to_agent(tmp_path: Path) -
             assert by_kind["rendered_segment"]["job_id"] == "render-001"
             assert by_kind["asset"]["asset_id"] == "visual-001"
             assert by_kind["asset"]["width"] == 1920
-            return AgentResult(intent={"status": "approved", "reason": "Ready to publish."}, confidence=0.9)
+            return AgentResult(
+                intent={"status": "approved", "reason": "Ready to publish."}, confidence=0.9
+            )
 
-    result = ReviewStage(agents=AgentRegistry(agents={}).with_agent(_FakeQualityReviewer())).run(context, state)
+    result = ReviewStage(agents=AgentRegistry(agents={}).with_agent(_FakeQualityReviewer())).run(
+        context, state
+    )
 
     assert result.review is not None
     assert result.review.passed is True
     assert result.review.metadata["quality_reviewer_media_input_count"] == "3"
 
 
-def test_v2_review_stage_only_blocks_revise_when_quality_reviewer_is_enforced(tmp_path: Path) -> None:
+def test_v2_review_stage_only_blocks_revise_when_quality_reviewer_is_enforced(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
     state = _review_ready_state(context.project.root)
 
@@ -11289,7 +12012,9 @@ def test_v2_review_stage_only_blocks_revise_when_quality_reviewer_is_enforced(tm
     assert strict.review.metadata["quality_reviewer_enforced"] == "true"
 
 
-def test_v2_review_stage_falls_back_when_quality_reviewer_contract_is_invalid(tmp_path: Path) -> None:
+def test_v2_review_stage_falls_back_when_quality_reviewer_contract_is_invalid(
+    tmp_path: Path,
+) -> None:
     class _InvalidQualityReviewer:
         name = "invalid_publish_quality_reviewer"
         role = "quality_reviewer"
@@ -11329,29 +12054,10 @@ def test_v2_review_stage_warns_when_voiceover_is_placeholder(tmp_path: Path) -> 
     result = ReviewStage().run(context, state)
 
     assert result.review is not None
-    assert any(finding.artifact_id == "voiceover-main" and "placeholder" in finding.message for finding in result.review.findings)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    assert any(
+        finding.artifact_id == "voiceover-main" and "placeholder" in finding.message
+        for finding in result.review.findings
+    )
 
 
 def test_v2_review_stage_fails_incomplete_pipeline(tmp_path: Path) -> None:
@@ -11361,10 +12067,10 @@ def test_v2_review_stage_fails_incomplete_pipeline(tmp_path: Path) -> None:
 
     assert result.review is not None
     assert result.review.passed is False
-    assert any(finding.message == "Missing required episode plan." for finding in result.review.findings)
+    assert any(
+        finding.message == "Missing required episode plan." for finding in result.review.findings
+    )
     assert any(finding.message == "No scenes were planned." for finding in result.review.findings)
-
-
 
 
 def test_v2_production_pipeline_preset_can_execute_render_jobs(tmp_path: Path) -> None:
@@ -11484,7 +12190,11 @@ def test_v2_assembly_stage_blocks_empty_rendered_segments_before_ffmpeg(
 
     assert result.assembly is not None
     assert result.assembly.metadata["final_output_status"] == "planned"
-    assert result.assembly.metadata["final_output_error"] == "empty segment file(s): cache/renders/tax-is-a-filter.ffmpeg.mp4"
+    assert (
+        result.assembly.metadata["final_output_error"]
+        == "empty segment file(s): cache/renders/tax-is-a-filter.ffmpeg.mp4"
+    )
+
 
 def test_v2_assembly_stage_normalizes_segments_to_output_spec(
     tmp_path: Path,
@@ -11495,7 +12205,15 @@ def test_v2_assembly_stage_normalizes_segments_to_output_spec(
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="ep-001",
-        settings={"output_spec": {"aspect": "landscape", "quality": "2k", "width": 1920, "height": 1080, "fps": 30}},
+        settings={
+            "output_spec": {
+                "aspect": "landscape",
+                "quality": "2k",
+                "width": 1920,
+                "height": 1080,
+                "fps": 30,
+            }
+        },
     )
     segment = context.project.root / "cache" / "renders" / "scene-001.ffmpeg.mp4"
     segment.parent.mkdir(parents=True, exist_ok=True)
@@ -11504,7 +12222,17 @@ def test_v2_assembly_stage_normalizes_segments_to_output_spec(
 
     def _fake_probe(path: Path, *, ffmpeg_exe: str) -> dict:
         del path, ffmpeg_exe
-        return {"streams": [{"codec_type": "video", "codec_name": "h264", "width": 1536, "height": 1024, "r_frame_rate": "30/1"}]}
+        return {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "h264",
+                    "width": 1536,
+                    "height": 1024,
+                    "r_frame_rate": "30/1",
+                }
+            ]
+        }
 
     def _fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         del kwargs
@@ -11552,8 +12280,11 @@ def test_v2_assembly_stage_normalizes_segments_to_output_spec(
         "mode": "cover",
     }
     assert (context.project.root / "dist" / "final.mp4").read_bytes() == b"normalized-final"
-    manifest = json.loads((context.project.root / "dist" / "final.obify.json").read_text(encoding="utf-8"))
+    manifest = json.loads(
+        (context.project.root / "dist" / "final.obify.json").read_text(encoding="utf-8")
+    )
     assert manifest["final_output_normalization"]["reason"] == "output_spec_mismatch"
+
 
 def test_v2_agent_and_storage_boundaries_construct() -> None:
     result = AgentResult(intent={"tone": "cinematic"}, notes=("draft",))
@@ -11582,15 +12313,9 @@ def test_v2_agent_registry_runs_creative_intent_by_role() -> None:
     assert result.has_errors is False
 
 
-
-
-
-
-
-
-
-
-def test_public_cli_discover_web_ideas_can_create_episode_from_selected_topic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_public_cli_discover_web_ideas_can_create_episode_from_selected_topic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from obify.app.cli import commands as commands_module
     from obify.discovery import DiscoveryIdea, DiscoveryResult
 
@@ -11607,7 +12332,7 @@ def test_public_cli_discover_web_ideas_can_create_episode_from_selected_topic(tm
             max_results: int,
             search_query: str | None = None,
         ) -> DiscoveryResult:
-            assert "Format: documentary explainer" in str(search_query)
+            assert "Format:" not in str(search_query)
             assert "User prompt: strange forgotten historical events" in str(search_query)
             return DiscoveryResult(
                 channel_id=channel_id,
@@ -11621,13 +12346,19 @@ def test_public_cli_discover_web_ideas_can_create_episode_from_selected_topic(tm
                         source_urls=("https://example.test/phantom-island",),
                     ),
                 ),
-                metadata={"provider": "fake", "max_results": max_results, "search_query": search_query},
+                metadata={
+                    "provider": "fake",
+                    "max_results": max_results,
+                    "search_query": search_query,
+                },
             )
 
     monkeypatch.setattr(commands_module, "TavilyTopicDiscoveryProvider", _FakeDiscoveryProvider)
     runner = CliRunner()
 
-    result = runner.invoke(public_cli, ["--content-root", str(tmp_path), "init", "channel", "the-footnoted"])
+    result = runner.invoke(
+        public_cli, ["--content-root", str(tmp_path), "init", "channel", "the-footnoted"]
+    )
     assert result.exit_code == 0, result.output
 
     result = runner.invoke(
@@ -11707,22 +12438,6 @@ def test_v2_tavily_discovery_provider_uses_supplied_search_query() -> None:
     assert result.ideas[0].title == "Forgotten Map Mystery"
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_init_episode_requires_an_existing_channel(tmp_path: Path) -> None:
     result = CliRunner().invoke(
         public_cli,
@@ -11736,7 +12451,9 @@ def test_init_episode_requires_an_existing_channel(tmp_path: Path) -> None:
 def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: Path) -> None:
     runner = CliRunner()
 
-    channel_result = runner.invoke(public_cli, ["--content-root", str(tmp_path), "init", "channel", "hidden-cost"])
+    channel_result = runner.invoke(
+        public_cli, ["--content-root", str(tmp_path), "init", "channel", "hidden-cost"]
+    )
     assert channel_result.exit_code == 0, channel_result.output
 
     episode_result = runner.invoke(
@@ -11751,6 +12468,7 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     channel_config = yaml.safe_load(channel_yaml)
     episode_config = yaml.safe_load((episode / "obify.yaml").read_text(encoding="utf-8"))
     channel_readme = (channel / "README.md").read_text(encoding="utf-8")
+    strategy_readme = (channel / "strategy" / "README.md").read_text(encoding="utf-8")
     episode_readme = (episode / "README.md").read_text(encoding="utf-8")
 
     assert "docs/43-agent-preset-snippets.md" in channel_yaml
@@ -11788,8 +12506,13 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     assert "depth_anything_v3" not in channel_config["motion"]["depthflow"]
     assert "scene_executable" not in channel_config["motion"]["depthflow"]
     assert "scene_python" not in channel_config["motion"]["depthflow"]
-    assert channel_config["motion"]["fal"]["model"] == "fal-ai/kling-video/v2.1/master/image-to-video"
-    assert channel_config["motion"]["fal"]["negative_prompt"] == "distorted hands, extra fingers, text, watermark"
+    assert (
+        channel_config["motion"]["fal"]["model"] == "fal-ai/kling-video/v2.1/master/image-to-video"
+    )
+    assert (
+        channel_config["motion"]["fal"]["negative_prompt"]
+        == "distorted hands, extra fingers, text, watermark"
+    )
     assert channel_config["captions"]["enabled"] is True
     assert channel_config["captions"]["highlight"] == {
         "enabled": True,
@@ -11819,8 +12542,14 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     assert channel_config["publish"]["description_template"]["include_sources"] is True
     assert channel_config["publish"]["default_links"] == []
     assert channel_config["publish"]["default_hashtags"] == []
-    assert channel_config["publish"]["pinned_comment_style"]["template"] == "What part of this story stayed with you most?"
-    assert channel_config["publish"]["recurring_cta"] == "Subscribe for more cinematic documentary stories."
+    assert (
+        channel_config["publish"]["pinned_comment_style"]["template"]
+        == "What part of this story stayed with you most?"
+    )
+    assert (
+        channel_config["publish"]["recurring_cta"]
+        == "Subscribe for more cinematic documentary stories."
+    )
 
     assert episode_config["channel_id"] == "hidden-cost"
     assert episode_config["episode_id"] == "why-we-scroll"
@@ -11839,6 +12568,28 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     assert channel_config["agents"]["roles"]["motion_director"] is True
     assert channel_config["agents"]["roles"]["publisher"] is True
     assert channel_config["agents"]["roles"]["opportunity_strategist"] is True
+    assert channel_config["agents"]["timeout_sec"] == 1800.0
+    assert channel_config["agents"]["prompt_cache"] is True
+    assert channel_config["agents"]["motion_director"]["max_parallel_batches"] == 2
+    role_models = channel_config["models"]["creative"]["roles"]
+    assert role_models["plan_director"]["model"] == "gpt-4.1"
+    assert role_models["plan_director"]["max_output_tokens"] == 12_288
+    assert role_models["scene_writer"]["max_output_tokens"] == 12_288
+    assert role_models["visual_director"]["max_output_tokens"] == 8_192
+    assert role_models["publisher"]["max_output_tokens"] == 4_096
+    assert "Let Intelligence Help Choose The Next Video" in channel_readme
+    assert "obify next-video hidden-cost" in channel_readme
+    assert "searches, videos, and channels were checked or reused" in channel_readme
+    assert "retry resumes unfinished work" in channel_readme
+    assert "Start Another Channel From A Niche" in channel_readme
+    assert "obify new-channel" in channel_readme
+    assert "strategy/README.md" in channel_readme
+    assert "obify youtube connect hidden-cost" in channel_readme
+    assert "obify youtube connect hidden-cost" in strategy_readme
+    assert "obify youtube status hidden-cost" in strategy_readme
+    assert "obify youtube disconnect hidden-cost" in strategy_readme
+    assert "obify youtube sync hidden-cost" in strategy_readme
+    assert "rolling 90-day window" in strategy_readme
     assert "upload copy, and thumbnail prompts" in channel_readme
     assert "Make The Video In Four Clear Steps" in channel_readme
     assert "obify publish videos/the-hidden-cost" not in channel_readme
@@ -11915,14 +12666,18 @@ def test_v2_project_settings_expose_caption_config(tmp_path: Path) -> None:
     assert settings["captions"]["highlight"]["mode"] == "all"
 
 
-def test_public_cli_render_runs_through_subtitles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_public_cli_render_runs_through_subtitles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from obify.app.cli import commands as commands_module
 
     episode = tmp_path / "episode-001"
     episode.mkdir()
     captured: dict[str, object] = {}
 
-    def _fake_context_and_options(ctx: click.Context, project: Path, **kwargs) -> tuple[PipelineContext, ProductionPipelineOptions]:
+    def _fake_context_and_options(
+        ctx: click.Context, project: Path, **kwargs
+    ) -> tuple[PipelineContext, ProductionPipelineOptions]:
         del ctx
         captured["context_stop_after"] = kwargs.get("stop_after")
         context = PipelineContext(
@@ -11932,7 +12687,9 @@ def test_public_cli_render_runs_through_subtitles(tmp_path: Path, monkeypatch: p
         )
         return context, ProductionPipelineOptions()
 
-    def _fake_load_required_state(context: PipelineContext, *, command: str, episode: Path) -> PipelineState:
+    def _fake_load_required_state(
+        context: PipelineContext, *, command: str, episode: Path
+    ) -> PipelineState:
         del context, episode
         captured["load_command"] = command
         return PipelineState()
@@ -11964,7 +12721,9 @@ def test_public_cli_render_runs_through_subtitles(tmp_path: Path, monkeypatch: p
             )
         )
 
-    monkeypatch.setattr(commands_module, "_guided_pipeline_context_and_options", _fake_context_and_options)
+    monkeypatch.setattr(
+        commands_module, "_guided_pipeline_context_and_options", _fake_context_and_options
+    )
     monkeypatch.setattr(commands_module, "_load_required_pipeline_state", _fake_load_required_state)
     monkeypatch.setattr(commands_module, "_run_guided_until", _fake_run_guided_until)
 
@@ -12058,18 +12817,21 @@ def test_v2_project_settings_accepts_depthflow_motion_provider(tmp_path: Path) -
     assert settings["motion_capabilities"].runs_locally is True
 
 
-
-
 def test_public_cli_runs_the_pipeline_without_a_v2_namespace(tmp_path: Path) -> None:
     result = CliRunner().invoke(
         public_cli,
-        ["run", str(tmp_path / "episode-001"), "--prompt", "A documentary opening.", "--stop-after", "script"],
+        [
+            "run",
+            str(tmp_path / "episode-001"),
+            "--prompt",
+            "A documentary opening.",
+            "--stop-after",
+            "script",
+        ],
     )
 
     assert result.exit_code == 0, result.output
     assert "stopped after: script" in result.output
-
-
 
 
 def test_v2_creator_review_actions_recommend_plain_next_steps(tmp_path: Path) -> None:
@@ -12083,11 +12845,20 @@ def test_v2_creator_review_actions_recommend_plain_next_steps(tmp_path: Path) ->
                 "status": "needs_creator_review",
                 "episode": "episode-001",
                 "final_output_path": "dist/final.mp4",
-                "review": {"status": "passed", "summary": "Review passed.", "warning_count": 1, "error_count": 0},
+                "review": {
+                    "status": "passed",
+                    "summary": "Review passed.",
+                    "warning_count": 1,
+                    "error_count": 0,
+                },
                 "auto_repair": {"visual_attempt_count": 0, "audio_mix_status": "mixed"},
                 "unresolved_issue_count": 1,
                 "unresolved_issues": [
-                    {"severity": "warning", "category": "audio", "message": "Listen before publishing."}
+                    {
+                        "severity": "warning",
+                        "category": "audio",
+                        "message": "Listen before publishing.",
+                    }
                 ],
             }
         )
@@ -12117,7 +12888,12 @@ def test_public_cli_review_actions_show_creator_commands(tmp_path: Path) -> None
                 "status": "needs_creator_review",
                 "episode": "episode-001",
                 "final_output_path": "dist/final.mp4",
-                "review": {"status": "passed", "summary": "Review passed.", "warning_count": 0, "error_count": 0},
+                "review": {
+                    "status": "passed",
+                    "summary": "Review passed.",
+                    "warning_count": 0,
+                    "error_count": 0,
+                },
                 "auto_repair": {"visual_attempt_count": 1, "audio_mix_status": "mixed"},
                 "unresolved_issue_count": 0,
                 "unresolved_issues": [],
@@ -12208,7 +12984,9 @@ def test_public_cli_plan_omits_redundant_live_progress_banner(
             artifacts={"plan_quality": {"status": "approved"}, "plan_cost": {}},
         )
 
-    monkeypatch.setattr(commands_module, "_guided_pipeline_context_and_options", fake_guided_context)
+    monkeypatch.setattr(
+        commands_module, "_guided_pipeline_context_and_options", fake_guided_context
+    )
     monkeypatch.setattr(commands_module, "_run_guided_until", fake_run_guided_until)
 
     result = CliRunner().invoke(public_cli, ["plan", str(episode)])
@@ -12220,7 +12998,9 @@ def test_public_cli_plan_omits_redundant_live_progress_banner(
     assert "script: 1 segment(s)" in result.output
 
 
-def test_public_cli_review_actions_enable_visual_repair_for_unresolved_visual_issue(tmp_path: Path) -> None:
+def test_public_cli_review_actions_enable_visual_repair_for_unresolved_visual_issue(
+    tmp_path: Path,
+) -> None:
     episode = tmp_path / "episode-001"
     summary_dir = episode / "cache" / "reviews"
     summary_dir.mkdir(parents=True)
@@ -12231,11 +13011,20 @@ def test_public_cli_review_actions_enable_visual_repair_for_unresolved_visual_is
                 "status": "needs_revision",
                 "episode": "episode-001",
                 "final_output_path": "dist/final.mp4",
-                "review": {"status": "failed", "summary": "Review failed.", "warning_count": 0, "error_count": 1},
+                "review": {
+                    "status": "failed",
+                    "summary": "Review failed.",
+                    "warning_count": 0,
+                    "error_count": 1,
+                },
                 "auto_repair": {"visual_attempt_count": 1, "audio_mix_status": "mixed"},
                 "unresolved_issue_count": 1,
                 "unresolved_issues": [
-                    {"severity": "error", "category": "visual", "message": "Visual does not match narration."}
+                    {
+                        "severity": "error",
+                        "category": "visual",
+                        "message": "Visual does not match narration.",
+                    }
                 ],
             }
         )
@@ -12258,7 +13047,9 @@ def test_public_cli_review_approve_wraps_human_approval(
     episode = tmp_path / "episode-001"
     calls: dict[str, object] = {}
 
-    def _fake_write(context: PipelineContext, state: PipelineState, *, decision: str, note: str, policy) -> Path:
+    def _fake_write(
+        context: PipelineContext, state: PipelineState, *, decision: str, note: str, policy
+    ) -> Path:
         calls["decision"] = decision
         calls["note"] = note
         path = context.cache.review_artifact("human-approval")
@@ -12269,7 +13060,11 @@ def test_public_cli_review_approve_wraps_human_approval(
     monkeypatch.setattr(commands_module, "_v2_project_settings", lambda project: {})
     monkeypatch.setattr(commands_module, "load_state_from_plans", lambda context: PipelineState())
     monkeypatch.setattr(commands_module, "write_human_approval", _fake_write)
-    monkeypatch.setattr(commands_module, "_print_publish_gate_summary", lambda context: commands_module.click.echo("publish gate: ok"))
+    monkeypatch.setattr(
+        commands_module,
+        "_print_publish_gate_summary",
+        lambda context: commands_module.click.echo("publish gate: ok"),
+    )
 
     result = CliRunner().invoke(
         public_cli,
@@ -12290,7 +13085,9 @@ def test_public_cli_review_request_revision_wraps_human_approval(
     episode = tmp_path / "episode-001"
     calls: dict[str, object] = {}
 
-    def _fake_write(context: PipelineContext, state: PipelineState, *, decision: str, note: str, policy) -> Path:
+    def _fake_write(
+        context: PipelineContext, state: PipelineState, *, decision: str, note: str, policy
+    ) -> Path:
         calls["decision"] = decision
         calls["note"] = note
         path = context.cache.review_artifact("human-approval")
@@ -12340,7 +13137,9 @@ def test_public_cli_research_import_and_inspect_persist_dossier(tmp_path: Path) 
     assert "research imported: episode-001" in imported.output
     assert "source grounding ready: true" in imported.output
     assert "path: cache/plans/research-dossier.json" in imported.output
-    persisted = json.loads((episode / "cache" / "plans" / "research-dossier.json").read_text(encoding="utf-8"))
+    persisted = json.loads(
+        (episode / "cache" / "plans" / "research-dossier.json").read_text(encoding="utf-8")
+    )
     assert persisted["topic"] == "The Dry Brook"
     assert persisted["metadata"]["source"] == "manual_import"
 
@@ -12357,8 +13156,7 @@ def test_public_cli_research_import_reports_source_grounding_issues(tmp_path: Pa
     episode = tmp_path / "episode-001"
     source = tmp_path / "research.yaml"
     source.write_text(
-        "topic: The Dry Brook\n"
-        "summary: Notes without source trail.\n",
+        "topic: The Dry Brook\nsummary: Notes without source trail.\n",
         encoding="utf-8",
     )
 
@@ -12379,7 +13177,11 @@ def test_v2_manual_research_provider_reuses_persisted_dossier(tmp_path: Path) ->
         ResearchDossier(
             topic="The Dry Brook",
             sources=(ResearchSource(source_id="src-001", title="1 Kings 17"),),
-            claims=(ResearchClaim(claim_id="claim-001", text="The brook dried up.", source_ids=("src-001",)),),
+            claims=(
+                ResearchClaim(
+                    claim_id="claim-001", text="The brook dried up.", source_ids=("src-001",)
+                ),
+            ),
             metadata={"source": "manual_import"},
         ),
     )
@@ -12446,7 +13248,9 @@ def test_v2_tavily_research_provider_calls_injected_search_client(tmp_path: Path
         settings={"title": "The Dry Brook", "prompt": "Research Elijah and the brook Cherith."},
     )
 
-    dossier = TavilyResearchProvider(api_key="tvly-test", search_client=_fake_search).research(context, PipelineState())
+    dossier = TavilyResearchProvider(api_key="tvly-test", search_client=_fake_search).research(
+        context, PipelineState()
+    )
 
     assert dossier is not None
     assert dossier.sources[0].url == "https://example.test/source"
@@ -12542,7 +13346,11 @@ def test_v2_gpt_researcher_provider_calls_injected_researcher(tmp_path: Path) ->
     source_state = PipelineState().with_research(
         ResearchDossier(
             topic="Discovery",
-            sources=(ResearchSource(source_id="src-001", title="Prior", url="https://example.test/prior"),),
+            sources=(
+                ResearchSource(
+                    source_id="src-001", title="Prior", url="https://example.test/prior"
+                ),
+            ),
             metadata={"provider": "tavily", "status": "needs_synthesis"},
         )
     )
@@ -12695,7 +13503,9 @@ def test_v2_gpt_researcher_provider_captures_noisy_provider_output(
     assert artifact["captured_log_path"] == "cache/logs/gpt-researcher-output.log"
 
 
-def test_v2_gpt_researcher_provider_shapes_producer_brief_into_evidence_query(tmp_path: Path) -> None:
+def test_v2_gpt_researcher_provider_shapes_producer_brief_into_evidence_query(
+    tmp_path: Path,
+) -> None:
     calls: list[dict] = []
 
     class _FakeResearcher:
@@ -12731,8 +13541,13 @@ def test_v2_gpt_researcher_provider_shapes_producer_brief_into_evidence_query(tm
 
     assert dossier is not None
     assert calls[0]["report_type"] == "deep"
-    assert calls[0]["query"].startswith("Research source-backed factual evidence for the episode concept: The Vanishing Village")
-    assert "Do not assume the episode title is the name of a real person, place, or event" in calls[0]["query"]
+    assert calls[0]["query"].startswith(
+        "Research source-backed factual evidence for the episode concept: The Vanishing Village"
+    )
+    assert (
+        "Do not assume the episode title is the name of a real person, place, or event"
+        in calls[0]["query"]
+    )
     assert "Producer premise to fact-check" in calls[0]["query"]
     assert "Create a cinematic documentary" not in calls[0]["query"]
 
@@ -12760,7 +13575,9 @@ def test_v2_research_normalizer_converts_tavily_discovery_to_ready_dossier() -> 
     assert normalized.sources[0].source_id == "src-001"
     assert normalized.claims[0].status == "verified"
     assert normalized.claims[0].source_ids == ("src-001",)
-    assert normalized.claims[0].text == "Elijah is told to hide by the brook Cherith during a drought."
+    assert (
+        normalized.claims[0].text == "Elijah is told to hide by the brook Cherith during a drought."
+    )
     assert research_validation_issues(normalized, required=True) == ()
 
 
@@ -12861,7 +13678,9 @@ def test_v2_research_normalizer_skips_production_report_sentences_and_cleans_sou
     assert normalized.claims[0].source_ids == ("archive-film",)
 
 
-def test_v2_research_normalizer_rejects_working_title_entity_claims_without_source_support() -> None:
+def test_v2_research_normalizer_rejects_working_title_entity_claims_without_source_support() -> (
+    None
+):
     dossier = ResearchDossier(
         topic="The Vanishing Village",
         summary=(
@@ -12951,7 +13770,9 @@ def test_public_cli_research_discover_persists_tavily_dossier(
     monkeypatch.setattr(
         commands_module,
         "project_settings",
-        lambda ctx: Settings(providers=ProviderSettings(tavily=TavilySettings(api_key="tvly-test"))),
+        lambda ctx: Settings(
+            providers=ProviderSettings(tavily=TavilySettings(api_key="tvly-test"))
+        ),
     )
 
     result = CliRunner().invoke(
@@ -12975,7 +13796,9 @@ def test_public_cli_research_discover_persists_tavily_dossier(
     assert "source grounding ready: false" in result.output
     assert "required research dossier has no claims" in result.output
     assert "next: obify research deep <episode>" in result.output
-    persisted = json.loads((episode / "cache" / "plans" / "research-dossier.json").read_text(encoding="utf-8"))
+    persisted = json.loads(
+        (episode / "cache" / "plans" / "research-dossier.json").read_text(encoding="utf-8")
+    )
     assert persisted["metadata"]["provider"] == "tavily"
 
 
@@ -13004,12 +13827,16 @@ def test_public_cli_research_normalize_persists_ready_dossier(tmp_path: Path) ->
     assert "status: ready" in result.output
     assert "source grounding ready: true" in result.output
     assert "next: obify produce <episode>" in result.output
-    persisted = json.loads((episode / "cache" / "plans" / "research-dossier.json").read_text(encoding="utf-8"))
+    persisted = json.loads(
+        (episode / "cache" / "plans" / "research-dossier.json").read_text(encoding="utf-8")
+    )
     assert persisted["metadata"]["status"] == "ready"
     assert persisted["claims"][0]["source_ids"] == ["src-001"]
 
 
-def test_public_cli_research_inspect_recommends_normalize_for_intermediate_dossier(tmp_path: Path) -> None:
+def test_public_cli_research_inspect_recommends_normalize_for_intermediate_dossier(
+    tmp_path: Path,
+) -> None:
     episode = tmp_path / "episode-001"
     context = PipelineContext(project_root=episode, episode_id=episode.name)
     context.manifests.write_json(
@@ -13153,8 +13980,12 @@ def test_public_cli_research_deep_persists_gpt_researcher_intermediate(
     assert "research deep artifact: episode-001" in result.output
     assert "status: needs_normalization" in result.output
     assert "source grounding ready: false" in result.output
-    assert "next: normalize this deep research into a publish-ready ResearchDossier" in result.output
-    persisted = json.loads((episode / "cache" / "plans" / "research-dossier.json").read_text(encoding="utf-8"))
+    assert (
+        "next: normalize this deep research into a publish-ready ResearchDossier" in result.output
+    )
+    persisted = json.loads(
+        (episode / "cache" / "plans" / "research-dossier.json").read_text(encoding="utf-8")
+    )
     assert persisted["metadata"]["provider"] == "gpt_researcher"
     assert persisted["metadata"]["status"] == "needs_normalization"
 
@@ -13171,7 +14002,7 @@ def test_v2_research_provider_uses_nested_model_and_research_settings() -> None:
                     "reasoning": "gpt-5.4",
                     "synthesis": "gpt-5.4",
                     "embedding": "text-embedding-3-small",
-                }
+                },
             },
             "research": {
                 "engine": "gpt_researcher",
@@ -13258,7 +14089,11 @@ def test_public_cli_inspect_summarizes_provider_acceptance_status(tmp_path: Path
         context.cache.plan_artifact("asset-plan"),
         {
             "assets": [
-                {"asset_id": "visual-001", "kind": "image", "metadata": {"provider": "fal", "placeholder": False}},
+                {
+                    "asset_id": "visual-001",
+                    "kind": "image",
+                    "metadata": {"provider": "fal", "placeholder": False},
+                },
                 {
                     "asset_id": "sound-music-001",
                     "kind": "music",
@@ -13277,8 +14112,14 @@ def test_public_cli_inspect_summarizes_provider_acceptance_status(tmp_path: Path
     context.manifests.write_json(
         context.cache.plan_artifact("visual-quality-plan"),
         {
-            "decisions": [{"asset_id": "visual-001", "status": "approved", "reason": "Looks good."}],
-            "metadata": {"reviewer": "openai_vision", "repair_attempt_count": 0, "selected_asset_ids": {}},
+            "decisions": [
+                {"asset_id": "visual-001", "status": "approved", "reason": "Looks good."}
+            ],
+            "metadata": {
+                "reviewer": "openai_vision",
+                "repair_attempt_count": 0,
+                "selected_asset_ids": {},
+            },
         },
     )
     context.manifests.write_json(
@@ -13299,8 +14140,20 @@ def test_public_cli_inspect_summarizes_provider_acceptance_status(tmp_path: Path
                 }
             ],
             "requests": [],
-            "results": [{"clip_id": "clip-001", "request_id": "motion-request-001", "provider": "fal", "output_path": "cache/motion/clips/clip-001.motion.mp4", "status": "rendered"}],
-            "metadata": {"motion_render_reused_count": 2, "motion_render_new_count": 1, "motion_render_failed_count": 0},
+            "results": [
+                {
+                    "clip_id": "clip-001",
+                    "request_id": "motion-request-001",
+                    "provider": "fal",
+                    "output_path": "cache/motion/clips/clip-001.motion.mp4",
+                    "status": "rendered",
+                }
+            ],
+            "metadata": {
+                "motion_render_reused_count": 2,
+                "motion_render_new_count": 1,
+                "motion_render_failed_count": 0,
+            },
         },
     )
     context.manifests.write_json(
@@ -13370,14 +14223,23 @@ def test_public_cli_inspect_summarizes_provider_acceptance_status(tmp_path: Path
 
     assert result.exit_code == 0, result.output
     assert "provider assets: total=3 placeholders=0" in result.output
-    assert "visual quality: decisions=1 statuses=approved=1 reviewer=openai_vision repairs=0 selected_repairs=0" in result.output
-    assert "motion: provider=fal engine=cloud clips=1 ready=1 failed=0 outputs=rendered=1 reused=2 new=1 render_failed=0" in result.output
+    assert (
+        "visual quality: decisions=1 statuses=approved=1 reviewer=openai_vision repairs=0 selected_repairs=0"
+        in result.output
+    )
+    assert (
+        "motion: provider=fal engine=cloud clips=1 ready=1 failed=0 outputs=rendered=1 reused=2 new=1 render_failed=0"
+        in result.output
+    )
     assert "motion quality: status=passed checked=1 failed=0 issues=-" in result.output
     assert "audio mix: status=mixed inputs=3 kinds=music=1, sfx=1, voiceover=1" in result.output
     assert "review: passed - Review passed with 0 warning(s)." in result.output
     assert "upload package: ready - cache/plans/publish-package.json" in result.output
     assert "upload title: Provider Acceptance Upload" in result.output
-    assert "publish gate: status=publish_approved final=publish_ready technical=true creative=true publishable=true" in result.output
+    assert (
+        "publish gate: status=publish_approved final=publish_ready technical=true creative=true publishable=true"
+        in result.output
+    )
 
 
 def test_public_cli_acceptance_clean_requires_zero_warning_review(
@@ -13388,7 +14250,9 @@ def test_public_cli_acceptance_clean_requires_zero_warning_review(
     channel = tmp_path / "provider-acceptance"
     episode = channel / "videos" / "episode-004"
     episode.mkdir(parents=True)
-    (episode / "obify.yaml").write_text("title: Acceptance\nprompt: Clean fixture.\n", encoding="utf-8")
+    (episode / "obify.yaml").write_text(
+        "title: Acceptance\nprompt: Clean fixture.\n", encoding="utf-8"
+    )
 
     def _fake_settings(project: Path, **kwargs) -> dict:
         return {"title": project.name, "prompt": "Clean fixture.", "production_mode": "ffmpeg"}
@@ -13420,7 +14284,9 @@ def test_public_cli_acceptance_clean_can_approve_after_zero_warning_review(
     channel = tmp_path / "provider-acceptance"
     episode = channel / "videos" / "episode-004"
     episode.mkdir(parents=True)
-    (episode / "obify.yaml").write_text("title: Acceptance\nprompt: Clean fixture.\n", encoding="utf-8")
+    (episode / "obify.yaml").write_text(
+        "title: Acceptance\nprompt: Clean fixture.\n", encoding="utf-8"
+    )
     final_path = episode / "dist" / "final.mp4"
     final_path.parent.mkdir()
     final_path.write_bytes(b"final")
@@ -13435,7 +14301,10 @@ def test_public_cli_acceptance_clean_can_approve_after_zero_warning_review(
         )
         context.manifests.write_json(
             context.cache.plan_artifact("assembly-plan"),
-            {"segment_paths": ("cache/renders/scene-001.ffmpeg.mp4",), "output_path": "dist/final.mp4"},
+            {
+                "segment_paths": ("cache/renders/scene-001.ffmpeg.mp4",),
+                "output_path": "dist/final.mp4",
+            },
         )
         context.manifests.write_json(
             context.cache.plan_artifact("review-report"),
@@ -13451,7 +14320,9 @@ def test_public_cli_acceptance_clean_can_approve_after_zero_warning_review(
     monkeypatch.setattr(commands_module, "_v2_project_settings", _fake_settings)
     monkeypatch.setattr(commands_module, "run_production_pipeline", _fake_run)
 
-    result = CliRunner().invoke(public_cli, ["acceptance", "clean", str(channel), "--approve", "--note", "Approved."])
+    result = CliRunner().invoke(
+        public_cli, ["acceptance", "clean", str(channel), "--approve", "--note", "Approved."]
+    )
 
     assert result.exit_code == 0, result.output
     assert "run: completed assembly=dist/final.mp4" in result.output
@@ -13475,9 +14346,13 @@ def test_public_cli_acceptance_fal_upload_uses_configured_key_and_masks_output(
         calls.append({"api_key": self.api_key, "reference_image": reference_image})
         return "https://fal.example/private-reference-token"
 
-    monkeypatch.setattr(commands_module.FalSdkImageClient, "check_reference_upload", _fake_check_reference_upload)
+    monkeypatch.setattr(
+        commands_module.FalSdkImageClient, "check_reference_upload", _fake_check_reference_upload
+    )
 
-    result = CliRunner().invoke(public_cli, ["--settings", str(settings), "acceptance", "fal-upload", str(reference)])
+    result = CliRunner().invoke(
+        public_cli, ["--settings", str(settings), "acceptance", "fal-upload", str(reference)]
+    )
 
     assert result.exit_code == 0, result.output
     assert calls == [{"api_key": "fal-test-secret-1234", "reference_image": reference.as_posix()}]
@@ -13491,17 +14366,13 @@ def test_public_cli_acceptance_fal_upload_uses_configured_key_and_masks_output(
 def test_v2_settings_loads_tavily_provider_key(tmp_path: Path) -> None:
     settings_path = tmp_path / "settings.yaml"
     settings_path.write_text(
-        "providers:\n"
-        "  tavily:\n"
-        "    api_key: tvly-test-secret\n",
+        "providers:\n  tavily:\n    api_key: tvly-test-secret\n",
         encoding="utf-8",
     )
 
     settings = load_settings(settings_path)
 
     assert settings.providers.tavily.api_key == "tvly-test-secret"
-
-
 
 
 def test_public_cli_pilot_run_requires_zero_warning_review_by_default(
@@ -13511,7 +14382,9 @@ def test_public_cli_pilot_run_requires_zero_warning_review_by_default(
 
     episode = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-pilot"
     episode.mkdir(parents=True)
-    (episode / "obify.yaml").write_text("title: Pilot\nprompt: Real channel pilot.\n", encoding="utf-8")
+    (episode / "obify.yaml").write_text(
+        "title: Pilot\nprompt: Real channel pilot.\n", encoding="utf-8"
+    )
 
     def _fake_settings(project: Path, **kwargs) -> dict:
         return {
@@ -13546,11 +14419,7 @@ def test_public_cli_pilot_run_research_backed_requires_normalized_research(tmp_p
     episode = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-pilot"
     episode.mkdir(parents=True)
     (episode / "obify.yaml").write_text(
-        "title: Pilot\n"
-        "prompt: Research-backed pilot.\n"
-        "generation:\n"
-        "  voice:\n"
-        "    enabled: false\n",
+        "title: Pilot\nprompt: Research-backed pilot.\ngeneration:\n  voice:\n    enabled: false\n",
         encoding="utf-8",
     )
 
@@ -13559,7 +14428,9 @@ def test_public_cli_pilot_run_research_backed_requires_normalized_research(tmp_p
     assert result.exit_code == 1
     assert "research-backed pilot: blocked" in result.output
     assert "pilot failed: normalized source-grounded research is required" in result.output
-    report = json.loads((episode / "cache" / "reviews" / "research-backed-pilot.json").read_text(encoding="utf-8"))
+    report = json.loads(
+        (episode / "cache" / "reviews" / "research-backed-pilot.json").read_text(encoding="utf-8")
+    )
     assert report["status"] == "blocked"
     assert report["research_missing_policy"] == "block"
     assert report["research_need"] == "standard"
@@ -13573,11 +14444,7 @@ def test_public_cli_pilot_run_research_backed_sets_source_grounding_policy(
     episode = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-pilot"
     episode.mkdir(parents=True)
     (episode / "obify.yaml").write_text(
-        "title: Pilot\n"
-        "prompt: Research-backed pilot.\n"
-        "generation:\n"
-        "  voice:\n"
-        "    enabled: false\n",
+        "title: Pilot\nprompt: Research-backed pilot.\ngeneration:\n  voice:\n    enabled: false\n",
         encoding="utf-8",
     )
     context = PipelineContext(project_root=episode, episode_id=episode.name)
@@ -13588,7 +14455,11 @@ def test_public_cli_pilot_run_research_backed_sets_source_grounding_policy(
                 topic="Research-backed pilot",
                 summary="A source-grounded pilot dossier.",
                 sources=(ResearchSource(source_id="src-001", title="Source"),),
-                claims=(ResearchClaim(claim_id="claim-001", text="Supported claim.", source_ids=("src-001",)),),
+                claims=(
+                    ResearchClaim(
+                        claim_id="claim-001", text="Supported claim.", source_ids=("src-001",)
+                    ),
+                ),
                 metadata={"status": "ready"},
             )
         ),
@@ -13627,7 +14498,9 @@ def test_public_cli_pilot_run_can_approve_after_zero_warning_review(
 
     episode = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-pilot"
     episode.mkdir(parents=True)
-    (episode / "obify.yaml").write_text("title: Pilot\nprompt: Real channel pilot.\n", encoding="utf-8")
+    (episode / "obify.yaml").write_text(
+        "title: Pilot\nprompt: Real channel pilot.\n", encoding="utf-8"
+    )
     final_path = episode / "dist" / "final.mp4"
     final_path.parent.mkdir()
     final_path.write_bytes(b"final")
@@ -13646,7 +14519,10 @@ def test_public_cli_pilot_run_can_approve_after_zero_warning_review(
         )
         context.manifests.write_json(
             context.cache.plan_artifact("assembly-plan"),
-            {"segment_paths": ("cache/renders/scene-001.ffmpeg.mp4",), "output_path": "dist/final.mp4"},
+            {
+                "segment_paths": ("cache/renders/scene-001.ffmpeg.mp4",),
+                "output_path": "dist/final.mp4",
+            },
         )
         context.manifests.write_json(
             context.cache.plan_artifact("review-report"),
@@ -13662,7 +14538,9 @@ def test_public_cli_pilot_run_can_approve_after_zero_warning_review(
     monkeypatch.setattr(commands_module, "_v2_project_settings", _fake_settings)
     monkeypatch.setattr(commands_module, "run_production_pipeline", _fake_run)
 
-    result = CliRunner().invoke(public_cli, ["pilot", "run", str(episode), "--approve", "--note", "Pilot approved."])
+    result = CliRunner().invoke(
+        public_cli, ["pilot", "run", str(episode), "--approve", "--note", "Pilot approved."]
+    )
 
     assert result.exit_code == 0, result.output
     assert "pilot:" in result.output
@@ -13681,7 +14559,9 @@ def test_proof_video_gate_passes_only_with_full_publish_ready_contract(tmp_path:
     state = _proof_video_state(duration_sec=420.0)
 
     PipelineStatePersistence().persist(context, state, stage_name="review")
-    write_human_approval(context, state, decision="approve_with_notes", note="Watched and approved.")
+    write_human_approval(
+        context, state, decision="approve_with_notes", note="Watched and approved."
+    )
 
     report = evaluate_proof_video_gate(context)
 
@@ -13700,7 +14580,9 @@ def test_proof_video_gate_rejects_short_technical_pilot(tmp_path: Path) -> None:
     state = _proof_video_state(duration_sec=26.8)
 
     PipelineStatePersistence().persist(context, state, stage_name="review")
-    write_human_approval(context, state, decision="approve_with_notes", note="Technical pilot approved.")
+    write_human_approval(
+        context, state, decision="approve_with_notes", note="Technical pilot approved."
+    )
 
     report = evaluate_proof_video_gate(context)
 
@@ -13736,7 +14618,9 @@ def test_proof_video_gate_rejects_placeholder_visuals_and_missing_audio_mix(tmp_
     )
 
     PipelineStatePersistence().persist(context, state, stage_name="review")
-    write_human_approval(context, state, decision="approve_with_notes", note="Watched and approved.")
+    write_human_approval(
+        context, state, decision="approve_with_notes", note="Watched and approved."
+    )
 
     report = evaluate_proof_video_gate(context)
 
@@ -13755,7 +14639,9 @@ def test_public_cli_proof_video_reports_gate_failures(tmp_path: Path) -> None:
     context = PipelineContext(project_root=episode, episode_id="episode-pilot")
     state = _proof_video_state(duration_sec=26.8)
     PipelineStatePersistence().persist(context, state, stage_name="review")
-    write_human_approval(context, state, decision="approve_with_notes", note="Technical pilot approved.")
+    write_human_approval(
+        context, state, decision="approve_with_notes", note="Technical pilot approved."
+    )
 
     result = CliRunner().invoke(public_cli, ["proof", "video", str(episode)])
 
@@ -13773,7 +14659,9 @@ def test_public_cli_proof_video_writes_media_review_report(tmp_path: Path) -> No
     context = PipelineContext(project_root=episode, episode_id="episode-proof")
     state = _proof_video_state(duration_sec=420.0)
     PipelineStatePersistence().persist(context, state, stage_name="review")
-    write_human_approval(context, state, decision="approve_with_notes", note="Watched and approved.")
+    write_human_approval(
+        context, state, decision="approve_with_notes", note="Watched and approved."
+    )
 
     result = CliRunner().invoke(public_cli, ["proof", "video", str(episode)])
 
@@ -13783,7 +14671,9 @@ def test_public_cli_proof_video_writes_media_review_report(tmp_path: Path) -> No
     assert "visual quality: present" in result.output
     assert "audio mix: mixed" in result.output
     assert "proof report: cache/reviews/proof-video.json" in result.output
-    report = json.loads((episode / "cache" / "reviews" / "proof-video.json").read_text(encoding="utf-8"))
+    report = json.loads(
+        (episode / "cache" / "reviews" / "proof-video.json").read_text(encoding="utf-8")
+    )
     assert report["status"] == "passed"
     assert report["metadata"]["media"]["real_visual_asset_count"] == 1
     assert report["metadata"]["audio_mix"]["status"] == "mixed"
@@ -13850,7 +14740,9 @@ def test_public_cli_proof_assembly_dry_run_reuses_external_visual(tmp_path: Path
     assert "proof assembly dry-run: ready_for_provider_render" in result.output
     assert "visual media: real=1 placeholder=0 imported=1 cached=0" in result.output
     assert "asset decisions: import=1 generate=0 cache=0 blocked=0" in result.output
-    report = json.loads((episode / "cache" / "reviews" / "proof-assembly-dry-run.json").read_text(encoding="utf-8"))
+    report = json.loads(
+        (episode / "cache" / "reviews" / "proof-assembly-dry-run.json").read_text(encoding="utf-8")
+    )
     assert report["status"] == "ready_for_provider_render"
     assert report["media"]["imported_visual_asset_count"] == 1
     assert report["source_paths"] == [source.as_posix()]
@@ -13862,8 +14754,7 @@ def test_public_cli_proof_assembly_dry_run_blocks_without_external_visual(tmp_pa
     episode = tmp_path / "channels" / "history" / "videos" / "episode-proof"
     episode.mkdir(parents=True)
     (episode / "obify.yaml").write_text(
-        "title: Elijah And The Dry Brook\n"
-        "prompt: Elijah waits beside a dry brook.\n",
+        "title: Elijah And The Dry Brook\nprompt: Elijah waits beside a dry brook.\n",
         encoding="utf-8",
     )
 
@@ -13872,7 +14763,9 @@ def test_public_cli_proof_assembly_dry_run_blocks_without_external_visual(tmp_pa
     assert result.exit_code == 1
     assert "proof assembly dry-run: blocked" in result.output
     assert "No external or existing visual media was selected before generation." in result.output
-    report = json.loads((episode / "cache" / "reviews" / "proof-assembly-dry-run.json").read_text(encoding="utf-8"))
+    report = json.loads(
+        (episode / "cache" / "reviews" / "proof-assembly-dry-run.json").read_text(encoding="utf-8")
+    )
     assert report["status"] == "blocked"
     assert report["media"]["placeholder_visual_asset_count"] == 1
     assert report["asset_decisions"]["generate_count"] == 1
@@ -14026,8 +14919,6 @@ def _proof_video_state(duration_sec: float) -> PipelineState:
     )
 
 
-
-
 class _RecordingFalImageClient:
     def __init__(self) -> None:
         self.calls: list[dict] = []
@@ -14148,7 +15039,9 @@ def test_v2_character_registry_accepts_phase_one_contract_fields(tmp_path: Path)
     assert profile.reference_images == (reference.resolve().as_posix(),)
 
 
-def test_v2_character_registry_infers_needs_reference_status_for_unapproved_locked_character(tmp_path: Path) -> None:
+def test_v2_character_registry_infers_needs_reference_status_for_unapproved_locked_character(
+    tmp_path: Path,
+) -> None:
     from obify.characters.registry import load_character_registry
 
     registry = load_character_registry(tmp_path, {"characters": {"viewer": {"lock": "high"}}})
@@ -14323,7 +15216,9 @@ def test_v2_character_registry_rejects_missing_manual_reference_images(tmp_path:
         )
 
 
-def test_v2_character_reference_stage_regenerates_deleted_generated_references(tmp_path: Path) -> None:
+def test_v2_character_reference_stage_regenerates_deleted_generated_references(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
@@ -14345,7 +15240,15 @@ def test_v2_character_reference_stage_regenerates_deleted_generated_references(t
             }
         },
     )
-    existing = context.project.root / "cache" / "assets" / "characters" / "elijah" / "v1" / "reference-02.png"
+    existing = (
+        context.project.root
+        / "cache"
+        / "assets"
+        / "characters"
+        / "elijah"
+        / "v1"
+        / "reference-02.png"
+    )
     existing.parent.mkdir(parents=True)
     existing.write_bytes(b"reference-02")
     state = PipelineState(
@@ -14369,7 +15272,15 @@ def test_v2_character_reference_stage_regenerates_deleted_generated_references(t
         if item == "elijah"
     )
     assert profile == "elijah"
-    regenerated = context.project.root / "cache" / "assets" / "characters" / "elijah" / "v1" / "reference-01.png"
+    regenerated = (
+        context.project.root
+        / "cache"
+        / "assets"
+        / "characters"
+        / "elijah"
+        / "v1"
+        / "reference-01.png"
+    )
     assert regenerated.exists()
     assert existing.exists()
     assert referenced.artifacts["character_reference"]["generated_character_ids"] == ("elijah",)
@@ -14378,7 +15289,9 @@ def test_v2_character_reference_stage_regenerates_deleted_generated_references(t
     assert stored["reference_images"] == (regenerated.as_posix(), existing.as_posix())
 
 
-def test_v2_character_reference_stage_does_not_regenerate_rejected_character(tmp_path: Path) -> None:
+def test_v2_character_reference_stage_does_not_regenerate_rejected_character(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
@@ -14410,10 +15323,20 @@ def test_v2_character_reference_stage_does_not_regenerate_rejected_character(tmp
     referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(context, state)
 
     assert referenced.artifacts["character_reference"]["generated_count"] == 0
-    assert not (context.project.root / "cache" / "assets" / "characters" / "elijah" / "v1" / "reference-01.png").exists()
+    assert not (
+        context.project.root
+        / "cache"
+        / "assets"
+        / "characters"
+        / "elijah"
+        / "v1"
+        / "reference-01.png"
+    ).exists()
 
 
-def test_v2_continuity_stage_prunes_deleted_references_from_cached_reference_plan(tmp_path: Path) -> None:
+def test_v2_continuity_stage_prunes_deleted_references_from_cached_reference_plan(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
     context.ensure_structure()
     context.manifests.write_json(
@@ -14428,7 +15351,15 @@ def test_v2_continuity_stage_prunes_deleted_references_from_cached_reference_pla
                     "source": "generated_reference",
                     "approved": True,
                     "reference_images": (
-                        (context.project.root / "cache" / "assets" / "characters" / "elijah" / "v1" / "reference-01.png").as_posix(),
+                        (
+                            context.project.root
+                            / "cache"
+                            / "assets"
+                            / "characters"
+                            / "elijah"
+                            / "v1"
+                            / "reference-01.png"
+                        ).as_posix(),
                     ),
                     "reference_set_id": "elijah-generated-reference",
                 },
@@ -14452,7 +15383,9 @@ def test_v2_continuity_stage_prunes_deleted_references_from_cached_reference_pla
         ContinuityStage().run(context, state)
 
 
-def test_v2_character_planning_stage_detects_episode_cast_before_reference_generation(tmp_path: Path) -> None:
+def test_v2_character_planning_stage_detects_episode_cast_before_reference_generation(
+    tmp_path: Path,
+) -> None:
     channel = tmp_path / "channels" / "money-without-borders"
     episode = channel / "videos" / "episode-001"
     viewer_reference = channel / "assets" / "characters" / "viewer" / "v1" / "front.png"
@@ -14508,14 +15441,19 @@ def test_v2_character_planning_stage_detects_episode_cast_before_reference_gener
                     kind="image",
                     scene_id="scene-001",
                     prompt="Viewer and bank clerk at a bank counter.",
-                    metadata={"clip_id": "scene-001-clip-01", "character_ids": ("viewer", "bank_clerk")},
+                    metadata={
+                        "clip_id": "scene-001-clip-01",
+                        "character_ids": ("viewer", "bank_clerk"),
+                    },
                 ),
             )
         ),
     )
 
     planned = CharacterPlanningStage().run(context, state)
-    referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(context, planned)
+    referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(
+        context, planned
+    )
     guarded = ContinuityStage().run(context, referenced)
 
     registry_payload = planned.artifacts["character_registry"]
@@ -14527,7 +15465,10 @@ def test_v2_character_planning_stage_detects_episode_cast_before_reference_gener
     assert characters["bank_clerk"].status == "needs_reference"
     assert registry_payload["metadata"]["detected_character_ids"] == ("bank_clerk",)
     appearances = planned.artifacts["character_appearances"]["appearances"]
-    assert any(item.character_id == "bank_clerk" and item.request_id == "visual-001" for item in appearances)
+    assert any(
+        item.character_id == "bank_clerk" and item.request_id == "visual-001"
+        for item in appearances
+    )
     assert (episode / "cache" / "plans" / "character-registry.json").exists()
     assert (episode / "cache" / "plans" / "character-appearances.json").exists()
     assert referenced.artifacts["character_reference"]["generated_character_ids"] == ("bank_clerk",)
@@ -14553,7 +15494,9 @@ def test_v2_character_reference_stage_skips_generic_detected_characters(tmp_path
     )
 
     planned = CharacterPlanningStage().run(context, state)
-    referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(context, planned)
+    referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(
+        context, planned
+    )
 
     registry_payload = planned.artifacts["character_registry"]
     characters = {item.character_id: item for item in registry_payload["characters"]}
@@ -14562,7 +15505,9 @@ def test_v2_character_reference_stage_skips_generic_detected_characters(tmp_path
     assert referenced.artifacts["character_reference"]["generated_count"] == 0
 
 
-def test_v2_character_planning_ignores_reserved_scope_words_as_character_ids(tmp_path: Path) -> None:
+def test_v2_character_planning_ignores_reserved_scope_words_as_character_ids(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
@@ -14590,7 +15535,9 @@ def test_v2_character_planning_ignores_reserved_scope_words_as_character_ids(tmp
     assert tuple(item.character_id for item in appearances) == ("viewer",)
 
 
-def test_v2_character_planning_stage_projects_clip_appearances_to_visual_requests(tmp_path: Path) -> None:
+def test_v2_character_planning_stage_projects_clip_appearances_to_visual_requests(
+    tmp_path: Path,
+) -> None:
     channel = tmp_path / "channels" / "money-without-borders"
     episode = channel / "videos" / "episode-001"
     viewer_reference = channel / "assets" / "characters" / "viewer" / "v1" / "front.png"
@@ -14653,7 +15600,9 @@ def test_v2_character_planning_stage_projects_clip_appearances_to_visual_request
     )
 
     planned = CharacterPlanningStage().run(context, state)
-    referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(context, planned)
+    referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(
+        context, planned
+    )
     guarded = ContinuityStage().run(context, referenced)
 
     planned_request = planned.assets.requests[0]  # type: ignore[union-attr]
@@ -14670,7 +15619,10 @@ def test_v2_character_planning_stage_projects_clip_appearances_to_visual_request
     assert planned_request.metadata["character_appearance_sources"] == ("clip",)
     assert referenced.artifacts["character_reference"]["generated_character_ids"] == ("bank_clerk",)
     guarded_request = guarded.assets.requests[0]  # type: ignore[union-attr]
-    assert guarded_request.metadata["reference_set_ids"] == ("viewer-v1", "bank_clerk-generated-reference")
+    assert guarded_request.metadata["reference_set_ids"] == (
+        "viewer-v1",
+        "bank_clerk-generated-reference",
+    )
     assert guarded_request.metadata["continuity_character_prominence"] == {
         "viewer": "primary",
         "bank_clerk": "primary",
@@ -14737,7 +15689,9 @@ def test_v2_continuity_stage_reapplies_existing_bindings_to_asset_requests(tmp_p
     assert "Character reference rule:" in (request.prompt or "")
 
 
-def test_v2_continuity_stage_infers_character_plan_from_clips_and_binds_requests(tmp_path: Path) -> None:
+def test_v2_continuity_stage_infers_character_plan_from_clips_and_binds_requests(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
     state = PipelineState(
         script=ScriptPlan(
@@ -14908,7 +15862,13 @@ def test_v2_visual_stage_carries_promise_alignment_to_requests(tmp_path: Path) -
                 scene_id="scene-001",
                 title="The receipt",
                 narration="The receipt shows the missing money.",
-                beats=(SceneBeat(beat_id="beat-001", purpose="hook", description="Receipt beside phone bank balance"),),
+                beats=(
+                    SceneBeat(
+                        beat_id="beat-001",
+                        purpose="hook",
+                        description="Receipt beside phone bank balance",
+                    ),
+                ),
             ),
         ),
     )
@@ -14916,8 +15876,15 @@ def test_v2_visual_stage_carries_promise_alignment_to_requests(tmp_path: Path) -
     result = VisualStage().run(context, state)
 
     assert result.assets is not None
-    assert result.assets.metadata["promise_alignment"]["visual_click_object"] == creative_brief["visual_click_object"]
-    assert result.assets.requests[0].metadata["promise_alignment"]["viewer_promise"] == creative_brief["viewer_promise"]
+    assert (
+        result.assets.metadata["promise_alignment"]["visual_click_object"]
+        == creative_brief["visual_click_object"]
+    )
+    assert (
+        result.assets.requests[0].metadata["promise_alignment"]["viewer_promise"]
+        == creative_brief["viewer_promise"]
+    )
+
 
 def test_v2_character_reference_stage_generates_reference_before_continuity(tmp_path: Path) -> None:
     context = PipelineContext(
@@ -14953,9 +15920,33 @@ def test_v2_character_reference_stage_generates_reference_before_continuity(tmp_
     referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(context, state)
     guarded = ContinuityStage().run(context, referenced)
 
-    assert (context.project.root / "cache" / "assets" / "characters" / "elijah" / "v1" / "reference-01.png").exists()
-    assert (context.project.root / "cache" / "assets" / "characters" / "elijah" / "v1" / "reference-02.png").exists()
-    assert (context.project.root / "cache" / "assets" / "characters" / "elijah" / "v1" / "reference-03.png").exists()
+    assert (
+        context.project.root
+        / "cache"
+        / "assets"
+        / "characters"
+        / "elijah"
+        / "v1"
+        / "reference-01.png"
+    ).exists()
+    assert (
+        context.project.root
+        / "cache"
+        / "assets"
+        / "characters"
+        / "elijah"
+        / "v1"
+        / "reference-02.png"
+    ).exists()
+    assert (
+        context.project.root
+        / "cache"
+        / "assets"
+        / "characters"
+        / "elijah"
+        / "v1"
+        / "reference-03.png"
+    ).exists()
     assert (context.project.root / "cache" / "plans" / "character-reference-plan.json").exists()
     assert guarded.continuity is not None
     assert guarded.continuity.bindings[0].character_ids == ("elijah",)
@@ -14971,7 +15962,10 @@ def test_v2_character_reference_stage_generates_reference_before_continuity(tmp_
 
 def test_v2_character_reference_default_prompt_uses_2x2_face_identity_sheet() -> None:
     from obify.domain import CharacterProfile
-    from obify.pipeline.stages.prepare.character_reference_stage import _reference_prompt, _reference_style
+    from obify.pipeline.stages.prepare.character_reference_stage import (
+        _reference_prompt,
+        _reference_style,
+    )
 
     profile = CharacterProfile(
         character_id="viewer",
@@ -15052,7 +16046,9 @@ def test_v2_continuity_binds_multiple_characters_and_reference_images(tmp_path: 
     assert guarded.artifacts["continuity_proof"]["status"] == "ready"
 
 
-def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model(tmp_path: Path) -> None:
+def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model(
+    tmp_path: Path,
+) -> None:
     reference = tmp_path / "references" / "elijah-v1.png"
     reference.parent.mkdir(parents=True)
     reference.write_bytes(b"reference")
@@ -15092,7 +16088,9 @@ def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model
     assert "Character reference rule:" in (bound_request.prompt or "")
     assert "only for identity continuity" in (bound_request.prompt or "")
     assert "Do not copy the reference outfit, outfit color" in (bound_request.prompt or "")
-    assert "pose, expression, gaze, lighting, background, or framing" in (bound_request.prompt or "")
+    assert "pose, expression, gaze, lighting, background, or framing" in (
+        bound_request.prompt or ""
+    )
     assert "exact outfit or same-moment continuity" in (bound_request.prompt or "")
     assert "Never show, redraw, collage, panel, grid, or pin the reference image/sheet itself" in (
         bound_request.prompt or ""
@@ -15122,7 +16120,9 @@ def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model
     assert asset.metadata["character_reference_rule_applied"] is True
 
 
-def test_v2_fal_image_provider_normalizes_duplicate_character_reference_rules(tmp_path: Path) -> None:
+def test_v2_fal_image_provider_normalizes_duplicate_character_reference_rules(
+    tmp_path: Path,
+) -> None:
     client = _RecordingFalImageClient()
     request = AssetRequest(
         request_id="visual-001",
@@ -15146,11 +16146,16 @@ def test_v2_fal_image_provider_normalizes_duplicate_character_reference_rules(tm
     assert "\n\n## Character Reference Rules\n" in prompt
     assert prompt.count("Character reference rule:") == 1
     assert "wardrobe palette" not in prompt
-    assert "Never show, redraw, collage, panel, grid, or pin the reference image/sheet itself" in prompt
+    assert (
+        "Never show, redraw, collage, panel, grid, or pin the reference image/sheet itself"
+        in prompt
+    )
     assert "panel/grid scenes may contain only requested scene content or abstract UI" in prompt
 
 
-def test_v2_fal_image_provider_routes_references_per_character_before_extra_angles(tmp_path: Path) -> None:
+def test_v2_fal_image_provider_routes_references_per_character_before_extra_angles(
+    tmp_path: Path,
+) -> None:
     client = _RecordingFalImageClient()
     request = AssetRequest(
         request_id="visual-001",
@@ -15223,7 +16228,9 @@ def test_v2_fal_image_provider_single_reference_mode_routes_one_reference(tmp_pa
     assert asset.metadata["reference_images_dropped_count"] == 2
 
 
-def test_v2_fal_image_provider_passes_generation_arguments_for_referenced_images(tmp_path: Path) -> None:
+def test_v2_fal_image_provider_passes_generation_arguments_for_referenced_images(
+    tmp_path: Path,
+) -> None:
     client = _RecordingFalImageClient()
     request = AssetRequest(
         request_id="visual-001",
@@ -15250,7 +16257,9 @@ def test_v2_fal_image_provider_passes_generation_arguments_for_referenced_images
     assert asset.metadata["generation_arguments"] == arguments
 
 
-def test_v2_fal_image_provider_uses_request_generation_arguments_for_thumbnails(tmp_path: Path) -> None:
+def test_v2_fal_image_provider_uses_request_generation_arguments_for_thumbnails(
+    tmp_path: Path,
+) -> None:
     client = _RecordingFalImageClient()
     request = AssetRequest(
         request_id="thumbnail-01",
@@ -15288,7 +16297,9 @@ def test_v2_fal_image_provider_uses_request_generation_arguments_for_thumbnails(
     assert asset.metadata["generation_arguments"] == client.calls[0]["generation_arguments"]
 
 
-def test_v2_fal_sdk_client_sets_key_for_reference_uploads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v2_fal_sdk_client_sets_key_for_reference_uploads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from obify.generation.providers.fal import client as fal_client_module
 
     reference = tmp_path / "reference.png"
@@ -15398,10 +16409,19 @@ def test_v2_fal_sdk_client_uses_official_sdk_upload_by_default(
             return "https://fal.example/reference.png"
 
         def subscribe(self, application: str, arguments: dict, **kwargs) -> dict:
-            calls.append({"stage": "subscribe", "application": application, "arguments": arguments, "kwargs": kwargs})
+            calls.append(
+                {
+                    "stage": "subscribe",
+                    "application": application,
+                    "arguments": arguments,
+                    "kwargs": kwargs,
+                }
+            )
             return {"images": [{"url": "https://fal.example/generated.png"}]}
 
-    monkeypatch.setattr(fal_client_module, "urlopen", lambda url, timeout: _FakeResponse(b"generated"))
+    monkeypatch.setattr(
+        fal_client_module, "urlopen", lambda url, timeout: _FakeResponse(b"generated")
+    )
 
     FalSdkImageClient(api_key="fal-test-key", sdk_client=_FakeFalSdk()).generate_image(
         model="openai/gpt-image-2/edit",
@@ -15567,10 +16587,22 @@ def test_v2_fal_client_passes_sdk_queue_options() -> None:
 def test_v2_fal_response_helpers_accept_common_media_shapes() -> None:
     from obify.generation.providers.fal import image_url, video_url
 
-    assert image_url({"images": [{"url": "https://fal.example/image.png"}]}) == "https://fal.example/image.png"
-    assert image_url({"image": {"url": "https://fal.example/image.png"}}) == "https://fal.example/image.png"
-    assert video_url({"video": {"url": "https://fal.example/video.mp4"}}) == "https://fal.example/video.mp4"
-    assert video_url({"videos": [{"url": "https://fal.example/video.mp4"}]}) == "https://fal.example/video.mp4"
+    assert (
+        image_url({"images": [{"url": "https://fal.example/image.png"}]})
+        == "https://fal.example/image.png"
+    )
+    assert (
+        image_url({"image": {"url": "https://fal.example/image.png"}})
+        == "https://fal.example/image.png"
+    )
+    assert (
+        video_url({"video": {"url": "https://fal.example/video.mp4"}})
+        == "https://fal.example/video.mp4"
+    )
+    assert (
+        video_url({"videos": [{"url": "https://fal.example/video.mp4"}]})
+        == "https://fal.example/video.mp4"
+    )
 
 
 def test_v2_fal_response_helpers_raise_on_missing_urls() -> None:
@@ -15738,7 +16770,9 @@ def test_v2_fal_cached_upload_persists_and_reuses_uploaded_url(tmp_path: Path) -
     assert second_client.calls == 0
 
 
-def test_v2_fal_sdk_client_check_reference_upload_sets_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v2_fal_sdk_client_check_reference_upload_sets_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     reference = tmp_path / "reference.png"
     reference.write_bytes(b"reference")
     calls: list[dict] = []
@@ -15753,9 +16787,9 @@ def test_v2_fal_sdk_client_check_reference_upload_sets_key(tmp_path: Path, monke
 
     monkeypatch.delenv("FAL_KEY", raising=False)
 
-    uploaded = FalSdkImageClient(api_key="fal-test-key", sdk_client=_FakeFalSdk()).check_reference_upload(
-        reference.as_posix()
-    )
+    uploaded = FalSdkImageClient(
+        api_key="fal-test-key", sdk_client=_FakeFalSdk()
+    ).check_reference_upload(reference.as_posix())
 
     assert uploaded == "https://fal.example/reference.png"
     assert calls == [{"path": reference.as_posix()}]
@@ -15808,9 +16842,27 @@ def test_v2_depthflow_command_builder_uses_chained_cli(tmp_path: Path) -> None:
     height_index = command.index("height")
     focus_index = command.index("focus")
     isometric_index = command.index("isometric")
-    assert command[height_index - 2 : height_index + 3] == ["set", "--target", "height", "--value", "0.24"]
-    assert command[focus_index - 2 : focus_index + 3] == ["set", "--target", "focus", "--value", "0.42"]
-    assert command[isometric_index - 2 : isometric_index + 3] == ["set", "--target", "isometric", "--value", "0.45"]
+    assert command[height_index - 2 : height_index + 3] == [
+        "set",
+        "--target",
+        "height",
+        "--value",
+        "0.24",
+    ]
+    assert command[focus_index - 2 : focus_index + 3] == [
+        "set",
+        "--target",
+        "focus",
+        "--value",
+        "0.42",
+    ]
+    assert command[isometric_index - 2 : isometric_index + 3] == [
+        "set",
+        "--target",
+        "isometric",
+        "--value",
+        "0.45",
+    ]
     assert "dolly" in command
     assert "horizontal" in command
     assert "vertical" in command
@@ -15832,7 +16884,9 @@ def test_v2_depthflow_command_builder_uses_chained_cli(tmp_path: Path) -> None:
     assert command[command.index("--ssaa") + 1] == "1.5"
 
 
-def test_v2_depthflow_command_builder_uses_production_safe_default_camera_motion(tmp_path: Path) -> None:
+def test_v2_depthflow_command_builder_uses_production_safe_default_camera_motion(
+    tmp_path: Path,
+) -> None:
     from obify.motion.providers import build_depthflow_command
 
     source = tmp_path / "source.png"
@@ -15898,9 +16952,27 @@ def test_v2_depthflow_command_builder_supports_raw_parallax_camera_values(tmp_pa
     assert "dolly" in command
     assert "horizontal" in command
     assert "vertical" in command
-    assert command[command.index("height") - 2 : command.index("height") + 3] == ["set", "--target", "height", "--value", "0.2"]
-    assert command[command.index("focus") - 2 : command.index("focus") + 3] == ["set", "--target", "focus", "--value", "0.44"]
-    assert command[command.index("isometric") - 2 : command.index("isometric") + 3] == ["set", "--target", "isometric", "--value", "0.5"]
+    assert command[command.index("height") - 2 : command.index("height") + 3] == [
+        "set",
+        "--target",
+        "height",
+        "--value",
+        "0.2",
+    ]
+    assert command[command.index("focus") - 2 : command.index("focus") + 3] == [
+        "set",
+        "--target",
+        "focus",
+        "--value",
+        "0.44",
+    ]
+    assert command[command.index("isometric") - 2 : command.index("isometric") + 3] == [
+        "set",
+        "--target",
+        "isometric",
+        "--value",
+        "0.5",
+    ]
     horizontal_segment = command[command.index("horizontal") : command.index("vertical")]
     assert "--isometric" in horizontal_segment
     assert horizontal_segment[horizontal_segment.index("--isometric") + 1] == "0.5"
@@ -15985,8 +17057,20 @@ def test_v2_depthflow_command_builder_uses_raw_offset_camera_values(tmp_path: Pa
 
     assert "horizontal" in command
     assert "set" in command
-    assert command[command.index("focus") - 2 : command.index("focus") + 3] == ["set", "--target", "focus", "--value", "0.5"]
-    assert command[command.index("isometric") - 2 : command.index("isometric") + 3] == ["set", "--target", "isometric", "--value", "0.55"]
+    assert command[command.index("focus") - 2 : command.index("focus") + 3] == [
+        "set",
+        "--target",
+        "focus",
+        "--value",
+        "0.5",
+    ]
+    assert command[command.index("isometric") - 2 : command.index("isometric") + 3] == [
+        "set",
+        "--target",
+        "isometric",
+        "--value",
+        "0.55",
+    ]
     assert "dolly" not in command
 
 
@@ -16028,9 +17112,27 @@ def test_v2_depthflow_command_builder_honors_raw_still_hold_camera_values(tmp_pa
     assert "zoom" not in command
     assert "horizontal" not in command
     assert "vertical" not in command
-    assert command[command.index("height") - 2 : command.index("height") + 3] == ["set", "--target", "height", "--value", "0"]
-    assert command[command.index("focus") - 2 : command.index("focus") + 3] == ["set", "--target", "focus", "--value", "0.5"]
-    assert command[command.index("isometric") - 2 : command.index("isometric") + 3] == ["set", "--target", "isometric", "--value", "0.6"]
+    assert command[command.index("height") - 2 : command.index("height") + 3] == [
+        "set",
+        "--target",
+        "height",
+        "--value",
+        "0",
+    ]
+    assert command[command.index("focus") - 2 : command.index("focus") + 3] == [
+        "set",
+        "--target",
+        "focus",
+        "--value",
+        "0.5",
+    ]
+    assert command[command.index("isometric") - 2 : command.index("isometric") + 3] == [
+        "set",
+        "--target",
+        "isometric",
+        "--value",
+        "0.6",
+    ]
 
 
 def test_v2_depthflow_motion_provider_writes_output_and_report(tmp_path: Path) -> None:
@@ -16051,7 +17153,9 @@ def test_v2_depthflow_motion_provider_writes_output_and_report(tmp_path: Path) -
             return DepthFlowCommandResult(returncode=0, stdout="ok", stderr="", elapsed_sec=1.25)
 
     class _FakeDurationAdapter:
-        def fit_to_duration(self, source_path: Path, output_path: Path, *, target_duration_sec: float) -> MotionDurationFitResult:
+        def fit_to_duration(
+            self, source_path: Path, output_path: Path, *, target_duration_sec: float
+        ) -> MotionDurationFitResult:
             output_path.write_bytes(source_path.read_bytes() + b"-fit")
             return MotionDurationFitResult(
                 output_path=output_path,
@@ -16156,7 +17260,9 @@ def test_v2_depthflow_motion_provider_routes_depth_scene_requests(tmp_path: Path
     assert report["command"] == calls[0]
 
 
-def test_v2_depthflow_motion_provider_ignores_legacy_safe_crop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v2_depthflow_motion_provider_ignores_legacy_safe_crop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from obify.motion.providers import DepthFlowCommandResult, DepthFlowMotionProvider
 
     source = tmp_path / "cache" / "assets" / "image" / "visual-001.png"
@@ -16176,7 +17282,9 @@ def test_v2_depthflow_motion_provider_ignores_legacy_safe_crop(tmp_path: Path, m
         raise AssertionError("DepthFlow safe_crop post-processing should not run")
 
     class _FakeDurationAdapter:
-        def fit_to_duration(self, source_path: Path, output_path: Path, *, target_duration_sec: float) -> MotionDurationFitResult:
+        def fit_to_duration(
+            self, source_path: Path, output_path: Path, *, target_duration_sec: float
+        ) -> MotionDurationFitResult:
             duration_sources.append(source_path)
             output_path.write_bytes(source_path.read_bytes() + b"-fit")
             return MotionDurationFitResult(
@@ -16196,7 +17304,9 @@ def test_v2_depthflow_motion_provider_ignores_legacy_safe_crop(tmp_path: Path, m
         ) -> MotionDurationFitResult:
             raise AssertionError("DepthFlow provider should not split local renders in Phase 6")
 
-    monkeypatch.setattr("obify.motion.providers.depthflow.provider.subprocess.run", _fake_ffmpeg_run)
+    monkeypatch.setattr(
+        "obify.motion.providers.depthflow.provider.subprocess.run", _fake_ffmpeg_run
+    )
     request = MotionProviderRequest(
         request_id="motion-request-001",
         clip_id="clip-001",
@@ -16241,7 +17351,9 @@ def test_v2_depthflow_motion_provider_reports_missing_executable(tmp_path: Path)
     )
 
     with pytest.raises(DepthFlowMotionProviderError, match="DepthFlow executable was not found"):
-        DepthFlowMotionProvider(executable=(tmp_path / "missing-depthflow.exe").as_posix()).render(request)
+        DepthFlowMotionProvider(executable=(tmp_path / "missing-depthflow.exe").as_posix()).render(
+            request
+        )
 
 
 def test_v2_depth_map_stage_attaches_cached_depth_anything_3_maps(tmp_path: Path) -> None:
@@ -16368,7 +17480,9 @@ def test_v2_depth_map_stage_accepts_clean_depth_anything_3_config(
             output_path.write_bytes(b"depth")
             report_path.write_text(json.dumps({"status": "rendered"}) + "\n", encoding="utf-8")
 
-    monkeypatch.setattr(depth_map_stage, "_default_depth_anything_3_python", lambda: ".da3-venv/Scripts/python.exe")
+    monkeypatch.setattr(
+        depth_map_stage, "_default_depth_anything_3_python", lambda: ".da3-venv/Scripts/python.exe"
+    )
     monkeypatch.setattr(depth_map_stage, "DepthAnything3Estimator", _FakeEstimator)
 
     result = DepthMapStage(execute=True).run(context, state)
@@ -16518,7 +17632,9 @@ def test_v2_fal_motion_provider_writes_video_and_report(tmp_path: Path) -> None:
             return {"provider": "fake-fal", "video": {"url": "https://fal.example/video.mp4"}}
 
     class _FakeDurationAdapter:
-        def fit_to_duration(self, source_path: Path, output_path: Path, *, target_duration_sec: float) -> MotionDurationFitResult:
+        def fit_to_duration(
+            self, source_path: Path, output_path: Path, *, target_duration_sec: float
+        ) -> MotionDurationFitResult:
             output_path.write_bytes(source_path.read_bytes() + b"-fit")
             return MotionDurationFitResult(
                 output_path=output_path,
@@ -16624,7 +17740,9 @@ def test_v2_fal_motion_provider_splits_long_clips_and_concats(tmp_path: Path) ->
             return {"provider": "fake-fal"}
 
     class _FakeDurationAdapter:
-        def fit_to_duration(self, source_path: Path, output_path: Path, *, target_duration_sec: float) -> MotionDurationFitResult:
+        def fit_to_duration(
+            self, source_path: Path, output_path: Path, *, target_duration_sec: float
+        ) -> MotionDurationFitResult:
             output_path.write_bytes(source_path.read_bytes() + b"-fit")
             return MotionDurationFitResult(
                 output_path=output_path,
@@ -16647,7 +17765,10 @@ def test_v2_fal_motion_provider_splits_long_clips_and_concats(tmp_path: Path) ->
                 target_duration_sec=target_duration_sec,
                 source_duration_sec=sum(calls),
                 operation="fake_concat",
-                metadata={"fitted_duration_sec": target_duration_sec, "segment_count": len(segment_paths)},
+                metadata={
+                    "fitted_duration_sec": target_duration_sec,
+                    "segment_count": len(segment_paths),
+                },
             )
 
     request = MotionProviderRequest(
@@ -16871,7 +17992,6 @@ def test_v2_fal_sdk_motion_client_recovers_recorded_remote_output_without_regene
     assert metadata["output_url"] == "https://fal.example/video.mp4"
 
 
-
 def test_v2_output_spec_resolves_supported_quality_presets() -> None:
     spec = load_output_spec({"output": {"aspect": "portrait", "quality": "2k", "fps": 60}})
 
@@ -16893,7 +18013,10 @@ def test_v2_output_spec_resolves_supported_quality_presets() -> None:
     with pytest.raises(GenerationPolicyError, match="output.aspect"):
         load_output_spec({"output": {"aspect": "wide", "quality": "2k"}})
     with pytest.raises(GenerationPolicyError, match="custom output size"):
-        load_generation_policy({"generation": {"image": {"arguments": {"image_size": "1536x1024"}}}})
+        load_generation_policy(
+            {"generation": {"image": {"arguments": {"image_size": "1536x1024"}}}}
+        )
+
 
 def test_v2_generation_policy_keeps_models_in_channel_config() -> None:
     policy = load_generation_policy(
@@ -16934,7 +18057,11 @@ def test_v2_generation_policy_supports_fal_reference_arguments_and_elevenlabs_vo
                         "num_inference_steps": 4,
                     },
                 },
-                "voice": {"enabled": True, "voice_id": "voice-123", "model": "eleven_multilingual_v2"},
+                "voice": {
+                    "enabled": True,
+                    "voice_id": "voice-123",
+                    "model": "eleven_multilingual_v2",
+                },
                 "music": {"enabled": True},
                 "sfx": {"enabled": True},
             }
@@ -17035,7 +18162,9 @@ def test_v2_live_generation_providers_can_be_disabled_explicitly(tmp_path: Path)
     disabled_settings = {"generation_policy": disabled_policy}
 
     asset_provider = commands_module._v2_asset_provider_for_settings(disabled_settings, Settings())
-    voice_provider = commands_module._v2_voiceover_provider_for_settings(disabled_settings, Settings())
+    voice_provider = commands_module._v2_voiceover_provider_for_settings(
+        disabled_settings, Settings()
+    )
 
     assert asset_provider is None
     assert voice_provider is None
@@ -17067,7 +18196,9 @@ def test_v2_generation_policy_uses_explicit_visual_quality_enabled_switch() -> N
     assert disabled.visual_quality.model == "gpt-4.1"
     assert disabled.visual_quality.enforce is True
 
-    implicit_enabled = load_generation_policy({"quality": {"visual": {"provider": "openai", "model": "gpt-4.1"}}})
+    implicit_enabled = load_generation_policy(
+        {"quality": {"visual": {"provider": "openai", "model": "gpt-4.1"}}}
+    )
 
     assert implicit_enabled.visual_quality.enabled is True
 
@@ -17156,13 +18287,16 @@ def test_v2_agent_preset_snippets_are_copy_pasteable_yaml() -> None:
     assert quality_first["agents"]["roles"]["producer"]["model"] == "anthropic:claude-sonnet-4-5"
     assert quality_first["agents"]["roles"]["publisher"]["model"] == "anthropic:claude-sonnet-4-5"
     assert quality_first["agents"]["roles"]["quality_reviewer"] is True
-    assert balanced_cost["agents"]["roles"]["scene_writer"]["model"] == "anthropic:claude-sonnet-4-5"
+    assert (
+        balanced_cost["agents"]["roles"]["scene_writer"]["model"] == "anthropic:claude-sonnet-4-5"
+    )
     assert balanced_cost["agents"]["roles"]["retention_director"] is True
     assert publisher_only["agents"]["roles"] == {
         "publisher": {"model": "anthropic:claude-sonnet-4-5", "temperature": 0.25}
     }
     assert "do not change Obify defaults" in guide
     assert "provider:model" in guide
+
 
 def test_v2_agent_role_model_recommendations_document_creative_overrides() -> None:
     guide = Path("docs/42-agent-role-model-recommendations.md").read_text(encoding="utf-8")
@@ -17181,6 +18315,7 @@ def test_v2_agent_role_model_recommendations_document_creative_overrides() -> No
         assert f"`{role}`" in guide or f"{role}:" in guide
     assert "quality_reviewer" in guide
     assert "motion_director" in guide
+
 
 def test_v2_project_settings_expose_agent_config(tmp_path: Path) -> None:
     from obify.app.cli import commands as commands_module
@@ -17218,6 +18353,9 @@ def test_v2_agent_registry_builds_configured_model_backed_roles() -> None:
             "provider": "openai",
             "model": "gpt-default",
             "temperature": 0.25,
+            "request_timeout_sec": 45,
+            "max_output_tokens": 4096,
+            "max_retries": 0,
             "roles": {
                 "producer": {"model": "gpt-producer", "temperature": 0.1},
                 "visual_director": True,
@@ -17237,10 +18375,16 @@ def test_v2_agent_registry_builds_configured_model_backed_roles() -> None:
     visual = registry.get("visual_director")
     motion = registry.get("motion_director")
     publisher = registry.get("publisher")
-    assert isinstance(producer, OpenAICreativeAgent)
-    assert isinstance(visual, OpenAICreativeAgent)
-    assert isinstance(motion, OpenAICreativeAgent)
-    assert isinstance(publisher, OpenAICreativeAgent)
+    assert isinstance(producer, ModelRoleAgent)
+    assert isinstance(producer.client, OpenAIResponsesClient)
+    assert producer.client.request_timeout_sec == 45
+    assert producer.client.max_output_tokens == 4096
+    assert producer.client.max_retries == 0
+    assert producer.client.durable_requests is True
+    assert producer.client.poll_interval_sec == 1.0
+    assert isinstance(visual, ModelRoleAgent)
+    assert isinstance(motion, ModelRoleAgent)
+    assert isinstance(publisher, ModelRoleAgent)
     assert producer.model == "gpt-producer"
     assert producer.temperature == 0.1
     assert visual.model == "gpt-default"
@@ -17258,17 +18402,70 @@ def test_v2_agent_registry_builds_anthropic_provider_roles() -> None:
         "agents": {
             "provider": "anthropic",
             "model": "claude-sonnet-test",
+            "prompt_cache": False,
+            "request_timeout_sec": 45,
+            "max_output_tokens": 4096,
+            "max_retries": 0,
+            "poll_interval_sec": 2.5,
             "roles": ["producer"],
         }
     }
-    system_settings = Settings(providers=ProviderSettings(anthropic=AnthropicSettings(api_key="sk-ant-test")))
+    system_settings = Settings(
+        providers=ProviderSettings(anthropic=AnthropicSettings(api_key="sk-ant-test"))
+    )
 
     registry = commands_module._v2_agent_registry_for_settings(settings, system_settings)
 
     assert registry is not None
     producer = registry.get("producer")
-    assert isinstance(producer, AnthropicCreativeAgent)
+    assert isinstance(producer, ModelRoleAgent)
     assert producer.model == "claude-sonnet-test"
+    assert isinstance(producer.client, AnthropicMessagesClient)
+    assert producer.client.request_timeout_sec == 45
+    assert producer.client.max_output_tokens == 4096
+    assert producer.client.max_retries == 0
+    assert producer.client.cache_system_prompt is False
+    assert producer.client.durable_requests is False
+    assert producer.client.poll_interval_sec == 2.5
+
+
+def test_v2_agent_registry_can_explicitly_enable_anthropic_durable_batches() -> None:
+    from obify.app.cli import commands as commands_module
+
+    settings = {
+        "agents": {
+            "provider": "anthropic",
+            "model": "claude-sonnet-test",
+            "durable_requests": True,
+            "roles": ["producer"],
+        }
+    }
+    system_settings = Settings(
+        providers=ProviderSettings(anthropic=AnthropicSettings(api_key="sk-ant-test"))
+    )
+
+    registry = commands_module._v2_agent_registry_for_settings(settings, system_settings)
+
+    assert registry is not None
+    producer = registry.get("producer")
+    assert isinstance(producer, ModelRoleAgent)
+    assert isinstance(producer.client, AnthropicMessagesClient)
+    assert producer.client.durable_requests is True
+
+
+def test_v2_agent_registry_rejects_removed_agent_sdk_provider() -> None:
+    from obify.app.cli import commands as commands_module
+
+    settings = {
+        "agents": {
+            "provider": "anthropic_agent_sdk",
+            "model": "claude-sonnet-test",
+            "roles": ["producer"],
+        }
+    }
+
+    with pytest.raises(click.ClickException, match="must be openai, anthropic, or claude"):
+        commands_module._v2_agent_registry_for_settings(settings, Settings())
 
 
 def test_v2_motion_provider_uses_system_fal_key(tmp_path: Path) -> None:
@@ -17350,10 +18547,14 @@ def test_v2_agent_acceptance_probe_accepts_research_grounded_agents(tmp_path: Pa
     assert any(line.strip().startswith("acceptance_report:") for line in report)
 
     acceptance = json.loads(
-        (tmp_path / "agent-acceptance" / "cache" / "reviews" / "agent-acceptance.json").read_text(encoding="utf-8")
+        (tmp_path / "agent-acceptance" / "cache" / "reviews" / "agent-acceptance.json").read_text(
+            encoding="utf-8"
+        )
     )
     source_grounding = json.loads(
-        (tmp_path / "agent-acceptance" / "cache" / "reviews" / "source-grounding.json").read_text(encoding="utf-8")
+        (tmp_path / "agent-acceptance" / "cache" / "reviews" / "source-grounding.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert acceptance["status"] == "accepted"
     assert acceptance["with_research"] is True
@@ -17375,12 +18576,12 @@ def test_v2_agent_acceptance_probe_rejects_unknown_research_ids(tmp_path: Path) 
                 intent={
                     "title": "Bad Source Script",
                     "segments": [
-                            {
-                                "text": "Free trials quietly become recurring monthly charges.",
-                                "visual_anchor": "Phone showing subscription charges",
-                                "source_ids": ["fake-source"],
-                                "claim_ids": ["fake-claim"],
-                            }
+                        {
+                            "text": "Free trials quietly become recurring monthly charges.",
+                            "visual_anchor": "Phone showing subscription charges",
+                            "source_ids": ["fake-source"],
+                            "claim_ids": ["fake-claim"],
+                        }
                     ],
                 },
                 confidence=0.8,
@@ -17394,7 +18595,10 @@ def test_v2_agent_acceptance_probe_rejects_unknown_research_ids(tmp_path: Path) 
         .with_agent(_FakeVisualAgent())
     )
 
-    with pytest.raises(click.ClickException, match="scene writer segments did not normalize to research evidence IDs"):
+    with pytest.raises(
+        click.ClickException,
+        match="scene writer segments did not normalize to research evidence IDs",
+    ):
         commands_module._run_agent_acceptance_probe(
             registry=registry,
             topic="A historical documentary opening about Elijah.",
@@ -17403,7 +18607,9 @@ def test_v2_agent_acceptance_probe_rejects_unknown_research_ids(tmp_path: Path) 
         )
 
 
-def test_v2_visual_director_acceptance_probe_accepts_structured_visual_agent(tmp_path: Path) -> None:
+def test_v2_visual_director_acceptance_probe_accepts_structured_visual_agent(
+    tmp_path: Path,
+) -> None:
     from obify.app.cli import commands as commands_module
 
     registry = AgentRegistry(agents={}).with_agent(_FakeVisualAgent())
@@ -17422,7 +18628,16 @@ def test_v2_visual_director_acceptance_probe_accepts_structured_visual_agent(tmp
 def test_public_cli_acceptance_agents_dry_run_reports_provider() -> None:
     result = CliRunner().invoke(
         public_cli,
-        ["acceptance", "agents", "--provider", "openai", "--model", "gpt-test", "--with-research", "--dry-run"],
+        [
+            "acceptance",
+            "agents",
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-test",
+            "--with-research",
+            "--dry-run",
+        ],
     )
 
     assert result.exit_code == 0
@@ -17436,7 +18651,17 @@ def test_public_cli_acceptance_agents_dry_run_reports_provider() -> None:
 def test_public_cli_acceptance_agents_visual_scope_dry_run_reports_visual_role() -> None:
     result = CliRunner().invoke(
         public_cli,
-        ["acceptance", "agents", "--provider", "openai", "--model", "gpt-test", "--scope", "visual", "--dry-run"],
+        [
+            "acceptance",
+            "agents",
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-test",
+            "--scope",
+            "visual",
+            "--dry-run",
+        ],
     )
 
     assert result.exit_code == 0
@@ -17499,7 +18724,11 @@ def test_v2_elevenlabs_http_client_sends_consistent_voice_settings(
             return json.dumps(
                 {
                     "audio_base64": "ZmFrZS1tcDM=",
-                    "alignment": {"characters": [], "character_start_times_seconds": [], "character_end_times_seconds": []},
+                    "alignment": {
+                        "characters": [],
+                        "character_start_times_seconds": [],
+                        "character_end_times_seconds": [],
+                    },
                 }
             ).encode("utf-8")
 
@@ -17531,8 +18760,12 @@ def test_v2_elevenlabs_voice_provider_measures_generated_audio(
     class _Completed:
         stdout = "7.125\n"
 
-    monkeypatch.setattr(elevenlabs_voice_module.subprocess, "run", lambda *args, **kwargs: _Completed())
-    monkeypatch.setattr(voiceover_stage_module.subprocess, "run", lambda *args, **kwargs: _Completed())
+    monkeypatch.setattr(
+        elevenlabs_voice_module.subprocess, "run", lambda *args, **kwargs: _Completed()
+    )
+    monkeypatch.setattr(
+        voiceover_stage_module.subprocess, "run", lambda *args, **kwargs: _Completed()
+    )
     plan = ElevenLabsVoiceoverProvider(
         client=_FakeElevenLabsVoiceClient(),
         voice_id="voice-123",
@@ -17540,7 +18773,11 @@ def test_v2_elevenlabs_voice_provider_measures_generated_audio(
     ).synthesize(
         ScriptPlan(
             title="The Dry Brook",
-            segments=(ScriptSegment(segment_id="seg-001", scene_id="scene-001", text="Dry brook narration."),),
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001", scene_id="scene-001", text="Dry brook narration."
+                ),
+            ),
         ),
         tmp_path / "voiceover.mp3",
     )
@@ -17562,8 +18799,12 @@ def test_v2_voiceover_stage_recovers_required_alignment_for_cached_audio(
     class _Completed:
         stdout = "1.100\n"
 
-    monkeypatch.setattr(elevenlabs_voice_module.subprocess, "run", lambda *args, **kwargs: _Completed())
-    monkeypatch.setattr(voiceover_stage_module.subprocess, "run", lambda *args, **kwargs: _Completed())
+    monkeypatch.setattr(
+        elevenlabs_voice_module.subprocess, "run", lambda *args, **kwargs: _Completed()
+    )
+    monkeypatch.setattr(
+        voiceover_stage_module.subprocess, "run", lambda *args, **kwargs: _Completed()
+    )
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
     cached_path = context.cache.asset_artifact("voiceover", "voiceover.mp3")
     cached_path.parent.mkdir(parents=True)
@@ -17576,7 +18817,11 @@ def test_v2_voiceover_stage_recovers_required_alignment_for_cached_audio(
     state = PipelineState(
         script=ScriptPlan(
             title="The Dry Brook",
-            segments=(ScriptSegment(segment_id="seg-001", scene_id="scene-001", text="Dry brook narration."),),
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001", scene_id="scene-001", text="Dry brook narration."
+                ),
+            ),
         )
     )
 
@@ -17596,7 +18841,9 @@ def test_v2_elevenlabs_voice_provider_keeps_alignment_strict_by_default(
     class _Completed:
         stdout = "7.125\n"
 
-    monkeypatch.setattr(elevenlabs_voice_module.subprocess, "run", lambda *args, **kwargs: _Completed())
+    monkeypatch.setattr(
+        elevenlabs_voice_module.subprocess, "run", lambda *args, **kwargs: _Completed()
+    )
     with pytest.raises(ElevenLabsProviderError, match="HTTP 401"):
         ElevenLabsVoiceoverProvider(
             client=_FailingAlignmentElevenLabsVoiceClient(),
@@ -17605,7 +18852,11 @@ def test_v2_elevenlabs_voice_provider_keeps_alignment_strict_by_default(
         ).synthesize(
             ScriptPlan(
                 title="The Dry Brook",
-                segments=(ScriptSegment(segment_id="seg-001", scene_id="scene-001", text="Dry brook narration."),),
+                segments=(
+                    ScriptSegment(
+                        segment_id="seg-001", scene_id="scene-001", text="Dry brook narration."
+                    ),
+                ),
             ),
             tmp_path / "voiceover.mp3",
         )
@@ -17615,12 +18866,16 @@ class _FakeElevenLabsAudioClient:
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    def generate(self, *, kind: str, prompt: str, duration_sec: float | None, output_path: Path) -> None:
+    def generate(
+        self, *, kind: str, prompt: str, duration_sec: float | None, output_path: Path
+    ) -> None:
         self.calls.append({"kind": kind, "prompt": prompt, "duration_sec": duration_sec})
         output_path.write_bytes(b"fake-audio")
 
 
-def test_v2_audio_provider_routes_music_and_sfx_without_changing_asset_stage(tmp_path: Path) -> None:
+def test_v2_audio_provider_routes_music_and_sfx_without_changing_asset_stage(
+    tmp_path: Path,
+) -> None:
     client = _FakeElevenLabsAudioClient()
     provider = RoutedAssetProvider(
         fallback=PlaceholderAssetProvider(),
@@ -17633,7 +18888,9 @@ def test_v2_audio_provider_routes_music_and_sfx_without_changing_asset_stage(tmp
     state = PipelineState(
         assets=AssetPlan(
             requests=(
-                AssetRequest(request_id="music-001", kind="music", prompt="Subtle score", duration_sec=12.0),
+                AssetRequest(
+                    request_id="music-001", kind="music", prompt="Subtle score", duration_sec=12.0
+                ),
                 AssetRequest(request_id="sfx-001", kind="sfx", prompt="Dry wind", duration_sec=3.0),
             )
         )
@@ -17678,7 +18935,11 @@ def test_v2_visual_quality_stage_persists_retry_decision_and_can_enforce(tmp_pat
     state = PipelineState(
         assets=AssetPlan(
             requests=(AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook"),),
-            assets=(AssetRef(asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"),),
+            assets=(
+                AssetRef(
+                    asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"
+                ),
+            ),
         )
     )
 
@@ -17697,11 +18958,17 @@ def test_v2_visual_quality_enabled_false_skips_review_and_repair(tmp_path: Path)
     state = PipelineState(
         assets=AssetPlan(
             requests=(AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook"),),
-            assets=(AssetRef(asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"),),
+            assets=(
+                AssetRef(
+                    asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"
+                ),
+            ),
         )
     )
 
-    reviewed = VisualQualityStage(reviewer=_RetryVisualReviewer(), enabled=False, enforce=True).run(context, state)
+    reviewed = VisualQualityStage(reviewer=_RetryVisualReviewer(), enabled=False, enforce=True).run(
+        context, state
+    )
     repaired = VisualRepairStage(
         provider=DeterministicImageProvider(),
         reviewer=_RetryVisualReviewer(),
@@ -17722,20 +18989,30 @@ class _ApproveVisualReviewer:
     name = "approve_visual_reviewer"
 
     def review(self, request, asset) -> VisualQualityDecision:
-        return VisualQualityDecision(asset_id=asset.asset_id, status="approved", reason="Matches brief.")
+        return VisualQualityDecision(
+            asset_id=asset.asset_id, status="approved", reason="Matches brief."
+        )
 
 
-def test_v2_visual_quality_cache_reuses_existing_review_when_reviewer_changes(tmp_path: Path) -> None:
+def test_v2_visual_quality_cache_reuses_existing_review_when_reviewer_changes(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
     state = PipelineState(
         assets=AssetPlan(
             requests=(AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook"),),
-            assets=(AssetRef(asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"),),
+            assets=(
+                AssetRef(
+                    asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"
+                ),
+            ),
         )
     )
 
     PipelineOrchestrator([VisualQualityStage(reviewer=_RetryVisualReviewer())]).run(context, state)
-    reviewed = PipelineOrchestrator([VisualQualityStage(reviewer=_ApproveVisualReviewer())]).run(context, state)
+    reviewed = PipelineOrchestrator([VisualQualityStage(reviewer=_ApproveVisualReviewer())]).run(
+        context, state
+    )
 
     assert reviewed.visual_quality is not None
     assert reviewed.visual_quality.decisions[0].status == "retry"
@@ -17749,7 +19026,9 @@ class _RepairThenApproveReviewer:
 
     def review(self, request, asset) -> VisualQualityDecision:
         if "--repair-" in asset.asset_id:
-            return VisualQualityDecision(asset_id=asset.asset_id, status="approved", reason="Repair matches brief.")
+            return VisualQualityDecision(
+                asset_id=asset.asset_id, status="approved", reason="Repair matches brief."
+            )
         return VisualQualityDecision(
             asset_id=asset.asset_id,
             status="retry",
@@ -17757,10 +19036,6 @@ class _RepairThenApproveReviewer:
             repair_prompt="Nearly dry streambed, only shallow puddles, no flowing water.",
             hard_constraint_misses=("dry_brook",),
         )
-
-
-
-
 
 
 class _FakeQualityReviewerAgent:
@@ -17781,7 +19056,9 @@ class _FakeQualityReviewerAgent:
 
 
 def test_v2_agent_visual_quality_reviewer_returns_structured_repair_decision() -> None:
-    reviewer = AgentVisualQualityReviewer(AgentRegistry(agents={}).with_agent(_FakeQualityReviewerAgent()))
+    reviewer = AgentVisualQualityReviewer(
+        AgentRegistry(agents={}).with_agent(_FakeQualityReviewerAgent())
+    )
     decision = reviewer.review(
         AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook"),
         AssetRef(asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"),
@@ -17800,7 +19077,9 @@ def test_v2_agent_visual_quality_reviewer_rejects_invalid_decision() -> None:
         def run(self, inputs: AgentInput) -> AgentResult:
             return AgentResult(intent={"status": "approved"}, confidence=0.1)
 
-    reviewer = AgentVisualQualityReviewer(AgentRegistry(agents={}).with_agent(_InvalidQualityReviewerAgent()))
+    reviewer = AgentVisualQualityReviewer(
+        AgentRegistry(agents={}).with_agent(_InvalidQualityReviewerAgent())
+    )
     decision = reviewer.review(
         AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook"),
         AssetRef(asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"),
@@ -17840,10 +19119,18 @@ def test_v2_openai_vision_reviewer_maps_structured_decision(tmp_path: Path) -> N
     assert decision.hard_constraint_misses == ("dry_brook",)
     assert "no flowing water" in decision.repair_prompt
 
+
 def test_timing_stage_applies_duplicate_scene_ids_by_script_segment() -> None:
     scenes = (
-        ScenePlan(scene_id="scene-001", title="First", narration="First", script_segment_ids=("seg-001",)),
-        ScenePlan(scene_id="scene-001", title="Second", narration="Second", script_segment_ids=("seg-002",)),
+        ScenePlan(
+            scene_id="scene-001", title="First", narration="First", script_segment_ids=("seg-001",)
+        ),
+        ScenePlan(
+            scene_id="scene-001",
+            title="Second",
+            narration="Second",
+            script_segment_ids=("seg-002",),
+        ),
     )
     timing = TimingPlan(
         duration_sec=20.0,
@@ -17887,10 +19174,34 @@ def test_render_stage_keeps_duplicate_scene_id_segments_separate(tmp_path: Path)
     )
     clips = ClipPlan(
         clips=(
-            Clip("scene-001-clip-01-01", "scene-001", 0.0, 4.0, metadata={"script_segment_id": "seg-001"}),
-            Clip("scene-001-clip-01-02", "scene-001", 4.0, 8.0, metadata={"script_segment_id": "seg-001"}),
-            Clip("scene-001-clip-02-01", "scene-001", 8.0, 14.0, metadata={"script_segment_id": "seg-002"}),
-            Clip("scene-001-clip-02-02", "scene-001", 14.0, 20.0, metadata={"script_segment_id": "seg-002"}),
+            Clip(
+                "scene-001-clip-01-01",
+                "scene-001",
+                0.0,
+                4.0,
+                metadata={"script_segment_id": "seg-001"},
+            ),
+            Clip(
+                "scene-001-clip-01-02",
+                "scene-001",
+                4.0,
+                8.0,
+                metadata={"script_segment_id": "seg-001"},
+            ),
+            Clip(
+                "scene-001-clip-02-01",
+                "scene-001",
+                8.0,
+                14.0,
+                metadata={"script_segment_id": "seg-002"},
+            ),
+            Clip(
+                "scene-001-clip-02-02",
+                "scene-001",
+                14.0,
+                20.0,
+                metadata={"script_segment_id": "seg-002"},
+            ),
         )
     )
     assets = AssetPlan(
@@ -17949,7 +19260,5 @@ def test_render_stage_keeps_duplicate_scene_id_segments_separate(tmp_path: Path)
         ["scene-001-clip-02-01", "scene-001-clip-02-02"],
     ]
     assert all(
-        clip["end_sec"] > clip["start_sec"]
-        for job in jobs
-        for clip in job.metadata["timed_clips"]
+        clip["end_sec"] > clip["start_sec"] for job in jobs for clip in job.metadata["timed_clips"]
     )

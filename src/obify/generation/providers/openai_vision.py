@@ -11,7 +11,6 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from obify.domain import AssetRef, AssetRequest, VisualQualityDecision
-from obify.quality.visual_review import VisualQualityReviewer
 
 
 class OpenAIVisionReviewError(RuntimeError):

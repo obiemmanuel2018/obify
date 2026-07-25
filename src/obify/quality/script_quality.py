@@ -168,8 +168,8 @@ def _retention_shape_findings(findings: list[dict[str, Any]], state: PipelineSta
         return
     segments = state.script.segments
     first_metadata = segments[0].metadata or {}
-    first_role = str(first_metadata.get("retention_role") or "").strip().lower()
-    if first_role and first_role not in {"hook", "cold_open", "opening", "opening_hook"}:
+    first_role = _clean(first_metadata.get("retention_role")).lower()
+    if first_role and not _is_opening_role(first_role):
         _finding(
             findings,
             "warning",
@@ -341,6 +341,25 @@ def _research_required(state: PipelineState) -> bool:
 
 def _contains_spoken_evidence_id(text: str) -> bool:
     return bool(re.search(r"(?:\[|\b)(?:claim|source)[-_][A-Za-z0-9_-]+(?:\]|\b)", text, flags=re.IGNORECASE))
+
+
+def _is_opening_role(role: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9]+", "_", role.lower()).strip("_")
+    if normalized in {
+        "hook",
+        "cold_open",
+        "opening",
+        "opening_hook",
+        "attention_hook",
+        "pattern_interrupt",
+        "open_loop",
+        "pattern_interrupt_and_open_loop",
+        "viewer_question",
+        "curiosity_gap",
+    }:
+        return True
+    tokens = set(normalized.split("_"))
+    return bool(tokens & {"hook", "opening"}) or "open_loop" in normalized or "pattern_interrupt" in normalized
 
 
 def _repeated_segment_starts(segments) -> tuple[str, ...]:

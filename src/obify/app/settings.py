@@ -56,8 +56,17 @@ class YouTubePublicSettings:
 
 
 @dataclass(frozen=True)
+class YouTubeOwnerSettings:
+    client_secrets_file: Path | None = None
+    lookback_days: int = 90
+    reporting_lag_days: int = 2
+    max_videos: int = 500
+
+
+@dataclass(frozen=True)
 class YouTubeSettings:
     max_retries: int = 3
+    owner: YouTubeOwnerSettings = field(default_factory=YouTubeOwnerSettings)
     public: YouTubePublicSettings = field(default_factory=YouTubePublicSettings)
 
 
@@ -137,6 +146,7 @@ def _youtube_settings(raw: object) -> YouTubeSettings:
         set(raw)
         - {
             "public",
+            "owner",
             "quota_limit",
             "max_retries",
             "lookback_days",
@@ -152,6 +162,54 @@ def _youtube_settings(raw: object) -> YouTubeSettings:
             label="youtube.max_retries",
         ),
         public=_youtube_public_settings(raw.get("public") or {}),
+        owner=_youtube_owner_settings(raw.get("owner") or {}),
+    )
+
+
+def _youtube_owner_settings(raw: object) -> YouTubeOwnerSettings:
+    if not isinstance(raw, dict):
+        raise SettingsError("youtube.owner must be a mapping")
+    unknown = sorted(
+        set(raw)
+        - {
+            "client_secrets_file",
+            "lookback_days",
+            "reporting_lag_days",
+            "max_videos",
+        }
+    )
+    if unknown:
+        raise SettingsError("youtube.owner contains unsupported key(s): " + ", ".join(unknown))
+    client_secrets_file = _optional_path(raw.get("client_secrets_file"))
+    environment_path = os.environ.get("OBIFY_YOUTUBE_OAUTH_CLIENT_SECRETS")
+    if environment_path is not None:
+        client_secrets_file = _path(environment_path, default=Path())
+    lookback_days = _positive_int(
+        raw.get("lookback_days"),
+        default=90,
+        label="youtube.owner.lookback_days",
+    )
+    if lookback_days > 3650:
+        raise SettingsError("youtube.owner.lookback_days must not exceed 3650")
+    reporting_lag_days = _non_negative_int(
+        raw.get("reporting_lag_days"),
+        default=2,
+        label="youtube.owner.reporting_lag_days",
+    )
+    if reporting_lag_days > 30:
+        raise SettingsError("youtube.owner.reporting_lag_days must not exceed 30")
+    max_videos = _positive_int(
+        raw.get("max_videos"),
+        default=500,
+        label="youtube.owner.max_videos",
+    )
+    if max_videos > 5000:
+        raise SettingsError("youtube.owner.max_videos must not exceed 5000")
+    return YouTubeOwnerSettings(
+        client_secrets_file=client_secrets_file,
+        lookback_days=lookback_days,
+        reporting_lag_days=reporting_lag_days,
+        max_videos=max_videos,
     )
 
 

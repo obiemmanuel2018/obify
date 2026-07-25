@@ -4,7 +4,13 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from obify.characters import character_registry_to_config, load_character_registry
-from obify.domain import AssetPlan, AssetRequest, CharacterAppearance, CharacterProfile, CharacterRegistry
+from obify.domain import (
+    AssetPlan,
+    AssetRequest,
+    CharacterAppearance,
+    CharacterProfile,
+    CharacterRegistry,
+)
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 
@@ -33,6 +39,7 @@ class CharacterPlanningStage:
             "metadata": {
                 "appearance_count": len(appearances),
                 "character_ids": tuple(dict.fromkeys(item.character_id for item in appearances)),
+                "clip_counts": _character_clip_counts(appearances),
             },
         }
         context.ensure_structure()
@@ -50,6 +57,21 @@ class CharacterPlanningStage:
         )
 
 
+def _character_clip_counts(
+    appearances: tuple[CharacterAppearance, ...],
+) -> dict[str, int]:
+    counts: dict[str, set[str]] = {}
+    for appearance in appearances:
+        identity = (
+            appearance.clip_id
+            or appearance.request_id
+            or appearance.scene_id
+            or f"appearance-{len(counts.get(appearance.character_id, set()))}"
+        )
+        counts.setdefault(appearance.character_id, set()).add(identity)
+    return {character_id: len(clip_ids) for character_id, clip_ids in counts.items()}
+
+
 def _bind_appearances_to_asset_requests(
     state: PipelineState,
     appearances: tuple[CharacterAppearance, ...],
@@ -57,8 +79,7 @@ def _bind_appearances_to_asset_requests(
     if state.assets is None or not appearances:
         return state
     requests = tuple(
-        _bind_appearances_to_request(request, appearances)
-        for request in state.assets.requests
+        _bind_appearances_to_request(request, appearances) for request in state.assets.requests
     )
     return state.with_assets(
         AssetPlan(
@@ -82,15 +103,13 @@ def _bind_appearances_to_request(
     prominence = {item.character_id: item.prominence for item in matched}
     face_visibility = {item.character_id: item.face_visibility for item in matched}
     sources = tuple(
-        dict.fromkeys(
-            str(item.metadata.get("source") or "appearance")
-            for item in matched
-        )
+        dict.fromkeys(str(item.metadata.get("source") or "appearance") for item in matched)
     )
     return replace(
         request,
         metadata={
             **request.metadata,
+            "visible_character_ids": character_ids,
             "character_ids": character_ids,
             "visible_characters": character_ids,
             "character_prominence": prominence,
@@ -104,9 +123,7 @@ def _appearances_for_request(
     request: AssetRequest,
     appearances: tuple[CharacterAppearance, ...],
 ) -> tuple[CharacterAppearance, ...]:
-    by_request = tuple(
-        item for item in appearances if item.request_id == request.request_id
-    )
+    by_request = tuple(item for item in appearances if item.request_id == request.request_id)
     if by_request:
         return by_request
 
@@ -114,9 +131,7 @@ def _appearances_for_request(
     by_clip = tuple(
         item
         for item in appearances
-        if clip_id is not None
-        and item.clip_id == clip_id
-        and item.request_id is None
+        if clip_id is not None and item.clip_id == clip_id and item.request_id is None
     )
     if by_clip:
         return by_clip
@@ -144,6 +159,21 @@ def _planned_registry(state: PipelineState, configured: CharacterRegistry) -> Ch
 
 def _character_occurrences(state: PipelineState) -> dict[str, dict[str, Any]]:
     occurrences: dict[str, dict[str, Any]] = {}
+    visual_requests = _visual_requests(state)
+    if visual_requests:
+        for request in visual_requests:
+            for character_id in _metadata_character_ids(request.metadata):
+                _record_character(
+                    occurrences,
+                    character_id,
+                    source="asset_request",
+                    scene_id=request.scene_id,
+                    description=request.prompt,
+                    metadata=request.metadata,
+                )
+        _enrich_final_cast_occurrences(state, occurrences)
+        return occurrences
+
     if state.script is not None:
         for segment in state.script.segments:
             ids = _metadata_character_ids(segment.metadata)
@@ -223,9 +253,43 @@ def _record_character(
             entry[key] = str(metadata[key])
 
 
+def _enrich_final_cast_occurrences(
+    state: PipelineState, occurrences: dict[str, dict[str, Any]]
+) -> None:
+    if not occurrences:
+        return
+    if state.script is not None:
+        for segment in state.script.segments:
+            for character_id in _metadata_character_ids(segment.metadata):
+                if character_id in occurrences:
+                    _enrich_character(
+                        occurrences[character_id],
+                        segment.metadata.get("character_description")
+                        or segment.metadata.get("visual_anchor"),
+                        segment.metadata,
+                    )
+    if state.clips is not None:
+        for clip in state.clips.clips:
+            candidate_ids = _character_ids_from_value(clip.metadata.get("candidate_character_ids"))
+            for character_id in (*candidate_ids, *clip.character_ids):
+                if character_id in occurrences:
+                    _enrich_character(occurrences[character_id], clip.visual_brief, clip.metadata)
+
+
+def _enrich_character(entry: dict[str, Any], description: object, metadata: dict[str, Any]) -> None:
+    if description:
+        entry["descriptions"].append(str(description))
+    for key in ("traits", "character_traits"):
+        entry["traits"].update(_character_ids_from_value(metadata.get(key)))
+    for key in ("wardrobe", "age", "setting"):
+        if entry[key] is None and metadata.get(key):
+            entry[key] = str(metadata[key])
+
+
 def _detected_profile(character_id: str, data: dict[str, Any]) -> CharacterProfile:
     count = int(data["count"])
     scene_count = len(data["scene_ids"])
+
     lock = "soft" if count > 1 or scene_count > 1 else "none"
     scope = "generated" if lock != "none" else "generic"
     description = next((item for item in data["descriptions"] if item), None)
@@ -248,6 +312,23 @@ def _detected_profile(character_id: str, data: dict[str, Any]) -> CharacterProfi
 
 def _character_appearances(state: PipelineState) -> tuple[CharacterAppearance, ...]:
     appearances: list[CharacterAppearance] = []
+    visual_requests = _visual_requests(state)
+    if visual_requests:
+        for request in visual_requests:
+            for character_id in _metadata_character_ids(request.metadata):
+                appearances.append(
+                    CharacterAppearance(
+                        character_id=character_id,
+                        scene_id=request.scene_id,
+                        clip_id=_string_or_none(request.metadata.get("clip_id")),
+                        request_id=request.request_id,
+                        prominence="primary",
+                        face_visibility=_face_visibility(request.metadata),
+                        metadata={"source": "asset_request", "kind": request.kind},
+                    )
+                )
+        return tuple(appearances)
+
     if state.script is not None:
         for segment in state.script.segments:
             for character_id in _metadata_character_ids(segment.metadata):
@@ -290,8 +371,26 @@ def _character_appearances(state: PipelineState) -> tuple[CharacterAppearance, .
     return tuple(appearances)
 
 
+def _visual_requests(state: PipelineState) -> tuple[AssetRequest, ...]:
+    if state.assets is None:
+        return ()
+    return tuple(
+        request
+        for request in state.assets.requests
+        if request.kind in {"image", "video"} and request.metadata.get("stage") == "visual"
+    )
+
+
 def _metadata_character_ids(metadata: dict[str, Any]) -> tuple[str, ...]:
-    raw = metadata.get("character_ids") or metadata.get("visible_characters") or ()
+    raw = (
+        metadata.get("visible_character_ids")
+        if "visible_character_ids" in metadata
+        else metadata.get("character_ids") or metadata.get("visible_characters") or ()
+    )
+    return _character_ids_from_value(raw)
+
+
+def _character_ids_from_value(raw: object) -> tuple[str, ...]:
     if isinstance(raw, str):
         raw = (raw,)
     if not isinstance(raw, (list, tuple)):
@@ -325,7 +424,9 @@ def _string_or_none(value: object) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def _registry_metadata(registry: CharacterRegistry, configured: CharacterRegistry) -> dict[str, object]:
+def _registry_metadata(
+    registry: CharacterRegistry, configured: CharacterRegistry
+) -> dict[str, object]:
     configured_ids = {profile.character_id for profile in configured.characters}
     detected = tuple(
         profile.character_id
@@ -344,11 +445,7 @@ def _registry_metadata(registry: CharacterRegistry, configured: CharacterRegistr
 
 
 def _character_ids_for_scope(registry: CharacterRegistry, scope: str) -> tuple[str, ...]:
-    return tuple(
-        profile.character_id
-        for profile in registry.characters
-        if profile.scope == scope
-    )
+    return tuple(profile.character_id for profile in registry.characters if profile.scope == scope)
 
 
 def _store_registry_in_settings(context: PipelineContext, registry: CharacterRegistry) -> None:

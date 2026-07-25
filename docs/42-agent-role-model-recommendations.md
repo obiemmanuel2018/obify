@@ -4,6 +4,81 @@ Obify supports a single default creative provider plus per-role overrides. Use t
 
 For ready-to-paste YAML blocks, see [Agent preset snippets](43-agent-preset-snippets.md).
 
+## Direct API Transports
+
+`provider: anthropic` and `anthropic:model-name` use Anthropic's direct Messages API.
+`provider: openai` and `openai:model-name` use OpenAI's direct Responses API.
+Existing channel configuration does not need to change. Both transports support
+optional settings under `agents` or `models.creative`:
+
+- `request_timeout_sec`: per-request HTTP timeout, capped by `agents.timeout_sec`.
+- `max_output_tokens`: response budget from 256 to 65,536 tokens.
+- `max_retries`: recoverable result-read retry count from 0 to 3; the default is 1.
+- `prompt_cache`: enables Anthropic system-prompt caching; the default is `true`.
+- `durable_requests`: `auto`, `true`, or `false`; `auto` uses durable OpenAI background requests and normal synchronous Anthropic Messages.
+- `poll_interval_sec`: provider result polling interval from 0.1 to 30 seconds; the default is 1.
+- `max_concurrent_requests`: shared per-provider request limit from 1 to 16; the default is 4.
+
+With `durable_requests: auto`, OpenAI submits a background Response and polls its
+response ID. Anthropic stays on normal synchronous Messages for lower latency and
+fewer batch-specific failures. With `durable_requests: true`, Anthropic submits a
+one-request Message Batch and polls its batch ID and custom ID. Obify disables SDK
+retries for the initial submission and retries only reads against the known ID. A
+successful result records the IDs and polling counts in agent metadata. If the
+initial connection fails before Obify receives an ID, delivery is marked `unknown`
+and Obify does not blindly submit the same paid request again.
+
+Anthropic Message Batches can add provider queue latency and may fail
+asynchronously for request/model compatibility reasons. Keep `durable_requests: auto` or set `durable_requests: false` when minimum Anthropic response time matters
+more than recovering accepted work after a dropped connection. The synchronous path
+still records provider request and message IDs when a response arrives.
+
+Agent SDK routing is not supported. Obify uses the providers' standard Python clients
+only as direct HTTP API transports. Each provider client is reused across roles and
+calls so its HTTP connection pool remains warm. OpenAI prompt caching is automatic;
+Anthropic receives an explicit cache breakpoint on the stable role instructions.
+
+Install the direct clients with `obify[models]` or `.[models]` from a source checkout.
+The old `agents` package extra remains only as an install-time compatibility alias; it
+contains the same direct clients and no Agent SDK dependency. Existing channel YAML
+continues to use `agents:` for Obify's creative roles and needs no migration.
+
+
+Model prompts include only creative settings such as audience, format, duration,
+tone, research posture, and visual identity. Provider routing, generation policy,
+and other runtime configuration are intentionally excluded.
+
+Visual and Motion Director use bounded rolling queues: they submit only the active
+window, replenish it after completed work succeeds, and stop scheduling new batches
+after an exception. New projects set `agents.visual_director.max_parallel_scene_batches:
+4` and `agents.motion_director.max_parallel_batches: 2`; existing Motion Director
+projects remain sequential until configured. Both stages merge output in source order.
+
+The stage limits control how much work each director prepares concurrently.
+`max_concurrent_requests` is the final shared ceiling across all roles using the same
+provider client. Agent metadata records `provider_api_latency_sec` separately from
+`provider_queue_wait_sec`. Rate-limit failures also retain `provider_rate_limited` and
+numeric `provider_retry_after_sec` when the provider sends `Retry-After` headers.
+
+## Role-Aware Request Policy
+
+When no global `max_output_tokens` is configured, Obify applies role-sized output
+ceilings: 12,288 for the bundled plan and script, 8,192 for research/strategy and
+visual direction, 6,144 for fallback planning roles, 4,096 for voice/publishing,
+and 3,072 for motion, sound, and quality review. A role or bucket override remains
+authoritative. Setting a global limit disables these automatic ceilings except
+where a role has an explicit override.
+
+New channel scaffolds use the stronger existing writing model for `plan_director`,
+`scene_writer`, `visual_director`, and `publisher`, with role-specific temperatures
+and output budgets. Existing channels keep their current routing.
+
+OpenAI performs one correction call only when local schema validation fails.
+Provider refusals, empty responses, and malformed JSON fail immediately instead
+of spending a second call on an unlikely repair.
+
+
+
 ## Recommended Split
 
 Use the strongest creative model for roles that invent or protect the viewer promise:

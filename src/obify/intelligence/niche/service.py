@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -14,8 +14,11 @@ from obify.agents import (
     agent_trace_metadata,
     validated_intent,
 )
-from obify.agents.runtime import run_agent_with_timeout
-from obify.agents.structured_outputs import NicheStrategistIntentOutput
+from obify.agents.runtime import DEFAULT_AGENT_TIMEOUT_SEC, run_agent_with_timeout
+from obify.agents.structured_outputs import (
+    NicheCandidateIntentOutput,
+    NicheEvidenceReviewIntentOutput,
+)
 from obify.domain.market_catalog import MarketEvidenceCatalog
 from obify.domain.market_intelligence import MarketProfile
 from obify.domain.niche_discovery import (
@@ -39,7 +42,7 @@ class NicheDiscoveryOptions:
     candidate_count: int = 5
     queries_per_angle: int = 2
     generated_at: str = ""
-    agent_timeout_sec: float = 300.0
+    agent_timeout_sec: float = DEFAULT_AGENT_TIMEOUT_SEC
 
     def __post_init__(self) -> None:
         if not 3 <= self.candidate_count <= 8:
@@ -73,12 +76,7 @@ def generate_niche_angles(
                 "creator_brief": asdict(brief),
                 "candidate_count": options.candidate_count,
                 "queries_per_angle": options.queries_per_angle,
-                "obify_capabilities": (
-                    "documentary explainers",
-                    "story documentaries",
-                    "news explainers",
-                    "short-form explainers",
-                ),
+                "distribution_surfaces": brief.formats,
             },
             constraints=(
                 f"Return exactly {options.candidate_count} angles.",
@@ -91,11 +89,7 @@ def generate_niche_angles(
         ),
         timeout_sec=options.agent_timeout_sec,
     )
-    parsed = _parsed_intent(result)
-    if parsed.stage != "candidate_generation":
-        raise NicheDiscoveryError("niche strategist returned the wrong discovery stage")
-    if parsed.recommended_angle_id is not None:
-        raise NicheDiscoveryError("candidate generation cannot recommend a winner")
+    parsed = _parsed_intent(result, stage="candidate_generation")
     if len(parsed.angles) != options.candidate_count:
         raise NicheDiscoveryError(
             f"niche strategist returned {len(parsed.angles)} angles; "
@@ -115,9 +109,7 @@ def generate_niche_angles(
         recommendation_basis=(
             "Agent-generated channel hypotheses awaiting public YouTube evidence review."
         ),
-        warnings=(
-            "Draft angles are creative hypotheses, not validated market opportunities.",
-        ),
+        warnings=("Draft angles are creative hypotheses, not validated market opportunities.",),
         agent_trace={
             "candidate_generation": _json_safe_trace(
                 agent_trace_metadata(result, role="niche_strategist", source=agent.name)
@@ -129,9 +121,7 @@ def generate_niche_angles(
 def build_niche_market_profile(report: NicheDiscoveryReport) -> MarketProfile:
     """Translate draft angle queries into the existing quota-safe market scanner contract."""
 
-    queries = tuple(
-        dict.fromkeys(query for angle in report.angles for query in angle.seed_queries)
-    )
+    queries = tuple(dict.fromkeys(query for angle in report.angles for query in angle.seed_queries))
     return MarketProfile(
         channel_id=report.run_id,
         niche=report.brief.interest,
@@ -142,14 +132,10 @@ def build_niche_market_profile(report: NicheDiscoveryReport) -> MarketProfile:
         horizon_days=report.brief.horizon_days,
         seed_queries=queries,
         exclusions=report.brief.constraints,
-        objectives=(
-            "Identify source-backed channel angles without predicting performance.",
-        ),
+        objectives=("Identify source-backed channel angles without predicting performance.",),
         max_queries=max(
             1,
-            len(queries)
-            * max(1, len(report.brief.regions))
-            * max(1, len(report.brief.formats)),
+            len(queries) * max(1, len(report.brief.regions)) * max(1, len(report.brief.formats)),
         ),
     )
 
@@ -184,7 +170,9 @@ def review_niche_evidence(
         available_by_angle[angle.angle_id] = tuple(
             record.record_id
             for video_id in dict.fromkeys(video_ids)
-            if (record := next((item for item in catalog.videos if item.video_id == video_id), None))
+            if (
+                record := next((item for item in catalog.videos if item.video_id == video_id), None)
+            )
             is not None
         )
     supplied_ids = set(record_by_id)
@@ -239,9 +227,7 @@ def review_niche_evidence(
         ),
         timeout_sec=agent_timeout_sec,
     )
-    parsed = _parsed_intent(result)
-    if parsed.stage != "evidence_review":
-        raise NicheDiscoveryError("niche strategist returned the wrong evidence-review stage")
+    parsed = _parsed_intent(result, stage="evidence_review")
     expected_ids = {angle.angle_id for angle in draft.angles}
     returned_ids = [angle.angle_id for angle in parsed.angles]
     if len(returned_ids) != len(set(returned_ids)) or set(returned_ids) != expected_ids:
@@ -258,15 +244,16 @@ def review_niche_evidence(
             raise NicheDiscoveryError(
                 f"angle {raw.angle_id} references evidence outside its supplied query results"
             )
-        if any(_normalized_title(title) in source_titles for title in raw.first_video_ideas):
-            raise NicheDiscoveryError(
-                f"angle {raw.angle_id} copies a supplied public video title"
-            )
+        draft_angle = draft_by_id[raw.angle_id]
+        if any(_normalized_title(title) in source_titles for title in draft_angle.first_video_ideas):
+            raise NicheDiscoveryError(f"angle {raw.angle_id} copies a supplied public video title")
         reviewed.append(
-            _angle_from_output(
-                raw,
-                seed_queries=draft_by_id[raw.angle_id].seed_queries,
+            replace(
+                draft_angle,
+                risks=_unique_text([*draft_angle.risks, *raw.risks]),
                 evidence_record_ids=evidence_ids,
+                evidence_summary=raw.evidence_summary.strip(),
+                unknowns=_unique_text([*draft_angle.unknowns, *raw.unknowns]),
             )
         )
     recommended_id = parsed.recommended_angle_id
@@ -326,20 +313,27 @@ def review_niche_evidence(
     )
 
 
-def _parsed_intent(result: Any) -> NicheStrategistIntentOutput:
+def _parsed_intent(
+    result: Any, *, stage: str
+) -> NicheCandidateIntentOutput | NicheEvidenceReviewIntentOutput:
     intent = validated_intent(
         result,
         role="niche_strategist",
         required_keys=("stage", "angles"),
     )
+    model = (
+        NicheEvidenceReviewIntentOutput
+        if stage == "evidence_review"
+        else NicheCandidateIntentOutput
+    )
     try:
-        return NicheStrategistIntentOutput.model_validate(intent)
+        return model.model_validate(intent)
     except ValueError as exc:
         raise AgentContractError(f"niche_strategist schema validation failed: {exc}") from exc
 
 
 def _candidate_angles(
-    parsed: NicheStrategistIntentOutput,
+    parsed: NicheCandidateIntentOutput,
     *,
     queries_per_angle: int,
 ) -> tuple[NicheAngle, ...]:
@@ -359,7 +353,6 @@ def _candidate_angles(
                 raw,
                 angle_id=angle_id,
                 seed_queries=queries,
-                evidence_record_ids=(),
             )
         )
     return tuple(result)
@@ -370,7 +363,6 @@ def _angle_from_output(
     *,
     angle_id: str | None = None,
     seed_queries: tuple[str, ...] | None = None,
-    evidence_record_ids: tuple[str, ...] | None = None,
 ) -> NicheAngle:
     return NicheAngle(
         angle_id=angle_id or raw.angle_id.strip(),
@@ -383,15 +375,8 @@ def _angle_from_output(
         content_pillars=_unique_text(raw.content_pillars),
         first_video_ideas=_unique_text(raw.first_video_ideas),
         suggested_channel_names=_unique_text(raw.suggested_channel_names),
-        production_format=raw.production_format.strip(),
         production_fit=raw.production_fit.strip(),
         risks=_unique_text(raw.risks),
-        evidence_record_ids=(
-            evidence_record_ids
-            if evidence_record_ids is not None
-            else tuple(dict.fromkeys(raw.evidence_record_ids))
-        ),
-        evidence_summary=raw.evidence_summary.strip(),
         unknowns=_unique_text(raw.unknowns),
     )
 
@@ -427,6 +412,7 @@ def _json_safe_trace(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_json_safe_trace(item) for item in value]
     return value
+
 
 def _iso_timestamp(value: str) -> str:
     if value.strip():

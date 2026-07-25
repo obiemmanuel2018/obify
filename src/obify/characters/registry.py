@@ -67,22 +67,15 @@ def load_character_registry(
     return CharacterRegistry(characters=profiles)
 
 
-def character_registry_to_config(registry: CharacterRegistry) -> dict[str, dict[str, dict[str, Any]]]:
+def character_registry_to_config(
+    registry: CharacterRegistry,
+) -> dict[str, dict[str, dict[str, Any]]]:
     """Serialize a registry back into the scoped config shape accepted by the loader."""
 
-    grouped: dict[str, dict[str, dict[str, Any]]] = {
-        scope: {}
-        for scope in SCOPED_CHARACTER_GROUPS
-    }
+    grouped: dict[str, dict[str, dict[str, Any]]] = {scope: {} for scope in SCOPED_CHARACTER_GROUPS}
     for profile in registry.characters:
         grouped.setdefault(profile.scope, {})[profile.character_id] = _profile_config(profile)
-    return {
-        "characters": {
-            scope: entries
-            for scope, entries in grouped.items()
-            if entries
-        }
-    }
+    return {"characters": {scope: entries for scope, entries in grouped.items() if entries}}
 
 
 def _profile_config(profile: CharacterProfile) -> dict[str, Any]:
@@ -114,7 +107,9 @@ def _normalize_character_entries(
     default_scope: str | None = None,
 ) -> tuple[_RegistryEntry, ...]:
     if isinstance(raw, dict) and default_scope is None and _is_scoped_character_mapping(raw):
-        return _normalize_scoped_character_entries(raw, episode_root=episode_root, channel_root=channel_root)
+        return _normalize_scoped_character_entries(
+            raw, episode_root=episode_root, channel_root=channel_root
+        )
     if not isinstance(raw, list):
         if not isinstance(raw, dict):
             raise CharacterRegistryError("characters must be a mapping of character ids")
@@ -122,7 +117,11 @@ def _normalize_character_entries(
             _RegistryEntry(
                 character_id=str(character_id).strip(),
                 raw=dict(value),
-                root=_root_for_scope(str(value.get("scope") or default_scope or "episode"), episode_root, channel_root),
+                root=_root_for_scope(
+                    str(value.get("scope") or default_scope or "episode"),
+                    episode_root,
+                    channel_root,
+                ),
                 default_scope=default_scope,
             )
             for character_id, value in raw.items()
@@ -143,12 +142,16 @@ def _normalize_character_entries(
             raise CharacterRegistryError(f"character {character_id!r} is defined more than once")
         seen.add(character_id)
         raw_entry = {
-            str(key): value
-            for key, value in item.items()
-            if key not in {"id", "character_id"}
+            str(key): value for key, value in item.items() if key not in {"id", "character_id"}
         }
-        root = _root_for_scope(str(raw_entry.get("scope") or default_scope or "episode"), episode_root, channel_root)
-        entries.append(_RegistryEntry(character_id=character_id, raw=raw_entry, root=root, default_scope=default_scope))
+        root = _root_for_scope(
+            str(raw_entry.get("scope") or default_scope or "episode"), episode_root, channel_root
+        )
+        entries.append(
+            _RegistryEntry(
+                character_id=character_id, raw=raw_entry, root=root, default_scope=default_scope
+            )
+        )
     return tuple(entries)
 
 
@@ -239,13 +242,15 @@ def _profile(
         }
     )
     if unknown:
-        raise CharacterRegistryError(f"character {character_id!r} contains unsupported key(s): {', '.join(unknown)}")
+        raise CharacterRegistryError(
+            f"character {character_id!r} contains unsupported key(s): {', '.join(unknown)}"
+        )
     scope = raw.get("scope", default_scope or "episode")
     if scope not in CHARACTER_SCOPES:
         raise CharacterRegistryError(
             f"character {character_id!r}.scope must be channel, episode, generated, or generic"
         )
-    lock = raw.get("lock", "soft")
+    lock = raw.get("lock", "high" if scope == "channel" else "soft")
     if lock not in CONTINUITY_LOCKS:
         raise CharacterRegistryError(f"character {character_id!r}.lock must be none, soft, or high")
     aliases = raw.get("aliases", ())
@@ -254,28 +259,44 @@ def _profile(
     if not isinstance(aliases, (list, tuple)) or not all(
         isinstance(value, str) and value.strip() for value in aliases
     ):
-        raise CharacterRegistryError(f"character {character_id!r}.aliases must be a list of strings")
+        raise CharacterRegistryError(
+            f"character {character_id!r}.aliases must be a list of strings"
+        )
     reference_set_id = raw.get("reference_set_id")
     description = raw.get("description")
-    if reference_set_id is not None and (not isinstance(reference_set_id, str) or not reference_set_id.strip()):
-        raise CharacterRegistryError(f"character {character_id!r}.reference_set_id must be a non-empty string")
+    if reference_set_id is not None and (
+        not isinstance(reference_set_id, str) or not reference_set_id.strip()
+    ):
+        raise CharacterRegistryError(
+            f"character {character_id!r}.reference_set_id must be a non-empty string"
+        )
     if description is not None and (not isinstance(description, str) or not description.strip()):
-        raise CharacterRegistryError(f"character {character_id!r}.description must be a non-empty string")
+        raise CharacterRegistryError(
+            f"character {character_id!r}.description must be a non-empty string"
+        )
     traits = raw.get("traits", ())
     if isinstance(traits, str):
         traits = (traits,)
-    if not isinstance(traits, (list, tuple)) or not all(isinstance(value, str) and value.strip() for value in traits):
+    if not isinstance(traits, (list, tuple)) or not all(
+        isinstance(value, str) and value.strip() for value in traits
+    ):
         raise CharacterRegistryError(f"character {character_id!r}.traits must be a list of strings")
     wardrobe = raw.get("wardrobe")
     age = raw.get("age")
     setting = raw.get("setting")
     source = raw.get("source", "configured")
     if not isinstance(source, str) or not source.strip():
-        raise CharacterRegistryError(f"character {character_id!r}.source must be a non-empty string")
+        raise CharacterRegistryError(
+            f"character {character_id!r}.source must be a non-empty string"
+        )
     source = source.strip()
     references = raw.get("reference_images", ())
-    if not isinstance(references, (list, tuple)) or not all(isinstance(value, str) and value.strip() for value in references):
-        raise CharacterRegistryError(f"character {character_id!r}.reference_images must be a list of paths")
+    if not isinstance(references, (list, tuple)) or not all(
+        isinstance(value, str) and value.strip() for value in references
+    ):
+        raise CharacterRegistryError(
+            f"character {character_id!r}.reference_images must be a list of paths"
+        )
     normalized = tuple(_relative_or_absolute(project_root, value) for value in references)
     existing = tuple(path for path in normalized if Path(path).is_file())
     missing = tuple(path for path in normalized if not Path(path).is_file())
@@ -295,7 +316,9 @@ def _profile(
         )
     reference_count = raw.get("reference_count", 1)
     if not isinstance(reference_count, int) or reference_count < 1 or reference_count > 6:
-        raise CharacterRegistryError(f"character {character_id!r}.reference_count must be an integer from 1 to 6")
+        raise CharacterRegistryError(
+            f"character {character_id!r}.reference_count must be an integer from 1 to 6"
+        )
     version = raw.get("version", 1)
     if not isinstance(version, int) or version < 1:
         raise CharacterRegistryError(f"character {character_id!r}.version must be an integer >= 1")
@@ -305,13 +328,19 @@ def _profile(
     if not isinstance(reference_styles, (list, tuple)) or not all(
         isinstance(value, str) and value.strip() for value in reference_styles
     ):
-        raise CharacterRegistryError(f"character {character_id!r}.reference_styles must be a list of strings")
+        raise CharacterRegistryError(
+            f"character {character_id!r}.reference_styles must be a list of strings"
+        )
     if wardrobe is not None and (not isinstance(wardrobe, str) or not wardrobe.strip()):
-        raise CharacterRegistryError(f"character {character_id!r}.wardrobe must be a non-empty string")
+        raise CharacterRegistryError(
+            f"character {character_id!r}.wardrobe must be a non-empty string"
+        )
     if age is not None and (not isinstance(age, str) or not age.strip()):
         raise CharacterRegistryError(f"character {character_id!r}.age must be a non-empty string")
     if setting is not None and (not isinstance(setting, str) or not setting.strip()):
-        raise CharacterRegistryError(f"character {character_id!r}.setting must be a non-empty string")
+        raise CharacterRegistryError(
+            f"character {character_id!r}.setting must be a non-empty string"
+        )
     if approved is not None and not isinstance(approved, bool):
         raise CharacterRegistryError(f"character {character_id!r}.approved must be a boolean")
     approved_value = _approved_value(approved, normalized, status)
@@ -319,10 +348,18 @@ def _profile(
         character_id=character_id.strip(),
         scope=scope,
         lock=lock,
-        status=_status_value(status, lock=lock, approved=approved_value, reference_images=normalized),
+        status=_status_value(
+            status, lock=lock, approved=approved_value, reference_images=normalized
+        ),
         aliases=tuple(value.strip() for value in aliases),
         reference_images=normalized,
-        reference_set_id=reference_set_id.strip() if isinstance(reference_set_id, str) else None,
+        reference_set_id=(
+            reference_set_id.strip()
+            if isinstance(reference_set_id, str)
+            else f"{character_id.strip()}-v{version}"
+            if normalized
+            else None
+        ),
         description=description.strip() if isinstance(description, str) else None,
         traits=tuple(value.strip() for value in traits),
         wardrobe=wardrobe.strip() if isinstance(wardrobe, str) else None,
@@ -360,7 +397,9 @@ def _approved_value(approved: object, reference_images: tuple[str, ...], status:
     return bool(reference_images)
 
 
-def _status_value(status: object, *, lock: str, approved: bool, reference_images: tuple[str, ...]) -> str:
+def _status_value(
+    status: object, *, lock: str, approved: bool, reference_images: tuple[str, ...]
+) -> str:
     if status == "approved":
         return "ready"
     if isinstance(status, str):

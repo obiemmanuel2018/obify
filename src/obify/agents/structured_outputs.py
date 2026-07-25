@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from obify.agents.base import AgentRole
+from obify.agents.base import AgentInput, AgentRole
 from obify.motion.providers.depthflow.presets import DepthFlowPresetName
 
 
@@ -17,12 +18,9 @@ class AgentMessageOutput(BaseModel):
 
 
 class AgentOutputBase(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    """Provider-facing envelope containing only business intent."""
 
-    notes: list[str] = Field(default_factory=list)
-    messages: list[AgentMessageOutput] = Field(default_factory=list)
-    confidence: float | None = Field(default=None, ge=0, le=1)
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    model_config = ConfigDict(extra="forbid")
 
 
 class ProducerIntentOutput(BaseModel):
@@ -60,12 +58,8 @@ class StoryBeatOutput(BaseModel):
     claim_ids: list[str] = Field(default_factory=list)
     viewer_question: str | None = None
     tension: str | None = None
-    turn: str | None = None
     lower_third: str | None = None
     title_card: str | None = None
-    music_note: str | None = None
-    sfx_note: str | None = None
-    timing_risk: str | None = None
 
 
 class StoryEditorIntentOutput(BaseModel):
@@ -79,7 +73,6 @@ class StoryEditorIntentOutput(BaseModel):
 class RetentionSceneBeatOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    beat_id: str
     role: str
     viewer_question: str
     tension: str
@@ -104,19 +97,12 @@ class SceneWriterSegmentOutput(BaseModel):
 
     text: str
     visual_anchor: str
-    segment_id: str | None = None
-    scene_id: str | None = None
-    estimated_duration_sec: float | None = None
-    speaker: str | None = None
     character_ids: list[str] = Field(default_factory=list)
     source_notes: list[str] = Field(default_factory=list)
     source_ids: list[str] = Field(default_factory=list)
     claim_ids: list[str] = Field(default_factory=list)
     lower_third: str | None = None
     title_card: str | None = None
-    music_note: str | None = None
-    sfx_note: str | None = None
-    timing_risk: str | None = None
     retention_role: str | None = None
     viewer_question: str | None = None
     tension: str | None = None
@@ -137,17 +123,12 @@ class VoiceDirectorChunkOutput(BaseModel):
 
     chunk_id: str
     performed_text: str
-    delivery_intent: str
-    tags_used: list[str] = Field(default_factory=list)
-    pacing_note: str | None = None
-    pronunciation_notes: list[str] = Field(default_factory=list)
 
 
 class VoiceDirectorIntentOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     chunks: list[VoiceDirectorChunkOutput] = Field(min_length=1)
-    overall_direction: str | None = None
 
 
 class VisualDirectorClipDirectionOutput(BaseModel):
@@ -155,28 +136,18 @@ class VisualDirectorClipDirectionOutput(BaseModel):
 
     clip_id: str
     prompt: str
+    visible_character_ids: list[str]
     asset_action: Literal["reuse_existing", "import", "generate"] = "generate"
     source_path: str | None = None
-    negative_prompt: str | None = None
-    composition_notes: list[str] = Field(default_factory=list)
-    continuity_notes: list[str] = Field(default_factory=list)
-    generation_priority: Literal["low", "normal", "high"] = "normal"
-    provider_model: str | None = None
 
 
 class VisualDirectorIntentOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     prompt: str | None = None
+    visible_character_ids: list[str] = Field(default_factory=list)
     asset_action: Literal["reuse_existing", "import", "generate"] = "generate"
     source_path: str | None = None
-    negative_prompt: str | None = None
-    composition_notes: list[str] = Field(default_factory=list)
-    continuity_notes: list[str] = Field(default_factory=list)
-    generation_priority: Literal["low", "normal", "high"] = "normal"
-    provider_model: str | None = None
-    scene_visual_identity: dict[str, Any] = Field(default_factory=dict)
-    scene_continuity_notes: list[str] = Field(default_factory=list)
     clip_directions: list[VisualDirectorClipDirectionOutput] = Field(default_factory=list)
 
 
@@ -198,30 +169,47 @@ class MotionDirectorClipDirectionOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     clip_id: str
-    provider: Literal["depthflow", "fal"]
     reason: str
     preset: DepthFlowPresetName | None = None
     options: dict[str, Any] = Field(default_factory=dict)
     prompt: str | None = None
     negative_prompt: str | None = None
 
-    @model_validator(mode="after")
-    def _validate_provider_shape(self) -> "MotionDirectorClipDirectionOutput":
-        if self.provider == "depthflow":
-            if not self.preset:
-                raise ValueError("DepthFlow motion direction must include preset")
-            from obify.motion.providers.depthflow.presets import resolve_depthflow_preset
-
-            self.preset = resolve_depthflow_preset(self.preset).name
-        return self
-
 
 class MotionDirectorIntentOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider: Literal["depthflow", "fal"]
     clip_directions: list[MotionDirectorClipDirectionOutput] = Field(min_length=1)
-    overall_direction: str | None = None
+
+
+class DepthFlowMotionDirectorClipOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clip_id: str
+    reason: str
+    preset: DepthFlowPresetName
+
+
+class DepthFlowMotionDirectorIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clip_directions: list[DepthFlowMotionDirectorClipOutput] = Field(min_length=1)
+
+
+class FalMotionDirectorClipOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clip_id: str
+    reason: str
+    prompt: str
+    negative_prompt: str | None = None
+    options: dict[str, Any] = Field(default_factory=dict)
+
+
+class FalMotionDirectorIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clip_directions: list[FalMotionDirectorClipOutput] = Field(min_length=1)
 
 
 class QualityReviewerFindingOutput(BaseModel):
@@ -249,10 +237,18 @@ class QualityReviewerIntentOutput(BaseModel):
     findings: list[QualityReviewerFindingOutput] = Field(default_factory=list)
 
 
+class VisualQualityReviewerIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["approved", "retry", "blocked", "needs_human_review"]
+    reason: str
+    repair_prompt: str | None = None
+    hard_constraint_misses: list[str] = Field(default_factory=list)
+
+
 class PublisherThumbnailConceptOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    concept_id: str | None = None
     overlay_text: str
     visual_direction: str
     source_hint: str | None = None
@@ -285,8 +281,6 @@ class PublisherIntentOutput(BaseModel):
     title_thumbnail_pairing: str | None = None
     ctr_risk: Literal["low", "medium", "high"] | None = None
     ctr_risk_reason: str | None = None
-    packaging_rationale: str | None = None
-    warnings: list[str] = Field(default_factory=list)
 
 
 class OpportunityThumbnailPreviewOutput(BaseModel):
@@ -316,9 +310,18 @@ class OpportunityPreviewIntentOutput(BaseModel):
     unknowns: list[str] = Field(default_factory=list)
     selection_case: str
     selection_risk: str
+    confidence: float = Field(
+        ge=0,
+        le=1,
+        description=(
+            "Confidence that this specific recommendation fits the channel and is supported "
+            "by the supplied evidence; never predicted performance."
+        ),
+    )
+    confidence_basis: str = Field(min_length=1)
 
 
-class NicheAngleIntentOutput(BaseModel):
+class NicheCandidateAngleOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     angle_id: str
@@ -331,23 +334,42 @@ class NicheAngleIntentOutput(BaseModel):
     content_pillars: list[str] = Field(min_length=3, max_length=6)
     first_video_ideas: list[str] = Field(min_length=5, max_length=12)
     suggested_channel_names: list[str] = Field(min_length=1, max_length=5)
-    production_format: str
     production_fit: str
     risks: list[str] = Field(default_factory=list)
-    evidence_record_ids: list[str] = Field(default_factory=list)
-    evidence_summary: str = ""
     unknowns: list[str] = Field(default_factory=list)
 
 
-class NicheStrategistIntentOutput(BaseModel):
+class NicheCandidateIntentOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    stage: Literal["candidate_generation", "evidence_review"]
-    angles: list[NicheAngleIntentOutput] = Field(min_length=3, max_length=8)
+    stage: Literal["candidate_generation"]
+    angles: list[NicheCandidateAngleOutput] = Field(min_length=3, max_length=8)
+
+
+class NicheEvidenceAngleOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    angle_id: str
+    evidence_record_ids: list[str] = Field(default_factory=list)
+    evidence_summary: str = ""
+    risks: list[str] = Field(default_factory=list)
+    unknowns: list[str] = Field(default_factory=list)
+
+
+class NicheEvidenceReviewIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stage: Literal["evidence_review"]
+    angles: list[NicheEvidenceAngleOutput] = Field(min_length=3, max_length=8)
     recommended_angle_id: str | None = None
     alternative_angle_ids: list[str] = Field(default_factory=list)
     recommendation_rationale: str = ""
     unknowns: list[str] = Field(default_factory=list)
+
+
+NicheAngleIntentOutput = NicheCandidateAngleOutput
+NicheStrategistIntentOutput = NicheCandidateIntentOutput
+
 
 class OpportunityStrategistIntentOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -369,20 +391,13 @@ class MarketResearcherIntentOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     clusters: list[MarketTopicClusterOutput] = Field(min_length=1)
-    unclustered_record_ids: list[str] = Field(default_factory=list)
 
 
 class SoundDirectorMusicBedOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     prompt: str
-    id: str | None = None
-    start_sec: float | None = None
-    end_sec: float | None = None
     mood: str | None = None
-    duck_under_voiceover: bool = True
-    target_lufs: float = -24.0
-    required: bool = True
 
 
 class SoundDirectorAmbienceBedOutput(BaseModel):
@@ -390,12 +405,7 @@ class SoundDirectorAmbienceBedOutput(BaseModel):
 
     prompt: str
     scene_id: str | None = None
-    start_sec: float | None = None
-    end_sec: float | None = None
     mood: str | None = None
-    duck_under_voiceover: bool = True
-    target_lufs: float = -30.0
-    required: bool = False
 
 
 class SoundDirectorSfxMomentOutput(BaseModel):
@@ -405,24 +415,8 @@ class SoundDirectorSfxMomentOutput(BaseModel):
     scene_id: str | None = None
     time_hint: str | None = None
     anchor_text: str | None = None
-    start_sec: float | None = None
     duration_sec: float | None = None
     mood: str | None = None
-    intent: str | None = None
-    mix_priority: str | None = "accent"
-    duck_under_voiceover: bool = False
-    target_lufs: float = -19.0
-    required: bool = False
-
-
-class SoundDirectorMixNotesOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    voice_priority: str | None = None
-    music_lufs: float | None = None
-    ambience_lufs: float | None = None
-    sfx_lufs: float | None = None
-    avoid: list[str] = Field(default_factory=list)
 
 
 class SoundDirectorIntentOutput(BaseModel):
@@ -431,7 +425,6 @@ class SoundDirectorIntentOutput(BaseModel):
     music_beds: list[SoundDirectorMusicBedOutput] = Field(default_factory=list)
     ambience_beds: list[SoundDirectorAmbienceBedOutput] = Field(default_factory=list)
     sfx_moments: list[SoundDirectorSfxMomentOutput] = Field(default_factory=list)
-    mix_notes: SoundDirectorMixNotesOutput = Field(default_factory=SoundDirectorMixNotesOutput)
 
 
 class GenericIntentOutput(BaseModel):
@@ -461,13 +454,7 @@ class PlanDirectorAgentOutput(AgentOutputBase):
         bundle_keys = ("production_brief", "retention", "editorial")
         if not all(key in value for key in bundle_keys):
             return value
-        return {
-            "intent": {key: value[key] for key in bundle_keys},
-            "notes": value.get("notes", []),
-            "messages": value.get("messages", []),
-            "confidence": value.get("confidence"),
-            "metadata": value.get("metadata", {}),
-        }
+        return {"intent": {key: value[key] for key in bundle_keys}}
 
 
 class StoryEditorAgentOutput(AgentOutputBase):
@@ -497,28 +484,13 @@ class VisualDirectorAgentOutput(AgentOutputBase):
 class MotionDirectorAgentOutput(AgentOutputBase):
     intent: MotionDirectorIntentOutput
 
-    @model_validator(mode="before")
-    @classmethod
-    def _wrap_unscoped_intent(cls, value: Any) -> Any:
-        if not isinstance(value, dict) or "intent" in value:
-            return value
-        if "provider" not in value or "clip_directions" not in value:
-            return value
-        return {
-            "intent": {
-                "provider": value["provider"],
-                "clip_directions": value["clip_directions"],
-                **(
-                    {"overall_direction": value["overall_direction"]}
-                    if "overall_direction" in value
-                    else {}
-                ),
-            },
-            "notes": value.get("notes", []),
-            "messages": value.get("messages", []),
-            "confidence": value.get("confidence"),
-            "metadata": value.get("metadata", {}),
-        }
+
+class DepthFlowMotionDirectorAgentOutput(AgentOutputBase):
+    intent: DepthFlowMotionDirectorIntentOutput
+
+
+class FalMotionDirectorAgentOutput(AgentOutputBase):
+    intent: FalMotionDirectorIntentOutput
 
 
 class SoundDirectorAgentOutput(AgentOutputBase):
@@ -529,12 +501,21 @@ class QualityReviewerAgentOutput(AgentOutputBase):
     intent: QualityReviewerIntentOutput
 
 
+class VisualQualityReviewerAgentOutput(AgentOutputBase):
+    intent: VisualQualityReviewerIntentOutput
+
+
 class PublisherAgentOutput(AgentOutputBase):
     intent: PublisherIntentOutput
 
 
 class NicheStrategistAgentOutput(AgentOutputBase):
-    intent: NicheStrategistIntentOutput
+    intent: NicheCandidateIntentOutput
+
+
+class NicheEvidenceReviewAgentOutput(AgentOutputBase):
+    intent: NicheEvidenceReviewIntentOutput
+
 
 class MarketResearcherAgentOutput(AgentOutputBase):
     intent: MarketResearcherIntentOutput
@@ -570,7 +551,7 @@ def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
     if role == "voice_director":
         return VoiceDirectorAgentOutput
     if role == "creative_director":
-        return CreativeDirectorAgentOutput
+        return None
     if role == "visual_director":
         return VisualDirectorAgentOutput
     if role == "motion_director":
@@ -584,8 +565,32 @@ def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
     return None
 
 
+def output_model_for_input(inputs: AgentInput) -> type[BaseModel] | None:
+    """Select the smallest strict schema for a concrete agent task."""
+
+    if inputs.role == "niche_strategist" and inputs.context.get("stage") == "evidence_review":
+        return NicheEvidenceReviewAgentOutput
+    if inputs.role == "motion_director":
+        provider = str(inputs.context.get("provider") or "").strip().lower()
+        if provider == "depthflow":
+            return DepthFlowMotionDirectorAgentOutput
+        if provider == "fal":
+            return FalMotionDirectorAgentOutput
+    if inputs.role == "quality_reviewer" and inputs.context.get("asset_id"):
+        return VisualQualityReviewerAgentOutput
+    return output_model_for_role(inputs.role)
+
+
+@lru_cache(maxsize=None)
 def output_schema_for_role(role: AgentRole) -> dict[str, Any] | None:
-    """Return JSON Schema for SDKs that accept schemas instead of Python models."""
+    """Return the default JSON Schema for a role."""
 
     output_model = output_model_for_role(role)
+    return output_model.model_json_schema() if output_model is not None else None
+
+
+def output_schema_for_input(inputs: AgentInput) -> dict[str, Any] | None:
+    """Return the task-specific JSON Schema selected for an input packet."""
+
+    output_model = output_model_for_input(inputs)
     return output_model.model_json_schema() if output_model is not None else None

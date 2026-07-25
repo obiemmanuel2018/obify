@@ -46,6 +46,50 @@ class TopicCluster:
 
 
 @dataclass(frozen=True)
+class MarketEvidenceBatchCheckpoint:
+    """One contract-valid market-researcher batch safe to reuse within a scan."""
+
+    fingerprint: str
+    scan_id: str
+    analysis_version: str
+    agent_identity: dict[str, Any]
+    record_ids: tuple[str, ...]
+    clusters: tuple[TopicCluster, ...]
+    unclustered_record_ids: tuple[str, ...]
+    agent_trace: dict[str, Any]
+    schema_version: int = 1
+
+    def __post_init__(self) -> None:
+        known = set(self.record_ids)
+        if not self.fingerprint.startswith("market-analysis-batch-"):
+            raise ValueError("market analysis batch fingerprint is invalid")
+        if not self.scan_id.startswith("market-scan-"):
+            raise ValueError("market analysis batch scan ID is invalid")
+        if not self.analysis_version:
+            raise ValueError("market analysis batch version cannot be empty")
+        if not self.record_ids or len(known) != len(self.record_ids):
+            raise ValueError("market analysis batch record IDs must be non-empty and unique")
+        assigned: set[str] = set()
+        for cluster in self.clusters:
+            supporting = set(cluster.source_record_ids)
+            counter = set(cluster.counter_evidence_record_ids)
+            if cluster.interpretation_source != "market_researcher_agent":
+                raise ValueError("market analysis batch can cache only agent clusters")
+            if not supporting or supporting - known or counter - known:
+                raise ValueError("market analysis batch cluster references invalid records")
+            if assigned & supporting:
+                raise ValueError("market analysis batch assigns a record more than once")
+            assigned.update(supporting)
+        unclustered = set(self.unclustered_record_ids)
+        if len(unclustered) != len(self.unclustered_record_ids) or unclustered - known:
+            raise ValueError("market analysis batch unclustered records are invalid")
+        if assigned & unclustered or assigned | unclustered != known:
+            raise ValueError("market analysis batch must account for every record exactly once")
+        if self.agent_trace.get("status") != "accepted":
+            raise ValueError("market analysis batch can cache only accepted agent output")
+
+
+@dataclass(frozen=True)
 class MarketEvidenceMap:
     """Expiring source-linked taxonomy over one public evidence catalog."""
 

@@ -75,6 +75,7 @@ def build_market_opportunity_decision(
     performance_snapshots: tuple[VideoPerformanceSnapshot, ...] = (),
     existing_queue: NextVideoQueue | None = None,
     additional_references: tuple[TopicReference, ...] = (),
+    excluded_opportunity_ids: tuple[str, ...] = (),
     generated_at: str | None = None,
     options: MarketOpportunityDecisionOptions | None = None,
 ) -> MarketOpportunityDecisionResult:
@@ -89,6 +90,10 @@ def build_market_opportunity_decision(
         signal_set,
         memory=memory,
         generated_at=now,
+    )
+    excluded_ids = set(excluded_opportunity_ids)
+    synthesized = tuple(
+        item for item in synthesized if item.opportunity.opportunity_id not in excluded_ids
     )
     if not synthesized:
         raise MarketOpportunityDecisionError("The current evidence map has no topic clusters.")
@@ -144,6 +149,7 @@ def build_market_opportunity_decision(
         generated_at=now,
         opportunity_weights=opportunity_weights,
         options=options,
+        excluded_opportunity_ids=excluded_opportunity_ids,
     )
     artifact = MarketOpportunityDecisionArtifact(
         decision=decision,
@@ -455,12 +461,15 @@ def _queue(
     generated_at: str,
     opportunity_weights: dict[str, float],
     options: MarketOpportunityDecisionOptions,
+    excluded_opportunity_ids: tuple[str, ...],
 ) -> NextVideoQueue:
     selected_id = (
         existing_queue.selected_opportunity_id
         if existing_queue is not None and existing_queue.selected_opportunity_id
         else memory.selected_opportunity_id
     )
+    if selected_id in set(excluded_opportunity_ids):
+        selected_id = None
     shortlist_ids = {
         assessment.opportunity_id
         for _item, _opportunity, assessment in ranked

@@ -177,8 +177,8 @@ Write-Ok "Installed Obify core"
 if (!$SkipOptional) {
     Write-Step "Installing AI and provider helpers"
     try {
-        Invoke-Checked $venvPython @("-m", "pip", "install", "-e", ".[providers,agents]") "Optional provider install failed."
-        Write-Ok "Installed provider and agent helpers"
+        Invoke-Checked $venvPython @("-m", "pip", "install", "-e", ".[providers,models]") "Optional provider install failed."
+        Write-Ok "Installed provider and direct model helpers"
     }
     catch {
         Write-Warn "Optional provider install did not finish."

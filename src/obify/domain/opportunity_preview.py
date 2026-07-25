@@ -85,6 +85,7 @@ class OpportunityPreviewSet:
     previews: tuple[OpportunityPreview, ...]
     generated_at: str
     analysis_version: str
+    queue_input_fingerprint: str = ""
     agent_trace: dict[str, Any] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
     creator_selection_required: bool = True

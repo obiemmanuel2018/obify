@@ -362,6 +362,11 @@ def _string_tuple(value: Any, field_name: str, path: Path) -> tuple[str, ...]:
         raise ChannelStrategyValidationError(f"{path}: {field_name} must be a list.")
     result: list[str] = []
     for index, item in enumerate(value):
+        if isinstance(item, dict):
+            raise ChannelStrategyValidationError(
+                f"{path}: {field_name}[{index}] must be text. "
+                "Quote YAML list values that contain a colon followed by a space."
+            )
         text = _string(item, f"{field_name}[{index}]", path)
         if text:
             result.append(text)

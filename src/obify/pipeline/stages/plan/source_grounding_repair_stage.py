@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any
 
-from obify.domain import EditorialBeat, EditorialPlan, ResearchClaim, ResearchDossier, SceneBeat, ScenePlan, ScriptPlan, ScriptSegment
+from obify.domain import EditorialPlan, ResearchClaim, ResearchDossier, SceneBeat, ScenePlan, ScriptPlan
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 from obify.research.source_alignment import align_claims_to_focus

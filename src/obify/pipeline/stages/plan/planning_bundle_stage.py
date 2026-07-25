@@ -3,7 +3,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from obify.agents import AgentContractError, AgentInput, AgentRegistry, AgentResult, agent_failure_diagnostic, agent_trace_metadata, validated_intent
+from obify.agents import (
+    AgentContractError,
+    AgentInput,
+    AgentRegistry,
+    AgentResult,
+    agent_failure_diagnostic,
+    agent_trace_metadata,
+    validated_intent,
+)
 from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec, run_agent_with_timeout
 from obify.domain import EpisodePlan
 from obify.pipeline.context import PipelineContext
@@ -21,8 +29,14 @@ from obify.pipeline.stages.plan.editorial_stage import (
     _validate_story_editor_intent,
     _with_retention_metadata,
 )
-from obify.pipeline.stages.plan.production_brief_stage import _brief_from_intent, _validate_producer_intent
-from obify.pipeline.stages.plan.retention_stage import _retention_from_intent, _validate_retention_intent
+from obify.pipeline.stages.plan.production_brief_stage import (
+    _brief_from_intent,
+    _validate_producer_intent,
+)
+from obify.pipeline.stages.plan.retention_stage import (
+    _retention_from_intent,
+    _validate_retention_intent,
+)
 from obify.research.briefing import research_briefing
 from obify.research.evidence import evidence_packet_for_role
 
@@ -38,23 +52,23 @@ class PlanningBundleStage:
     agents: AgentRegistry | None = None
     name: str = "planning_bundle"
 
-    def cache_fingerprint(
-        self, context: PipelineContext, state: PipelineState
-    ) -> str:
+    def cache_fingerprint(self, context: PipelineContext, state: PipelineState) -> str:
         return state_attrs_stage_cache_fingerprint(
             context,
             state,
             stage_name=self.name,
             input_attrs=STAGE_INPUT_ATTRS[self.name],
             extra={
-                "episode_strategy": episode_strategy_payload(
-                    episode_strategy_from_state(state)
-                )
+                "episode_strategy": episode_strategy_payload(episode_strategy_from_state(state))
             },
         )
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
-        if state.production_brief is not None and state.retention is not None and state.editorial is not None:
+        if (
+            state.production_brief is not None
+            and state.retention is not None
+            and state.editorial is not None
+        ):
             emit_stage_activity(
                 context,
                 stage=self.name,
@@ -110,14 +124,16 @@ class PlanningBundleStage:
                         "do not invent unsupported factual claims",
                     ),
                 ),
-                timeout_sec=agent_timeout_sec(context.settings, "plan_director"),
+                timeout_sec=agent_timeout_sec(context.settings),
             )
             intent = validated_intent(
                 result,
                 role="plan_director",
                 required_keys=("production_brief", "retention", "editorial"),
             )
-            updated = _state_from_plan_director_intent(context, state.with_episode(episode), intent, result)
+            updated = _state_from_plan_director_intent(
+                context, state.with_episode(episode), intent, result
+            )
             emit_stage_activity(
                 context,
                 stage=self.name,
@@ -131,9 +147,11 @@ class PlanningBundleStage:
                 {
                     "status": "accepted",
                     "source": "plan_director_agent",
-                    "agent_latency_sec": result.metadata.get("latency_sec"),
-                    "agent_model": result.metadata.get("model"),
-                    "agent_provider": result.metadata.get("provider"),
+                    **agent_trace_metadata(
+                        result,
+                        role="plan_director",
+                        source="plan_director_agent",
+                    ),
                 },
             )
         except Exception as exc:
@@ -189,7 +207,11 @@ def _state_from_plan_director_intent(
     retention = apply_strategy_to_retention_plan(
         _retention_from_intent(
             retention_intent,
-            trace={**trace, "agent_role": "retention_director", "agent_source": "plan_director_agent"},
+            trace={
+                **trace,
+                "agent_role": "retention_director",
+                "agent_source": "plan_director_agent",
+            },
         ),
         strategy,
     )
@@ -235,7 +257,6 @@ def _focus_text(context: PipelineContext, state: PipelineState, episode: Episode
             episode.source_prompt,
             context.settings.get("source_prompt"),
             context.settings.get("prompt"),
-            context.settings.get("format"),
             context.settings.get("visual_identity"),
             state.research.summary if state.research is not None else None,
         )

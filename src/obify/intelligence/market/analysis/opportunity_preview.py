@@ -25,7 +25,7 @@ from obify.domain.opportunity_preview import (
 from obify.intelligence.channel.channel_memory import ChannelMemory
 
 
-OPPORTUNITY_PREVIEW_VERSION = "opportunity-preview-v1"
+OPPORTUNITY_PREVIEW_VERSION = "opportunity-preview-v2"
 
 
 class OpportunityPreviewError(ValueError):
@@ -35,6 +35,7 @@ class OpportunityPreviewError(ValueError):
 @dataclass(frozen=True)
 class OpportunityPreviewOptions:
     limit: int = 3
+    offset: int = 0
     generated_at: str = ""
     agent_timeout_sec: float = 300.0
     agent_fallback: str = "block"
@@ -53,6 +54,8 @@ def build_opportunity_previews(
     options = options or OpportunityPreviewOptions()
     if not 1 <= options.limit <= 5:
         raise OpportunityPreviewError("preview limit must be between 1 and 5")
+    if options.offset < 0:
+        raise OpportunityPreviewError("preview offset cannot be negative")
     if options.agent_fallback not in {"block", "warn"}:
         raise OpportunityPreviewError("preview agent fallback must be block or warn")
     if queue.channel_id != evidence_map.channel_id:
@@ -66,19 +69,8 @@ def build_opportunity_previews(
         raise OpportunityPreviewError(
             "market evidence is stale; refresh the market scan and evidence map before previewing"
         )
-    candidates = tuple(
-        sorted(
-            (
-                item
-                for item in queue.opportunities
-                if item.status == "shortlisted"
-                and item.metadata.get("candidate_source")
-                in {"market_evidence", "public_youtube_market_decision"}
-                and item.metadata.get("quality_gate_status", "accepted") == "accepted"
-            ),
-            key=lambda item: (int(item.metadata.get("rank") or 9999), item.opportunity_id),
-        )[: options.limit]
-    )
+    eligible = eligible_opportunity_preview_candidates(queue)
+    candidates = eligible[options.offset : options.offset + options.limit]
     if not candidates:
         raise OpportunityPreviewError(
             "the current queue has no eligible market shortlist candidates"
@@ -143,6 +135,11 @@ def build_opportunity_previews(
                         "Do not copy or closely paraphrase any supplied source title.",
                         "Do not claim demand, trends, views, CTR, retention, or expected performance.",
                         "Do not select a winner or alter creator selection.",
+                        (
+                            "Assess confidence independently for each preview using channel fit, "
+                            "evidence support, differentiation, and stated unknowns. Confidence is "
+                            "not a prediction of views or performance."
+                        ),
                     ),
                 ),
                 timeout_sec=options.agent_timeout_sec,
@@ -193,10 +190,31 @@ def build_opportunity_previews(
         previews=previews,
         generated_at=generated_at.isoformat().replace("+00:00", "Z"),
         analysis_version=OPPORTUNITY_PREVIEW_VERSION,
+        queue_input_fingerprint=str(queue.metadata.get("input_fingerprint") or ""),
         agent_trace=trace,
         warnings=tuple(warnings),
         creator_selection_required=True,
         selected_opportunity_id=queue.selected_opportunity_id,
+    )
+
+
+def eligible_opportunity_preview_candidates(
+    queue: NextVideoQueue,
+) -> tuple[TopicOpportunity, ...]:
+    """Return the stable ranked candidates eligible for creator previews."""
+
+    return tuple(
+        sorted(
+            (
+                item
+                for item in queue.opportunities
+                if item.status in {"shortlisted", "selected"}
+                and item.metadata.get("candidate_source")
+                in {"market_evidence", "public_youtube_market_decision"}
+                and item.metadata.get("quality_gate_status", "accepted") == "accepted"
+            ),
+            key=lambda item: (int(item.metadata.get("rank") or 9999), item.opportunity_id),
+        )
     )
 
 
@@ -301,7 +319,6 @@ def _validated_agent_previews(
                 opportunity,
                 raw=raw,
                 source_items=sources[opportunity.opportunity_id],
-                confidence=result.confidence,
             )
         )
     return tuple(previews)
@@ -312,7 +329,6 @@ def _preview_from_agent(
     *,
     raw: Any,
     source_items: tuple[MarketEvidenceItem, ...],
-    confidence: float | None,
 ) -> OpportunityPreview:
     coverage = _coverage_payload(opportunity)
     titles = tuple(_clean(item) for item in raw.title_directions)
@@ -348,10 +364,11 @@ def _preview_from_agent(
         coverage_classification=str(coverage["classification"]),
         coverage_reference_id=coverage["reference_id"],
         coverage_differentiation_terms=tuple(coverage["differentiation_terms"]),
-        confidence=confidence,
+        confidence=float(raw.confidence),
         status="ready",
         metadata={
             "interpretation_source": "opportunity_strategist_agent",
+            "confidence_basis": _clean(raw.confidence_basis),
             "quality_gate_status": opportunity.metadata.get("quality_gate_status"),
             "channel_specificity_matches": tuple(
                 opportunity.metadata.get("channel_specificity_matches") or ()

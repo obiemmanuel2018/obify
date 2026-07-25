@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from typing import Any
 
 from obify.generation.providers.fal.errors import FalModelResponseError
 

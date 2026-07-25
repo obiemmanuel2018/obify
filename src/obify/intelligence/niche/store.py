@@ -92,7 +92,9 @@ def _report_from_mapping(value: Any, *, path: Path) -> NicheDiscoveryReport:
             warnings=_string_tuple(value.get("warnings")),
             scan_id=_optional_string(value.get("scan_id")),
             catalog_path=_optional_string(value.get("catalog_path")),
-            agent_trace=(value.get("agent_trace") if isinstance(value.get("agent_trace"), dict) else {}),
+            agent_trace=(
+                value.get("agent_trace") if isinstance(value.get("agent_trace"), dict) else {}
+            ),
             creator_selection_required=bool(value.get("creator_selection_required", True)),
             schema_version=int(value.get("schema_version", 1)),
         )
@@ -114,7 +116,6 @@ def _angle_from_mapping(value: Any) -> NicheAngle:
         content_pillars=_string_tuple(value.get("content_pillars")),
         first_video_ideas=_string_tuple(value.get("first_video_ideas")),
         suggested_channel_names=_string_tuple(value.get("suggested_channel_names")),
-        production_format=str(value["production_format"]),
         production_fit=str(value["production_fit"]),
         risks=_string_tuple(value.get("risks")),
         evidence_record_ids=_string_tuple(value.get("evidence_record_ids")),

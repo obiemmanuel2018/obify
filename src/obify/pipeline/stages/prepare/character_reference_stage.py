@@ -28,11 +28,15 @@ class CharacterReferenceStage:
         if state.assets is None or not state.assets.requests:
             return state
 
-        configured = load_character_registry(context.project.root, context.settings.get("characters"))
+        configured = load_character_registry(
+            context.project.root, context.settings.get("characters")
+        )
         referenced_ids = _referenced_character_ids(state)
         if not referenced_ids:
             _write_plan(context, configured, generated=())
-            return state.with_artifact("character_reference", {"generated_count": 0, "character_ids": ()})
+            return state.with_artifact(
+                "character_reference", {"generated_count": 0, "character_ids": ()}
+            )
 
         active_configured, lifecycle = _active_reference_registry(configured)
         profiles_by_id = {profile.character_id: profile for profile in active_configured.characters}
@@ -51,11 +55,12 @@ class CharacterReferenceStage:
 
         if generated:
             updated_profiles = {
-                profile.character_id: profile
-                for profile in active_configured.characters
+                profile.character_id: profile for profile in active_configured.characters
             }
             updated_profiles.update({profile.character_id: profile for profile in generated})
-            updated = CharacterRegistry(characters=tuple(updated_profiles[key] for key in sorted(updated_profiles)))
+            updated = CharacterRegistry(
+                characters=tuple(updated_profiles[key] for key in sorted(updated_profiles))
+            )
             _store_registry_in_settings(context, updated)
         else:
             updated = active_configured
@@ -100,7 +105,11 @@ def _artifact_character_ids(artifact: object) -> tuple[str, ...]:
 
 
 def _metadata_character_ids(metadata: dict[str, Any]) -> tuple[str, ...]:
-    raw = metadata.get("character_ids") or metadata.get("visible_characters") or ()
+    raw = (
+        metadata.get("visible_character_ids")
+        if "visible_character_ids" in metadata
+        else metadata.get("character_ids") or metadata.get("visible_characters") or ()
+    )
     if isinstance(raw, str):
         raw = (raw,)
     if not isinstance(raw, (list, tuple)):
@@ -108,7 +117,9 @@ def _metadata_character_ids(metadata: dict[str, Any]) -> tuple[str, ...]:
     return tuple(str(value).strip() for value in raw if str(value).strip())
 
 
-def _active_reference_registry(registry: CharacterRegistry) -> tuple[CharacterRegistry, dict[str, object]]:
+def _active_reference_registry(
+    registry: CharacterRegistry,
+) -> tuple[CharacterRegistry, dict[str, object]]:
     profiles = tuple(_active_reference_profile(profile) for profile in registry.characters)
     missing_counts = {
         profile.character_id: len(profile.reference_images) - len(active.reference_images)
@@ -149,7 +160,9 @@ def _active_reference_profile(profile: CharacterProfile) -> CharacterProfile:
     )
 
 
-def _generate_reference(context: PipelineContext, profile: CharacterProfile, *, provider: AssetProvider) -> CharacterProfile:
+def _generate_reference(
+    context: PipelineContext, profile: CharacterProfile, *, provider: AssetProvider
+) -> CharacterProfile:
     target_count = max(1, profile.reference_count)
     reference_paths: list[str] = []
     indexed_references = _indexed_reference_paths(profile.reference_images)
@@ -280,7 +293,12 @@ def _store_registry_in_settings(context: PipelineContext, registry: CharacterReg
     context.settings["characters"] = character_registry_to_config(registry)
 
 
-def _write_plan(context: PipelineContext, registry: CharacterRegistry, *, generated: tuple[CharacterProfile, ...]) -> None:
+def _write_plan(
+    context: PipelineContext,
+    registry: CharacterRegistry,
+    *,
+    generated: tuple[CharacterProfile, ...],
+) -> None:
     context.ensure_structure()
     context.manifests.write_json(
         context.cache.plan_artifact("character-reference-plan"),

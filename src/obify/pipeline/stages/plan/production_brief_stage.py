@@ -30,18 +30,14 @@ class ProductionBriefStage:
     agents: AgentRegistry | None = None
     name: str = "production_brief"
 
-    def cache_fingerprint(
-        self, context: PipelineContext, state: PipelineState
-    ) -> str:
+    def cache_fingerprint(self, context: PipelineContext, state: PipelineState) -> str:
         return state_attrs_stage_cache_fingerprint(
             context,
             state,
             stage_name=self.name,
             input_attrs=STAGE_INPUT_ATTRS[self.name],
             extra={
-                "episode_strategy": episode_strategy_payload(
-                    episode_strategy_from_state(state)
-                )
+                "episode_strategy": episode_strategy_payload(episode_strategy_from_state(state))
             },
         )
 
@@ -51,20 +47,28 @@ class ProductionBriefStage:
             return state.with_production_brief(
                 apply_strategy_to_production_brief(state.production_brief, strategy)
             )
-        agent_result = self._agent_brief(context, state) if self.agents and self.agents.get("producer") else (None, None)
+        agent_result = (
+            self._agent_brief(context, state)
+            if self.agents and self.agents.get("producer")
+            else (None, None)
+        )
         brief, diagnostic = agent_result
         brief = brief or _default_brief(context, diagnostics=(diagnostic,) if diagnostic else ())
         brief = apply_strategy_to_production_brief(brief, strategy)
         updated = state.with_production_brief(brief)
         if state.research is None:
-            supplied_research = _research_dossier_from_settings(context.settings.get("research_dossier"))
+            supplied_research = _research_dossier_from_settings(
+                context.settings.get("research_dossier")
+            )
             if supplied_research is not None:
                 updated = updated.with_research(supplied_research)
             elif brief.research_need != "none":
                 updated = updated.with_research(_research_required_dossier(brief))
         return updated
 
-    def _agent_brief(self, context: PipelineContext, state: PipelineState) -> tuple[ProductionBrief | None, dict[str, Any] | None]:
+    def _agent_brief(
+        self, context: PipelineContext, state: PipelineState
+    ) -> tuple[ProductionBrief | None, dict[str, Any] | None]:
         assert self.agents is not None
         result = self.agents.run(
             AgentInput(
@@ -123,7 +127,9 @@ class ProductionBriefStage:
         )
 
 
-def _default_brief(context: PipelineContext, diagnostics: tuple[dict[str, Any], ...] = ()) -> ProductionBrief:
+def _default_brief(
+    context: PipelineContext, diagnostics: tuple[dict[str, Any], ...] = ()
+) -> ProductionBrief:
     title = str(context.settings.get("title") or context.episode_id).strip()
     premise = _source_text(context) or title
     return ProductionBrief(
@@ -131,7 +137,7 @@ def _default_brief(context: PipelineContext, diagnostics: tuple[dict[str, Any], 
         premise=premise,
         audience=_string_or_none(context.settings.get("audience")),
         hook=_first_sentence(premise),
-        format=_string_or_none(context.settings.get("format") or context.settings.get("default_format")),
+        format=None,
         tone=_string_or_none(context.settings.get("tone")),
         target_duration_sec=_float_or_none(context.settings.get("target_duration_sec")),
         research_need=_research_need(context, premise),
@@ -170,7 +176,9 @@ def _brief_from_intent(
     research_need = str(intent.get("research_need") or fallback.research_need).strip().lower()
     if research_need not in {"none", "quick", "standard", "deep"}:
         research_need = fallback.research_need
-    research_need = _apply_research_need_setting(context, research_need, fallback=fallback.research_need)
+    research_need = _apply_research_need_setting(
+        context, research_need, fallback=fallback.research_need
+    )
     return ProductionBrief(
         title=_string_or_none(intent.get("title")) or fallback.title,
         premise=_string_or_none(intent.get("premise")) or fallback.premise,
@@ -178,28 +186,45 @@ def _brief_from_intent(
         hook=_string_or_none(intent.get("hook")) or fallback.hook,
         format=_string_or_none(intent.get("format")) or fallback.format,
         tone=_string_or_none(intent.get("tone")) or fallback.tone,
-        target_duration_sec=_float_or_none(intent.get("target_duration_sec")) or fallback.target_duration_sec,
+        target_duration_sec=_float_or_none(intent.get("target_duration_sec"))
+        or fallback.target_duration_sec,
         research_need=research_need,  # type: ignore[arg-type]
         story_arc=_string_tuple(intent.get("story_arc")) or fallback.story_arc,
-        source_constraints=_string_tuple(intent.get("source_constraints")) or fallback.source_constraints,
-        visual_identity=_visual_identity({"visual_identity": intent.get("visual_identity")}) or fallback.visual_identity,
+        source_constraints=_string_tuple(intent.get("source_constraints"))
+        or fallback.source_constraints,
+        visual_identity=_visual_identity({"visual_identity": intent.get("visual_identity")})
+        or fallback.visual_identity,
         risks=_string_tuple(intent.get("risks")) or fallback.risks,
         metadata={
             "stage": "production_brief",
             "source": "producer_agent",
             "research_status": _research_status(research),
-            "creative_brief": _creative_brief_metadata(intent, fallback_title=fallback.title, fallback_premise=fallback.premise),
+            "creative_brief": _creative_brief_metadata(
+                intent, fallback_title=fallback.title, fallback_premise=fallback.premise
+            ),
             **(trace or {}),
         },
     )
 
 
-def _creative_brief_metadata(intent: dict[str, Any], *, fallback_title: str, fallback_premise: str) -> dict[str, str]:
-    viewer_promise = _string_or_none(intent.get("viewer_promise")) or _string_or_none(intent.get("hook")) or _first_sentence(fallback_premise)
+def _creative_brief_metadata(
+    intent: dict[str, Any], *, fallback_title: str, fallback_premise: str
+) -> dict[str, str]:
+    viewer_promise = (
+        _string_or_none(intent.get("viewer_promise"))
+        or _string_or_none(intent.get("hook"))
+        or _first_sentence(fallback_premise)
+    )
     click_trigger = _string_or_none(intent.get("click_trigger")) or viewer_promise
-    title_angle = _string_or_none(intent.get("title_angle")) or _string_or_none(intent.get("title")) or fallback_title
+    title_angle = (
+        _string_or_none(intent.get("title_angle"))
+        or _string_or_none(intent.get("title"))
+        or fallback_title
+    )
     thumbnail_angle = _string_or_none(intent.get("thumbnail_angle")) or click_trigger
-    visual_click_object = _string_or_none(intent.get("visual_click_object")) or _visual_click_object_from_text(
+    visual_click_object = _string_or_none(
+        intent.get("visual_click_object")
+    ) or _visual_click_object_from_text(
         " ".join(
             item
             for item in (
@@ -231,6 +256,7 @@ def _visual_click_object_from_text(value: str) -> str:
     sentence = _first_sentence(text)
     return sentence or "one concrete object that makes the viewer understand the promise instantly"
 
+
 def _research_status(research: ResearchDossier | None) -> str:
     if research is None:
         return "not_supplied"
@@ -249,16 +275,29 @@ def _validate_producer_intent(intent: dict[str, Any]) -> None:
         )
     research_need = str(intent.get("research_need") or "").strip().lower()
     if research_need not in {"none", "quick", "standard", "deep"}:
-        raise AgentContractError("producer agent research_need must be one of: none, quick, standard, deep.")
+        raise AgentContractError(
+            "producer agent research_need must be one of: none, quick, standard, deep."
+        )
     story_arc = _string_tuple(intent.get("story_arc"))
     if len(story_arc) < 2:
         raise AgentContractError("producer agent story_arc must include at least two beats.")
     source_constraints = _string_tuple(intent.get("source_constraints"))
     if not source_constraints:
-        raise AgentContractError("producer agent source_constraints must include at least one constraint.")
-    if "target_duration_sec" in intent and _float_or_none(intent.get("target_duration_sec")) is None:
-        raise AgentContractError("producer agent target_duration_sec must be numeric when supplied.")
-    if "visual_identity" in intent and intent.get("visual_identity") not in (None, {}, "") and not isinstance(intent.get("visual_identity"), dict):
+        raise AgentContractError(
+            "producer agent source_constraints must include at least one constraint."
+        )
+    if (
+        "target_duration_sec" in intent
+        and _float_or_none(intent.get("target_duration_sec")) is None
+    ):
+        raise AgentContractError(
+            "producer agent target_duration_sec must be numeric when supplied."
+        )
+    if (
+        "visual_identity" in intent
+        and intent.get("visual_identity") not in (None, {}, "")
+        and not isinstance(intent.get("visual_identity"), dict)
+    ):
         raise AgentContractError("producer agent visual_identity must be an object when supplied.")
 
 
@@ -288,7 +327,9 @@ def _research_dossier_from_settings(value: Any) -> ResearchDossier | None:
     return ResearchDossier(
         topic=topic,
         summary=_string_or_none(value.get("summary")),
-        sources=tuple(_research_source_from_dict(item) for item in _dict_items(value.get("sources"))),
+        sources=tuple(
+            _research_source_from_dict(item) for item in _dict_items(value.get("sources"))
+        ),
         claims=tuple(_research_claim_from_dict(item) for item in _dict_items(value.get("claims"))),
         timeline=tuple(_dict_items(value.get("timeline"))),
         quotes=tuple(_dict_items(value.get("quotes"))),
@@ -356,7 +397,6 @@ def _research_need(context: PipelineContext, premise: str) -> str:
             context.settings.get("title"),
             context.settings.get("content"),
             context.settings.get("mode"),
-            context.settings.get("format"),
             context.settings.get("genre"),
             context.settings.get("category"),
             context.settings.get("topic_type"),
@@ -385,7 +425,10 @@ def _research_need(context: PipelineContext, premise: str) -> str:
         )
     ):
         return "standard"
-    if any(keyword in text for keyword in ("bible", "biblical", "scripture", "source", "article", "report", "study")):
+    if any(
+        keyword in text
+        for keyword in ("bible", "biblical", "scripture", "source", "article", "report", "study")
+    ):
         return "quick"
     return "none"
 
@@ -431,12 +474,16 @@ def _visual_identity(settings: dict[str, Any]) -> dict[str, Any]:
     art_direction = identity.get("art_direction")
     if isinstance(art_direction, dict):
         identity["art_direction"] = {
-            str(key): value for key, value in art_direction.items() if value not in (None, "", [], {})
+            str(key): value
+            for key, value in art_direction.items()
+            if value not in (None, "", [], {})
         }
     channel_rules = identity.get("channel_rules")
     if isinstance(channel_rules, dict):
         identity["channel_rules"] = {
-            str(key): value for key, value in channel_rules.items() if value not in (None, "", [], {})
+            str(key): value
+            for key, value in channel_rules.items()
+            if value not in (None, "", [], {})
         }
     return identity
 
@@ -454,7 +501,10 @@ def _risks_for_premise(premise: str) -> tuple[str, ...]:
     risks = []
     if len(premise.split()) < 12:
         risks.append("Input is brief; creative development may need expansion.")
-    if any(keyword in premise.lower() for keyword in ("news", "history", "documentary", "source", "claim")):
+    if any(
+        keyword in premise.lower()
+        for keyword in ("news", "history", "documentary", "source", "claim")
+    ):
         risks.append("Factual grounding required before final script.")
     return tuple(risks)
 

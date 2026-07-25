@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 import hashlib
 import json
 import mimetypes
@@ -58,7 +59,12 @@ class MotionStage:
             return state.with_motion(
                 MotionPlan(
                     provider="fal",
-                    metadata={"stage": self.name, "enabled": False, "request_count": 0, "clip_count": 0},
+                    metadata={
+                        "stage": self.name,
+                        "enabled": False,
+                        "request_count": 0,
+                        "clip_count": 0,
+                    },
                 )
             )
 
@@ -86,8 +92,14 @@ class MotionStage:
             )
 
         assets_by_clip = _assets_by_clip(state.assets.assets)
-        image_clips = tuple(clip for clip in clips if _asset_for_clip(clip, assets_by_clip, kind="image") is not None)
-        skipped = tuple(_skip_payload(clip, assets_by_clip) for clip in clips if clip not in image_clips)
+        image_clips = tuple(
+            clip
+            for clip in clips
+            if _asset_for_clip(clip, assets_by_clip, kind="image") is not None
+        )
+        skipped = tuple(
+            _skip_payload(clip, assets_by_clip) for clip in clips if clip not in image_clips
+        )
         emit_stage_activity(
             context,
             stage=self.name,
@@ -205,13 +217,19 @@ class MotionStage:
 def _assets_by_clip(assets: tuple[AssetRef, ...]) -> dict[str, tuple[AssetRef, ...]]:
     grouped: dict[str, list[AssetRef]] = {}
     for asset in assets:
-        clip_id = asset.metadata.get("clip_id") if isinstance(asset.metadata.get("clip_id"), str) else asset.beat_id
+        clip_id = (
+            asset.metadata.get("clip_id")
+            if isinstance(asset.metadata.get("clip_id"), str)
+            else asset.beat_id
+        )
         if clip_id:
             grouped.setdefault(str(clip_id), []).append(asset)
     return {clip_id: tuple(values) for clip_id, values in grouped.items()}
 
 
-def _asset_for_clip(clip: Clip, assets_by_clip: dict[str, tuple[AssetRef, ...]], *, kind: str) -> AssetRef | None:
+def _asset_for_clip(
+    clip: Clip, assets_by_clip: dict[str, tuple[AssetRef, ...]], *, kind: str
+) -> AssetRef | None:
     for asset in assets_by_clip.get(clip.clip_id, ()):
         if asset.kind == kind and asset.path:
             return asset
@@ -264,47 +282,32 @@ def _motion_directions(
             prefix="Motion Director",
         )
     batch_size = _motion_director_batch_size(context)
-    for batch_index, batch in enumerate(_clip_batches(tuple(pending), batch_size), start=1):
-        result = agents.run(
-            AgentInput(
-                role="motion_director",
-                task="Create provider-aware motion direction for voice-timed visual clips.",
-                context={
-                    "provider": capabilities.provider_id,
-                    "provider_capabilities": _capability_payload(capabilities),
-                    "provider_guidance": _provider_guidance(capabilities),
-                    "visual_identity": context.settings.get("visual_identity", {}),
-                    "clips": tuple(_clip_context(clip, assets_by_clip) for clip in batch),
-                    "batch": {
-                        "index": batch_index,
-                        "total": _batch_count(len(pending), batch_size),
-                    },
-                },
-                constraints=(
-                    "do not change the selected provider",
-                    "match each supplied clip_id exactly once",
-                    "do not invent durations",
-                    "preserve visual continuity and source image identity",
-                ),
-                media=_motion_media(context, batch, assets_by_clip),
-            )
-        )
-        try:
-            intent = validated_intent(result, role="motion_director")
-            validate_motion_director_intent(
-                intent,
+    batches = _clip_batches(tuple(pending), batch_size)
+    max_workers = _motion_director_parallelism(context, batch_count=len(batches))
+    if max_workers <= 1:
+        batch_results = tuple(
+            _run_motion_direction_batch(
+                context,
+                agents,
+                batch=batch,
+                batch_index=batch_index,
+                batch_count=len(batches),
+                assets_by_clip=assets_by_clip,
                 capabilities=capabilities,
-                expected_clip_ids=tuple(clip.clip_id for clip in batch),
             )
-        except (AgentContractError, MotionDirectionValidationError) as exc:
-            raise MotionStageError(f"motion_director returned unusable motion direction: {exc}") from exc
-        directions.update(
-            {
-                str(item["clip_id"]): {**item, "_source": "motion_director"}
-                for item in intent.get("clip_directions", ())
-                if isinstance(item, dict) and item.get("clip_id")
-            }
+            for batch_index, batch in enumerate(batches, start=1)
         )
+    else:
+        batch_results = _run_parallel_motion_direction_batches(
+            context,
+            agents,
+            batches=batches,
+            max_workers=max_workers,
+            assets_by_clip=assets_by_clip,
+            capabilities=capabilities,
+        )
+    for batch, batch_directions in zip(batches, batch_results):
+        directions.update(batch_directions)
         for clip in batch:
             direction = directions.get(clip.clip_id)
             if direction is not None:
@@ -318,23 +321,166 @@ def _motion_directions(
     return directions
 
 
+def _run_parallel_motion_direction_batches(
+    context: PipelineContext,
+    agents: AgentRegistry,
+    *,
+    batches: tuple[tuple[Clip, ...], ...],
+    max_workers: int,
+    assets_by_clip: dict[str, tuple[AssetRef, ...]],
+    capabilities: MotionProviderCapabilities,
+) -> tuple[dict[str, dict[str, Any]], ...]:
+    batch_count = len(batches)
+    ordered_results: list[dict[str, dict[str, Any]] | None] = [None] * batch_count
+    next_batch_index = 0
+    in_flight: dict[Future[dict[str, dict[str, Any]]], int] = {}
+
+    with ThreadPoolExecutor(
+        max_workers=max_workers,
+        thread_name_prefix="obify-motion-director",
+    ) as executor:
+
+        def submit_next() -> bool:
+            nonlocal next_batch_index
+            if next_batch_index >= batch_count:
+                return False
+            result_index = next_batch_index
+            batch = batches[result_index]
+            future = executor.submit(
+                _run_motion_direction_batch,
+                context,
+                agents,
+                batch=batch,
+                batch_index=result_index + 1,
+                batch_count=batch_count,
+                assets_by_clip=assets_by_clip,
+                capabilities=capabilities,
+            )
+            in_flight[future] = result_index
+            next_batch_index += 1
+            return True
+
+        for _ in range(min(max_workers, batch_count)):
+            submit_next()
+
+        try:
+            while in_flight:
+                done, _ = wait(tuple(in_flight), return_when=FIRST_COMPLETED)
+                completed: list[tuple[int, dict[str, dict[str, Any]]]] = []
+                for future in sorted(done, key=in_flight.__getitem__):
+                    result_index = in_flight[future]
+                    completed.append((result_index, future.result()))
+                for future in done:
+                    del in_flight[future]
+                for result_index, result in completed:
+                    ordered_results[result_index] = result
+                for _ in completed:
+                    submit_next()
+        except Exception:
+            for future in in_flight:
+                future.cancel()
+            raise
+
+    if any(result is None for result in ordered_results):
+        raise MotionStageError("motion direction batch scheduling ended before all results completed")
+    return tuple(result for result in ordered_results if result is not None)
+
+
+def _run_motion_direction_batch(
+    context: PipelineContext,
+    agents: AgentRegistry,
+    *,
+    batch: tuple[Clip, ...],
+    batch_index: int,
+    batch_count: int,
+    assets_by_clip: dict[str, tuple[AssetRef, ...]],
+    capabilities: MotionProviderCapabilities,
+) -> dict[str, dict[str, Any]]:
+    result = agents.run(
+        AgentInput(
+            role="motion_director",
+            task="Create provider-aware motion direction for voice-timed visual clips.",
+            context={
+                "provider": capabilities.provider_id,
+                "provider_capabilities": _capability_payload(capabilities),
+                "provider_guidance": _provider_guidance(capabilities),
+                "visual_identity": context.settings.get("visual_identity", {}),
+                "clips": tuple(_clip_context(clip, assets_by_clip) for clip in batch),
+                "batch": {
+                    "index": batch_index,
+                    "total": batch_count,
+                },
+            },
+            constraints=(
+                "do not change the selected provider",
+                "match each supplied clip_id exactly once",
+                "do not invent durations",
+                "preserve visual continuity and source image identity",
+            ),
+            media=_motion_media(context, batch, assets_by_clip),
+        )
+    )
+    try:
+        intent = validated_intent(result, role="motion_director")
+        validate_motion_director_intent(
+            intent,
+            capabilities=capabilities,
+            expected_clip_ids=tuple(clip.clip_id for clip in batch),
+        )
+    except (AgentContractError, MotionDirectionValidationError) as exc:
+        raise MotionStageError(
+            f"motion_director returned unusable motion direction: {exc}"
+        ) from exc
+    return {
+        str(item["clip_id"]): {**item, "_source": "motion_director"}
+        for item in intent.get("clip_directions", ())
+        if isinstance(item, dict) and item.get("clip_id")
+    }
+
+
 def _clip_batches(clips: tuple[Clip, ...], batch_size: int) -> tuple[tuple[Clip, ...], ...]:
-    return tuple(tuple(clips[index : index + batch_size]) for index in range(0, len(clips), batch_size))
+    return tuple(
+        tuple(clips[index : index + batch_size]) for index in range(0, len(clips), batch_size)
+    )
 
 
 def _motion_director_batch_size(context: PipelineContext) -> int:
-    motion_config = context.settings.get("motion") if isinstance(context.settings.get("motion"), dict) else {}
-    director_config = motion_config.get("director") if isinstance(motion_config.get("director"), dict) else {}
+    motion_config = (
+        context.settings.get("motion") if isinstance(context.settings.get("motion"), dict) else {}
+    )
+    director_config = (
+        motion_config.get("director") if isinstance(motion_config.get("director"), dict) else {}
+    )
     configured = director_config.get("max_batch_clips")
     if isinstance(configured, int) and not isinstance(configured, bool):
         return max(1, min(configured, 8))
     return 4
 
 
-def _batch_count(total: int, batch_size: int) -> int:
-    if total <= 0:
-        return 0
-    return (total + batch_size - 1) // batch_size
+def _motion_director_parallelism(context: PipelineContext, *, batch_count: int) -> int:
+    if batch_count <= 1:
+        return 1
+    agents_config = (
+        context.settings.get("agents") if isinstance(context.settings.get("agents"), dict) else {}
+    )
+    agent_config = (
+        agents_config.get("motion_director")
+        if isinstance(agents_config.get("motion_director"), dict)
+        else {}
+    )
+    motion_config = (
+        context.settings.get("motion") if isinstance(context.settings.get("motion"), dict) else {}
+    )
+    director_config = (
+        motion_config.get("director") if isinstance(motion_config.get("director"), dict) else {}
+    )
+    configured = agent_config.get(
+        "max_parallel_batches",
+        director_config.get("max_parallel_batches"),
+    )
+    if isinstance(configured, int) and not isinstance(configured, bool):
+        return max(1, min(configured, batch_count, 4))
+    return 1
 
 
 def _load_cached_motion_direction(
@@ -434,7 +580,9 @@ def _motion_direction_cache_fingerprint(
         "clip": _clip_context(clip, assets_by_clip),
         "asset_signature": _clip_asset_signature(context, clip, assets_by_clip),
     }
-    encoded = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":")).encode("utf-8")
+    encoded = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":")).encode(
+        "utf-8"
+    )
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -471,7 +619,9 @@ def _motion_direction_cache_payload(
     payload: dict[str, Any] = {
         "clip_id": direction.get("clip_id"),
         "provider": capabilities.provider_id,
-        "reason": direction.get("reason") or direction.get("camera_behavior") or direction.get("motion_intent"),
+        "reason": direction.get("reason")
+        or direction.get("camera_behavior")
+        or direction.get("motion_intent"),
     }
     if capabilities.provider_id == "depthflow":
         payload["preset"] = direction.get("preset")
@@ -546,7 +696,10 @@ def _image_mime_type(path: str) -> str:
 def _provider_guidance(capabilities: MotionProviderCapabilities) -> dict[str, Any]:
     guidance = dict(capabilities.guidance)
     if capabilities.provider_id == "depthflow":
-        from obify.motion.providers.depthflow.presets import depthflow_preset_guidance, depthflow_preset_names
+        from obify.motion.providers.depthflow.presets import (
+            depthflow_preset_guidance,
+            depthflow_preset_names,
+        )
 
         for key in ("provider_params", "camera_limits", "camera_behavior"):
             guidance.pop(key, None)
@@ -600,18 +753,27 @@ def _motion_params(
     asset: AssetRef | None = None,
     output_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    motion_config = context.settings.get("motion") if isinstance(context.settings.get("motion"), dict) else {}
-    provider_config = motion_config.get(capabilities.provider_id) if isinstance(motion_config.get(capabilities.provider_id), dict) else {}
+    motion_config = (
+        context.settings.get("motion") if isinstance(context.settings.get("motion"), dict) else {}
+    )
+    provider_config = (
+        motion_config.get(capabilities.provider_id)
+        if isinstance(motion_config.get(capabilities.provider_id), dict)
+        else {}
+    )
     if capabilities.provider_id == "depthflow":
-        params = _depthflow_motion_params(provider_config, direction, asset=asset, output_spec=output_spec)
+        params = _depthflow_motion_params(
+            provider_config, direction, asset=asset, output_spec=output_spec
+        )
     else:
         options = direction.get("options") if isinstance(direction.get("options"), dict) else {}
-        legacy_params = direction.get("provider_params") if isinstance(direction.get("provider_params"), dict) else {}
-        params = {**provider_config, **legacy_params, **options}
+        params = {**provider_config, **options}
     if capabilities.supports_prompts:
         params["prompt"] = direction.get("prompt")
     if capabilities.supports_negative_prompts:
-        params["negative_prompt"] = direction.get("negative_prompt") or _negative_prompt(context, capabilities)
+        params["negative_prompt"] = direction.get("negative_prompt") or _negative_prompt(
+            context, capabilities
+        )
     if capabilities.provider_id != "depthflow":
         _apply_output_dimensions(params, output_spec=output_spec, asset=asset)
     return {key: value for key, value in params.items() if value not in (None, "", ())}
@@ -624,11 +786,17 @@ def _depthflow_motion_params(
     asset: AssetRef | None = None,
     output_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    params = {key: value for key, value in provider_config.items() if key not in {"preset", "camera"}}
+    params = {
+        key: value for key, value in provider_config.items() if key not in {"preset", "camera"}
+    }
     preset_name = direction.get("preset") if isinstance(direction.get("preset"), str) else None
     if preset_name is None:
         configured = provider_config.get("preset")
-        preset_name = configured if isinstance(configured, str) and configured.strip() else "subject_focus_push"
+        preset_name = (
+            configured
+            if isinstance(configured, str) and configured.strip()
+            else "subject_focus_push"
+        )
     preset = resolve_depthflow_preset(preset_name)
     params["preset"] = preset.name
     if preset.camera:
@@ -664,7 +832,12 @@ def _apply_output_dimensions(
         if output_quality:
             params["output_quality"] = output_quality
         output_fps = output_spec.get("fps") if output_spec else None
-        if isinstance(output_fps, int) and not isinstance(output_fps, bool) and output_fps > 0 and "fps" not in params:
+        if (
+            isinstance(output_fps, int)
+            and not isinstance(output_fps, bool)
+            and output_fps > 0
+            and "fps" not in params
+        ):
             params["fps"] = output_fps
         return
     source_width, source_height = _asset_dimensions(asset)
@@ -717,18 +890,32 @@ def _output_dimensions(output_spec: dict[str, Any] | None) -> tuple[int | None, 
 def _asset_dimensions(asset: AssetRef | None) -> tuple[int | None, int | None]:
     if asset is None:
         return None, None
-    width = asset.width if isinstance(asset.width, int) and not isinstance(asset.width, bool) else None
-    height = asset.height if isinstance(asset.height, int) and not isinstance(asset.height, bool) else None
+    width = (
+        asset.width if isinstance(asset.width, int) and not isinstance(asset.width, bool) else None
+    )
+    height = (
+        asset.height
+        if isinstance(asset.height, int) and not isinstance(asset.height, bool)
+        else None
+    )
     if width is None or height is None or width <= 0 or height <= 0:
         return None, None
     return width, height
 
 
-def _negative_prompt(context: PipelineContext, capabilities: MotionProviderCapabilities) -> str | None:
+def _negative_prompt(
+    context: PipelineContext, capabilities: MotionProviderCapabilities
+) -> str | None:
     if not capabilities.supports_negative_prompts:
         return None
-    motion_config = context.settings.get("motion") if isinstance(context.settings.get("motion"), dict) else {}
-    provider_config = motion_config.get(capabilities.provider_id) if isinstance(motion_config.get(capabilities.provider_id), dict) else {}
+    motion_config = (
+        context.settings.get("motion") if isinstance(context.settings.get("motion"), dict) else {}
+    )
+    provider_config = (
+        motion_config.get(capabilities.provider_id)
+        if isinstance(motion_config.get(capabilities.provider_id), dict)
+        else {}
+    )
     configured = provider_config.get("negative_prompt")
     if isinstance(configured, str) and configured.strip():
         return configured.strip()

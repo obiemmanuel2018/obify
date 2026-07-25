@@ -75,6 +75,8 @@ def test_market_scanner_paginates_enriches_tracks_uploads_and_reuses_fresh_catal
     profile = _profile(own_channel_id="tracked-channel")
     plan = _plan(profile, profile_hash="profile-hash")
     api = FakePublicYouTubeApi()
+    progress: list[tuple[int, int]] = []
+    enrichment: list[tuple[str, int]] = []
     options = MarketScanOptions(
         captured_at="2026-07-15T12:00:00Z",
         record_ttl_days=30,
@@ -82,6 +84,8 @@ def test_market_scanner_paginates_enriches_tracks_uploads_and_reuses_fresh_catal
         max_pages_per_query=2,
         search_request_limit=10,
         data_request_limit=20,
+        query_progress=lambda current, total: progress.append((current, total)),
+        enrichment_progress=lambda kind, count: enrichment.append((kind, count)),
     )
 
     first = scan_public_youtube_market(
@@ -139,6 +143,8 @@ def test_market_scanner_paginates_enriches_tracks_uploads_and_reuses_fresh_catal
         len(api.channel_calls),
         len(api.playlist_calls),
     )
+    assert progress == [(1, 1)]
+    assert enrichment == [("videos", 3), ("channels", 1)]
 
 
 def test_market_scanner_preserves_usable_evidence_after_partial_search_failure(
@@ -147,6 +153,8 @@ def test_market_scanner_preserves_usable_evidence_after_partial_search_failure(
     channel = _channel(tmp_path)
     profile = _profile(seed_topics=("working query", "broken query"))
     plan = _plan(profile, profile_hash="partial-profile")
+    progress: list[tuple[int, int]] = []
+    enrichment: list[tuple[str, int]] = []
 
     result = scan_public_youtube_market(
         channel,
@@ -156,6 +164,8 @@ def test_market_scanner_preserves_usable_evidence_after_partial_search_failure(
         options=MarketScanOptions(
             captured_at="2026-07-15T12:00:00Z",
             max_pages_per_query=1,
+            query_progress=lambda current, total: progress.append((current, total)),
+            enrichment_progress=lambda kind, count: enrichment.append((kind, count)),
         ),
     )
 
@@ -166,6 +176,8 @@ def test_market_scanner_preserves_usable_evidence_after_partial_search_failure(
     saved = json.loads(result.manifest_path.read_text(encoding="utf-8"))
     assert saved["partial"] is True
     assert saved["video_count"] == 1
+    assert progress == [(1, 2), (2, 2)]
+    assert enrichment == [("videos", 1), ("channels", 1)]
 
 
 def test_google_public_adapter_applies_public_search_dimensions() -> None:

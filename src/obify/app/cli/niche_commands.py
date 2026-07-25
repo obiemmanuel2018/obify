@@ -70,7 +70,9 @@ def niche_group() -> None:
     show_default=True,
     help="Planning model; provider:model overrides the default provider.",
 )
-@click.option("--dry-run", is_flag=True, help="Generate angles and print the zero-network scan plan.")
+@click.option(
+    "--dry-run", is_flag=True, help="Generate angles and print the zero-network scan plan."
+)
 @click.option("--captured-at", default=None, help="Deterministic ISO 8601 timestamp.")
 @click.option("--json", "as_json", is_flag=True)
 @click.pass_context
@@ -198,9 +200,9 @@ def show_niche_cmd(ctx: click.Context, run_id: str | None, as_json: bool) -> Non
         raise click.ClickException(str(exc)) from exc
     if report is None:
         raise click.ClickException("no niche discovery report exists yet")
-    report_path = niche_discovery_run_root(
-        project_settings(ctx).content_root, report.run_id
-    ) / "report.json"
+    report_path = (
+        niche_discovery_run_root(project_settings(ctx).content_root, report.run_id) / "report.json"
+    )
     _print_niche_report(report, report_path=report_path, as_json=as_json)
 
 
@@ -214,7 +216,9 @@ def show_niche_cmd(ctx: click.Context, run_id: str | None, as_json: bool) -> Non
     help="Choose a specific angle; defaults to the report recommendation.",
 )
 @click.option("--name", default=None, help="Channel name; defaults to the first suggested name.")
-@click.option("--force", is_flag=True, help="Overwrite scaffold configuration in an existing folder.")
+@click.option(
+    "--force", is_flag=True, help="Overwrite scaffold configuration in an existing folder."
+)
 @click.pass_context
 def create_niche_channel_cmd(
     ctx: click.Context,
@@ -267,7 +271,6 @@ def create_niche_channel_cmd(
         )
         config = _channel_config(channel_id=slug, name=channel_name)
         config["audience"] = angle.target_audience
-        config["format"] = angle.production_format
         config["agents"]["roles"]["niche_strategist"] = True
         _write_channel_yaml_if_missing(
             channel_root / "channel.yaml",
@@ -276,7 +279,7 @@ def create_niche_channel_cmd(
         )
         _write_yaml(
             channel_root / "strategy" / "channel-strategy.yaml",
-            _channel_strategy(slug, angle),
+            _channel_strategy(slug, angle, formats=report.brief.formats),
         )
         _write_yaml(
             channel_root / "strategy" / "market-profile.yaml",
@@ -297,7 +300,13 @@ def create_niche_channel_cmd(
         )
     except click.ClickException:
         raise
-    except (NicheDiscoveryError, NicheDiscoveryStoreError, OSError, UnicodeError, ValueError) as exc:
+    except (
+        NicheDiscoveryError,
+        NicheDiscoveryStoreError,
+        OSError,
+        UnicodeError,
+        ValueError,
+    ) as exc:
         raise click.ClickException(str(exc)) from exc
     click.secho(f"channel created from niche angle: {slug}", fg="green")
     click.echo(f"angle: {angle.angle_id} - {angle.name}")
@@ -354,7 +363,8 @@ def _report_is_expired(report: NicheDiscoveryReport) -> bool:
         expires = expires.replace(tzinfo=timezone.utc)
     return expires.astimezone(timezone.utc) <= datetime.now(timezone.utc)
 
-def _channel_strategy(channel_id: str, angle) -> dict:
+
+def _channel_strategy(channel_id: str, angle, *, formats: tuple[str, ...]) -> dict:
     return {
         "schema_version": 1,
         "document_version": 1,
@@ -363,7 +373,7 @@ def _channel_strategy(channel_id: str, angle) -> dict:
         "target_audience": angle.target_audience,
         "content_pillars": list(angle.content_pillars),
         "exclusions": [],
-        "preferred_formats": [angle.production_format],
+        "preferred_formats": list(formats),
         "duration_bands_sec": [],
         "voice_principles": [],
         "evidence_principles": ["Separate sourced facts from inference and creative judgment."],

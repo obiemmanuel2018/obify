@@ -191,7 +191,10 @@ def test_creative_agents_receive_strategy_and_cannot_override_contract(
     producer = _CaptureAgent("producer", _producer_intent())
     retention = _CaptureAgent("retention_director", _retention_intent())
     writer = _CaptureAgent("scene_writer", _script_intent())
-    visual = _CaptureAgent("visual_director", {"prompt": "A bill and phone balance."})
+    visual = _CaptureAgent(
+        "visual_director",
+        {"prompt": "A bill and phone balance.", "visible_character_ids": []},
+    )
     agents = AgentRegistry(agents={})
     for agent in (producer, retention, writer, visual):
         agents = agents.with_agent(agent)

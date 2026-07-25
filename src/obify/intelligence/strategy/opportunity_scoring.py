@@ -143,7 +143,7 @@ def score_topic_opportunity(
         candidate_text,
         applicable_references,
     )
-    coverage = _own_channel_coverage(opportunity, applicable_references)
+    coverage = _channel_content_coverage(opportunity, applicable_references)
     coverage_saturation = (
         coverage.overlap * 0.6
         if coverage is not None and coverage.classification in {"adjacent", "repeat"}
@@ -342,14 +342,15 @@ def _production_effort(opportunity: TopicOpportunity) -> float | None:
     return None
 
 
-def _own_channel_coverage(
+def _channel_content_coverage(
     opportunity: TopicOpportunity,
     references: tuple[TopicReference, ...],
 ) -> _CoverageAssessment | None:
     own_references = tuple(
         reference
         for reference in references
-        if reference.source == "own_channel_upload" and reference.coverage_text.strip()
+        if reference.source in {"own_channel_upload", "episode", "creator_backlog"}
+        and reference.coverage_text.strip()
     )
     if not own_references:
         return None
@@ -380,7 +381,12 @@ def _own_channel_coverage(
             item[2].reference_id,
         ),
     )
-    if title_similarity >= 0.82 or (overlap >= 0.75 and len(differentiation) <= 1):
+    local_reservation = reference.source in {"episode", "creator_backlog"}
+    if (
+        title_similarity >= 0.82
+        or (overlap >= 0.75 and len(differentiation) <= 1)
+        or (local_reservation and overlap >= 0.55)
+    ):
         classification = "repeat"
     elif overlap >= 0.4:
         classification = "adjacent"

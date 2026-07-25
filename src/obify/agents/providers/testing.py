@@ -4,11 +4,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from obify.agents.base import AgentMedia, AgentRole
-from obify.agents.providers.base import AgentProviderClient
+from obify.agents.providers.role_agent import ModelClient
 
 
 @dataclass
-class FakeAgentProviderClient(AgentProviderClient):
+class FakeModelClient(ModelClient):
     """Test-only provider client that records calls and returns a fixed response."""
 
     response: Any = field(default_factory=dict)

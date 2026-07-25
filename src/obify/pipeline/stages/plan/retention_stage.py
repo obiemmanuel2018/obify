@@ -37,27 +37,21 @@ class RetentionStage:
     agents: AgentRegistry | None = None
     name: str = "retention"
 
-    def cache_fingerprint(
-        self, context: PipelineContext, state: PipelineState
-    ) -> str:
+    def cache_fingerprint(self, context: PipelineContext, state: PipelineState) -> str:
         return state_attrs_stage_cache_fingerprint(
             context,
             state,
             stage_name=self.name,
             input_attrs=STAGE_INPUT_ATTRS[self.name],
             extra={
-                "episode_strategy": episode_strategy_payload(
-                    episode_strategy_from_state(state)
-                )
+                "episode_strategy": episode_strategy_payload(episode_strategy_from_state(state))
             },
         )
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         strategy = episode_strategy_from_state(state)
         if state.retention is not None:
-            return state.with_retention(
-                apply_strategy_to_retention_plan(state.retention, strategy)
-            )
+            return state.with_retention(apply_strategy_to_retention_plan(state.retention, strategy))
         episode = state.episode or _episode_from_context(context)
         agent_plan, diagnostic = self._agent_retention(context, state, episode)
         if agent_plan is not None:
@@ -88,9 +82,7 @@ class RetentionStage:
             context={
                 "episode": episode,
                 "production_brief": state.production_brief,
-                "episode_strategy": episode_strategy_payload(
-                    episode_strategy_from_state(state)
-                ),
+                "episode_strategy": episode_strategy_payload(episode_strategy_from_state(state)),
                 "research": research_briefing(state.research),
                 "research_packet": evidence_packet_for_role(
                     state.research,
@@ -126,12 +118,18 @@ class RetentionStage:
             result = run_agent_with_timeout(
                 agent,
                 agent_input,
-                timeout_sec=agent_timeout_sec(context.settings, "retention_director"),
+                timeout_sec=agent_timeout_sec(context.settings),
             )
             intent = validated_intent(
                 result,
                 role="retention_director",
-                required_keys=("core_question", "opening_hook", "viewer_implication", "reveal_ladder", "scene_beats"),
+                required_keys=(
+                    "core_question",
+                    "opening_hook",
+                    "viewer_implication",
+                    "reveal_ladder",
+                    "scene_beats",
+                ),
             )
             _validate_retention_intent(intent)
         except Exception as exc:
@@ -146,7 +144,9 @@ class RetentionStage:
             return None, diagnostic
         return _retention_from_intent(
             intent,
-            trace=agent_trace_metadata(result, role="retention_director", source="retention_director_agent"),
+            trace=agent_trace_metadata(
+                result, role="retention_director", source="retention_director_agent"
+            ),
         ), None
 
 
@@ -213,13 +213,18 @@ def _deterministic_retention_plan(
     )
 
 
-def _retention_from_intent(intent: dict[str, Any], *, trace: dict[str, Any] | None = None) -> RetentionPlan:
+def _retention_from_intent(
+    intent: dict[str, Any], *, trace: dict[str, Any] | None = None
+) -> RetentionPlan:
     return RetentionPlan(
         core_question=_required_string(intent, "core_question"),
         opening_hook=_required_string(intent, "opening_hook"),
         viewer_implication=_required_string(intent, "viewer_implication"),
         reveal_ladder=_string_tuple(intent.get("reveal_ladder")),
-        scene_beats=tuple(_scene_beat_from_intent(index, item) for index, item in enumerate(intent.get("scene_beats", ()), start=1)),
+        scene_beats=tuple(
+            _scene_beat_from_intent(index, item)
+            for index, item in enumerate(intent.get("scene_beats", ()), start=1)
+        ),
         closing_payoff=_string_or_none(intent.get("closing_payoff")),
         direct_address_guidance=_string_or_none(intent.get("direct_address_guidance")),
         metadata={"source": "retention_director_agent", **(trace or {})},
@@ -230,7 +235,9 @@ def _scene_beat_from_intent(index: int, item: object) -> RetentionSceneBeat:
     if not isinstance(item, dict):
         raise AgentContractError("retention_director scene_beats items must be objects.")
     role = _string_or_none(item.get("role")) or "body"
-    viewer_question = _string_or_none(item.get("viewer_question")) or _viewer_question(role, "the episode")
+    viewer_question = _string_or_none(item.get("viewer_question")) or _viewer_question(
+        role, "the episode"
+    )
     tension = _string_or_none(item.get("tension")) or _tension_for_role(role)
     transition_hook = _string_or_none(item.get("transition_hook")) or _transition_hook(role)
     repaired_fields = tuple(

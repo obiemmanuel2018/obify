@@ -15,6 +15,7 @@ from obify.app.projects import load_project_config
 from obify.intelligence.market import (
     MarketComplianceError,
     MarketProfileError,
+    MarketEvidenceBatchCache,
     build_market_research_plan,
     load_market_profile,
     resolve_market_analysis_access,
@@ -149,12 +150,9 @@ def discover_market_map_cmd(
             options=TopicClusteringOptions(
                 generated_at=now,
                 max_records=max_records,
-                agent_timeout_sec=agent_timeout_sec(
-                    config,
-                    "market_researcher",
-                    default=60.0,
-                ),
+                agent_timeout_sec=agent_timeout_sec(config),
                 agent_fallback=fallback,
+                batch_cache=MarketEvidenceBatchCache(channel, catalog.scan_id),
             ),
         )
         evidence_map_path = write_market_evidence_map(channel, evidence_map)

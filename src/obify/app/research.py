@@ -8,7 +8,11 @@ import yaml
 from obify.domain import ResearchDossier
 from obify.pipeline import PipelineContext, PipelineRehydrationError, PipelineState
 from obify.pipeline.persistence import PipelineStatePersistence, load_state_from_plans
-from obify.research import normalize_research_dossier, research_dossier_from_mapping, research_validation_issues
+from obify.research import (
+    normalize_research_dossier,
+    research_dossier_from_mapping,
+    research_validation_issues,
+)
 from obify.research.evidence import persist_evidence_packets
 
 
@@ -60,7 +64,9 @@ def persist_research_dossier(
     except PipelineRehydrationError:
         state = PipelineState()
     state = state.with_research(dossier)
-    PipelineStatePersistence().persist(context, state, stage_name="research", prune_missing_plans=False)
+    PipelineStatePersistence().persist(
+        context, state, stage_name="research", prune_missing_plans=False
+    )
     persist_evidence_packets(context, dossier, focus_text=_research_focus_text(context, dossier))
     path = context.cache.plan_artifact("research-dossier")
     summary = {
@@ -77,7 +83,6 @@ def _research_focus_text(context: PipelineContext, dossier: ResearchDossier) -> 
         str(value or "")
         for value in (
             context.settings.get("title"),
-            context.settings.get("format"),
             context.settings.get("source_prompt"),
             context.settings.get("prompt"),
             dossier.topic,
@@ -102,7 +107,9 @@ def normalize_episode_research_dossier(episode: Path) -> dict[str, Any]:
 
     dossier = load_episode_research_dossier(episode)
     if dossier is None:
-        raise ResearchDossierNormalizeError("research dossier is missing; run discover, deep, or import first")
+        raise ResearchDossierNormalizeError(
+            "research dossier is missing; run discover, deep, or import first"
+        )
     return persist_research_dossier(episode, normalize_research_dossier(dossier))
 
 

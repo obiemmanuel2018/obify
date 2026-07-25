@@ -76,7 +76,9 @@ def stage_cache_enabled(settings: dict[str, Any]) -> bool:
     return settings.get("disable_stage_cache") is not True
 
 
-def stage_cache_fingerprint(context: PipelineContext, state: PipelineState, stage_name: str) -> str | None:
+def stage_cache_fingerprint(
+    context: PipelineContext, state: PipelineState, stage_name: str
+) -> str | None:
     if stage_name not in STAGE_OUTPUT_ATTRS:
         return None
     return state_attrs_stage_cache_fingerprint(
@@ -161,7 +163,9 @@ def stamp_stage_cache_metadata(
     updated = state
     for attr in STAGE_OUTPUT_ATTRS[stage_name]:
         value = getattr(updated, attr)
-        stamped = _with_stage_cache_metadata(value, stage_name=stage_name, input_fingerprint=input_fingerprint)
+        stamped = _with_stage_cache_metadata(
+            value, stage_name=stage_name, input_fingerprint=input_fingerprint
+        )
         if stamped is not value:
             updated = _state_with_attr(updated, attr, stamped)
     return updated
@@ -181,9 +185,7 @@ def asset_request_stage_cache_fingerprint(
         "episode_id": context.episode_id,
         "settings": _asset_request_cache_settings(context.settings, stage_name),
         "inputs": {
-            attr: getattr(state, attr)
-            for attr in input_attrs
-            if getattr(state, attr) is not None
+            attr: getattr(state, attr) for attr in input_attrs if getattr(state, attr) is not None
         },
     }
     encoded = json.dumps(_jsonable(payload), sort_keys=True, separators=(",", ":"), default=str)
@@ -210,7 +212,6 @@ def _visual_asset_request_settings(settings: dict[str, Any]) -> dict[str, Any]:
     return {
         "tone": settings.get("tone"),
         "language": settings.get("language"),
-        "format": settings.get("format"),
         "visual_identity": settings.get("visual_identity"),
         "characters": settings.get("characters"),
         "agent_enabled": agents.get("enabled"),
@@ -236,7 +237,6 @@ def _sound_asset_request_settings(settings: dict[str, Any]) -> dict[str, Any]:
     return {
         "tone": settings.get("tone"),
         "language": settings.get("language"),
-        "format": settings.get("format"),
         "sound_style": settings.get("sound_style"),
         "music_style": settings.get("music_style"),
         "agent_enabled": agents.get("enabled"),
@@ -293,7 +293,9 @@ def stamp_asset_requests_for_stage(
     return replace(
         plan,
         requests=tuple(
-            _with_stage_cache_metadata(request, stage_name=stage_name, input_fingerprint=input_fingerprint)
+            _with_stage_cache_metadata(
+                request, stage_name=stage_name, input_fingerprint=input_fingerprint
+            )
             if request.metadata.get("stage") == stage_name
             else request
             for request in plan.requests
@@ -322,7 +324,11 @@ def merge_cached_asset_requests_for_stage(
 ) -> AssetPlan:
     return AssetPlan(
         requests=(
-            *(request for request in existing.requests if request.metadata.get("stage") != stage_name),
+            *(
+                request
+                for request in existing.requests
+                if request.metadata.get("stage") != stage_name
+            ),
             *cached_requests,
         ),
         assets=existing.assets,

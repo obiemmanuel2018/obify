@@ -3,13 +3,20 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, is_dataclass
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from obify.agents import AgentContractError, AgentInput, AgentRegistry, AgentResult, agent_failure_diagnostic, validated_intent
+from obify.agents import (
+    AgentContractError,
+    AgentInput,
+    AgentRegistry,
+    AgentResult,
+    agent_failure_diagnostic,
+    validated_intent,
+)
 from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec, run_agent_with_timeout
 from obify.domain import AssetPlan, AssetRequest, Clip, SceneBeat, ScenePlan
 from obify.pipeline.creative_brief import promise_alignment_metadata, promise_alignment_payload
@@ -47,7 +54,10 @@ _VERBOSE_AVOID_SENTENCE_RE = re.compile(
     re.IGNORECASE,
 )
 _VISUAL_STYLE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\brealistic documentary photo\b", re.IGNORECASE), "observational documentary-style illustration"),
+    (
+        re.compile(r"\brealistic documentary photo\b", re.IGNORECASE),
+        "observational documentary-style illustration",
+    ),
     (re.compile(r"\bdocumentary photo\b", re.IGNORECASE), "documentary-style illustration"),
     (re.compile(r"\bphotorealistic\b", re.IGNORECASE), "high-detail illustrated"),
     (re.compile(r"\bphotorealism\b", re.IGNORECASE), "live-action realism"),
@@ -112,7 +122,9 @@ class VisualStage:
             request for request in existing.requests if request.metadata.get("stage") == self.name
         )
         if existing_stage_requests:
-            _raise_if_agent_fallback_blocked(context.settings, _diagnostics_from_requests(existing_stage_requests))
+            _raise_if_agent_fallback_blocked(
+                context.settings, _diagnostics_from_requests(existing_stage_requests)
+            )
             return state
         cached_requests = cached_asset_requests_for_stage(
             context,
@@ -120,7 +132,9 @@ class VisualStage:
             input_fingerprint=input_fingerprint,
         )
         if cached_requests:
-            _raise_if_agent_fallback_blocked(context.settings, _diagnostics_from_requests(cached_requests))
+            _raise_if_agent_fallback_blocked(
+                context.settings, _diagnostics_from_requests(cached_requests)
+            )
             plan = merge_cached_asset_requests_for_stage(
                 existing,
                 stage_name=self.name,
@@ -143,10 +157,13 @@ class VisualStage:
 
         episode = state.require_episode()
         timing = state.require_timing()
-        configured_character_ids = _configured_character_ids(context.settings)
+        character_catalog = _configured_character_catalog(context.settings)
+        visual_language = _compile_visual_language(context.settings)
         promise_alignment = promise_alignment_payload(state.production_brief)
         if state.clips is not None and state.clips.clips:
-            scene_clip_intents, diagnostics, agent_call_count = self._agent_intents_for_clip_plan(context, state)
+            scene_clip_intents, diagnostics, agent_call_count = self._agent_intents_for_clip_plan(
+                context, state
+            )
             built_requests = []
             for index, clip in enumerate(state.clips.clips, start=1):
                 scene = _scene_for_clip(state.scenes, clip)
@@ -161,7 +178,8 @@ class VisualStage:
                         language=episode.language,
                         agent_intent=agent_intent,
                         agent_diagnostic=diagnostic,
-                        configured_character_ids=configured_character_ids,
+                        character_catalog=character_catalog,
+                        visual_language=visual_language,
                         promise_alignment=promise_alignment,
                     )
                 )
@@ -186,7 +204,8 @@ class VisualStage:
                         language=episode.language,
                         agent_intent=agent_intent,
                         agent_diagnostic=diagnostic,
-                        configured_character_ids=configured_character_ids,
+                        character_catalog=character_catalog,
+                        visual_language=visual_language,
                         promise_alignment=promise_alignment,
                     )
                 )
@@ -194,7 +213,11 @@ class VisualStage:
             visual_source = "scene_beats"
         plan = AssetPlan(
             requests=(
-                *(request for request in existing.requests if request.metadata.get("stage") != self.name),
+                *(
+                    request
+                    for request in existing.requests
+                    if request.metadata.get("stage") != self.name
+                ),
                 *requests,
             ),
             assets=existing.assets,
@@ -212,7 +235,9 @@ class VisualStage:
             },
         )
         _raise_if_agent_fallback_blocked(context.settings, diagnostics)
-        plan = stamp_asset_requests_for_stage(plan, stage_name=self.name, input_fingerprint=input_fingerprint)
+        plan = stamp_asset_requests_for_stage(
+            plan, stage_name=self.name, input_fingerprint=input_fingerprint
+        )
         return state.with_assets(plan)
 
     def _agent_intent(
@@ -238,13 +263,16 @@ class VisualStage:
                 "narration": scene.narration,
                 "start_sec": beat.start_sec,
                 "end_sec": beat.end_sec,
-                "character_ids": beat.metadata.get("character_ids") or beat.metadata.get("visible_characters") or (),
+                "candidate_character_ids": beat.metadata.get("candidate_character_ids")
+                or beat.metadata.get("character_ids")
+                or beat.metadata.get("visible_characters")
+                or (),
+                "character_catalog": _configured_character_catalog(context.settings),
+                "visual_language": _compile_visual_language(context.settings),
                 "source_path": beat.metadata.get("source_path"),
                 "selected_existing_media": beat.metadata.get("selected_existing_media"),
                 "promise_alignment": promise_alignment_payload(state.production_brief),
-                "episode_strategy": episode_strategy_payload(
-                    episode_strategy_from_state(state)
-                ),
+                "episode_strategy": episode_strategy_payload(episode_strategy_from_state(state)),
                 "research_packet": evidence_packet_for_role(
                     state.research,
                     "visual_director",
@@ -260,7 +288,9 @@ class VisualStage:
                 "when episode_strategy is supplied, prioritize its visual proof opportunities and preserve its constraints",
                 "use compact style anchors; spend most prompt words on the clip-specific subject, framing, mood, and continuity",
                 "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
-                "keep one hero subject with two to four supporting props; move extra context to composition_notes",
+                "keep one hero subject with two to four supporting props; omit non-executable rationale",
+                "treat the character catalog as available cast, not required cast",
+                "return visible_character_ids; use an empty list when no continuity-managed character is visible",
                 "choose reuse_existing or import only when source_path is concrete",
             ),
         )
@@ -268,7 +298,7 @@ class VisualStage:
             result = run_agent_with_timeout(
                 agent,
                 agent_input,
-                timeout_sec=agent_timeout_sec(context.settings, "visual_director"),
+                timeout_sec=agent_timeout_sec(context.settings),
             )
         except Exception as exc:
             return None, agent_failure_diagnostic(
@@ -281,7 +311,18 @@ class VisualStage:
             )
         try:
             intent = validated_intent(result, role="visual_director", required_keys=("prompt",))
-            _validate_visual_director_intent(intent)
+            beat_candidates = _explicit_character_ids(
+                beat.metadata.get("candidate_character_ids")
+                or beat.metadata.get("character_ids")
+                or beat.metadata.get("visible_characters")
+                or ()
+            )
+            _validate_visual_director_intent(
+                intent,
+                allowed_character_ids=tuple(
+                    dict.fromkeys((*_configured_character_ids(context.settings), *beat_candidates))
+                ),
+            )
         except AgentContractError as exc:
             return None, agent_failure_diagnostic(
                 result,
@@ -304,7 +345,10 @@ class VisualStage:
         intents: dict[str, dict[str, Any]] = {}
         diagnostics: list[dict] = []
         agent_call_count = 0
-        scene_batches = tuple(_SceneVisualBatch(scene_id, clips, _scene_by_id(state.scenes, scene_id)) for scene_id, clips in _clips_by_scene(state.clips.clips).items())
+        scene_batches = tuple(
+            _SceneVisualBatch(scene_id, clips, _scene_by_id(state.scenes, scene_id))
+            for scene_id, clips in _clips_by_scene(state.clips.clips).items()
+        )
         pending: list[_SceneVisualBatch] = []
         cached_scene_count = 0
         for batch in scene_batches:
@@ -331,15 +375,23 @@ class VisualStage:
             )
         if max_workers <= 1 or len(pending) <= 1:
             for completed, batch in enumerate(pending, start=1):
-                _visual_subprogress(context, "RUN", batch.scene_id, detail=f"{len(batch.clips)} clip(s)")
-                result = _run_scene_visual_batch(context, state, agent, batch=batch, stage_name=self.name)
+                _visual_subprogress(
+                    context, "RUN", batch.scene_id, detail=f"{len(batch.clips)} clip(s)"
+                )
+                result = _run_scene_visual_batch(
+                    context, state, agent, batch=batch, stage_name=self.name
+                )
                 agent_call_count += 1
                 if result.diagnostic is not None:
                     diagnostics.append(result.diagnostic)
-                    _visual_subprogress(context, "FAIL", batch.scene_id, progress=f"{completed}/{len(pending)}")
+                    _visual_subprogress(
+                        context, "FAIL", batch.scene_id, progress=f"{completed}/{len(pending)}"
+                    )
                     continue
                 intents.update(result.intents)
-                _write_cached_scene_visual_direction(context, state, batch=batch, intents=result.intents)
+                _write_cached_scene_visual_direction(
+                    context, state, batch=batch, intents=result.intents
+                )
                 _visual_subprogress(
                     context,
                     "DONE",
@@ -350,13 +402,30 @@ class VisualStage:
             by_index = {batch.scene_id: index for index, batch in enumerate(scene_batches)}
             ordered_results: list[_SceneVisualBatchResult] = []
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                futures = {
-                    executor.submit(_run_scene_visual_batch, context, state, agent, batch=batch, stage_name=self.name): batch
-                    for batch in pending
-                }
-                agent_call_count += len(futures)
+                futures = {}
+                next_batch_index = 0
+
+                def submit_next() -> bool:
+                    nonlocal next_batch_index
+                    if next_batch_index >= len(pending):
+                        return False
+                    batch = pending[next_batch_index]
+                    future = executor.submit(
+                        _run_scene_visual_batch,
+                        context,
+                        state,
+                        agent,
+                        batch=batch,
+                        stage_name=self.name,
+                    )
+                    futures[future] = batch
+                    next_batch_index += 1
+                    return True
+
+                for _ in range(min(max_workers, len(pending))):
+                    if submit_next():
+                        agent_call_count += 1
                 completed = 0
-                unfinished = set(futures)
                 active_preview = ", ".join(batch.scene_id for batch in pending[:max_workers])
                 queued_count = max(0, len(pending) - max_workers)
                 _visual_subprogress(
@@ -365,8 +434,8 @@ class VisualStage:
                     active_preview,
                     detail=f"{queued_count} queued" if queued_count else None,
                 )
-                while unfinished:
-                    done, unfinished = wait(unfinished, timeout=20.0, return_when=FIRST_COMPLETED)
+                while futures:
+                    done, _ = wait(tuple(futures), timeout=20.0, return_when=FIRST_COMPLETED)
                     if not done:
                         _visual_subprogress(
                             context,
@@ -375,12 +444,25 @@ class VisualStage:
                             progress=f"{completed}/{len(pending)}",
                         )
                         continue
-                    for future in done:
-                        result = future.result()
+                    completed_results: list[tuple[Future, _SceneVisualBatchResult]] = []
+                    try:
+                        for future in sorted(
+                            done,
+                            key=lambda item: by_index[futures[item].scene_id],
+                        ):
+                            completed_results.append((future, future.result()))
+                    except Exception:
+                        for future in futures:
+                            future.cancel()
+                        raise
+                    for future, result in completed_results:
+                        batch = futures.pop(future)
                         completed += 1
                         ordered_results.append(result)
                         if result.diagnostic is None:
-                            _write_cached_scene_visual_direction(context, state, batch=futures[future], intents=result.intents)
+                            _write_cached_scene_visual_direction(
+                                context, state, batch=batch, intents=result.intents
+                            )
                             _visual_subprogress(
                                 context,
                                 "DONE",
@@ -394,6 +476,9 @@ class VisualStage:
                                 result.scene_id,
                                 progress=f"{completed}/{len(pending)}",
                             )
+                    for _ in completed_results:
+                        if submit_next():
+                            agent_call_count += 1
             for result in sorted(ordered_results, key=lambda item: by_index.get(item.scene_id, 0)):
                 if result.diagnostic is not None:
                     diagnostics.append(result.diagnostic)
@@ -423,7 +508,8 @@ class VisualStage:
                     "visual_brief": clip.visual_brief,
                     "start_sec": clip.start_sec,
                     "end_sec": clip.end_sec,
-                    "character_ids": clip.character_ids,
+                    "candidate_character_ids": _candidate_character_ids(clip),
+                    "visible_character_ids": clip.character_ids,
                     "motion_style": clip.motion_style,
                     "source_path": clip.metadata.get("source_path"),
                     "selected_existing_media": clip.metadata.get("selected_existing_media"),
@@ -435,8 +521,10 @@ class VisualStage:
                         state.research,
                         "visual_director",
                         focus_text=_clip_focus_text(clip=clip, scene=scene),
-                        source_ids=clip.metadata.get("source_ids") or (scene.metadata.get("source_ids") if scene is not None else None),
-                        claim_ids=clip.metadata.get("claim_ids") or (scene.metadata.get("claim_ids") if scene is not None else None),
+                        source_ids=clip.metadata.get("source_ids")
+                        or (scene.metadata.get("source_ids") if scene is not None else None),
+                        claim_ids=clip.metadata.get("claim_ids")
+                        or (scene.metadata.get("claim_ids") if scene is not None else None),
                     ),
                 },
                 constraints=(
@@ -445,14 +533,18 @@ class VisualStage:
                     "when episode_strategy is supplied, prioritize its visual proof opportunities and preserve its constraints",
                     "use compact style anchors; spend most prompt words on the clip-specific subject, framing, mood, and continuity",
                     "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
-                    "keep one hero subject with two to four supporting props; move extra context to composition_notes",
+                    "keep one hero subject with two to four supporting props; omit non-executable rationale",
+                    "treat candidate characters as available cast, not required cast",
+                    "return visible_character_ids; use an empty list when no continuity-managed character is visible",
                     "choose reuse_existing or import only when source_path is concrete",
                 ),
             )
         )
         try:
             intent = validated_intent(result, role="visual_director", required_keys=("prompt",))
-            _validate_visual_director_intent(intent)
+            _validate_visual_director_intent(
+                intent, allowed_character_ids=_candidate_character_ids(clip)
+            )
         except AgentContractError as exc:
             return None, agent_failure_diagnostic(
                 result,
@@ -496,16 +588,22 @@ def _run_scene_visual_batch(
             "scene_role": batch.scene.role if batch.scene is not None else None,
             "scene_narration": batch.scene.narration if batch.scene is not None else None,
             "promise_alignment": promise_alignment_payload(state.production_brief),
-            "episode_strategy": episode_strategy_payload(
-                episode_strategy_from_state(state)
+            "episode_strategy": episode_strategy_payload(episode_strategy_from_state(state)),
+            "character_catalog": _configured_character_catalog(context.settings),
+            "visual_language": _compile_visual_language(context.settings),
+            "clips": tuple(
+                _clip_agent_context(clip, scene=batch.scene, state=state) for clip in batch.clips
             ),
-            "clips": tuple(_clip_agent_context(clip, scene=batch.scene, state=state) for clip in batch.clips),
             "research_packet": evidence_packet_for_role(
                 state.research,
                 "visual_director",
                 focus_text=_scene_clip_focus_text(clips=batch.clips, scene=batch.scene),
-                source_ids=_scene_clip_metadata_values(batch.clips, scene=batch.scene, key="source_ids"),
-                claim_ids=_scene_clip_metadata_values(batch.clips, scene=batch.scene, key="claim_ids"),
+                source_ids=_scene_clip_metadata_values(
+                    batch.clips, scene=batch.scene, key="source_ids"
+                ),
+                claim_ids=_scene_clip_metadata_values(
+                    batch.clips, scene=batch.scene, key="claim_ids"
+                ),
             ),
         },
         constraints=(
@@ -516,9 +614,11 @@ def _run_scene_visual_batch(
             "use promise_alignment when supplied: keep the visual click object and viewer promise present across the scene progression",
             "when episode_strategy is supplied, place its required visual proof in the strongest relevant hook, evidence, or payoff clip",
             "make all clip prompts feel like one coherent scene",
+            "treat the character catalog as available cast, not required cast",
+            "return visible_character_ids for every clip; use an empty list when no continuity-managed character is visible",
             "use compact style anchors; spend most prompt words on the clip-specific subject, framing, mood, and continuity",
             "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
-            "keep one hero subject with two to four supporting props; move extra context to composition_notes",
+            "keep one hero subject with two to four supporting props; omit non-executable rationale",
             "choose reuse_existing or import only when source_path is concrete",
         ),
     )
@@ -526,7 +626,7 @@ def _run_scene_visual_batch(
         result = run_agent_with_timeout(
             agent,
             agent_input,
-            timeout_sec=agent_timeout_sec(context.settings, "visual_director"),
+            timeout_sec=agent_timeout_sec(context.settings),
         )
     except Exception as exc:
         return _SceneVisualBatchResult(
@@ -546,7 +646,13 @@ def _run_scene_visual_batch(
         )
     try:
         intent = validated_intent(result, role="visual_director")
-        _validate_visual_director_scene_intent(intent, clip_ids=tuple(clip.clip_id for clip in batch.clips))
+        _validate_visual_director_scene_intent(
+            intent,
+            clip_ids=tuple(clip.clip_id for clip in batch.clips),
+            allowed_character_ids_by_clip={
+                clip.clip_id: _allowed_character_ids(context.settings, clip) for clip in batch.clips
+            },
+        )
     except AgentContractError as exc:
         return _SceneVisualBatchResult(
             scene_id=batch.scene_id,
@@ -582,11 +688,23 @@ def _load_cached_scene_visual_direction(
         data = context.manifests.read_json(path)
     except (OSError, json.JSONDecodeError, ValueError):
         return None
+    if data.get("kind") != "obify.v2.visual_director_scene_cache":
+        return None
+    if data.get("schema") != 2:
+        return None
+    if data.get("fingerprint") != _scene_visual_cache_fingerprint(context, state, batch=batch):
+        return None
     intents = data.get("intents")
     if not isinstance(intents, dict):
         return None
     clip_ids = {clip.clip_id for clip in batch.clips}
     if set(intents) != clip_ids:
+        return None
+    if any(
+        "visible_character_ids" not in intent
+        for intent in intents.values()
+        if isinstance(intent, dict)
+    ):
         return None
     cached_intents = {
         str(clip_id): _visual_agent_metadata(intent)
@@ -609,6 +727,7 @@ def _write_cached_scene_visual_direction(
         _scene_visual_cache_path(context, batch.scene_id),
         {
             "kind": "obify.v2.visual_director_scene_cache",
+            "schema": 2,
             "scene_id": batch.scene_id,
             "clip_ids": tuple(clip.clip_id for clip in batch.clips),
             "fingerprint": _scene_visual_cache_fingerprint(context, state, batch=batch),
@@ -618,7 +737,9 @@ def _write_cached_scene_visual_direction(
 
 
 def _scene_visual_cache_path(context: PipelineContext, scene_id: str) -> Path:
-    return context.project.plans_dir / "visual-director-scenes" / f"{_safe_cache_name(scene_id)}.json"
+    return (
+        context.project.plans_dir / "visual-director-scenes" / f"{_safe_cache_name(scene_id)}.json"
+    )
 
 
 def _scene_visual_cache_matches_persisted_requests(
@@ -643,9 +764,9 @@ def _scene_visual_cache_matches_persisted_requests(
         if request is None:
             return False
         cached_prompt = _string_or_none(intent.get("prompt"))
-        request_prompt = _string_or_none(request.metadata.get("visual_director_prompt")) or _string_or_none(
-            request.prompt
-        )
+        request_prompt = _string_or_none(
+            request.metadata.get("visual_director_prompt")
+        ) or _string_or_none(request.prompt)
         if cached_prompt is None or request_prompt != cached_prompt:
             return False
     return True
@@ -658,7 +779,7 @@ def _scene_visual_cache_fingerprint(
     batch: _SceneVisualBatch,
 ) -> str:
     payload = {
-        "schema": 1,
+        "schema": 2,
         "stage": "visual_director_scene",
         "episode_id": context.episode_id,
         "settings": _visual_direction_cache_settings(context.settings),
@@ -684,7 +805,6 @@ def _visual_direction_cache_settings(settings: dict[str, Any]) -> dict[str, Any]
     return {
         "tone": settings.get("tone"),
         "language": settings.get("language"),
-        "format": settings.get("format"),
         "visual_identity": settings.get("visual_identity"),
         "characters": settings.get("characters"),
         "agent_enabled": agents.get("enabled"),
@@ -798,7 +918,10 @@ def _iter_visual_beats(scenes: tuple[ScenePlan, ...]) -> tuple[tuple[ScenePlan, 
 def _raise_if_agent_fallback_blocked(settings: dict[str, Any], diagnostics: list[dict]) -> None:
     if not diagnostics or agent_fallback_policy(settings) != "block":
         return
-    reasons = tuple(str(item.get("reason") or item.get("message") or "unknown agent failure") for item in diagnostics)
+    reasons = tuple(
+        str(item.get("reason") or item.get("message") or "unknown agent failure")
+        for item in diagnostics
+    )
     scene_ids = tuple(str(item.get("scene_id")) for item in diagnostics if item.get("scene_id"))
     location = f" scene(s): {', '.join(scene_ids)}." if scene_ids else ""
     raise VisualStageError(
@@ -829,7 +952,8 @@ def _request_from_beat(
     language: str,
     agent_intent: dict[str, Any] | None,
     agent_diagnostic: dict | None,
-    configured_character_ids: tuple[str, ...],
+    character_catalog: tuple[dict[str, Any], ...],
+    visual_language: dict[str, Any],
     promise_alignment: dict[str, str],
 ) -> AssetRequest:
     kind = "video" if beat.kind in {"video", "broll"} else "image"
@@ -837,14 +961,23 @@ def _request_from_beat(
     if beat.start_sec is not None and beat.end_sec is not None:
         duration_sec = max(0.0, round(beat.end_sec - beat.start_sec, 2))
     prompt = _agent_prompt(agent_intent) or _default_prompt(scene=scene, beat=beat, tone=tone)
-    character_ids = _detected_character_ids(
-        configured_character_ids,
-        beat.metadata.get("character_ids") or beat.metadata.get("visible_characters") or (),
-        prompt,
-        scene.narration,
-        beat.description,
+    candidate_character_ids = _explicit_character_ids(
+        beat.metadata.get("candidate_character_ids")
+        or beat.metadata.get("character_ids")
+        or beat.metadata.get("visible_characters")
+        or ()
+    )
+    character_ids = _resolve_visible_character_ids(
+        agent_intent=agent_intent,
+        explicit=beat.metadata.get("visible_character_ids"),
+        candidates=candidate_character_ids,
+        character_catalog=character_catalog,
+        texts=(beat.description,),
     )
     prompt = _prompt_with_characters(prompt, character_ids)
+    prompt = _prompt_with_visual_language(
+        prompt, visual_language, include_human=bool(character_ids) or _prompt_contains_human(prompt)
+    )
     return AssetRequest(
         request_id=f"visual-{index:03d}",
         kind=kind,
@@ -853,17 +986,21 @@ def _request_from_beat(
         script_segment_id=beat.script_segment_id,
         prompt=prompt,
         duration_sec=duration_sec,
-        style_tags=tuple(tag for tag in ("cinematic", "documentary", tone or "", language) if tag),
+        style_tags=_visual_language_style_tags(visual_language, tone=tone, language=language),
         metadata={
             **beat.metadata,
             "stage": "visual",
             "scene_role": scene.role,
             "start_sec": beat.start_sec,
             "end_sec": beat.end_sec,
+            "candidate_character_ids": candidate_character_ids,
+            "visible_character_ids": character_ids,
             "character_ids": character_ids,
             "visible_characters": character_ids,
+            "visual_language": visual_language,
             **({"promise_alignment": promise_alignment} if promise_alignment else {}),
             **_visual_agent_request_metadata(agent_intent),
+            **({"visual_director_prompt": prompt} if agent_intent is not None else {}),
             **({"agent_diagnostics": (agent_diagnostic,)} if agent_diagnostic else {}),
         },
     )
@@ -878,7 +1015,8 @@ def _request_from_clip(
     language: str,
     agent_intent: dict[str, Any] | None,
     agent_diagnostic: dict | None,
-    configured_character_ids: tuple[str, ...],
+    character_catalog: tuple[dict[str, Any], ...],
+    visual_language: dict[str, Any],
     promise_alignment: dict[str, str],
 ) -> AssetRequest:
     kind = "video" if clip.kind in {"video", "broll"} else "image"
@@ -888,15 +1026,18 @@ def _request_from_clip(
         scene=scene,
         tone=tone,
     )
-    character_ids = _detected_character_ids(
-        configured_character_ids,
-        clip.character_ids,
-        prompt,
-        clip.narration,
-        clip.visual_brief,
-        scene.narration if scene is not None else None,
+    candidate_character_ids = _candidate_character_ids(clip)
+    character_ids = _resolve_visible_character_ids(
+        agent_intent=agent_intent,
+        explicit=clip.character_ids or clip.metadata.get("visible_character_ids"),
+        candidates=candidate_character_ids,
+        character_catalog=character_catalog,
+        texts=(clip.narration, clip.visual_brief),
     )
     prompt = _prompt_with_characters(prompt, character_ids)
+    prompt = _prompt_with_visual_language(
+        prompt, visual_language, include_human=bool(character_ids) or _prompt_contains_human(prompt)
+    )
     return AssetRequest(
         request_id=request_id,
         kind=kind,
@@ -905,7 +1046,7 @@ def _request_from_clip(
         script_segment_id=clip.metadata.get("script_segment_id"),
         prompt=prompt,
         duration_sec=round(clip.duration_sec, 2),
-        style_tags=tuple(tag for tag in ("cinematic", "documentary", tone or "", language) if tag),
+        style_tags=_visual_language_style_tags(visual_language, tone=tone, language=language),
         metadata={
             **clip.metadata,
             "stage": "visual",
@@ -915,10 +1056,14 @@ def _request_from_clip(
             "clip_kind": clip.kind,
             "narration": clip.narration,
             "visual_brief": clip.visual_brief,
+            "candidate_character_ids": candidate_character_ids,
+            "visible_character_ids": character_ids,
             "character_ids": character_ids,
             "visible_characters": character_ids,
+            "visual_language": visual_language,
             **({"promise_alignment": promise_alignment} if promise_alignment else {}),
             **_visual_agent_request_metadata(agent_intent),
+            **({"visual_director_prompt": prompt} if agent_intent is not None else {}),
             **({"agent_diagnostics": (agent_diagnostic,)} if agent_diagnostic else {}),
             "motion_style": clip.motion_style,
             "start_sec": clip.start_sec,
@@ -936,7 +1081,6 @@ def _default_prompt(*, scene: ScenePlan, beat: SceneBeat, tone: str | None) -> s
     ]
     if tone:
         parts.append(tone)
-    parts.append("professional cinematic documentary style")
     return ", ".join(part for part in parts if part)
 
 
@@ -955,13 +1099,11 @@ def _default_clip_prompt(
         f"beat intent: {visual_beat_reason}" if visual_beat_reason else None,
         f"scene: {scene.title}" if scene is not None else None,
         f"narration span: {clip.narration}" if clip.narration else None,
-        f"characters: {', '.join(clip.character_ids)}" if clip.character_ids else None,
         f"motion style: {clip.motion_style}" if clip.motion_style else None,
         "no modern objects unless explicitly required",
     ]
     if tone:
         parts.append(tone)
-    parts.append("professional cinematic documentary style")
     return ", ".join(part for part in parts if part)
 
 
@@ -1002,12 +1144,16 @@ def _diagnostic_for_scene(diagnostics: list[dict], scene_id: str) -> dict | None
     return next((item for item in diagnostics if item.get("scene_id") == scene_id), None)
 
 
-def _clip_agent_context(clip: Clip, *, scene: ScenePlan | None, state: PipelineState) -> dict[str, Any]:
+def _clip_agent_context(
+    clip: Clip, *, scene: ScenePlan | None, state: PipelineState
+) -> dict[str, Any]:
     return {
         "clip_id": clip.clip_id,
         "scene_id": clip.scene_id,
-        "scene_title": clip.metadata.get("scene_title") or (scene.title if scene is not None else None),
-        "scene_role": clip.metadata.get("scene_role") or (scene.role if scene is not None else None),
+        "scene_title": clip.metadata.get("scene_title")
+        or (scene.title if scene is not None else None),
+        "scene_role": clip.metadata.get("scene_role")
+        or (scene.role if scene is not None else None),
         "narration": clip.narration,
         "visual_brief": clip.visual_brief,
         "visual_beat_role": clip.metadata.get("visual_beat_role"),
@@ -1019,16 +1165,17 @@ def _clip_agent_context(clip: Clip, *, scene: ScenePlan | None, state: PipelineS
         "start_sec": clip.start_sec,
         "end_sec": clip.end_sec,
         "duration_sec": clip.duration_sec,
-        "character_ids": clip.character_ids,
+        "candidate_character_ids": _candidate_character_ids(clip),
+        "visible_character_ids": clip.character_ids,
         "motion_style": clip.motion_style,
         "source_path": clip.metadata.get("source_path"),
         "selected_existing_media": clip.metadata.get("selected_existing_media"),
         "promise_alignment": promise_alignment_payload(state.production_brief),
-        "episode_strategy": episode_strategy_payload(
-            episode_strategy_from_state(state)
-        ),
-        "source_ids": clip.metadata.get("source_ids") or (scene.metadata.get("source_ids") if scene is not None else ()),
-        "claim_ids": clip.metadata.get("claim_ids") or (scene.metadata.get("claim_ids") if scene is not None else ()),
+        "episode_strategy": episode_strategy_payload(episode_strategy_from_state(state)),
+        "source_ids": clip.metadata.get("source_ids")
+        or (scene.metadata.get("source_ids") if scene is not None else ()),
+        "claim_ids": clip.metadata.get("claim_ids")
+        or (scene.metadata.get("claim_ids") if scene is not None else ()),
     }
 
 
@@ -1044,7 +1191,9 @@ def _scene_clip_focus_text(*, clips: tuple[Clip, ...], scene: ScenePlan | None) 
     ).strip()
 
 
-def _scene_clip_metadata_values(clips: tuple[Clip, ...], *, scene: ScenePlan | None, key: str) -> tuple[str, ...]:
+def _scene_clip_metadata_values(
+    clips: tuple[Clip, ...], *, scene: ScenePlan | None, key: str
+) -> tuple[str, ...]:
     values: list[str] = []
     if scene is not None:
         values.extend(_string_tuple(scene.metadata.get(key)))
@@ -1079,28 +1228,57 @@ def _clip_focus_text(*, clip: Clip, scene: ScenePlan | None) -> str:
     ).strip()
 
 
-def _validate_visual_director_intent(intent: dict[str, Any]) -> None:
+def _validate_visual_director_intent(
+    intent: dict[str, Any],
+    *,
+    require_visible_character_ids: bool = True,
+    allowed_character_ids: tuple[str, ...] | None = None,
+) -> None:
     action = _string_or_none(intent.get("asset_action")) or "generate"
     if action not in {"reuse_existing", "import", "generate"}:
-        raise AgentContractError("visual_director asset_action must be one of: reuse_existing, import, generate.")
-    if action in {"reuse_existing", "import"} and _string_or_none(intent.get("source_path")) is None:
-        raise AgentContractError("visual_director asset_action reuse_existing/import requires source_path.")
-    priority = _string_or_none(intent.get("generation_priority"))
-    if priority is not None and priority not in {"low", "normal", "high"}:
-        raise AgentContractError("visual_director generation_priority must be one of: low, normal, high.")
-    for key in ("composition_notes", "continuity_notes"):
-        value = intent.get(key)
-        if value is not None and not isinstance(value, (list, tuple)):
-            raise AgentContractError(f"visual_director {key} must be an array when supplied.")
+        raise AgentContractError(
+            "visual_director asset_action must be one of: reuse_existing, import, generate."
+        )
+    if (
+        action in {"reuse_existing", "import"}
+        and _string_or_none(intent.get("source_path")) is None
+    ):
+        raise AgentContractError(
+            "visual_director asset_action reuse_existing/import requires source_path."
+        )
+    if require_visible_character_ids and "visible_character_ids" not in intent:
+        raise AgentContractError("visual_director visible_character_ids is required.")
+    visible_character_ids = intent.get("visible_character_ids")
+    if visible_character_ids is not None and not isinstance(visible_character_ids, (list, tuple)):
+        raise AgentContractError("visual_director visible_character_ids must be an array.")
+    if allowed_character_ids is not None:
+        allowed = set(allowed_character_ids)
+        unknown = tuple(
+            character_id
+            for character_id in _explicit_character_ids(visible_character_ids)
+            if character_id not in allowed
+        )
+        if unknown:
+            raise AgentContractError(
+                "visual_director visible_character_ids contains unknown character ID(s): "
+                + ", ".join(unknown)
+            )
 
 
-def _validate_visual_director_scene_intent(intent: dict[str, Any], *, clip_ids: tuple[str, ...]) -> None:
+def _validate_visual_director_scene_intent(
+    intent: dict[str, Any],
+    *,
+    clip_ids: tuple[str, ...],
+    allowed_character_ids_by_clip: dict[str, tuple[str, ...]],
+) -> None:
     directions = intent.get("clip_directions")
     has_prompt = _string_or_none(intent.get("prompt")) is not None
     has_directions = isinstance(directions, (list, tuple)) and len(directions) > 0
     if not has_prompt and not has_directions:
-        raise AgentContractError("visual_director scene intent must include prompt or clip_directions.")
-    _validate_visual_director_intent(intent)
+        raise AgentContractError(
+            "visual_director scene intent must include prompt or clip_directions."
+        )
+    _validate_visual_director_intent(intent, require_visible_character_ids=not has_directions)
     if not directions:
         return
     if not isinstance(directions, (list, tuple)):
@@ -1114,10 +1292,17 @@ def _validate_visual_director_scene_intent(intent: dict[str, Any], *, clip_ids: 
         if clip_id is None:
             raise AgentContractError("visual_director clip_directions item missing clip_id.")
         if clip_id not in expected_ids:
-            raise AgentContractError(f"visual_director clip_directions contains unknown clip_id: {clip_id}.")
+            raise AgentContractError(
+                f"visual_director clip_directions contains unknown clip_id: {clip_id}."
+            )
         if _string_or_none(item.get("prompt")) is None:
-            raise AgentContractError(f"visual_director clip_directions item missing prompt for {clip_id}.")
-        _validate_visual_director_intent(item)
+            raise AgentContractError(
+                f"visual_director clip_directions item missing prompt for {clip_id}."
+            )
+        _validate_visual_director_intent(
+            item,
+            allowed_character_ids=allowed_character_ids_by_clip.get(clip_id, ()),
+        )
         seen_ids.append(clip_id)
     missing_ids = tuple(clip_id for clip_id in clip_ids if clip_id not in set(seen_ids))
     if missing_ids:
@@ -1126,7 +1311,9 @@ def _validate_visual_director_scene_intent(intent: dict[str, Any], *, clip_ids: 
         )
 
 
-def _clip_intents_from_scene_intent(intent: dict[str, Any], *, clips: tuple[Clip, ...]) -> dict[str, dict[str, Any]]:
+def _clip_intents_from_scene_intent(
+    intent: dict[str, Any], *, clips: tuple[Clip, ...]
+) -> dict[str, dict[str, Any]]:
     directions = intent.get("clip_directions")
     scene_metadata = _visual_agent_metadata(intent)
     if not isinstance(directions, (list, tuple)) or not directions:
@@ -1145,35 +1332,31 @@ def _clip_intents_from_scene_intent(intent: dict[str, Any], *, clips: tuple[Clip
     return mapped
 
 
-def _merge_scene_and_clip_visual_metadata(scene_metadata: dict[str, Any], clip_metadata: dict[str, Any]) -> dict[str, Any]:
-    merged = dict(scene_metadata)
-    merged.update(clip_metadata)
-    for key in ("composition_notes", "continuity_notes"):
-        scene_values = _string_tuple(scene_metadata.get(key))
-        clip_values = _string_tuple(clip_metadata.get(key))
-        values = tuple(dict.fromkeys((*scene_values, *clip_values)))
-        if values:
-            merged[key] = values
-    return {key: value for key, value in merged.items() if value not in (None, (), "")}
+def _merge_scene_and_clip_visual_metadata(
+    scene_metadata: dict[str, Any], clip_metadata: dict[str, Any]
+) -> dict[str, Any]:
+    merged = {**scene_metadata, **clip_metadata}
+    return {
+        key: value
+        for key, value in merged.items()
+        if key == "visible_character_ids" or value not in (None, (), "")
+    }
 
 
 def _visual_agent_metadata(intent: dict[str, Any]) -> dict[str, Any]:
     action = _string_or_none(intent.get("asset_action")) or "generate"
-    negative_prompt = _sanitize_visual_negative_prompt(_string_or_none(intent.get("negative_prompt")))
     prompt = _sanitize_visual_prompt(_string_or_none(intent.get("prompt")))
     metadata = {
         "prompt": prompt,
         "asset_action": action,
         "source_path": _string_or_none(intent.get("source_path")),
-        "negative_prompt": negative_prompt,
-        "composition_notes": _string_tuple(intent.get("composition_notes")),
-        "continuity_notes": _string_tuple(intent.get("continuity_notes")),
-        "generation_priority": _string_or_none(intent.get("generation_priority")) or "normal",
-        "provider_model": _string_or_none(intent.get("provider_model")),
-        "scene_visual_identity": intent.get("scene_visual_identity") if isinstance(intent.get("scene_visual_identity"), dict) else {},
-        "scene_continuity_notes": _string_tuple(intent.get("scene_continuity_notes")),
+        "visible_character_ids": _explicit_character_ids(intent.get("visible_character_ids")),
     }
-    return {key: value for key, value in metadata.items() if value not in (None, (), "")}
+    return {
+        key: value
+        for key, value in metadata.items()
+        if key == "visible_character_ids" or value not in (None, (), "")
+    }
 
 
 def _agent_prompt(intent: dict[str, Any] | None) -> str | None:
@@ -1187,23 +1370,22 @@ def _visual_agent_request_metadata(intent: dict[str, Any] | None) -> dict[str, A
         return {}
     action = _string_or_none(intent.get("asset_action")) or "generate"
     prompt = _sanitize_visual_prompt(_string_or_none(intent.get("prompt")))
-    negative_prompt = _sanitize_visual_negative_prompt(_string_or_none(intent.get("negative_prompt")))
     metadata: dict[str, Any] = {
         "visual_director_asset_action": action,
-        "visual_director_generation_priority": intent.get("generation_priority", "normal"),
         "visual_director_prompt": prompt,
-        "visual_director_negative_prompt": negative_prompt,
-        "visual_director_composition_notes": intent.get("composition_notes"),
-        "visual_director_continuity_notes": intent.get("continuity_notes"),
-        "visual_director_provider_model": intent.get("provider_model"),
-        "visual_director_scene_visual_identity": intent.get("scene_visual_identity"),
-        "visual_director_scene_continuity_notes": intent.get("scene_continuity_notes"),
+        "visual_director_visible_character_ids": _explicit_character_ids(
+            intent.get("visible_character_ids")
+        ),
     }
     source_path = _string_or_none(intent.get("source_path"))
     if action in {"reuse_existing", "import"} and source_path is not None:
         metadata["source_path"] = source_path
         metadata["source"] = "visual_director"
-    return {key: value for key, value in metadata.items() if value not in (None, (), "")}
+    return {
+        key: value
+        for key, value in metadata.items()
+        if key == "visual_director_visible_character_ids" or value not in (None, (), "")
+    }
 
 
 def _sanitize_visual_prompt(prompt: str | None) -> str | None:
@@ -1212,7 +1394,7 @@ def _sanitize_visual_prompt(prompt: str | None) -> str | None:
     sanitized = " ".join(prompt.split()).strip()
     if not sanitized:
         return None
-    needs_anatomy_guard = _ANATOMY_RISK_RE.search(sanitized) is not None
+    needs_anatomy_guard = _prompt_contains_human(sanitized)
     sanitized = _VERBOSE_DOCUMENTARY_ILLUSTRATION_PREFIX_RE.sub(
         f"{_COMPACT_DOCUMENTARY_ILLUSTRATION_PREFIX} ",
         sanitized,
@@ -1242,7 +1424,9 @@ def _sanitize_visual_negative_prompt(prompt: str | None) -> str | None:
     if not sanitized:
         return None
     sanitized = re.sub(r"\bphotorealism\b", "live-action realism", sanitized, flags=re.IGNORECASE)
-    sanitized = re.sub(r"\bphotorealistic\b", "live-action realistic", sanitized, flags=re.IGNORECASE)
+    sanitized = re.sub(
+        r"\bphotorealistic\b", "live-action realistic", sanitized, flags=re.IGNORECASE
+    )
     parts = [part.strip() for part in sanitized.split(",") if part.strip()]
     normalized = {part.lower() for part in parts}
     for guard in _NEGATIVE_ANATOMY_GUARDS:
@@ -1252,50 +1436,235 @@ def _sanitize_visual_negative_prompt(prompt: str | None) -> str | None:
     return sanitized
 
 
-def _configured_character_ids(settings: dict) -> tuple[str, ...]:
+def _configured_character_catalog(settings: dict) -> tuple[dict[str, Any], ...]:
     raw = settings.get("characters")
     if not isinstance(raw, dict):
         return ()
     entries = raw.get("characters", raw)
-    if isinstance(entries, list):
-        ids = []
-        for item in entries:
-            if isinstance(item, dict):
-                value = item.get("id") or item.get("character_id")
-                if isinstance(value, str) and value.strip():
-                    ids.append(value.strip())
-        return tuple(dict.fromkeys(ids))
-    if not isinstance(entries, dict):
-        return ()
+    catalog: list[dict[str, Any]] = []
     scoped_groups = ("channel", "episode", "generated", "generic")
-    if any(key in entries for key in scoped_groups):
-        ids = []
+    if isinstance(entries, dict) and any(key in entries for key in scoped_groups):
         for scope in scoped_groups:
             scoped = entries.get(scope)
             if isinstance(scoped, dict):
-                ids.extend(str(key).strip() for key in scoped if str(key).strip())
+                for character_id, value in scoped.items():
+                    item = value if isinstance(value, dict) else {}
+                    normalized = _character_catalog_item(character_id, item, default_scope=scope)
+                    if normalized is not None:
+                        catalog.append(normalized)
             elif isinstance(scoped, list):
                 for item in scoped:
-                    if isinstance(item, dict):
-                        value = item.get("id") or item.get("character_id")
-                        if isinstance(value, str) and value.strip():
-                            ids.append(value.strip())
-        return tuple(dict.fromkeys(ids))
-    return tuple(str(key).strip() for key in entries if str(key).strip())
+                    if not isinstance(item, dict):
+                        continue
+                    character_id = item.get("id") or item.get("character_id")
+                    normalized = _character_catalog_item(character_id, item, default_scope=scope)
+                    if normalized is not None:
+                        catalog.append(normalized)
+    elif isinstance(entries, dict):
+        for character_id, value in entries.items():
+            item = value if isinstance(value, dict) else {}
+            normalized = _character_catalog_item(character_id, item, default_scope="episode")
+            if normalized is not None:
+                catalog.append(normalized)
+    elif isinstance(entries, list):
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            character_id = item.get("id") or item.get("character_id")
+            normalized = _character_catalog_item(character_id, item, default_scope="episode")
+            if normalized is not None:
+                catalog.append(normalized)
+    return tuple(
+        dict(item) for item in {entry["character_id"]: entry for entry in catalog}.values()
+    )
 
 
-def _detected_character_ids(
-    configured_ids: tuple[str, ...],
+def _character_catalog_item(
+    character_id: object,
+    raw: dict[str, Any],
+    *,
+    default_scope: str,
+) -> dict[str, Any] | None:
+    normalized_id = _string_or_none(character_id)
+    if normalized_id is None:
+        return None
+    aliases = _string_tuple(raw.get("aliases") or raw.get("alias"))
+    traits = _string_tuple(raw.get("traits"))
+    item: dict[str, Any] = {
+        "character_id": normalized_id,
+        "scope": _string_or_none(raw.get("scope")) or default_scope,
+        "description": _string_or_none(raw.get("description")),
+        "aliases": aliases,
+        "traits": traits,
+        "wardrobe": _string_or_none(raw.get("wardrobe")),
+        "age": raw.get("age"),
+        "setting": _string_or_none(raw.get("setting")),
+    }
+    return {key: value for key, value in item.items() if value not in (None, (), "")}
+
+
+def _configured_character_ids(settings: dict) -> tuple[str, ...]:
+    return tuple(item["character_id"] for item in _configured_character_catalog(settings))
+
+
+def _candidate_character_ids(clip: Clip) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(
+            (
+                *_explicit_character_ids(clip.metadata.get("candidate_character_ids")),
+                *_explicit_character_ids(clip.character_ids),
+                *_explicit_character_ids(clip.metadata.get("character_ids")),
+            )
+        )
+    )
+
+
+def _allowed_character_ids(settings: dict, clip: Clip) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys((*_configured_character_ids(settings), *_candidate_character_ids(clip)))
+    )
+
+
+def _resolve_visible_character_ids(
+    *,
+    agent_intent: dict[str, Any] | None,
     explicit: object,
-    *texts: object,
+    candidates: tuple[str, ...],
+    character_catalog: tuple[dict[str, Any], ...],
+    texts: tuple[object, ...],
 ) -> tuple[str, ...]:
-    ids = list(_explicit_character_ids(explicit))
-    haystack = " ".join(str(text).lower() for text in texts if text)
-    for character_id in configured_ids:
-        token = character_id.lower().replace("-", " ")
-        if token and token in haystack:
-            ids.append(character_id)
-    return tuple(dict.fromkeys(ids))
+    if agent_intent is not None and "visible_character_ids" in agent_intent:
+        return _explicit_character_ids(agent_intent.get("visible_character_ids"))
+    if explicit is not None:
+        return _explicit_character_ids(explicit)
+
+    catalog_by_id = {item["character_id"]: item for item in character_catalog}
+    visible: list[str] = []
+    fallback_candidates = tuple(
+        dict.fromkeys(
+            (
+                *candidates,
+                *(
+                    item["character_id"]
+                    for item in character_catalog
+                    if item.get("scope") != "channel"
+                ),
+            )
+        )
+    )
+    for character_id in fallback_candidates:
+        profile = catalog_by_id.get(character_id)
+        if profile is not None and profile.get("scope") == "channel":
+            continue
+        aliases = _string_tuple(profile.get("aliases")) if profile is not None else ()
+        if any(_text_mentions_character(text, character_id, aliases) for text in texts):
+            visible.append(character_id)
+    return tuple(dict.fromkeys(visible))
+
+
+def _text_mentions_character(text: object, character_id: str, aliases: tuple[str, ...]) -> bool:
+    haystack = re.sub(r"[_-]+", " ", str(text or "").lower())
+    for name in (character_id, *aliases):
+        token = re.sub(r"[_-]+", " ", name.lower()).strip()
+        if token and re.search(rf"(?<!\w){re.escape(token)}(?!\w)", haystack):
+            return True
+    return False
+
+
+def _compile_visual_language(settings: dict) -> dict[str, Any]:
+    visual_identity = settings.get("visual_identity")
+    if not isinstance(visual_identity, dict):
+        visual_identity = {}
+    art_direction = visual_identity.get("art_direction")
+    if not isinstance(art_direction, dict):
+        art_direction = {}
+    channel_rules = visual_identity.get("channel_rules")
+    if not isinstance(channel_rules, dict):
+        channel_rules = {}
+
+    def creative_value(key: str) -> object:
+        return art_direction.get(key, visual_identity.get(key))
+
+    preset = _string_or_none(visual_identity.get("preset"))
+    variant = _string_or_none(visual_identity.get("variant"))
+    style_parts = tuple(
+        value
+        for value in (
+            f"preset {preset}" if preset else None,
+            f"variant {variant}" if variant else None,
+            _string_or_none(creative_value("medium")),
+            _string_or_none(creative_value("linework")),
+            _string_or_none(creative_value("lighting")),
+            _string_or_none(creative_value("palette")),
+            _string_or_none(creative_value("composition")),
+        )
+        if value
+    )
+    negative_constraints = list(
+        dict.fromkeys(
+            (*_string_tuple(creative_value("avoid")), *_string_tuple(channel_rules.get("avoid")))
+        )
+    )
+    if channel_rules.get("no_readable_text") is True:
+        negative_constraints.append("readable text, labels, captions, logos, and watermarks")
+    applicable_rules = {
+        key: channel_rules[key]
+        for key in ("no_readable_text", "use_split_panels", "use_symbolic_props")
+        if key in channel_rules
+    }
+    return {
+        "preset": preset,
+        "variant": variant,
+        "strength": visual_identity.get("strength"),
+        "style_anchor": ", ".join(style_parts),
+        "human_style": _string_or_none(creative_value("character_style")) or "",
+        "negative_constraints": tuple(dict.fromkeys(negative_constraints)),
+        "channel_rules": applicable_rules,
+    }
+
+
+def _prompt_with_visual_language(
+    prompt: str,
+    visual_language: dict[str, Any],
+    *,
+    include_human: bool,
+) -> str:
+    parts = [prompt]
+    style_anchor = _string_or_none(visual_language.get("style_anchor"))
+    if style_anchor and style_anchor.lower() not in prompt.lower():
+        parts.append(f"visual language: {style_anchor}")
+    human_style = _string_or_none(visual_language.get("human_style"))
+    if include_human and human_style:
+        parts.append(f"human rendering: {human_style}")
+    negative_constraints = _string_tuple(visual_language.get("negative_constraints"))
+    if negative_constraints:
+        parts.append(f"avoid: {', '.join(negative_constraints)}")
+    return ", ".join(part for part in parts if part)
+
+
+def _visual_language_style_tags(
+    visual_language: dict[str, Any],
+    *,
+    tone: str | None,
+    language: str,
+) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(
+            tag
+            for tag in (
+                _string_or_none(visual_language.get("preset")),
+                _string_or_none(visual_language.get("variant")),
+                tone,
+                language,
+            )
+            if tag
+        )
+    )
+
+
+def _prompt_contains_human(prompt: str) -> bool:
+    subject_text = re.sub(r"\bcharacter[- ]free\b", "", prompt, flags=re.IGNORECASE)
+    return _ANATOMY_RISK_RE.search(subject_text) is not None
 
 
 def _explicit_character_ids(raw: object) -> tuple[str, ...]:

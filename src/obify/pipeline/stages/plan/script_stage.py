@@ -15,7 +15,15 @@ from obify.agents import (
     validated_intent,
 )
 from obify.agents.runtime import agent_timeout_sec, run_agent_with_timeout
-from obify.domain import EditorialPlan, EpisodePlan, ResearchClaim, ResearchDossier, RetentionPlan, ScriptPlan, ScriptSegment
+from obify.domain import (
+    EditorialPlan,
+    EpisodePlan,
+    ResearchClaim,
+    ResearchDossier,
+    RetentionPlan,
+    ScriptPlan,
+    ScriptSegment,
+)
 from obify.pipeline.creative_brief import promise_alignment_metadata, promise_alignment_payload
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
@@ -69,8 +77,14 @@ class ScriptStage:
             synopsis=editorial.premise if editorial is not None else episode.source_prompt,
             segments=segments,
             metadata={
-                "source": "editorial" if editorial is not None else "settings" if context.settings.get("script_text") else "episode",
-                "production_brief_id": state.production_brief.title if state.production_brief is not None else None,
+                "source": "editorial"
+                if editorial is not None
+                else "settings"
+                if context.settings.get("script_text")
+                else "episode",
+                "production_brief_id": state.production_brief.title
+                if state.production_brief is not None
+                else None,
                 "research_status": _research_status(state),
                 **promise_alignment_metadata(state.production_brief),
                 **({"agent_diagnostics": (diagnostic,)} if diagnostic else {}),
@@ -79,7 +93,9 @@ class ScriptStage:
         script = _with_script_retention_metadata(script, state.retention)
         script = _with_script_promise_alignment_metadata(script, state.production_brief)
         script = _with_script_strategy_metadata(script, episode_strategy_from_state(state))
-        script = _with_script_quality_metadata(script, target_duration_sec=episode.target_duration_sec)
+        script = _with_script_quality_metadata(
+            script, target_duration_sec=episode.target_duration_sec
+        )
         return state.with_episode(episode).with_script(script)
 
     def _agent_script(
@@ -130,7 +146,7 @@ class ScriptStage:
                     "when research sources are supplied, at least one factual segment must include source_notes, source_ids, or claim_ids",
                     "do not invent unsupported factual claims",
                 ),
-            )
+            ),
         )
         try:
             intent = validated_intent(result, role="scene_writer")
@@ -150,7 +166,9 @@ class ScriptStage:
                     episode,
                     state,
                     intent,
-                    trace=agent_trace_metadata(result, role="scene_writer", source="scene_writer_agent"),
+                    trace=agent_trace_metadata(
+                        result, role="scene_writer", source="scene_writer_agent"
+                    ),
                     research_packet=research_packet,
                     promise_alignment=promise_alignment,
                 ),
@@ -171,7 +189,7 @@ class ScriptStage:
         return run_agent_with_timeout(
             self.agents.require("scene_writer"),
             inputs,
-            timeout_sec=agent_timeout_sec(context.settings, "scene_writer"),
+            timeout_sec=agent_timeout_sec(context.settings),
         )
 
     def _repair_agent_script_duration(
@@ -228,7 +246,7 @@ class ScriptStage:
                     "preserve retention roles, viewer questions, tension, and transition hooks where they still fit",
                     "do not invent unsupported factual claims",
                 ),
-            )
+            ),
         )
         try:
             intent = validated_intent(result, role="scene_writer")
@@ -241,7 +259,9 @@ class ScriptStage:
                     episode,
                     state,
                     intent,
-                    trace=agent_trace_metadata(result, role="scene_writer", source="scene_writer_duration_repair_agent"),
+                    trace=agent_trace_metadata(
+                        result, role="scene_writer", source="scene_writer_duration_repair_agent"
+                    ),
                     promise_alignment=promise_alignment,
                     research_packet=evidence_packet_for_role(
                         state.research,
@@ -256,7 +276,9 @@ class ScriptStage:
         repaired_duration = float(repaired.metadata.get("estimated_duration_sec") or 0.0)
         if repaired_duration >= duration:
             return None
-        if repaired_duration > target * 1.15 or _script_word_count(repaired) > int(_duration_budget_payload(target)["max_words"]):
+        if repaired_duration > target * 1.15 or _script_word_count(repaired) > int(
+            _duration_budget_payload(target)["max_words"]
+        ):
             repaired = _fit_script_to_duration_budget(repaired, target_duration_sec=target)
         return ScriptPlan(
             title=repaired.title,
@@ -293,7 +315,11 @@ def _episode_from_context(context: PipelineContext) -> EpisodePlan:
 
 
 def _script_focus_text(context: PipelineContext, state: PipelineState, episode: EpisodePlan) -> str:
-    editorial_text = " ".join(beat.summary for beat in state.editorial.beats) if state.editorial is not None else ""
+    editorial_text = (
+        " ".join(beat.summary for beat in state.editorial.beats)
+        if state.editorial is not None
+        else ""
+    )
     promise_alignment = promise_alignment_payload(state.production_brief)
     return " ".join(
         str(value or "")
@@ -476,7 +502,9 @@ def _segments_from_editorial(
                     metadata=segment_metadata,
                 )
             )
-    return _fit_segments_to_target(tuple(segments), target_duration_sec=target, minimum_segments=beat_count)
+    return _fit_segments_to_target(
+        tuple(segments), target_duration_sec=target, minimum_segments=beat_count
+    )
 
 
 def _fit_segments_to_target(
@@ -491,13 +519,19 @@ def _fit_segments_to_target(
     max_duration = target_duration_sec * 1.05
     while _segments_duration(fitted) > max_duration and len(fitted) > minimum_segments:
         removable = [
-            (index, int(segment.metadata.get("editorial_beat_part") or 1), float(segment.estimated_duration_sec or 0.0))
+            (
+                index,
+                int(segment.metadata.get("editorial_beat_part") or 1),
+                float(segment.estimated_duration_sec or 0.0),
+            )
             for index, segment in enumerate(fitted)
             if int(segment.metadata.get("editorial_beat_part") or 1) > 1
         ]
         if not removable:
             break
-        remove_index, _part, _duration = max(removable, key=lambda item: (item[1], item[2], item[0]))
+        remove_index, _part, _duration = max(
+            removable, key=lambda item: (item[1], item[2], item[0])
+        )
         fitted.pop(remove_index)
     return tuple(
         replace(segment, segment_id=f"seg-{index:03d}", scene_id=f"scene-{index:03d}")
@@ -509,7 +543,9 @@ def _segments_duration(segments: list[ScriptSegment] | tuple[ScriptSegment, ...]
     return sum(float(segment.estimated_duration_sec or 0.0) for segment in segments)
 
 
-def _expanded_texts_for_beat(beat, *, target_duration_sec: float, research: ResearchDossier | None) -> tuple[str, ...]:
+def _expanded_texts_for_beat(
+    beat, *, target_duration_sec: float, research: ResearchDossier | None
+) -> tuple[str, ...]:
     summary = _voiceover_sentence(beat.summary)
     if not summary:
         return ()
@@ -588,9 +624,7 @@ def _expanded_detail_for_beat(beat, detail: str, *, part: int) -> str:
             f"{detail} On screen, the visual anchor is {visual.rstrip('.')}, so the narration and the image are working together "
             "instead of competing for attention."
         )
-    return (
-        f"{detail} This point should be given enough space to land, because it changes how the viewer understands the mystery."
-    )
+    return f"{detail} This point should be given enough space to land, because it changes how the viewer understands the mystery."
 
 
 def _segments_from_text(text: str) -> tuple[ScriptSegment, ...]:
@@ -617,10 +651,14 @@ def _script_from_intent(
     research_packet: dict[str, Any] | None = None,
     promise_alignment: dict[str, str] | None = None,
 ) -> ScriptPlan:
-    segments = _segments_from_intent(intent.get("segments") or intent.get("scenes"), research=state.research)
+    segments = _segments_from_intent(
+        intent.get("segments") or intent.get("scenes"), research=state.research
+    )
     if not segments:
         editorial = state.editorial
-        text = (editorial.premise if editorial is not None else episode.source_prompt) or episode.title
+        text = (
+            editorial.premise if editorial is not None else episode.source_prompt
+        ) or episode.title
         segments = _segments_from_editorial_or_text(
             editorial=editorial,
             text=text,
@@ -629,15 +667,22 @@ def _script_from_intent(
         )
     return ScriptPlan(
         title=_string_or_none(intent.get("title")) or episode.title,
-        synopsis=_string_or_none(intent.get("synopsis")) or (state.editorial.premise if state.editorial else episode.source_prompt),
+        synopsis=_string_or_none(intent.get("synopsis"))
+        or (state.editorial.premise if state.editorial else episode.source_prompt),
         segments=segments,
         metadata={
             "source": "scene_writer_agent",
             "agent_used": True,
             **(trace or {}),
-            "production_brief_id": state.production_brief.title if state.production_brief is not None else None,
+            "production_brief_id": state.production_brief.title
+            if state.production_brief is not None
+            else None,
             "research_status": _research_status(state),
-            **({"promise_alignment": promise_alignment} if promise_alignment else promise_alignment_metadata(state.production_brief)),
+            **(
+                {"promise_alignment": promise_alignment}
+                if promise_alignment
+                else promise_alignment_metadata(state.production_brief)
+            ),
             **evidence_packet_handoff_metadata(research_packet),
         },
     )
@@ -667,7 +712,9 @@ def _with_script_strategy_metadata(script: ScriptPlan, strategy) -> ScriptPlan:
     )
 
 
-def _with_script_retention_metadata(script: ScriptPlan, retention: RetentionPlan | None) -> ScriptPlan:
+def _with_script_retention_metadata(
+    script: ScriptPlan, retention: RetentionPlan | None
+) -> ScriptPlan:
     if retention is None:
         return script
     retention_beats = retention.scene_beats
@@ -711,14 +758,18 @@ def _retention_summary(retention: RetentionPlan) -> dict[str, Any]:
 def _validate_scene_writer_intent(intent: dict[str, Any], *, research_supplied: bool) -> None:
     raw_segments = intent.get("segments") or intent.get("scenes")
     if not isinstance(raw_segments, (list, tuple)) or not raw_segments:
-        raise AgentContractError("scene_writer agent intent must include non-empty segments or scenes.")
+        raise AgentContractError(
+            "scene_writer agent intent must include non-empty segments or scenes."
+        )
     has_evidence = False
     for index, item in enumerate(raw_segments, start=1):
         if not isinstance(item, dict):
             raise AgentContractError(f"scene_writer segment {index} must be an object.")
         text = _string_or_none(item.get("text") or item.get("narration"))
         if text is None:
-            raise AgentContractError(f"scene_writer segment {index} must include text or narration.")
+            raise AgentContractError(
+                f"scene_writer segment {index} must include text or narration."
+            )
         if _contains_spoken_evidence_id(text):
             raise AgentContractError(
                 f"scene_writer segment {index} must not include claim/source IDs inside spoken text."
@@ -728,11 +779,17 @@ def _validate_scene_writer_intent(intent: dict[str, Any], *, research_supplied: 
         if item.get("source_notes") or item.get("source_ids") or item.get("claim_ids"):
             has_evidence = True
     if research_supplied and not has_evidence:
-        raise AgentContractError("scene_writer output must include source_notes, source_ids, or claim_ids when research is supplied.")
+        raise AgentContractError(
+            "scene_writer output must include source_notes, source_ids, or claim_ids when research is supplied."
+        )
 
 
 def _contains_spoken_evidence_id(text: str) -> bool:
-    return bool(re.search(r"(?:\[|\b)(?:claim|source)[-_][A-Za-z0-9_-]+(?:\]|\b)", text, flags=re.IGNORECASE))
+    return bool(
+        re.search(
+            r"(?:\[|\b)(?:claim|source)[-_][A-Za-z0-9_-]+(?:\]|\b)", text, flags=re.IGNORECASE
+        )
+    )
 
 
 def _segments_from_intent(value: Any, *, research=None) -> tuple[ScriptSegment, ...]:
@@ -755,9 +812,6 @@ def _segments_from_intent(value: Any, *, research=None) -> tuple[ScriptSegment, 
                     "claim_ids",
                     "lower_third",
                     "title_card",
-                    "music_note",
-                    "sfx_note",
-                    "timing_risk",
                     "retention_role",
                     "viewer_question",
                     "tension",
@@ -768,31 +822,40 @@ def _segments_from_intent(value: Any, *, research=None) -> tuple[ScriptSegment, 
             }
             normalized_sources = normalize_source_notes(metadata.get("source_notes"), research)
             metadata["source_notes"] = normalized_sources["source_notes"]
-            metadata["source_ids"] = _merge_string_values(metadata.get("source_ids"), normalized_sources["source_ids"])
-            metadata["claim_ids"] = _merge_string_values(metadata.get("claim_ids"), normalized_sources["claim_ids"])
+            metadata["source_ids"] = _merge_string_values(
+                metadata.get("source_ids"), normalized_sources["source_ids"]
+            )
+            metadata["claim_ids"] = _merge_string_values(
+                metadata.get("claim_ids"), normalized_sources["claim_ids"]
+            )
             metadata = _with_research_fallback_metadata(
                 metadata,
                 focus=" ".join(
                     str(item.get(key) or "")
-                    for key in ("text", "narration", "visual_anchor", "lower_third", "title_card", "timing_risk")
+                    for key in (
+                        "text",
+                        "narration",
+                        "visual_anchor",
+                        "lower_third",
+                        "title_card",
+                    )
                 ),
                 research=research,
             )
-            metadata = {key: value for key, value in metadata.items() if value not in (None, (), "")}
+            metadata = {
+                key: value for key, value in metadata.items() if value not in (None, (), "")
+            }
         else:
             continue
         if not text:
             continue
-        segment_id = _string_or_none(item.get("segment_id")) if isinstance(item, dict) else None
-        scene_id = _string_or_none(item.get("scene_id")) if isinstance(item, dict) else None
-        estimated_duration = _float_or_none(item.get("estimated_duration_sec")) if isinstance(item, dict) else None
         segments.append(
             ScriptSegment(
-                segment_id=segment_id or f"seg-{index:03d}",
-                scene_id=scene_id or f"scene-{index:03d}",
+                segment_id=f"seg-{index:03d}",
+                scene_id=f"scene-{index:03d}",
                 text=text,
-                estimated_duration_sec=_normalized_estimated_duration(text, explicit=estimated_duration),
-                speaker=_string_or_none(item.get("speaker")) if isinstance(item, dict) else None,
+                estimated_duration_sec=_normalized_estimated_duration(text, explicit=None),
+                speaker=None,
                 metadata=metadata,
             )
         )
@@ -808,7 +871,9 @@ def _normalized_estimated_duration(text: str, *, explicit: float | None) -> floa
     return round(explicit, 2)
 
 
-def _with_research_fallback_metadata(metadata: dict[str, Any], *, focus: str, research) -> dict[str, Any]:
+def _with_research_fallback_metadata(
+    metadata: dict[str, Any], *, focus: str, research
+) -> dict[str, Any]:
     if research is None:
         return metadata
     updated = dict(metadata)
@@ -824,7 +889,9 @@ def _with_research_fallback_metadata(metadata: dict[str, Any], *, focus: str, re
         if not _string_tuple(updated.get("source_notes")):
             known_claims = _claims_by_id(research)
             updated["source_notes"] = tuple(
-                known_claims[claim_id].text for claim_id in alignment.claim_ids if claim_id in known_claims
+                known_claims[claim_id].text
+                for claim_id in alignment.claim_ids
+                if claim_id in known_claims
             )
     else:
         updated.pop("claim_ids", None)
@@ -898,7 +965,11 @@ def _evidence_for_beat(beat, research: ResearchDossier | None) -> dict[str, tupl
     if claim_ids:
         source_ids = _merge_string_values(
             source_ids,
-            *(known_claims[claim_id].source_ids for claim_id in claim_ids if claim_id in known_claims),
+            *(
+                known_claims[claim_id].source_ids
+                for claim_id in claim_ids
+                if claim_id in known_claims
+            ),
         )
     if not claim_ids and not source_ids and research.claims:
         fallback_claim = _best_claim_for_beat(beat, research.claims)
@@ -946,13 +1017,19 @@ def _claims_by_id(research: ResearchDossier) -> dict[str, ResearchClaim]:
 def _research_status(state: PipelineState) -> str:
     if state.research is None:
         return "not_required_or_not_supplied"
-    return str(state.research.metadata.get("status") or state.research.metadata.get("source") or "supplied")
+    return str(
+        state.research.metadata.get("status") or state.research.metadata.get("source") or "supplied"
+    )
 
 
 def _research_status_from_editorial(editorial: EditorialPlan | None) -> str | None:
     if editorial is None:
         return None
-    return str(editorial.metadata.get("research_status")) if editorial.metadata.get("research_status") else None
+    return (
+        str(editorial.metadata.get("research_status"))
+        if editorial.metadata.get("research_status")
+        else None
+    )
 
 
 def _timing_risk(text: str) -> str | None:
@@ -987,15 +1064,15 @@ def _normalize_for_compare(value: str) -> str:
 
 
 def _tokens(value: object) -> set[str]:
-    return {
-        token
-        for token in re.findall(r"[a-z0-9]+", str(value or "").lower())
-        if len(token) > 3
-    }
+    return {token for token in re.findall(r"[a-z0-9]+", str(value or "").lower()) if len(token) > 3}
 
 
-def _with_script_quality_metadata(script: ScriptPlan, *, target_duration_sec: float | None) -> ScriptPlan:
-    duration = round(sum(float(segment.estimated_duration_sec or 0.0) for segment in script.segments), 2)
+def _with_script_quality_metadata(
+    script: ScriptPlan, *, target_duration_sec: float | None
+) -> ScriptPlan:
+    duration = round(
+        sum(float(segment.estimated_duration_sec or 0.0) for segment in script.segments), 2
+    )
     metadata = dict(script.metadata)
     metadata["estimated_duration_sec"] = duration
     if target_duration_sec:
@@ -1008,7 +1085,9 @@ def _with_script_quality_metadata(script: ScriptPlan, *, target_duration_sec: fl
             metadata["duration_fit"] = "long"
         else:
             metadata["duration_fit"] = "fit"
-    return ScriptPlan(title=script.title, synopsis=script.synopsis, segments=script.segments, metadata=metadata)
+    return ScriptPlan(
+        title=script.title, synopsis=script.synopsis, segments=script.segments, metadata=metadata
+    )
 
 
 def _string_or_none(value: Any) -> str | None:
@@ -1049,4 +1128,7 @@ def _string_tuple(value: Any) -> tuple[str, ...]:
 
 
 def _research_has_evidence(state: PipelineState) -> bool:
-    return bool(state.research and (state.research.sources or state.research.claims or state.research.quotes))
+    return bool(
+        state.research
+        and (state.research.sources or state.research.claims or state.research.quotes)
+    )

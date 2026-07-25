@@ -46,6 +46,18 @@ youtube:
   # Shared retry count for YouTube API requests.
   max_retries: 3
 
+  owner:
+    # OAuth 2.0 Desktop app client JSON downloaded from Google Cloud.
+    # This path is machine-level configuration, never channel configuration.
+    # When null, Obify auto-detects youtube-oauth-client.json beside settings.yaml,
+    # or exactly one valid Google Desktop OAuth JSON in that directory.
+    # Prefer OBIFY_YOUTUBE_OAUTH_CLIENT_SECRETS when desired.
+    client_secrets_file: null
+    # Owner analytics defaults used by `obify youtube sync`.
+    lookback_days: 90
+    reporting_lag_days: 2
+    max_videos: 500
+
   public:
     # Google/YouTube Data API v3 key for public market discovery.
     # Prefer OBIFY_YOUTUBE_PUBLIC_API_KEY for local secrets.

@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from types import SimpleNamespace
 
 import yaml
 from click.testing import CliRunner
@@ -11,6 +12,11 @@ from click.testing import CliRunner
 from obify.agents import AgentInput, AgentResult
 from obify.agents.structured_outputs import NicheStrategistAgentOutput, output_model_for_role
 from obify.app.cli.main import cli
+from obify.app.niche_channel import (
+    NicheDiscoveryOrchestrator,
+    NicheRunOptions,
+)
+from obify.app.settings import Settings
 from obify.domain.market_catalog import MarketEvidenceCatalog
 from obify.domain.market_intelligence import (
     MarketAnalysisAccess,
@@ -170,9 +176,7 @@ def test_creator_can_create_standard_channel_from_selected_niche(tmp_path: Path)
         (channel / "strategy" / "market-profile.yaml").read_text(encoding="utf-8")
     )
     origin = json.loads(
-        (channel / "cache" / "intelligence" / "niche-origin.json").read_text(
-            encoding="utf-8"
-        )
+        (channel / "cache" / "intelligence" / "niche-origin.json").read_text(encoding="utf-8")
     )
     assert config["audience"] == "workers recovering from costly money mistakes"
     assert config["agents"]["roles"]["niche_strategist"] is True
@@ -182,6 +186,61 @@ def test_creator_can_create_standard_channel_from_selected_niche(tmp_path: Path)
     assert origin["creator_selected"] is True
 
 
+def test_creator_niche_orchestrator_runs_shared_evidence_workflow(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    candidates = _candidate_payload()
+    agent = SequenceNicheAgent([candidates, _review_payload(candidates)])
+    progress: list[tuple[str, str]] = []
+
+    def fake_scan(channel, *, plan, options, **_kwargs):
+        options.query_progress(1, len(plan.queries))
+        options.enrichment_progress("videos", 6)
+        options.enrichment_progress("channels", 3)
+        return SimpleNamespace(
+            catalog=_catalog(channel.channel_id, plan),
+            manifest=SimpleNamespace(warnings=()),
+            reused=False,
+            quota=SimpleNamespace(search_requests=3),
+        )
+
+    from obify.app import niche_channel
+
+    monkeypatch.setattr(niche_channel, "scan_public_youtube_market", fake_scan)
+    result = NicheDiscoveryOrchestrator(
+        Settings(content_root=tmp_path),
+        agent=agent,
+        public_api=object(),
+        progress=lambda stage, message: progress.append((stage, message)),
+    ).run(
+        NicheDiscoveryBrief(interest="money", audience="working adults"),
+        NicheRunOptions(
+            candidate_count=3,
+            queries_per_angle=1,
+            generated_at="2026-07-18T12:00:00Z",
+        ),
+    )
+
+    assert result.report.status == "recommended"
+    assert result.report.recommended_angle_id == "money-recovery"
+    assert result.report_path.exists()
+    assert [stage for stage, _message in progress] == [
+        "ideas",
+        "youtube",
+        "youtube",
+        "youtube-videos",
+        "youtube-channels",
+        "youtube-summary",
+        "review",
+        "choices",
+    ]
+    assert progress[2][1].startswith("Checking YouTube query 1/")
+    assert progress[3][1] == "Loading details for 6 videos"
+    assert progress[4][1] == "Loading 3 source channels"
+    assert progress[5][1] == "YouTube scan complete: 3 searches, 6 videos, 6 channels"
+
+
 def test_niche_strategist_is_a_native_planning_role() -> None:
     assert output_model_for_role("niche_strategist") is NicheStrategistAgentOutput
 
@@ -189,10 +248,6 @@ def test_niche_strategist_is_a_native_planning_role() -> None:
 def _candidate_payload() -> dict[str, Any]:
     return {
         "stage": "candidate_generation",
-        "recommended_angle_id": None,
-        "alternative_angle_ids": [],
-        "recommendation_rationale": "",
-        "unknowns": [],
         "angles": [
             _angle(
                 "money-recovery",
@@ -223,16 +278,21 @@ def _candidate_payload() -> dict[str, Any]:
 
 
 def _review_payload(candidates: dict[str, Any]) -> dict[str, Any]:
-    angles = json.loads(json.dumps(candidates["angles"]))
     evidence = {
         "money-recovery": ["youtube-video-video-1", "youtube-video-video-2"],
         "hidden-costs": ["youtube-video-video-3", "youtube-video-video-4"],
         "money-systems": ["youtube-video-video-5", "youtube-video-video-6"],
     }
-    for angle in angles:
-        angle["evidence_record_ids"] = evidence[angle["angle_id"]]
-        angle["evidence_summary"] = "The supplied records show repeatable editorial territory."
-        angle["unknowns"] = ["Public catalog evidence cannot predict channel performance."]
+    angles = [
+        {
+            "angle_id": angle["angle_id"],
+            "evidence_record_ids": evidence[angle["angle_id"]],
+            "evidence_summary": "The supplied records show repeatable editorial territory.",
+            "risks": angle["risks"],
+            "unknowns": ["Public catalog evidence cannot predict channel performance."],
+        }
+        for angle in candidates["angles"]
+    ]
     return {
         "stage": "evidence_review",
         "angles": angles,
@@ -270,11 +330,8 @@ def _angle(
             f"A realistic case study for {name}",
         ],
         "suggested_channel_names": [name],
-        "production_format": "documentary explainer",
         "production_fit": "Strong fit for Obify's sourced documentary explainer workflow.",
         "risks": ["The promise must remain specific."],
-        "evidence_record_ids": [],
-        "evidence_summary": "",
         "unknowns": [],
     }
 

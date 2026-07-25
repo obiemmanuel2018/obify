@@ -210,7 +210,9 @@ def build_publish_package_model(
             raise PublishPackageError(
                 "Publisher agent is required because agents.roles.publisher is true, but no publisher agent was configured."
             )
-        return _package_with_metadata(package, publisher_used=False, publisher_status="not_configured")
+        return _package_with_metadata(
+            package, publisher_used=False, publisher_status="not_configured"
+        )
     return _agent_enhanced_package(context, state, package, agents=agents, stage_name=stage_name)
 
 
@@ -222,7 +224,9 @@ def publisher_role_enabled(settings: dict[str, Any]) -> bool:
     return isinstance(roles, dict) and roles.get("publisher") is True
 
 
-def validate_publish_package_policy(context: PipelineContext, package: PublishPackage | None) -> None:
+def validate_publish_package_policy(
+    context: PipelineContext, package: PublishPackage | None
+) -> None:
     if not publisher_role_enabled(context.settings):
         return
     if package is None:
@@ -237,11 +241,15 @@ def validate_publish_package_policy(context: PipelineContext, package: PublishPa
         )
 
 
-def _deterministic_publish_package(context: PipelineContext, state: PipelineState) -> PublishPackage:
+def _deterministic_publish_package(
+    context: PipelineContext, state: PipelineState
+) -> PublishPackage:
     episode = state.require_episode()
     strategy = episode_strategy_from_state(state)
     publish_config = _publish_config(context)
-    strategy_title = strategy.title_directions[0] if strategy and strategy.title_directions else None
+    strategy_title = (
+        strategy.title_directions[0] if strategy and strategy.title_directions else None
+    )
     title = _apply_title_style(
         _clean_text(
             strategy_title
@@ -255,7 +263,9 @@ def _deterministic_publish_package(context: PipelineContext, state: PipelineStat
     chapters = _chapters_for_state(state)
     hashtags = _merge_hashtags(_hashtags_for_state(state), publish_config.get("default_hashtags"))
     tags = _tags_for_state(state)
-    description = _description_for_state(state, title=title, chapters=chapters, hashtags=hashtags, publish_config=publish_config)
+    description = _description_for_state(
+        state, title=title, chapters=chapters, hashtags=hashtags, publish_config=publish_config
+    )
     return PublishPackage(
         episode_id=context.episode_id,
         title=title,
@@ -271,7 +281,9 @@ def _deterministic_publish_package(context: PipelineContext, state: PipelineStat
             strategy, title=title, fallback=_thumbnail_concepts(state, title=title)
         ),
         upload_checklist=_checklist(state, final_video_path=final_video_path),
-        final_video_path=context.project.relative_path(final_video_path) if final_video_path else None,
+        final_video_path=context.project.relative_path(final_video_path)
+        if final_video_path
+        else None,
         metadata={
             "kind": "obify.v2.publish_package",
             "phase": "phase_1_copy_ready_publish_pack",
@@ -281,8 +293,12 @@ def _deterministic_publish_package(context: PipelineContext, state: PipelineStat
             "script_segment_count": len(state.script.segments) if state.script is not None else 0,
             "review_passed": state.review.passed if state.review is not None else None,
             "review_summary": state.review.summary if state.review is not None else None,
-            "audio_mix_status": state.assembly.metadata.get("audio_mix_status") if state.assembly is not None else None,
-            "subtitle_status": state.assembly.metadata.get("subtitle_status") if state.assembly is not None else None,
+            "audio_mix_status": state.assembly.metadata.get("audio_mix_status")
+            if state.assembly is not None
+            else None,
+            "subtitle_status": state.assembly.metadata.get("subtitle_status")
+            if state.assembly is not None
+            else None,
             "publish_platform": _publish_platform(publish_config),
             "publish_template": _publish_template_metadata(publish_config),
             **strategy_handoff_metadata(episode_strategy_from_state(state)),
@@ -330,7 +346,9 @@ def build_publish_package(context: PipelineContext, state: PipelineState) -> dic
     return asdict(build_publish_package_model(context, state))
 
 
-def write_publish_package(context: PipelineContext, state: PipelineState) -> tuple[Path, Path, Path]:
+def write_publish_package(
+    context: PipelineContext, state: PipelineState
+) -> tuple[Path, Path, Path]:
     package = state.publish_package or build_publish_package_model(context, state)
     manifest_path = context.cache.plan_artifact("publish-package")
     context.manifests.write_json(manifest_path, package)
@@ -338,16 +356,22 @@ def write_publish_package(context: PipelineContext, state: PipelineState) -> tup
     return manifest_path, markdown_path, upload_handoff_path
 
 
-def write_publish_handoff(context: PipelineContext, package: PublishPackage) -> tuple[Path, Path, Path | None]:
+def write_publish_handoff(
+    context: PipelineContext, package: PublishPackage
+) -> tuple[Path, Path, Path | None]:
     """Write the copy-ready upload bundle under dist/upload."""
 
     upload_dir = context.project.dist_dir / "upload"
     upload_dir.mkdir(parents=True, exist_ok=True)
     thumbnail_path = _copy_selected_thumbnail(context, package, upload_dir)
-    thumbnail_relative = context.project.relative_path(thumbnail_path) if thumbnail_path is not None else None
+    thumbnail_relative = (
+        context.project.relative_path(thumbnail_path) if thumbnail_path is not None else None
+    )
     markdown_path = upload_dir / "publish.md"
     upload_handoff_path = upload_dir / "upload-handoff.json"
-    markdown_path.write_text(publish_markdown(package, selected_thumbnail_path=thumbnail_relative), encoding="utf-8")
+    markdown_path.write_text(
+        publish_markdown(package, selected_thumbnail_path=thumbnail_relative), encoding="utf-8"
+    )
     context.manifests.write_json(
         upload_handoff_path,
         upload_handoff_payload(
@@ -367,7 +391,9 @@ def upload_handoff_payload(
 ) -> dict[str, Any]:
     """Create a platform-targeted handoff file for manual upload."""
 
-    selected_thumbnail = next((candidate for candidate in package.thumbnail_candidates if candidate.selected), None)
+    selected_thumbnail = next(
+        (candidate for candidate in package.thumbnail_candidates if candidate.selected), None
+    )
     return {
         "platform": platform,
         "episode_id": package.episode_id,
@@ -385,8 +411,12 @@ def upload_handoff_payload(
         "assets": {
             "video_path": package.final_video_path,
             "thumbnail_path": upload_thumbnail_path or package.selected_thumbnail_path,
-            "selected_thumbnail": asdict(selected_thumbnail) if selected_thumbnail is not None else None,
-            "thumbnail_candidates": [asdict(candidate) for candidate in package.thumbnail_candidates],
+            "selected_thumbnail": asdict(selected_thumbnail)
+            if selected_thumbnail is not None
+            else None,
+            "thumbnail_candidates": [
+                asdict(candidate) for candidate in package.thumbnail_candidates
+            ],
         },
         "checklist": [asdict(item) for item in package.upload_checklist],
         "metadata": {
@@ -398,7 +428,9 @@ def upload_handoff_payload(
             "episode_strategy": package.metadata.get("episode_strategy"),
             "strategy_alignment": package.metadata.get("strategy_alignment"),
             "publisher_quality_score": package.metadata.get("publisher_quality_score"),
-            "publisher_copy_quality_findings": package.metadata.get("publisher_copy_quality_findings"),
+            "publisher_copy_quality_findings": package.metadata.get(
+                "publisher_copy_quality_findings"
+            ),
             "thumbnail_settings": package.metadata.get("thumbnail_settings"),
         },
     }
@@ -428,19 +460,31 @@ def publish_markdown(package: PublishPackage, *, selected_thumbnail_path: str | 
             if value:
                 lines.append(f"- {label}: {value}")
         lines.append("")
-    lines.extend([
-        "## Final Title",
-        "",
-        package.title,
-        "",
-        "## Alternate Titles",
-        "",
-    ])
+    lines.extend(
+        [
+            "## Final Title",
+            "",
+            package.title,
+            "",
+            "## Alternate Titles",
+            "",
+        ]
+    )
     if package.alternate_titles:
         lines.extend(f"- {title}" for title in package.alternate_titles)
     else:
         lines.append("-")
-    lines.extend(["", "## Description", "", _markdown_preserve_linebreaks(package.description), "", "## Tags", ""])
+    lines.extend(
+        [
+            "",
+            "## Description",
+            "",
+            _markdown_preserve_linebreaks(package.description),
+            "",
+            "## Tags",
+            "",
+        ]
+    )
     lines.append(", ".join(package.tags) if package.tags else "-")
     lines.extend(["", "## Hashtags", ""])
     lines.append(" ".join(package.hashtags) if package.hashtags else "-")
@@ -448,7 +492,9 @@ def publish_markdown(package: PublishPackage, *, selected_thumbnail_path: str | 
     if _section_count(package.description, "Chapters") == 0:
         lines.extend(["", "## Chapters", ""])
         if package.chapters:
-            lines.extend(f"- {_timestamp(chapter.start_sec)} {chapter.label}" for chapter in package.chapters)
+            lines.extend(
+                f"- {_timestamp(chapter.start_sec)} {chapter.label}" for chapter in package.chapters
+            )
         else:
             lines.append("-")
     lines.extend(["", "## Thumbnail Concepts", ""])
@@ -499,10 +545,14 @@ def publish_markdown(package: PublishPackage, *, selected_thumbnail_path: str | 
     return "\n".join(lines)
 
 
-def _copy_selected_thumbnail(context: PipelineContext, package: PublishPackage, upload_dir: Path) -> Path | None:
+def _copy_selected_thumbnail(
+    context: PipelineContext, package: PublishPackage, upload_dir: Path
+) -> Path | None:
     selected_path = package.selected_thumbnail_path
     if not selected_path:
-        selected = next((candidate for candidate in package.thumbnail_candidates if candidate.selected), None)
+        selected = next(
+            (candidate for candidate in package.thumbnail_candidates if candidate.selected), None
+        )
         selected_path = selected.path if selected is not None else None
     if not selected_path:
         return None
@@ -541,7 +591,7 @@ def _run_publisher_agent(
     return run_agent_with_timeout(
         agents.require("publisher"),
         inputs,
-        timeout_sec=agent_timeout_sec(context.settings, "publisher"),
+        timeout_sec=agent_timeout_sec(context.settings),
     )
 
 
@@ -573,7 +623,9 @@ def _agent_enhanced_package(
         )
 
     try:
-        intent = validated_intent(result, role="publisher", required_keys=("title", "description", "thumbnail_concepts"))
+        intent = validated_intent(
+            result, role="publisher", required_keys=("title", "description", "thumbnail_concepts")
+        )
         intent_findings = _publisher_intent_quality_findings(
             intent,
             thumbnail_concept_target=thumbnail_concept_target,
@@ -613,15 +665,11 @@ def _agent_enhanced_package(
             return _package_with_metadata(
                 updated,
                 publisher_repair_status="not_required",
-                publisher_final_quality_status=(
-                    "advisory" if final_findings else "ready"
-                ),
+                publisher_final_quality_status=("advisory" if final_findings else "ready"),
                 publisher_final_quality_ready=True,
                 publisher_final_quality_findings=final_findings,
             )
-        all_findings = _unique_publisher_findings(
-            (*intent_findings, *final_findings)
-        )
+        all_findings = _unique_publisher_findings((*intent_findings, *final_findings))
         deterministic = _deterministic_publisher_repair(
             context,
             state,
@@ -724,7 +772,7 @@ def _repair_publisher_intent(
                 task="Repair the YouTube upload package copy after quality review.",
                 prior_intent=original_intent,
                 copy_quality_findings=findings,
-            )
+            ),
         )
         repair_intent = validated_intent(
             repair_result,
@@ -763,16 +811,10 @@ def _repair_publisher_intent(
         publisher_repair_status="applied",
         publisher_repair_findings=findings,
         publisher_repair_agent_findings=repair_findings,
-        publisher_final_quality_status=(
-            "advisory" if final_findings else "ready"
-        ),
+        publisher_final_quality_status=("advisory" if final_findings else "ready"),
         publisher_final_quality_ready=True,
         publisher_final_quality_findings=final_findings,
-        **(
-            {"publisher_repair_remaining_findings": final_findings}
-            if final_findings
-            else {}
-        ),
+        **({"publisher_repair_remaining_findings": final_findings} if final_findings else {}),
         publisher_original_trace=agent_trace_metadata(
             original_result,
             role="publisher",
@@ -801,25 +843,19 @@ def _publisher_final_package_quality_findings(
         "thumbnail_concepts": tuple(asdict(item) for item in package.thumbnail_concepts),
         "alternate_titles": package.alternate_titles,
         "viewer_promise": (
-            strategy.get("viewer_promise")
-            or metadata.get("publisher_viewer_promise")
+            strategy.get("viewer_promise") or metadata.get("publisher_viewer_promise")
         ),
         "psychology_angle": (
-            strategy.get("psychology_angle")
-            or metadata.get("publisher_psychology_angle")
+            strategy.get("psychology_angle") or metadata.get("publisher_psychology_angle")
         ),
-        "click_trigger": (
-            strategy.get("click_trigger")
-            or metadata.get("publisher_click_trigger")
-        ),
+        "click_trigger": (strategy.get("click_trigger") or metadata.get("publisher_click_trigger")),
         "title_thumbnail_pairing": (
             strategy.get("title_thumbnail_pairing")
             or metadata.get("publisher_title_thumbnail_pairing")
         ),
         "ctr_risk": strategy.get("ctr_risk") or metadata.get("publisher_ctr_risk"),
         "ctr_risk_reason": (
-            strategy.get("ctr_risk_reason")
-            or metadata.get("publisher_ctr_risk_reason")
+            strategy.get("ctr_risk_reason") or metadata.get("publisher_ctr_risk_reason")
         ),
     }
     return _unique_publisher_findings(
@@ -905,9 +941,7 @@ def _deterministic_publisher_repair(
             "publisher_viewer_promise": strategy_intent["viewer_promise"],
             "publisher_psychology_angle": strategy_intent["psychology_angle"],
             "publisher_click_trigger": strategy_intent["click_trigger"],
-            "publisher_title_thumbnail_pairing": strategy_intent[
-                "title_thumbnail_pairing"
-            ],
+            "publisher_title_thumbnail_pairing": strategy_intent["title_thumbnail_pairing"],
             "publisher_ctr_risk": strategy_intent["ctr_risk"],
             "publisher_ctr_risk_reason": strategy_intent["ctr_risk_reason"],
             "publisher_copy_quality_findings": findings,
@@ -924,17 +958,13 @@ def _deterministic_publisher_repair(
         **strategy_intent,
         "title": candidate.title,
         "description": public_description,
-        "thumbnail_concepts": tuple(
-            asdict(item) for item in candidate.thumbnail_concepts
-        ),
+        "thumbnail_concepts": tuple(asdict(item) for item in candidate.thumbnail_concepts),
         "alternate_titles": candidate.alternate_titles,
     }
     return _package_with_metadata(
         candidate,
         publisher_quality_score=_publisher_quality_score_for_intent(final_intent),
-        publisher_final_quality_status=(
-            "advisory" if final_findings else "ready"
-        ),
+        publisher_final_quality_status=("advisory" if final_findings else "ready"),
         publisher_final_quality_ready=True,
         publisher_final_quality_findings=final_findings,
     )
@@ -953,11 +983,7 @@ def _deterministic_publisher_public_description(
         state.retention.opening_hook if state.retention is not None else "",
     )
     first = next(
-        (
-            _sentence(value)
-            for value in first_candidates
-            if value and _has_viewer_tension(value)
-        ),
+        (_sentence(value) for value in first_candidates if value and _has_viewer_tension(value)),
         f"Why does {title} matter?",
     )
     promise = _clean_text(strategy.viewer_promise or strategy.payoff)
@@ -966,9 +992,7 @@ def _deterministic_publisher_public_description(
     elif _has_explanation_promise(promise):
         second = _sentence(promise)
     else:
-        second = _sentence(
-            f"This episode explains how {promise or strategy.topic} works."
-        )
+        second = _sentence(f"This episode explains how {promise or strategy.topic} works.")
     body = _sentence(strategy.payoff)
     lines = [first, second]
     if body and body.casefold() not in {item.casefold() for item in lines}:
@@ -988,18 +1012,13 @@ def _deterministic_publisher_strategy_intent(
         else {}
     )
     return {
-        "viewer_promise": _clean_text(
-            existing.get("viewer_promise") or strategy.viewer_promise
-        ),
+        "viewer_promise": _clean_text(existing.get("viewer_promise") or strategy.viewer_promise),
         "psychology_angle": (
             _clean_text(existing.get("psychology_angle"))
-            if _clean_text(existing.get("psychology_angle"))
-            in PACKAGING_PSYCHOLOGY_ANGLES
+            if _clean_text(existing.get("psychology_angle")) in PACKAGING_PSYCHOLOGY_ANGLES
             else "hidden_mechanism"
         ),
-        "click_trigger": _clean_text(
-            existing.get("click_trigger") or strategy.click_trigger
-        ),
+        "click_trigger": _clean_text(existing.get("click_trigger") or strategy.click_trigger),
         "title_thumbnail_pairing": _clean_text(
             existing.get("title_thumbnail_pairing")
             or strategy.title_thumbnail_relationship
@@ -1007,8 +1026,7 @@ def _deterministic_publisher_strategy_intent(
         ),
         "ctr_risk": (
             _clean_text(existing.get("ctr_risk")).lower()
-            if _clean_text(existing.get("ctr_risk")).lower()
-            in {"low", "medium", "high"}
+            if _clean_text(existing.get("ctr_risk")).lower() in {"low", "medium", "high"}
             else "medium"
         ),
         "ctr_risk_reason": _clean_text(
@@ -1059,7 +1077,9 @@ def _record_publisher_intent_artifact(
     )
 
 
-def _publisher_context(context: PipelineContext, state: PipelineState, package: PublishPackage) -> dict[str, Any]:
+def _publisher_context(
+    context: PipelineContext, state: PipelineState, package: PublishPackage
+) -> dict[str, Any]:
     episode = state.require_episode()
     publish_config = _publish_config(context)
     thumbnail_concept_target = _thumbnail_concept_target(publish_config)
@@ -1074,9 +1094,7 @@ def _publisher_context(context: PipelineContext, state: PipelineState, package: 
             "language": episode.language,
         },
         "deterministic_package": asdict(package),
-        "episode_strategy": episode_strategy_payload(
-            episode_strategy_from_state(state)
-        ),
+        "episode_strategy": episode_strategy_payload(episode_strategy_from_state(state)),
         "production_brief": {
             "title": state.production_brief.title,
             "premise": state.production_brief.premise,
@@ -1142,8 +1160,12 @@ def _publisher_context(context: PipelineContext, state: PipelineState, package: 
         "review": {
             "passed": state.review.passed,
             "summary": state.review.summary,
-            "warning_count": sum(1 for finding in state.review.findings if finding.severity == "warning"),
-            "error_count": sum(1 for finding in state.review.findings if finding.severity == "error"),
+            "warning_count": sum(
+                1 for finding in state.review.findings if finding.severity == "warning"
+            ),
+            "error_count": sum(
+                1 for finding in state.review.findings if finding.severity == "error"
+            ),
         }
         if state.review is not None
         else None,
@@ -1173,11 +1195,17 @@ def _public_packaging_brief(
     viewer_implication = state.retention.viewer_implication if state.retention is not None else None
     closing_payoff = state.retention.closing_payoff if state.retention is not None else None
     reveal_ladder = state.retention.reveal_ladder if state.retention is not None else ()
-    opening_text = state.script.segments[0].text if state.script is not None and state.script.segments else None
+    opening_text = (
+        state.script.segments[0].text
+        if state.script is not None and state.script.segments
+        else None
+    )
     return {
         "copy_goal": "Make the target viewer feel personally recognized, trust the promise, and want the answer now.",
         "role": "YouTube packaging psychologist, title strategist, thumbnail strategist, and truth-bound click strategist.",
-        "viewer_problem": _clean_optional(producer_creative.get("viewer_promise")) or _clean_optional(core_question) or _clean_optional(opening_hook),
+        "viewer_problem": _clean_optional(producer_creative.get("viewer_promise"))
+        or _clean_optional(core_question)
+        or _clean_optional(opening_hook),
         "producer_creative_brief": producer_creative,
         "opening_hook": _clean_optional(opening_hook),
         "viewer_implication": _clean_optional(viewer_implication),
@@ -1185,7 +1213,9 @@ def _public_packaging_brief(
         "closing_payoff": _clean_optional(closing_payoff),
         "truthful_promise": _clean_optional(_summary_body(state, package.title)),
         "thumbnail_concept_count": thumbnail_concept_target,
-        "reveal_ladder": tuple(_clean_text(item) for item in reveal_ladder[:5] if _clean_text(item)),
+        "reveal_ladder": tuple(
+            _clean_text(item) for item in reveal_ladder[:5] if _clean_text(item)
+        ),
         "best_hook_candidates": _best_hook_candidates(state, package),
         "strongest_visual_moments": _strongest_visual_moments(state),
         "psychology_angles": {
@@ -1250,7 +1280,10 @@ def _production_creative_brief(brief) -> dict[str, str]:
         "visual_click_object",
         "retention_promise",
     }
-    return {key: _clean_text(raw) for key, raw in value.items() if key in allowed and _clean_text(raw)}
+    return {
+        key: _clean_text(raw) for key, raw in value.items() if key in allowed and _clean_text(raw)
+    }
+
 
 def _best_hook_candidates(state: PipelineState, package: PublishPackage) -> tuple[str, ...]:
     candidates: list[str] = []
@@ -1259,17 +1292,27 @@ def _best_hook_candidates(state: PipelineState, package: PublishPackage) -> tupl
         state.retention.core_question if state.retention is not None else None,
         state.retention.viewer_implication if state.retention is not None else None,
         state.retention.closing_payoff if state.retention is not None else None,
-        *(_production_creative_brief(state.production_brief).values() if state.production_brief is not None else ()),
+        *(
+            _production_creative_brief(state.production_brief).values()
+            if state.production_brief is not None
+            else ()
+        ),
         state.production_brief.hook if state.production_brief is not None else None,
         state.production_brief.premise if state.production_brief is not None else None,
-        state.script.segments[0].text if state.script is not None and state.script.segments else None,
+        state.script.segments[0].text
+        if state.script is not None and state.script.segments
+        else None,
         package.title,
     ):
         text = _clean_text(value or "")
         if text:
             candidates.append(_short_phrase(text, max_words=24))
     if state.retention is not None:
-        candidates.extend(_short_phrase(item, max_words=24) for item in state.retention.reveal_ladder[:4] if _clean_text(item))
+        candidates.extend(
+            _short_phrase(item, max_words=24)
+            for item in state.retention.reveal_ladder[:4]
+            if _clean_text(item)
+        )
     ranked = sorted(
         _unique_text(candidates, limit=12),
         key=lambda item: (_hook_strength(item), len(item)),
@@ -1282,11 +1325,15 @@ def _strongest_visual_moments(state: PipelineState) -> tuple[dict[str, str], ...
     moments: list[dict[str, str]] = []
     for scene in state.scenes[:12]:
         narration = _short_phrase(scene.narration, max_words=24)
-        visual_anchor = _clean_text(scene.metadata.get("visual_anchor") or scene.metadata.get("title_card") or "")
+        visual_anchor = _clean_text(
+            scene.metadata.get("visual_anchor") or scene.metadata.get("title_card") or ""
+        )
         beat_visual = ""
         if scene.beats:
             first_beat = scene.beats[0]
-            beat_visual = _clean_text(first_beat.description or first_beat.metadata.get("visual_anchor") or "")
+            beat_visual = _clean_text(
+                first_beat.description or first_beat.metadata.get("visual_anchor") or ""
+            )
         moment = visual_anchor or beat_visual or narration or scene.title
         if not moment:
             continue
@@ -1406,7 +1453,9 @@ def _score_thumbnail_pair_strength(thumbnails: Any, *, title: str) -> float:
             visual = item.visual_direction
         else:
             continue
-        findings = _thumbnail_quality_findings(({"overlay_text": overlay, "visual_direction": visual},), title=title)
+        findings = _thumbnail_quality_findings(
+            ({"overlay_text": overlay, "visual_direction": visual},), title=title
+        )
         concept_scores.append(0.0 if _blocking_thumbnail_findings(findings) else 1.0)
     if not concept_scores:
         return 0.0
@@ -1593,15 +1642,37 @@ def _publisher_intent_quality_findings(
 def _publisher_package_quality_findings(package: PublishPackage) -> tuple[dict[str, str], ...]:
     findings: list[dict[str, str]] = []
     if _contains_internal_public_copy(package.title):
-        findings.append({"field": "title", "code": "internal_language", "message": "Final title contains internal language."})
+        findings.append(
+            {
+                "field": "title",
+                "code": "internal_language",
+                "message": "Final title contains internal language.",
+            }
+        )
     if _contains_internal_public_copy(package.description):
         findings.append(
-            {"field": "description", "code": "internal_language", "message": "Final description contains internal language."}
+            {
+                "field": "description",
+                "code": "internal_language",
+                "message": "Final description contains internal language.",
+            }
         )
     if _section_count(package.description, "Chapters") > 1:
-        findings.append({"field": "description", "code": "duplicate_chapters", "message": "Final description repeats Chapters."})
+        findings.append(
+            {
+                "field": "description",
+                "code": "duplicate_chapters",
+                "message": "Final description repeats Chapters.",
+            }
+        )
     if _section_count(package.description, "Sources") > 1:
-        findings.append({"field": "description", "code": "duplicate_sources", "message": "Final description repeats Sources."})
+        findings.append(
+            {
+                "field": "description",
+                "code": "duplicate_sources",
+                "message": "Final description repeats Sources.",
+            }
+        )
     return tuple(findings)
 
 
@@ -1645,7 +1716,9 @@ def _apply_publisher_intent(
             publish_config=publish_config,
         )
     else:
-        public_description = _public_description_copy(raw_description, publish_config=publish_config)
+        public_description = _public_description_copy(
+            raw_description, publish_config=publish_config
+        )
     if not public_description:
         public_description = _public_description_copy(
             _description_for_state(
@@ -1663,7 +1736,9 @@ def _apply_publisher_intent(
         public_description=public_description,
         agent_tags=_agent_tags(intent.get("tags"), fallback=package.tags),
     )
-    hashtags = _youtube_hashtags(tags, agent_hashtags=raw_hashtags, configured=publish_config.get("default_hashtags"))
+    hashtags = _youtube_hashtags(
+        tags, agent_hashtags=raw_hashtags, configured=publish_config.get("default_hashtags")
+    )
     upload_description = _description_with_template_sections(
         public_description,
         state,
@@ -1691,17 +1766,19 @@ def _apply_publisher_intent(
         ),
         "publisher_public_description": public_description,
         "publisher_strategy": _publisher_strategy_metadata(intent),
-        "publisher_upload_description_includes_metadata": _description_contains_metadata_sections(upload_description),
+        "publisher_upload_description_includes_metadata": _description_contains_metadata_sections(
+            upload_description
+        ),
         "publisher_trace": agent_trace_metadata(result, role="publisher", source="publisher_agent"),
         "publisher_notes": tuple(result.notes),
-        "publisher_packaging_rationale": _clean_text(intent.get("packaging_rationale") or ""),
         "publisher_viewer_promise": _clean_text(intent.get("viewer_promise") or ""),
         "publisher_psychology_angle": _clean_text(intent.get("psychology_angle") or ""),
         "publisher_click_trigger": _clean_text(intent.get("click_trigger") or ""),
-        "publisher_title_thumbnail_pairing": _clean_text(intent.get("title_thumbnail_pairing") or ""),
+        "publisher_title_thumbnail_pairing": _clean_text(
+            intent.get("title_thumbnail_pairing") or ""
+        ),
         "publisher_ctr_risk": _clean_text(intent.get("ctr_risk") or ""),
         "publisher_ctr_risk_reason": _clean_text(intent.get("ctr_risk_reason") or ""),
-        "publisher_warnings": tuple(_string_list(intent.get("warnings"))),
         "publish_template": _publish_template_metadata(publish_config),
     }
     return replace(
@@ -1793,8 +1870,12 @@ def _usable_thumbnail_concept_count(value: Any, *, title: str) -> int:
             )
         else:
             continue
-        if candidate.overlay_text and candidate.visual_direction and not _blocking_thumbnail_findings(
-            _thumbnail_quality_findings((candidate,), title=title)
+        if (
+            candidate.overlay_text
+            and candidate.visual_direction
+            and not _blocking_thumbnail_findings(
+                _thumbnail_quality_findings((candidate,), title=title)
+            )
         ):
             count += 1
     return count
@@ -1982,7 +2063,9 @@ def _youtube_discovery_tags(
     for required_terms, tag in DISCOVERY_TAG_LIBRARY:
         if all(term in corpus for term in required_terms):
             candidates.append(tag)
-    candidates.extend(_contextual_discovery_tags(state, title=title, public_description=public_description))
+    candidates.extend(
+        _contextual_discovery_tags(state, title=title, public_description=public_description)
+    )
     candidates.extend(agent_tags)
     candidates.extend(_source_discovery_tags(state))
     return _dedupe_youtube_tags(candidates, limit=18, char_budget=450)
@@ -2016,7 +2099,9 @@ def _youtube_hashtags(
 def _discovery_corpus(state: PipelineState, *, title: str, public_description: str) -> str:
     parts = [title, public_description]
     if state.episode is not None:
-        parts.extend([state.episode.title, state.episode.channel_id or "", state.episode.tone or ""])
+        parts.extend(
+            [state.episode.title, state.episode.channel_id or "", state.episode.tone or ""]
+        )
     if state.retention is not None:
         parts.extend(
             [
@@ -2041,7 +2126,9 @@ def _topic_title_tags(title: str) -> list[str]:
     tags = [cleaned]
     words = cleaned.split()
     if len(words) > 5:
-        tags.append(" ".join(word for word in words if word not in GENERIC_DISCOVERY_TAGS)[:60].strip())
+        tags.append(
+            " ".join(word for word in words if word not in GENERIC_DISCOVERY_TAGS)[:60].strip()
+        )
     return tags
 
 
@@ -2050,7 +2137,11 @@ def _source_discovery_tags(state: PipelineState) -> list[str]:
         return []
     tags: list[str] = []
     for source in state.research.sources[:8]:
-        text = _clean_text(" ".join(part for part in (source.title, source.publisher or "", source.url or "") if part)).casefold()
+        text = _clean_text(
+            " ".join(
+                part for part in (source.title, source.publisher or "", source.url or "") if part
+            )
+        ).casefold()
         if "numbeo" in text:
             tags.extend(["numbeo cost of living", "cost of living index"])
         if "rentcafe" in text:
@@ -2060,7 +2151,9 @@ def _source_discovery_tags(state: PipelineState) -> list[str]:
     return tags
 
 
-def _contextual_discovery_tags(state: PipelineState, *, title: str, public_description: str) -> list[str]:
+def _contextual_discovery_tags(
+    state: PipelineState, *, title: str, public_description: str
+) -> list[str]:
     fields: list[str] = [title, public_description]
     if state.episode is not None:
         fields.append(state.episode.title)
@@ -2208,9 +2301,13 @@ def _description_for_state(
     hook = _description_hook(state, title)
     summary = _summary_body(state, title)
     template = _description_template(publish_config)
-    opening = _format_template_text(template.get("opening") or "{hook}\n\n{summary}", title=title, hook=hook, summary=summary)
+    opening = _format_template_text(
+        template.get("opening") or "{hook}\n\n{summary}", title=title, hook=hook, summary=summary
+    )
     lines = [opening]
-    _append_description_template_sections(lines, state, chapters=chapters, hashtags=hashtags, publish_config=publish_config)
+    _append_description_template_sections(
+        lines, state, chapters=chapters, hashtags=hashtags, publish_config=publish_config
+    )
     return "\n".join(line for line in lines if line is not None).strip() + "\n"
 
 
@@ -2223,7 +2320,9 @@ def _description_with_template_sections(
     publish_config: dict[str, Any],
 ) -> str:
     lines = [description.strip()]
-    _append_description_template_sections(lines, state, chapters=chapters, hashtags=hashtags, publish_config=publish_config)
+    _append_description_template_sections(
+        lines, state, chapters=chapters, hashtags=hashtags, publish_config=publish_config
+    )
     return "\n".join(line for line in lines if line is not None).strip() + "\n"
 
 
@@ -2257,7 +2356,11 @@ def _append_description_template_sections(
     publish_config: dict[str, Any],
 ) -> None:
     template = _description_template(publish_config)
-    if template.get("include_chapters", True) and chapters and not _description_has_section(lines, "Chapters"):
+    if (
+        template.get("include_chapters", True)
+        and chapters
+        and not _description_has_section(lines, "Chapters")
+    ):
         lines.extend(["", "Chapters:"])
         lines.extend(f"{_timestamp(chapter.start_sec)} {chapter.label}" for chapter in chapters)
     if (
@@ -2279,7 +2382,11 @@ def _append_description_template_sections(
     if recurring_cta and not _description_has_line(lines, recurring_cta):
         lines.extend(["", recurring_cta])
     closing = _clean_multiline(template.get("closing"))
-    if closing and not _description_has_line(lines, closing) and not _description_has_similar_cta(lines, closing):
+    if (
+        closing
+        and not _description_has_line(lines, closing)
+        and not _description_has_similar_cta(lines, closing)
+    ):
         lines.extend(["", closing])
     if hashtags:
         lines.extend(["", " ".join(hashtags)])
@@ -2295,7 +2402,9 @@ def _description_has_section(lines: list[str], heading: str) -> bool:
 
 def _description_contains_metadata_sections(value: str) -> bool:
     lines = value.splitlines()
-    return any(_is_description_metadata_heading(line) for line in lines) or any(_is_hashtag_footer(line) for line in lines)
+    return any(_is_description_metadata_heading(line) for line in lines) or any(
+        _is_hashtag_footer(line) for line in lines
+    )
 
 
 def _description_opening_quality_findings(description: str) -> list[dict[str, str]]:
@@ -2303,7 +2412,9 @@ def _description_opening_quality_findings(description: str) -> list[dict[str, st
     lines = _public_description_lines(description)
     if len(lines) < 2:
         first_lower = lines[0].casefold() if lines else ""
-        if first_lower and any(first_lower.startswith(prefix) for prefix in BLAND_DESCRIPTION_STARTS):
+        if first_lower and any(
+            first_lower.startswith(prefix) for prefix in BLAND_DESCRIPTION_STARTS
+        ):
             findings.append(
                 {
                     "field": "description",
@@ -2407,23 +2518,48 @@ def _thumbnail_quality_findings(value: Any, *, title: str) -> list[dict[str, str
         normalized = _normalized_overlay(overlay)
         words = normalized.split()
         if not overlay:
-            findings.append({"field": field, "code": "missing_overlay", "message": "Thumbnail concept needs overlay text."})
+            findings.append(
+                {
+                    "field": field,
+                    "code": "missing_overlay",
+                    "message": "Thumbnail concept needs overlay text.",
+                }
+            )
             continue
         if len(words) > 4:
             findings.append(
-                {"field": field, "code": "overlay_too_long", "message": "Thumbnail overlay should be 1 to 4 complete words."}
+                {
+                    "field": field,
+                    "code": "overlay_too_long",
+                    "message": "Thumbnail overlay should be 1 to 4 complete words.",
+                }
             )
         if words and words[-1] in INCOMPLETE_OVERLAY_END_WORDS:
             findings.append(
-                {"field": field, "code": "truncated_overlay", "message": "Thumbnail overlay ends like an incomplete phrase."}
+                {
+                    "field": field,
+                    "code": "truncated_overlay",
+                    "message": "Thumbnail overlay ends like an incomplete phrase.",
+                }
             )
-        if normalized in GENERIC_THUMBNAIL_OVERLAYS or normalized.rstrip("?") in GENERIC_THUMBNAIL_OVERLAYS:
+        if (
+            normalized in GENERIC_THUMBNAIL_OVERLAYS
+            or normalized.rstrip("?") in GENERIC_THUMBNAIL_OVERLAYS
+        ):
             findings.append(
-                {"field": field, "code": "generic_overlay", "message": "Thumbnail overlay is generic and does not create specific viewer tension."}
+                {
+                    "field": field,
+                    "code": "generic_overlay",
+                    "message": "Thumbnail overlay is generic and does not create specific viewer tension.",
+                }
             )
         if _is_title_prefix_overlay(normalized, title):
             findings.append(
-                {"field": field, "code": "title_prefix_overlay", "message": "Thumbnail overlay is a truncated prefix of the title."}
+                {
+                    "field": field,
+                    "code": "title_prefix_overlay",
+                    "message": "Thumbnail overlay is a truncated prefix of the title.",
+                }
             )
         if not _title_overlay_pair_is_strong(normalized, title):
             findings.append(
@@ -2505,7 +2641,9 @@ def _description_has_similar_cta(lines: list[str], value: str) -> bool:
     candidate = _clean_multiline(value).lower()
     if "subscribe" not in candidate:
         return False
-    return any("subscribe" in _clean_multiline(line).lower() for line in "\n".join(lines).splitlines())
+    return any(
+        "subscribe" in _clean_multiline(line).lower() for line in "\n".join(lines).splitlines()
+    )
 
 
 def _publish_config(context: PipelineContext) -> dict[str, Any]:
@@ -2610,7 +2748,7 @@ def _remove_phrase(value: str, phrase: str) -> str:
     needle = target.lower()
     while needle in lowered:
         index = lowered.index(needle)
-        cleaned = _clean_text(f"{cleaned[:index]} {cleaned[index + len(target):]}")
+        cleaned = _clean_text(f"{cleaned[:index]} {cleaned[index + len(target) :]}")
         lowered = cleaned.lower()
     return cleaned.strip(" -:|")
 
@@ -2690,7 +2828,9 @@ def _chapters_for_state(state: PipelineState) -> tuple[PublishChapter, ...]:
             seen.add(cue.scene_id)
             scene = scene_by_id.get(cue.scene_id)
             label = scene.title if scene is not None else cue.text or cue.scene_id
-            chapters.append(PublishChapter(start_sec=max(0.0, cue.start_sec), label=_chapter_label(label)))
+            chapters.append(
+                PublishChapter(start_sec=max(0.0, cue.start_sec), label=_chapter_label(label))
+            )
         if chapters and chapters[0].start_sec > 0:
             chapters[0] = PublishChapter(start_sec=0.0, label=chapters[0].label)
         return tuple(chapters[:12])
@@ -2708,7 +2848,9 @@ def _tags_for_state(state: PipelineState) -> tuple[str, ...]:
     if not title and state.episode is not None:
         title = state.episode.title
     description = _summary_body(state, title or "Episode")
-    return _youtube_discovery_tags(state, title=title or "Episode", public_description=description, agent_tags=())
+    return _youtube_discovery_tags(
+        state, title=title or "Episode", public_description=description, agent_tags=()
+    )
 
 
 def _hashtags_for_state(state: PipelineState) -> tuple[str, ...]:
@@ -2716,7 +2858,9 @@ def _hashtags_for_state(state: PipelineState) -> tuple[str, ...]:
     return _youtube_hashtags(tags, agent_hashtags=(), configured=())
 
 
-def _pinned_comment(title: str, state: PipelineState, *, publish_config: dict[str, Any] | None = None) -> str:
+def _pinned_comment(
+    title: str, state: PipelineState, *, publish_config: dict[str, Any] | None = None
+) -> str:
     publish_config = publish_config or {}
     pinned_style = publish_config.get("pinned_comment_style")
     if isinstance(pinned_style, dict):
@@ -2724,7 +2868,9 @@ def _pinned_comment(title: str, state: PipelineState, *, publish_config: dict[st
         if template:
             hook = _description_hook(state, title)
             summary = _summary_body(state, title)
-            return _format_template_text(template, title=title, hook=hook, summary=summary) or template
+            return (
+                _format_template_text(template, title=title, hook=hook, summary=summary) or template
+            )
     question = None
     if state.retention is not None:
         question = state.retention.core_question or state.retention.viewer_implication
@@ -2738,7 +2884,11 @@ def _thumbnail_concepts(state: PipelineState, *, title: str) -> tuple[ThumbnailC
     visual_asset = _primary_visual_asset(state)
     overlay = _overlay_text(title)
     scene_label = strongest_scene.title if strongest_scene is not None else title
-    visual_direction = strongest_scene.beats[0].description if strongest_scene and strongest_scene.beats else scene_label
+    visual_direction = (
+        strongest_scene.beats[0].description
+        if strongest_scene and strongest_scene.beats
+        else scene_label
+    )
     return (
         ThumbnailConcept(
             concept_id="thumb-01",
@@ -2764,24 +2914,38 @@ def _thumbnail_concepts(state: PipelineState, *, title: str) -> tuple[ThumbnailC
     )
 
 
-def _checklist(state: PipelineState, *, final_video_path: Path | None) -> tuple[UploadChecklistItem, ...]:
+def _checklist(
+    state: PipelineState, *, final_video_path: Path | None
+) -> tuple[UploadChecklistItem, ...]:
     final_exists = final_video_path is not None and final_video_path.exists()
     review_passed = state.review is not None and state.review.passed
     return (
         UploadChecklistItem("Final MP4 exists", final_exists, _path_detail(final_video_path)),
-        UploadChecklistItem("Automated review passed", review_passed, state.review.summary if state.review else None),
+        UploadChecklistItem(
+            "Automated review passed", review_passed, state.review.summary if state.review else None
+        ),
         UploadChecklistItem(
             "Audio mix completed",
-            state.assembly is not None and state.assembly.metadata.get("audio_mix_status") == "mixed",
+            state.assembly is not None
+            and state.assembly.metadata.get("audio_mix_status") == "mixed",
             state.assembly.metadata.get("audio_mix_status") if state.assembly else None,
         ),
         UploadChecklistItem(
             "Subtitles prepared",
-            state.assembly is not None and state.assembly.metadata.get("subtitle_status") in {"written", "burned_in", "skipped"},
+            state.assembly is not None
+            and state.assembly.metadata.get("subtitle_status")
+            in {"written", "burned_in", "skipped"},
             state.assembly.metadata.get("subtitle_status") if state.assembly else None,
         ),
         UploadChecklistItem("Title and description ready", True),
-        UploadChecklistItem("Thumbnail concept selected", bool(_thumbnail_concepts(state, title=state.episode.title if state.episode else "Episode"))),
+        UploadChecklistItem(
+            "Thumbnail concept selected",
+            bool(
+                _thumbnail_concepts(
+                    state, title=state.episode.title if state.episode else "Episode"
+                )
+            ),
+        ),
     )
 
 

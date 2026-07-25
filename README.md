@@ -49,6 +49,13 @@ C:\Users\<you>\.config\obify\settings.yaml
 
 That file is where your API keys go. It is not saved into git.
 
+Setup installs the direct OpenAI and Anthropic model clients. For a manual editable
+install, use:
+
+```powershell
+python -m pip install -e ".[models]"
+```
+
 ## Use Obify
 
 After setup, list the available CLI commands:
@@ -91,17 +98,26 @@ providers:
 
 Change only the `null` values. Keep the rest of the file structure.
 
-## Create A Channel
+## Discover And Create A Channel
 
-A channel is a folder for one YouTube channel or one content brand.
+For a guided, evidence-informed channel recommendation:
 
-Example:
+```powershell
+.\obify.ps1 new-channel
+```
+
+Obify asks what you want to create and who it should serve, checks public YouTube
+evidence, ranks up to eight channel directions, and shows three at a time. Type `more`
+to continue or select several with commas. Matching fresh discoveries are reused unless
+you pass `--refresh`.
+
+To create a blank channel directly instead:
 
 ```powershell
 .\obify.ps1 init channel hidden-cost
 ```
 
-Obify will create a channel folder with a `README.md` inside it. Read that file. It explains the commands for that channel.
+A channel is a folder for one YouTube channel or one content brand. Obify creates it with a `README.md` that explains the normal channel workflow.
 
 ## Create A Video
 

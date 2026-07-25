@@ -19,17 +19,25 @@ providers = [
     "fal-client",
     "gpt-researcher",
 ]
+models = [
+    "anthropic>=0.100.0",
+    "openai>=2.38.0",
+]
+# Backward-compatible alias for existing development installs.
 agents = [
-    "openai-agents",
-    "claude-agent-sdk",
+    "anthropic>=0.100.0",
+    "openai>=2.38.0",
 ]
 youtube = [
     "google-api-python-client>=2.0",
+    "google-auth-oauthlib>=1.2",
+    "keyring>=25.0",
 ]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=4.1",
     "ruff>=0.4",
+    "tomli>=2.0; python_version < '3.11'",
 ]
 
 [project.scripts]
@@ -47,3 +55,4 @@ addopts = "-ra --strict-markers"
 
 [tool.ruff]
 line-length = 100
+extend-exclude = [".agents"]

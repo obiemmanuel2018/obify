@@ -23,7 +23,7 @@ def _silent_mp3(path: Path, duration_sec: float) -> None:
     # ffmpeg required
     cmd = [
         "ffmpeg", "-y",
-        "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=mono",
+        "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
         "-t", str(duration_sec),
         "-q:a", "9",
         str(path),

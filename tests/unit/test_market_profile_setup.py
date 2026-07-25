@@ -35,6 +35,25 @@ def test_channel_scaffold_creates_complete_intelligence_configuration(tmp_path: 
     assert profile_path.exists()
     assert "OBIFY_YOUTUBE_PUBLIC_API_KEY" in profile_path.read_text(encoding="utf-8")
     assert "api_key" not in profile_path.read_text(encoding="utf-8")
+    strategy_readme = (strategy_dir / "README.md").read_text(encoding="utf-8")
+    assert (
+        "Configure -> Scan -> Analyze -> Recommend -> Preview -> Select -> Produce -> Learn"
+        in strategy_readme
+    )
+    assert "obify next-video demo" in strategy_readme
+    assert "obify discover market-signals demo" in strategy_readme
+    assert "Type `more`" in strategy_readme
+    assert "content-backlog.yaml" in strategy_readme
+    assert "--json --limit 9" in strategy_readme
+    assert "obify strategy recommend demo" in strategy_readme
+    assert "obify strategy preview demo" in strategy_readme
+    assert "obify strategy select demo <opportunity-id>" in strategy_readme
+    assert "obify youtube import-csv demo <youtube-studio.csv>" in strategy_readme
+    assert "obify youtube connect demo" in strategy_readme
+    assert "obify youtube status demo" in strategy_readme
+    assert "obify youtube disconnect demo" in strategy_readme
+    assert "obify youtube sync demo" in strategy_readme
+    assert "rolling 90-day window" in strategy_readme
     scaffold_profile = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
     assert scaffold_profile["channel_id"] == "demo"
     assert scaffold_profile["own_channel_id"] is None

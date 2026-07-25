@@ -4,7 +4,7 @@ import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from obify.domain.market_catalog import MarketEvidenceCatalog, MarketScanManifest
 from obify.domain.market_intelligence import PublicChannelRecord, PublicVideoRecord
@@ -47,6 +47,8 @@ class MarketScanOptions:
     search_request_limit: int = 100
     data_request_limit: int = 1_000
     refresh: bool = False
+    query_progress: Callable[[int, int], None] | None = None
+    enrichment_progress: Callable[[str, int], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -159,7 +161,9 @@ def scan_public_youtube_market(
         warnings.append(
             "The search API short-duration filter is a candidate set, not proof of Shorts publication."
         )
-    for query in plan.queries:
+    for query_number, query in enumerate(plan.queries, start=1):
+        if options.query_progress is not None:
+            options.query_progress(query_number, len(plan.queries))
         matches: list[str] = []
         page_token: str | None = None
         for page_number in range(1, options.max_pages_per_query + 1):
@@ -234,6 +238,8 @@ def scan_public_youtube_market(
     for channel_id in collection_channel_ids:
         tracked_matches.setdefault(channel_id, ())
 
+    if collected_video_ids and options.enrichment_progress is not None:
+        options.enrichment_progress("videos", len(collected_video_ids))
     video_payloads = _collect_video_payloads(
         api,
         tuple(collected_video_ids),
@@ -274,6 +280,8 @@ def scan_public_youtube_market(
     missing_channel_ids = tuple(
         channel_id for channel_id in required_channel_ids if channel_id not in known_channel_ids
     )
+    if missing_channel_ids and options.enrichment_progress is not None:
+        options.enrichment_progress("channels", len(missing_channel_ids))
     additional_channel_payloads = _collect_channel_payloads(
         api,
         missing_channel_ids,

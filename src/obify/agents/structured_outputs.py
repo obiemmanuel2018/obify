@@ -131,12 +131,29 @@ class VoiceDirectorIntentOutput(BaseModel):
     chunks: list[VoiceDirectorChunkOutput] = Field(min_length=1)
 
 
+class VisualDirectorCastMemberOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entity_id: str
+    entity_type: Literal[
+        "named_identity", "recurring_role", "anonymous_ensemble", "generic_extra"
+    ] = "named_identity"
+    prominence: Literal["primary", "secondary", "background"] = "primary"
+    face_visibility: Literal["clear", "partial", "hidden", "none", "unknown"] = "unknown"
+    continuity_mode: Literal["required", "preferred", "off"] = "preferred"
+    look_id: str | None = None
+    moment_id: str | None = None
+    state_tags: list[str] = Field(default_factory=list)
+    held_props: list[str] = Field(default_factory=list)
+
+
 class VisualDirectorClipDirectionOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     clip_id: str
     prompt: str
     visible_character_ids: list[str]
+    cast: list[VisualDirectorCastMemberOutput] = Field(default_factory=list)
     asset_action: Literal["reuse_existing", "import", "generate"] = "generate"
     source_path: str | None = None
 
@@ -146,6 +163,7 @@ class VisualDirectorIntentOutput(BaseModel):
 
     prompt: str | None = None
     visible_character_ids: list[str] = Field(default_factory=list)
+    cast: list[VisualDirectorCastMemberOutput] = Field(default_factory=list)
     asset_action: Literal["reuse_existing", "import", "generate"] = "generate"
     source_path: str | None = None
     clip_directions: list[VisualDirectorClipDirectionOutput] = Field(default_factory=list)
@@ -246,6 +264,151 @@ class VisualQualityReviewerIntentOutput(BaseModel):
     hard_constraint_misses: list[str] = Field(default_factory=list)
 
 
+class CharacterDirectorIdentityOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    age_band: str | None = None
+    presentation: str | None = None
+    heritage: str | None = None
+    complexion: str | None = None
+    face_shape: str | None = None
+    eyes: str | None = None
+    brows: str | None = None
+    nose: str | None = None
+    hair: str | None = None
+    build: str | None = None
+    distinctive_markers: list[str] = Field(default_factory=list)
+
+
+class CharacterDirectorProfileOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    character_id: str
+    entity_type: Literal[
+        "named_identity", "recurring_role", "anonymous_ensemble", "generic_extra"
+    ]
+    description: str
+    identity_spec: CharacterDirectorIdentityOutput | None = None
+    wardrobe: str | None = None
+    setting: str | None = None
+
+
+class CharacterDirectorIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    profiles: list[CharacterDirectorProfileOutput]
+
+
+class ContinuityCharacterCheckOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    character_id: str
+    expected: bool = True
+    present: bool
+    identity_match: bool | None = None
+    look_match: bool | None = None
+    state_match: bool | None = None
+    face_visibility_match: bool | None = None
+    duplicate_face_detected: bool = False
+    reference_leakage_detected: bool = False
+    unexpected_identity: bool = False
+    confidence: float = Field(ge=0, le=1)
+
+
+class ContinuityReviewerIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["approved", "retry", "blocked", "needs_human_review"]
+    reason: str
+    repair_prompt: str | None = None
+    character_checks: list[ContinuityCharacterCheckOutput] = Field(default_factory=list)
+    same_identity_across_angles: bool | None = None
+    distinct_from_other_characters: bool | None = None
+    ensemble_diversity_ok: bool | None = None
+    malformed_reference: bool = False
+
+
+class SequenceAnchorOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    anchor_id: str
+    kind: Literal[
+        "character", "look", "condition", "prop", "environment", "lighting",
+        "geography", "vehicle"
+    ]
+    description: str
+    invariants: list[str] = Field(default_factory=list)
+
+
+class SequenceStateOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    characters: dict[str, str] = Field(default_factory=dict)
+    wardrobe: dict[str, str] = Field(default_factory=dict)
+    physical_condition: dict[str, str] = Field(default_factory=dict)
+    props: dict[str, str] = Field(default_factory=dict)
+    environment: dict[str, str] = Field(default_factory=dict)
+    lighting: str | None = None
+    geography: str | None = None
+
+
+class SequenceShotOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clip_id: str
+    predecessor_clip_id: str | None = None
+    action_start: str | None = None
+    action_end: str | None = None
+    action_delta: str | None = None
+    location: str | None = None
+    time_context: str | None = None
+    camera_orientation: str | None = None
+    screen_direction: str | None = None
+    eyeline: str | None = None
+    start_state: SequenceStateOutput = Field(default_factory=SequenceStateOutput)
+    end_state: SequenceStateOutput = Field(default_factory=SequenceStateOutput)
+
+
+class SequenceDirectionOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sequence_id: str
+    sequence_type: Literal[
+        "continuous_action", "same_moment", "location_continuity",
+        "editorial_progression", "montage", "independent"
+    ]
+    execution_strategy: Literal["still_chain", "video_chain", "independent"]
+    confidence: float = Field(ge=0, le=1)
+    anchors: list[SequenceAnchorOutput] = Field(default_factory=list)
+    shots: list[SequenceShotOutput] = Field(min_length=2)
+
+
+class SequenceDirectorIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sequences: list[SequenceDirectionOutput] = Field(default_factory=list)
+
+
+class SequenceReviewerIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["approved", "retry", "degraded"]
+    reason: str
+    confidence: float = Field(ge=0, le=1)
+    repair_prompt: str | None = None
+    bridge_prompt: str | None = None
+    identity_match: bool | None = None
+    look_match: bool | None = None
+    state_match: bool | None = None
+    environment_match: bool | None = None
+    action_causality_ok: bool | None = None
+    screen_direction_ok: bool | None = None
+    geography_ok: bool | None = None
+    object_state_ok: bool | None = None
+    ensemble_diversity_ok: bool | None = None
+    identity_leakage_detected: bool = False
+
+
 class PublisherThumbnailConceptOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -255,12 +418,28 @@ class PublisherThumbnailConceptOutput(BaseModel):
     rationale: str | None = None
 
 
+class PublisherPackagingCandidateOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_id: str
+    title: str
+    overlay_text: str = ""
+    visual_direction: str
+    source_hint: str | None = None
+    viewer_promise: str
+    click_trigger: str
+    claim_support: str
+    title_thumbnail_relationship: str
+    angle: Literal["human_pressure", "contradiction", "hidden_mechanism", "dangerous_object", "transformation", "unanswered_evidence"]
+
+
 class PublisherIntentOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: str
     description: str
     thumbnail_concepts: list[PublisherThumbnailConceptOutput] = Field(min_length=1)
+    packaging_candidates: list[PublisherPackagingCandidateOutput] = Field(default_factory=list, max_length=12)
     alternate_titles: list[str] = Field(default_factory=list)
     hashtags: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
@@ -281,6 +460,29 @@ class PublisherIntentOutput(BaseModel):
     title_thumbnail_pairing: str | None = None
     ctr_risk: Literal["low", "medium", "high"] | None = None
     ctr_risk_reason: str | None = None
+
+
+class PackagingCandidateScoreOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_id: str
+    eligible: bool
+    clarity_curiosity: float = Field(ge=0, le=1)
+    title_thumbnail_complement: float = Field(ge=0, le=1)
+    specificity_stakes: float = Field(ge=0, le=1)
+    novelty: float = Field(ge=0, le=1)
+    channel_fit: float = Field(ge=0, le=1)
+    findings: list[str] = Field(default_factory=list)
+
+
+class PackagingReviewerIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rankings: list[PackagingCandidateScoreOutput] = Field(min_length=1)
+    finalist_ids: list[str] = Field(min_length=1, max_length=3)
+    selected_candidate_id: str | None = None
+    selection_reason: str
+    overall_risk: Literal["low", "medium", "high"]
 
 
 class OpportunityThumbnailPreviewOutput(BaseModel):
@@ -397,6 +599,9 @@ class SoundDirectorMusicBedOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     prompt: str
+    scene_id: str | None = None
+    start_sec: float | None = None
+    end_sec: float | None = None
     mood: str | None = None
 
 
@@ -509,6 +714,10 @@ class PublisherAgentOutput(AgentOutputBase):
     intent: PublisherIntentOutput
 
 
+class PackagingReviewerAgentOutput(AgentOutputBase):
+    intent: PackagingReviewerIntentOutput
+
+
 class NicheStrategistAgentOutput(AgentOutputBase):
     intent: NicheCandidateIntentOutput
 
@@ -527,6 +736,22 @@ class OpportunityStrategistAgentOutput(AgentOutputBase):
 
 class GenericAgentOutput(AgentOutputBase):
     intent: dict[str, Any] = Field(default_factory=dict)
+
+
+class CharacterDirectorAgentOutput(AgentOutputBase):
+    intent: CharacterDirectorIntentOutput
+
+
+class ContinuityReviewerAgentOutput(AgentOutputBase):
+    intent: ContinuityReviewerIntentOutput
+
+
+class SequenceDirectorAgentOutput(AgentOutputBase):
+    intent: SequenceDirectorIntentOutput
+
+
+class SequenceReviewerAgentOutput(AgentOutputBase):
+    intent: SequenceReviewerIntentOutput
 
 
 def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
@@ -554,6 +779,14 @@ def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
         return None
     if role == "visual_director":
         return VisualDirectorAgentOutput
+    if role == "character_director":
+        return CharacterDirectorAgentOutput
+    if role == "continuity_reviewer":
+        return ContinuityReviewerAgentOutput
+    if role == "sequence_director":
+        return SequenceDirectorAgentOutput
+    if role == "sequence_reviewer":
+        return SequenceReviewerAgentOutput
     if role == "motion_director":
         return MotionDirectorAgentOutput
     if role == "sound_director":
@@ -562,6 +795,8 @@ def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
         return QualityReviewerAgentOutput
     if role == "publisher":
         return PublisherAgentOutput
+    if role == "packaging_reviewer":
+        return PackagingReviewerAgentOutput
     return None
 
 

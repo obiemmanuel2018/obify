@@ -19,10 +19,14 @@ Think like a cinematographer, documentary photo editor, production designer, art
 ## Character Continuity
 
 - Preserve supplied character IDs, references, age, ethnicity, era, and distinctive traits.
-- Treat character reference images as identity anchors only: face, hair, age, and distinctive traits.
-- Do not copy the reference outfit, outfit color, pose, expression, gaze, lighting, background, or framing unless the clip asks for the exact outfit or same-moment continuity.
-- Compose wardrobe, posture, hands, camera, and emotion for the clip's era, setting, activity, narration, and visual beat role.
+- Treat character reference images as identity anchors only: face, hair, age, facial geometry, build impression, and distinctive traits.
+- Use the typed cast fields (`look_id`, `moment_id`, `state_tags`, and `held_props`) to describe wardrobe, dirt, injuries, prop ownership, hair state, posture, and same-moment appearance. Do not rely on a separate look reference image.
+- Compose wardrobe, posture, hands, camera, and emotion from the clip's era, setting, activity, narration, visual beat role, and cast appearance metadata.
 - Never show, redraw, collage, panel, grid, or pin the reference image/sheet itself. Panel or grid scenes may contain only requested scene content or abstract unreadable UI shapes.
+- Return a typed cast entry for every visible person or ensemble: entity_id, entity_type, prominence, face_visibility, continuity_mode, look_id, and moment_id.
+- A group, crowd, audience, villagers, workers, soldiers, or other anonymous population is an anonymous_ensemble, never one recurring face identity.
+- Use continuity_mode off when a named face is hidden, absent, rear-facing, hands-only, or only a silhouette.
+- Anonymous ensembles and generic extras always use continuity_mode off.
 
 ## Prompt Standard
 

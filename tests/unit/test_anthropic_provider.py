@@ -74,6 +74,7 @@ def _install_fake_anthropic_batch(
     retrievals: list[object | Exception] | None = None,
     create_error: Exception | None = None,
     result_error: object | None = None,
+    result_errors: list[object | None] | None = None,
 ) -> None:
     queued_retrievals = list(retrievals or [])
 
@@ -84,10 +85,11 @@ def _install_fake_anthropic_batch(
             requests.append(kwargs)
             if create_error is not None:
                 raise create_error
+            batch_number = len(requests)
             return SimpleNamespace(
-                id="msgbatch-1",
+                id=f"msgbatch-{batch_number}",
                 processing_status="in_progress",
-                _request_id="req-batch-create",
+                _request_id=f"req-batch-create-{batch_number}",
             )
 
         def retrieve(self, batch_id: str) -> object:
@@ -100,13 +102,22 @@ def _install_fake_anthropic_batch(
             return value
 
         def results(self, batch_id: str) -> list[object]:
+            result_ids = captured.setdefault("batch_results_ids", [])
+            assert isinstance(result_ids, list)
+            result_ids.append(batch_id)
             captured["batch_results_id"] = batch_id
             creates = captured["batch_creates"]
             assert isinstance(creates, list)
-            request = creates[0]["requests"][0]
+            batch_index = int(batch_id.rsplit("-", 1)[-1]) - 1
+            request = creates[batch_index]["requests"][0]
+            error_for_result = (
+                result_errors[batch_index]
+                if result_errors is not None and batch_index < len(result_errors)
+                else result_error
+            )
             result = (
-                SimpleNamespace(type="errored", error=result_error)
-                if result_error is not None
+                SimpleNamespace(type="errored", error=error_for_result)
+                if error_for_result is not None
                 else SimpleNamespace(
                     type="succeeded",
                     message=_response(payload or {}),
@@ -247,8 +258,6 @@ def test_direct_anthropic_uses_json_schema_config_for_pydantic_constraints(
         }
     }
     assert result["score"] == 0.75
-
-
 
 
 def test_direct_anthropic_call_sends_attached_images(
@@ -415,6 +424,88 @@ def test_durable_anthropic_batch_error_includes_provider_reason(
     )
     assert raised.value.metadata["provider_delivery_status"] == "accepted"
     assert raised.value.metadata["provider_delivery_unknown"] is False
+
+
+def test_durable_anthropic_retries_retryable_terminal_batch_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+    _install_fake_anthropic_batch(
+        monkeypatch,
+        captured=captured,
+        payload={"intent": {"status": "ready"}},
+        retrievals=[
+            SimpleNamespace(id="msgbatch-1", processing_status="ended"),
+            SimpleNamespace(id="msgbatch-2", processing_status="ended"),
+        ],
+        result_errors=[
+            SimpleNamespace(type="api_error", message="temporary provider failure"),
+            None,
+        ],
+    )
+
+    result = AnthropicMessagesClient(
+        api_key="sk-ant-test",
+        durable_requests=True,
+        poll_interval_sec=0,
+        max_retries=1,
+    ).run(
+        role="producer",
+        model="claude-sonnet-test",
+        prompt="Build a brief.",
+        instructions="Return the requested schema.",
+        temperature=0.2,
+    )
+
+    creates = captured["batch_creates"]
+    assert isinstance(creates, list)
+    assert len(creates) == 2
+    assert captured["batch_retrieval_ids"] == ["msgbatch-1", "msgbatch-2"]
+    assert captured["batch_results_ids"] == ["msgbatch-1", "msgbatch-2"]
+    assert result["intent"] == {"status": "ready"}
+    assert result["metadata"]["provider_batch_id"] == "msgbatch-2"
+    assert result["metadata"]["provider_batch_retry_count"] == 1
+    assert result["metadata"]["provider_delivery_status"] == "confirmed"
+
+
+def test_durable_anthropic_does_not_resubmit_permanent_terminal_batch_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+    _install_fake_anthropic_batch(
+        monkeypatch,
+        captured=captured,
+        retrievals=[SimpleNamespace(id="msgbatch-1", processing_status="ended")],
+        result_error=SimpleNamespace(
+            type="invalid_request_error",
+            message="model does not support structured outputs",
+        ),
+    )
+
+    with pytest.raises(
+        AnthropicMessagesError,
+        match="invalid_request_error: model does not support structured outputs",
+    ) as raised:
+        AnthropicMessagesClient(
+            api_key="sk-ant-test",
+            durable_requests=True,
+            poll_interval_sec=0,
+            max_retries=2,
+        ).run(
+            role="scene_writer",
+            model="claude-sonnet-test",
+            prompt="Write the scene.",
+            instructions="Return the requested schema.",
+            temperature=0.2,
+            output_schema={"type": "object"},
+        )
+
+    creates = captured["batch_creates"]
+    assert isinstance(creates, list)
+    assert len(creates) == 1
+    assert raised.value.metadata["provider_batch_result_type"] == "errored"
+    assert raised.value.metadata["provider_batch_terminal_retryable"] is False
+    assert raised.value.metadata["provider_batch_retry_count"] == 0
 
 
 def test_durable_anthropic_does_not_retry_submission_when_delivery_is_unknown(

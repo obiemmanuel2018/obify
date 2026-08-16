@@ -38,17 +38,24 @@ class _ValidatedOutput(BaseModel):
     metadata: dict[str, object] = Field(default_factory=dict)
 
 
-def _response(payload: object, *, request_id: str = "req-1") -> object:
+def _response(
+    payload: object,
+    *,
+    request_id: str = "req-1",
+    response_id: str = "resp-1",
+    status: str = "completed",
+    error: object | None = None,
+) -> object:
     return SimpleNamespace(
         output_text=json.dumps(payload),
         output_parsed=None,
         output=[],
         usage=_FakeUsage(),
-        id="resp-1",
+        id=response_id,
         model="gpt-test",
-        status="completed",
+        status=status,
         incomplete_details=None,
-        error=None,
+        error=error,
         service_tier="default",
         _request_id=request_id,
     )
@@ -354,6 +361,52 @@ def test_durable_openai_submits_once_and_retries_only_response_retrieval(
     assert result["metadata"]["provider_delivery_status"] == "confirmed"
 
 
+def test_durable_openai_retries_retryable_terminal_background_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+    _install_fake_openai(
+        monkeypatch,
+        captured=captured,
+        responses=[
+            _response({}, response_id="resp-failed", status="queued"),
+            _response({}, response_id="resp-ok", status="queued"),
+        ],
+        retrievals=[
+            _response(
+                {},
+                response_id="resp-failed",
+                status="failed",
+                error=SimpleNamespace(code="server_error", message="temporary provider failure"),
+            ),
+            _response({"intent": {"status": "ready"}}, response_id="resp-ok"),
+        ],
+    )
+
+    result = OpenAIResponsesClient(
+        api_key="sk-test",
+        durable_requests=True,
+        poll_interval_sec=0,
+        max_retries=1,
+    ).run(
+        role="motion_director",
+        model="gpt-4.1-mini",
+        prompt="Plan motion.",
+        instructions="Return the requested schema.",
+        temperature=0.2,
+    )
+
+    requests = captured["requests"]
+    assert isinstance(requests, list)
+    assert len(requests) == 2
+    assert captured["retrieved_ids"] == ["resp-failed", "resp-ok"]
+    assert result["intent"] == {"status": "ready"}
+    assert result["metadata"]["provider_response_id"] == "resp-ok"
+    assert result["metadata"]["provider_poll_count"] == 2
+    assert result["metadata"]["provider_background_retry_count"] == 1
+    assert result["metadata"]["provider_delivery_status"] == "confirmed"
+
+
 def test_durable_openai_does_not_retry_submission_when_delivery_is_unknown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -387,6 +440,55 @@ def test_durable_openai_does_not_retry_submission_when_delivery_is_unknown(
     assert captured.get("retrieved_ids") is None
     assert raised.value.metadata["provider_delivery_status"] == "unknown"
     assert raised.value.metadata["provider_delivery_unknown"] is True
+
+
+def test_durable_openai_does_not_resubmit_permanent_terminal_background_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+    _install_fake_openai(
+        monkeypatch,
+        captured=captured,
+        responses=[_response({}, response_id="resp-bad", status="queued")],
+        retrievals=[
+            _response(
+                {},
+                response_id="resp-bad",
+                status="failed",
+                error=SimpleNamespace(
+                    code="invalid_request_error",
+                    message="model does not support this request",
+                ),
+            )
+        ],
+    )
+
+    with pytest.raises(
+        OpenAIResponsesError,
+        match="invalid_request_error: model does not support this request",
+    ) as raised:
+        OpenAIResponsesClient(
+            api_key="sk-test",
+            durable_requests=True,
+            poll_interval_sec=0,
+            max_retries=2,
+        ).run(
+            role="motion_director",
+            model="gpt-4.1-mini",
+            prompt="Plan motion.",
+            instructions="Return the requested schema.",
+            temperature=0.2,
+        )
+
+    requests = captured["requests"]
+    assert isinstance(requests, list)
+    assert len(requests) == 1
+    assert raised.value.metadata["provider_response_id"] == "resp-bad"
+    assert raised.value.metadata["provider_response_status"] == "failed"
+    assert raised.value.metadata["provider_terminal_retryable"] is False
+    assert raised.value.metadata["provider_error_code"] == "invalid_request_error"
+    assert raised.value.metadata["provider_error_message"] == "model does not support this request"
+    assert raised.value.metadata["provider_background_retry_count"] == 0
 
 
 def test_direct_openai_applies_role_output_budget_without_extra_calls(

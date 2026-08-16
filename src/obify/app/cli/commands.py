@@ -10,7 +10,12 @@ from urllib.parse import urlparse
 import click
 import yaml
 
-from obify.agents import AgentRegistry
+from obify.agents import (
+    MODEL_BACKED_AGENT_ROLES,
+    AgentRegistry,
+    CompliantAgent,
+    ModelComplianceReviewer,
+)
 from obify.agents.runtime import DEFAULT_AGENT_TIMEOUT_SEC
 from obify.agents.providers import (
     AnthropicMessagesClient,
@@ -38,6 +43,13 @@ from obify.app.release_candidate import (
     build_real_channel_candidate_selection,
     build_release_candidate_runbook,
     write_live_provider_approval,
+)
+from obify.app.visual_presets import (
+    DEFAULT_VISUAL_PRESET,
+    DEFAULT_VISUAL_STRENGTH,
+    VISUAL_PRESET_IDS,
+    VISUAL_STRENGTHS,
+    visual_identity_for_preset,
 )
 from obify.app.cli.root import project_settings
 from obify.app.cli.root import cli
@@ -72,6 +84,7 @@ from obify.pipeline.progress import create_cli_progress_reporter
 from obify.pipeline.stages import (
     AssetDecisionStage,
     EditorialStage,
+    UploadPackageStage,
     ImportedImageProvider,
     ImportedVideoProvider,
     PlaceholderAssetProvider,
@@ -153,21 +166,48 @@ def v2_init_group() -> None:
 @click.option(
     "--name", default=None, help="Human-readable channel name. Defaults to the channel id."
 )
+@click.option(
+    "--visual-preset",
+    type=click.Choice(VISUAL_PRESET_IDS),
+    default=DEFAULT_VISUAL_PRESET,
+    show_default=True,
+    help="Starting faceless YouTube visual format for this channel.",
+)
+@click.option(
+    "--visual-strength",
+    type=click.Choice(VISUAL_STRENGTHS),
+    default=DEFAULT_VISUAL_STRENGTH,
+    show_default=True,
+    help="How strongly Obify should lock the channel visual style.",
+)
 @click.option("--force", is_flag=True, help="Overwrite scaffold files that already exist.")
 @click.pass_context
-def v2_init_channel_cmd(ctx: click.Context, channel_id: str, name: str | None, force: bool) -> None:
+def v2_init_channel_cmd(
+    ctx: click.Context,
+    channel_id: str,
+    name: str | None,
+    visual_preset: str,
+    visual_strength: str,
+    force: bool,
+) -> None:
     """Create a creator-friendly channel workspace."""
 
     channel_slug = _clean_workspace_slug(channel_id, label="channel id")
     settings = project_settings(ctx)
     channel = settings.content_root / "channels" / channel_slug
     display_name = name or _title_from_slug(channel_slug)
-    _create_channel_workspace(channel, channel_id=channel_slug, name=display_name, force=force)
+    _create_channel_workspace(
+        channel,
+        channel_id=channel_slug,
+        name=display_name,
+        force=force,
+        visual_preset=visual_preset,
+        visual_strength=visual_strength,
+    )
     click.secho(f"channel ready: {channel_slug}", fg="green")
     click.echo(f"path: {channel}")
     click.echo(f"guide: {channel / 'README.md'}")
     click.echo(f"next: obify init episode {channel_slug} <episode-id>")
-
 
 @v2_init_group.command(name="episode")
 @click.argument("channel_id")
@@ -956,6 +996,12 @@ def v2_proof_assembly_dry_run_cmd(
         production_mode=production_mode,  # type: ignore[arg-type]
         include_review=False,
         asset_provider=PlaceholderAssetProvider(image_provider=ImportedImageProvider()),
+        continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
+        enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
+        character_reference_repair_max_attempts=_v2_continuity_reference_repair_attempts(
+            settings
+        ),
+        continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
         agents=_v2_agent_registry_for_settings(
             settings, project_settings(click.get_current_context())
         ),
@@ -1152,6 +1198,55 @@ def _dry_run_blocking_issues(media: dict, decisions: dict) -> tuple[str, ...]:
         )
     return tuple(issues)
 
+
+@v2_group.command(name="package")
+@click.argument("episode", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.pass_context
+def v2_package_cmd(ctx: click.Context, episode: Path) -> None:
+    """Regenerate packaging and three thumbnail finalists without rendering the video."""
+
+    episode = _resolve_plan_episode_path(
+        episode,
+        content_root=project_settings(ctx).content_root,
+    )
+    context, options = _guided_pipeline_context_and_options(
+        ctx,
+        episode,
+        title=None,
+        prompt=None,
+        prompt_file=None,
+        production_mode=None,
+        execute_render=False,
+        require_rendered_assembly=False,
+        include_review=False,
+        stop_after="upload_package",
+    )
+    try:
+        state = load_state_from_plans(context)
+    except PipelineRehydrationError as exc:
+        raise click.ClickException(
+            f"package needs a persisted plan; run obify plan first: {exc}"
+        ) from exc
+    state = UploadPackageStage(agents=options.agents).run(context, state)
+    if state.publish_package is None:
+        raise click.ClickException("package could not build a publish package from persisted state")
+    from obify.quality.thumbnails import generate_thumbnail_candidates
+    from obify.quality.publisher import write_publish_package
+    from obify.quality.packaging import review_rendered_packaging
+
+    package = generate_thumbnail_candidates(
+        context,
+        state.publish_package,
+        provider=options.asset_provider,
+    )
+    package = review_rendered_packaging(context, package, agents=options.agents)
+    state = state.with_publish_package(package)
+    PipelineStatePersistence().persist(context, state, stage_name="assets")
+    write_publish_package(context, state)
+    click.secho("packaging: generated and ranked 3 title-thumbnail finalists", fg="green")
+    click.echo(f"selected title: {package.title}")
+    click.echo(f"selected thumbnail: {package.selected_thumbnail_path}")
+    click.echo(f"handoff: {context.project.dist_dir / 'upload' / 'publish.md'}")
 
 @v2_group.command(name="plan")
 @click.argument("episode", type=click.Path(exists=False, file_okay=False, path_type=Path))
@@ -1757,6 +1852,12 @@ def v2_produce_cmd(
             settings, system_settings, episode
         ),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
+        continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
+        enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
+        character_reference_repair_max_attempts=_v2_continuity_reference_repair_attempts(
+            settings
+        ),
+        continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
         or readiness_policy.require_visual_quality_review,
         enforce_quality_reviewer=readiness_policy.enforce_quality_reviewer,
@@ -2490,6 +2591,12 @@ def v2_run_cmd(
             settings, system_settings, episode
         ),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
+        continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
+        enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
+        character_reference_repair_max_attempts=_v2_continuity_reference_repair_attempts(
+            settings
+        ),
+        continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings),
         visual_repair_max_attempts=_v2_visual_repair_max_attempts(settings),
         agents=_v2_agent_registry_for_settings(settings, system_settings),
@@ -2578,7 +2685,15 @@ def _title_from_slug(slug: str) -> str:
     return " ".join(part for part in re.split(r"[-_.]+", slug) if part).title() or slug
 
 
-def _create_channel_workspace(channel: Path, *, channel_id: str, name: str, force: bool) -> None:
+def _create_channel_workspace(
+    channel: Path,
+    *,
+    channel_id: str,
+    name: str,
+    force: bool,
+    visual_preset: str | None = None,
+    visual_strength: str | None = None,
+) -> None:
     _ensure_directories(
         channel,
         channel / "assets" / "stills",
@@ -2590,7 +2705,12 @@ def _create_channel_workspace(channel: Path, *, channel_id: str, name: str, forc
     )
     _write_channel_yaml_if_missing(
         channel / "channel.yaml",
-        _channel_config(channel_id=channel_id, name=name),
+        _channel_config(
+            channel_id=channel_id,
+            name=name,
+            visual_preset=visual_preset,
+            visual_strength=visual_strength,
+        ),
         force=force,
     )
     _write_text_if_missing(
@@ -2749,6 +2869,11 @@ def _channel_yaml_template(data: dict) -> str:
     sfx = generation.get("sfx") if isinstance(generation.get("sfx"), dict) else {}
     quality = data.get("quality") if isinstance(data.get("quality"), dict) else {}
     visual_quality = quality.get("visual") if isinstance(quality.get("visual"), dict) else {}
+    continuity_quality = (
+        quality.get("continuity")
+        if isinstance(quality.get("continuity"), dict)
+        else {}
+    )
     preproduction_quality = (
         quality.get("preproduction") if isinstance(quality.get("preproduction"), dict) else {}
     )
@@ -2793,6 +2918,11 @@ def _channel_yaml_template(data: dict) -> str:
         if isinstance(visual_identity.get("channel_rules"), dict)
         else {}
     )
+    prompt_overrides = (
+        agents.get("prompt_overrides")
+        if isinstance(agents.get("prompt_overrides"), dict)
+        else {}
+    )
     return f"""# ============================================================
 # Channel Identity
 # ============================================================
@@ -2804,9 +2934,9 @@ audience: {_yaml_value(data.get("audience"))}
 tone: {_yaml_value(data.get("tone"))}
 
 visual_identity:
-  preset: {_yaml_value(visual_identity.get("preset"))} # illustrated_documentary | cinematic_realism | archival_documentary | news_editorial | motion_graphic_explainer
+  preset: {_yaml_value(visual_identity.get("preset"))} # stick_figure_lecture | whiteboard_hand_drawn | infographic_explainer | cinematic_documentary_broll | archival_mystery | dark_horror_stills | motion_graphic_minimal | screen_record_tutorial | curiosity_listicle | custom_later
   variant: {_yaml_value(visual_identity.get("variant"))}
-  strength: {_yaml_value(visual_identity.get("strength"))} # subtle | balanced | strong
+  strength: {_yaml_value(visual_identity.get("strength"))} # loose | balanced | strong
   art_direction:
     medium: {_yaml_value(art_direction.get("medium"))}
     character_style: {_yaml_value(art_direction.get("character_style"))}
@@ -2894,11 +3024,20 @@ research:
 agents:
   enabled: {_yaml_value(agents.get("enabled"))}
   fallback_policy: {_yaml_value(agents.get("fallback_policy"))} # block | warn
+  compliance:
+    mode: {_yaml_value((agents.get("compliance") if isinstance(agents.get("compliance"), dict) else {}).get("mode", "deterministic"))} # off | deterministic | hybrid
   timeout_sec: {_yaml_value(agents.get("timeout_sec"))} # applies to every agent role
   prompt_cache: {_yaml_value(agents.get("prompt_cache"))} # Anthropic system prompts
   durable_requests: {_yaml_value(agents.get("durable_requests"))} # auto | true | false
   poll_interval_sec: {_yaml_value(agents.get("poll_interval_sec"))} # provider job status interval
   max_concurrent_requests: {_yaml_value(agents.get("max_concurrent_requests"))} # shared provider limit
+  # Keys match files in src/obify/agents/prompts without the .md extension.
+  # Episode obify.yaml may override individual channel entries.
+  prompt_overrides:
+    plan_director: {_yaml_value(prompt_overrides.get("plan_director"))}
+    scene_writer: {_yaml_value(prompt_overrides.get("scene_writer"))}
+    publisher: {_yaml_value(prompt_overrides.get("publisher"))}
+    packaging_reviewer: {_yaml_value(prompt_overrides.get("packaging_reviewer"))}
   visual_director:
     max_parallel_scene_batches: {_yaml_value((agents.get("visual_director") if isinstance(agents.get("visual_director"), dict) else {}).get("max_parallel_scene_batches"))}
   motion_director:
@@ -2917,6 +3056,7 @@ agents:
     sound_director: {_yaml_value(roles.get("sound_director"))}
     quality_reviewer: {_yaml_value(roles.get("quality_reviewer"))}
     publisher: {_yaml_value(roles.get("publisher"))}
+    packaging_reviewer: {_yaml_value(roles.get("packaging_reviewer"))}
 
     # Advanced fallback roles. Usually leave false when plan_director is enabled.
     producer: {_yaml_value(roles.get("producer"))}
@@ -2972,6 +3112,8 @@ captions:
 
 publish:
   platform: {_yaml_value(publish.get("platform"))} # youtube
+  packaging:
+    mode: {_yaml_value((publish.get("packaging") if isinstance(publish.get("packaging"), dict) else {}).get("mode"))}
   thumbnail:
     candidate_count: {_yaml_value(publish_thumbnail.get("candidate_count"))} # number of candidates to generate
     selected_candidate: {_yaml_value(publish_thumbnail.get("selected_candidate"))} # selected in publish package
@@ -3076,6 +3218,15 @@ quality:
     model: {_yaml_value(visual_quality.get("model"))}
     enforce: {_yaml_value(visual_quality.get("enforce"))}
     max_repair_attempts: {_yaml_value(visual_quality.get("max_repair_attempts"))}
+  continuity:
+    enabled: {_yaml_value(continuity_quality.get("enabled"))}
+    provider: {_yaml_value(continuity_quality.get("provider"))}
+    model: {_yaml_value(continuity_quality.get("model"))}
+    enforce: {_yaml_value(continuity_quality.get("enforce"))}
+    reference_repair_attempts: {_yaml_value(continuity_quality.get("reference_repair_attempts"))}
+    shot_repair_attempts: {_yaml_value(continuity_quality.get("shot_repair_attempts"))}
+    generated_reference_migration: {_yaml_value(continuity_quality.get("generated_reference_migration"))}
+    ensemble_policy: {_yaml_value(continuity_quality.get("ensemble_policy"))}
 
 readiness:
   profile: {_yaml_value(readiness.get("profile"))} # draft | pilot | publish
@@ -3113,6 +3264,18 @@ research_need: {_yaml_value(data.get("research_need"))} # auto | always | never
 layout_strategy: {_yaml_value(data.get("layout_strategy"))} # inherit | channel-defined strategy
 
 # ============================================================
+# Episode Agent Direction
+# ============================================================
+
+# null inherits the channel prompt; text replaces that agent's channel prompt for this episode.
+agents:
+  prompt_overrides:
+    plan_director: null
+    scene_writer: null
+    publisher: null
+    packaging_reviewer: null
+
+# ============================================================
 # Research Overrides
 # ============================================================
 
@@ -3121,8 +3284,8 @@ research:
   missing_policy: {_yaml_value(research.get("missing_policy"))} # inherit | placeholder | block
 
 {intelligence_block}
-# Episode files should stay lean. Add motion, captions, generation,
-# quality, cache, clip_planning, or media_library here only when this
+# Episode files should stay lean. Add more agent, motion, captions, or generation
+# overrides, quality, cache, clip_planning, or media_library only when this
 # episode needs to override the channel defaults.
 """
 
@@ -3244,40 +3407,20 @@ def _input_text_from_discovery_idea(idea: dict) -> str:
     return "\n".join(lines)
 
 
-def _channel_config(*, channel_id: str, name: str) -> dict:
+def _channel_config(
+    *,
+    channel_id: str,
+    name: str,
+    visual_preset: str | None = None,
+    visual_strength: str | None = None,
+) -> dict:
     return {
         "channel_id": channel_id,
         "name": name,
         "language": "en",
         "tone": "cinematic documentary",
         "audience": "viewers looking for clear explanations and strong storytelling",
-        "visual_identity": {
-            "preset": "illustrated_documentary",
-            "variant": "psychological_explainer",
-            "strength": "strong",
-            "art_direction": {
-                "medium": "mature editorial documentary illustration",
-                "character_style": "semi-realistic expressive human characters",
-                "linework": "crisp black ink outlines with controlled detail",
-                "lighting": "cinematic contrast with soft shadow depth",
-                "palette": "white, charcoal, muted blues, warm skin tones, red accents",
-                "composition": "large emotional subject, clean negative space, dark documentary support panel",
-            },
-            "channel_rules": {
-                "no_readable_text": True,
-                "use_split_panels": True,
-                "use_symbolic_props": True,
-                "avoid": [
-                    "childish cartoon",
-                    "anime",
-                    "generic stock illustration",
-                    "photorealism",
-                    "random luxury imagery",
-                    "horror gore",
-                    "cluttered text",
-                ],
-            },
-        },
+        "visual_identity": visual_identity_for_preset(visual_preset, strength=visual_strength),
         "characters": {"channel": {}},
         "production_mode": "ffmpeg",
         "models": {
@@ -3345,7 +3488,7 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                 "complement_seed_urls": True,
             },
             "limits": {
-                "timeout_sec": 600,
+                "timeout_sec": None,
                 "max_iterations": None,
                 "max_results_per_query": None,
             },
@@ -3387,9 +3530,10 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
         },
         "publish": {
             "platform": "youtube",
+            "packaging": {"mode": "automatic"},
             "thumbnail": {
                 "candidate_count": 3,
-                "selected_candidate": 1,
+                "selected_candidate": "auto",
                 "width": 1280,
                 "height": 720,
             },
@@ -3451,11 +3595,18 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
         "agents": {
             "enabled": True,
             "fallback_policy": "block",
+            "compliance": {"mode": "deterministic"},
             "prompt_cache": True,
             "durable_requests": "auto",
             "poll_interval_sec": 1.0,
             "max_concurrent_requests": 4,
             "timeout_sec": DEFAULT_AGENT_TIMEOUT_SEC,
+            "prompt_overrides": {
+                "plan_director": None,
+                "scene_writer": None,
+                "publisher": None,
+                "packaging_reviewer": None,
+            },
             "visual_director": {
                 "max_parallel_scene_batches": 4,
             },
@@ -3471,10 +3622,15 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                 "voice_director": True,
                 "creative_director": False,
                 "visual_director": True,
+                "character_director": True,
+                "continuity_reviewer": True,
+                "sequence_director": True,
+                "sequence_reviewer": True,
                 "motion_director": True,
                 "sound_director": True,
                 "quality_reviewer": False,
                 "publisher": True,
+                "packaging_reviewer": True,
                 "producer": False,
                 "story_editor": False,
                 "retention_director": False,
@@ -3496,6 +3652,10 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                     "num_images": 1,
                     "num_inference_steps": 4,
                 },
+            },
+            "sequence_continuity": {
+                "enabled": True,
+                "mode": "hybrid",
             },
             "voice": {
                 "enabled": True,
@@ -3537,6 +3697,22 @@ def _channel_config(*, channel_id: str, name: str) -> dict:
                 "model": "gpt-4.1",
                 "enforce": False,
                 "max_repair_attempts": 1,
+            },
+            "continuity": {
+                "enabled": True,
+                "provider": "openai",
+                "model": "gpt-4.1",
+                "enforce": True,
+                "reference_repair_attempts": 1,
+                "shot_repair_attempts": 1,
+                "generated_reference_migration": "invalidate",
+                "ensemble_policy": "population_profile",
+            },
+            "sequence_continuity": {
+                "enabled": True,
+                "enforce": False,
+                "shot_repair_attempts": 1,
+                "bridge_fallback_attempts": 1,
             },
         },
         "stage_cache": {
@@ -4881,6 +5057,30 @@ def _v2_visual_repair_max_attempts(settings: dict) -> int:
     return policy.visual_quality.max_repair_attempts if policy else 1
 
 
+def _v2_continuity_quality_enabled(settings: dict) -> bool:
+    policy = settings.get("generation_policy")
+    return bool(policy and policy.continuity_quality.enabled)
+
+
+def _v2_continuity_quality_enforced(settings: dict) -> bool:
+    policy = settings.get("generation_policy")
+    return bool(
+        policy
+        and policy.continuity_quality.enabled
+        and policy.continuity_quality.enforce
+    )
+
+
+def _v2_continuity_reference_repair_attempts(settings: dict) -> int:
+    policy = settings.get("generation_policy")
+    return policy.continuity_quality.reference_repair_attempts if policy else 1
+
+
+def _v2_continuity_shot_repair_attempts(settings: dict) -> int:
+    policy = settings.get("generation_policy")
+    return policy.continuity_quality.shot_repair_attempts if policy else 1
+
+
 def _v2_agent_registry_for_settings(settings: dict, system_settings=None) -> AgentRegistry | None:
     registry = AgentRegistry(agents={})
     agents_config = settings.get("agents")
@@ -5427,8 +5627,25 @@ def _with_model_backed_agents(
         return registry
     if system_settings is None:
         raise click.ClickException("configured model-backed agents require global settings")
+    compliance_mode = _agent_compliance_mode(agents_config)
     default_temperature = _float_or_default(agents_config.get("temperature"), default=0.2)
     provider_clients: dict[str, object] = {}
+    compliance_reviewer = None
+    if compliance_mode == "hybrid":
+        review_provider, review_model = _agent_model_for_role(
+            "quality_reviewer",
+            roles.get("quality_reviewer", {}),
+            agents_config,
+            default_provider=provider,
+        )
+        provider_clients[review_provider] = _agent_provider_factory(
+            review_provider, agents_config, system_settings
+        )
+        compliance_reviewer = ModelComplianceReviewer(
+            client=provider_clients[review_provider],
+            model=review_model,
+            provider=review_provider,
+        )
     for role, role_config in roles.items():
         resolved_provider, model = _agent_model_for_role(
             role, role_config, agents_config, default_provider=provider
@@ -5441,18 +5658,32 @@ def _with_model_backed_agents(
                 resolved_provider, agents_config, system_settings
             )
         client = provider_clients[resolved_provider]
-        registry = registry.with_agent(
-            ModelRoleAgent(
-                role=role,
-                model=model,
-                client=client,
-                provider=resolved_provider,
-                temperature=temperature,
-                name=f"{resolved_provider}_{role}",
-            )
+        primary = ModelRoleAgent(
+            role=role,
+            model=model,
+            client=client,
+            provider=resolved_provider,
+            temperature=temperature,
+            name=f"{resolved_provider}_{role}",
         )
+        if compliance_mode == "off":
+            registry = registry.with_agent(primary)
+        else:
+            registry = registry.with_agent(
+                CompliantAgent(
+                    primary=primary,
+                    reviewer=compliance_reviewer,
+                    mode=compliance_mode,
+                    name=f"compliant_{resolved_provider}_{role}",
+                )
+            )
     return registry
 
+
+def _agent_compliance_mode(agents_config: dict) -> str:
+    compliance = agents_config.get("compliance")
+    mode = compliance.get("mode") if isinstance(compliance, dict) else None
+    return mode if mode in {"off", "deterministic", "hybrid"} else "deterministic"
 
 def _agent_model_for_role(
     role: str, role_config: dict, agents_config: dict, *, default_provider: str
@@ -5496,7 +5727,13 @@ def _agent_policy_value_for_role(role: str, role_config: dict, agents_config: di
 def _agent_model_bucket(role: str) -> str:
     if role in {"scene_writer", "voice_director"}:
         return "writing"
-    if role in {"quality_reviewer", "publisher"}:
+    if role in {
+        "quality_reviewer",
+        "continuity_reviewer",
+        "sequence_reviewer",
+        "publisher",
+        "packaging_reviewer",
+    }:
         return "review"
     return "planning"
 
@@ -5508,12 +5745,17 @@ _DEFAULT_ROLE_MAX_OUTPUT_TOKENS = {
     "market_researcher": 8_192,
     "opportunity_strategist": 8_192,
     "visual_director": 8_192,
+    "character_director": 8_192,
+    "continuity_reviewer": 4_096,
+    "sequence_director": 8_192,
+    "sequence_reviewer": 4_096,
     "producer": 6_144,
     "story_editor": 6_144,
     "retention_director": 6_144,
     "voice_director": 4_096,
     "creative_director": 4_096,
     "publisher": 4_096,
+    "packaging_reviewer": 4_096,
     "motion_director": 3_072,
     "sound_director": 3_072,
     "quality_reviewer": 3_072,
@@ -5666,25 +5908,6 @@ def _configured_agent_roles(agents_config: dict) -> dict:
             if normalized is not None:
                 roles.setdefault(normalized, {})
     return roles
-
-
-MODEL_BACKED_AGENT_ROLES = {
-    "niche_strategist",
-    "market_researcher",
-    "opportunity_strategist",
-    "plan_director",
-    "producer",
-    "story_editor",
-    "retention_director",
-    "scene_writer",
-    "voice_director",
-    "creative_director",
-    "visual_director",
-    "motion_director",
-    "sound_director",
-    "quality_reviewer",
-    "publisher",
-}
 
 
 def _agent_role_or_none(value) -> str | None:
@@ -5895,6 +6118,12 @@ def _guided_pipeline_context_and_options(
             settings, system_settings, episode
         ),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
+        continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
+        enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
+        character_reference_repair_max_attempts=_v2_continuity_reference_repair_attempts(
+            settings
+        ),
+        continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
         or readiness_policy.require_visual_quality_review,
         enforce_quality_reviewer=readiness_policy.enforce_quality_reviewer,
@@ -6099,6 +6328,12 @@ def _run_pipeline_or_exit(
             settings, system_settings, episode
         ),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
+        continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
+        enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
+        character_reference_repair_max_attempts=_v2_continuity_reference_repair_attempts(
+            settings
+        ),
+        continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
         or readiness_policy.require_visual_quality_review,
         enforce_quality_reviewer=readiness_policy.enforce_quality_reviewer,
@@ -6412,6 +6647,7 @@ def v2_inspect_cmd(project: Path) -> None:
     _print_plan_summary(context, "plan-quality", label="plan quality")
     _print_plan_summary(context, "plan-cost", label="plan cost")
     _print_plan_summary(context, "agent-latency", label="agent latency")
+    _print_agent_compliance_summary(context)
     _print_media_source_report_summary(context)
     _print_media_source_summary(context)
     _print_provider_asset_summary(context)
@@ -6549,6 +6785,12 @@ def v2_resume_cmd(
             settings, system_settings, project
         ),
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
+        continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
+        enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
+        character_reference_repair_max_attempts=_v2_continuity_reference_repair_attempts(
+            settings
+        ),
+        continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
         or readiness_policy.require_visual_quality_review,
         enforce_quality_reviewer=readiness_policy.enforce_quality_reviewer,
@@ -6839,6 +7081,20 @@ def _upload_thumbnail_summary_path(context: PipelineContext) -> str | None:
         return context.project.relative_path(path)
     return None
 
+
+def _print_agent_compliance_summary(context: PipelineContext) -> None:
+    path = context.cache.plan_artifact("agent-compliance")
+    if not path.exists():
+        return
+    report = _read_json(path)
+    if not isinstance(report, dict):
+        return
+    click.echo(
+        "agent compliance: "
+        f"{report.get('status', 'unknown')} "
+        f"(audited={report.get('audited_call_count', 0)}, "
+        f"risks={report.get('accepted_with_instruction_risk_count', 0)}, non-blocking)"
+    )
 
 def _print_plan_quality_command_summary(plan_quality: dict, *, label: str = "plan quality") -> None:
     if not isinstance(plan_quality, dict) or not plan_quality:

@@ -32,6 +32,12 @@ class MotionProviderCapabilities:
     duration: MotionDurationCapabilities
     output_format: str
     runs_locally: bool = False
+    supports_first_frame: bool = True
+    supports_last_frame: bool = False
+    supports_video_extension: bool = False
+    supports_reference_images: bool = False
+    supports_action_generation: bool = False
+    supports_final_frame_extraction: bool = True
     guidance: dict[str, Any] = field(default_factory=dict)
     notes: tuple[str, ...] = ()
 

@@ -290,7 +290,7 @@ class VisualStage:
                 "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
                 "keep one hero subject with two to four supporting props; omit non-executable rationale",
                 "treat the character catalog as available cast, not required cast",
-                "return visible_character_ids; use an empty list when no continuity-managed character is visible",
+                "return visible_character_ids and typed cast; use empty lists when no person or ensemble is visible",
                 "choose reuse_existing or import only when source_path is concrete",
             ),
         )
@@ -535,7 +535,7 @@ class VisualStage:
                     "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
                     "keep one hero subject with two to four supporting props; omit non-executable rationale",
                     "treat candidate characters as available cast, not required cast",
-                    "return visible_character_ids; use an empty list when no continuity-managed character is visible",
+                    "return visible_character_ids and typed cast; use empty lists when no person or ensemble is visible",
                     "choose reuse_existing or import only when source_path is concrete",
                 ),
             )
@@ -615,7 +615,7 @@ def _run_scene_visual_batch(
             "when episode_strategy is supplied, place its required visual proof in the strongest relevant hook, evidence, or payoff clip",
             "make all clip prompts feel like one coherent scene",
             "treat the character catalog as available cast, not required cast",
-            "return visible_character_ids for every clip; use an empty list when no continuity-managed character is visible",
+            "return visible_character_ids and typed cast for every clip; use empty lists when no person or ensemble is visible",
             "use compact style anchors; spend most prompt words on the clip-specific subject, framing, mood, and continuity",
             "for illustrated identities, use documentary-style illustration, not photo/photographic/photorealistic positive style terms",
             "keep one hero subject with two to four supporting props; omit non-executable rationale",
@@ -974,6 +974,11 @@ def _request_from_beat(
         character_catalog=character_catalog,
         texts=(beat.description,),
     )
+    cast = _resolve_cast(
+        agent_intent=agent_intent,
+        explicit=beat.metadata.get("cast"),
+        character_ids=character_ids,
+    )
     prompt = _prompt_with_characters(prompt, character_ids)
     prompt = _prompt_with_visual_language(
         prompt, visual_language, include_human=bool(character_ids) or _prompt_contains_human(prompt)
@@ -997,6 +1002,7 @@ def _request_from_beat(
             "visible_character_ids": character_ids,
             "character_ids": character_ids,
             "visible_characters": character_ids,
+            "cast": cast,
             "visual_language": visual_language,
             **({"promise_alignment": promise_alignment} if promise_alignment else {}),
             **_visual_agent_request_metadata(agent_intent),
@@ -1034,6 +1040,11 @@ def _request_from_clip(
         character_catalog=character_catalog,
         texts=(clip.narration, clip.visual_brief),
     )
+    cast = _resolve_cast(
+        agent_intent=agent_intent,
+        explicit=clip.metadata.get("cast"),
+        character_ids=character_ids,
+    )
     prompt = _prompt_with_characters(prompt, character_ids)
     prompt = _prompt_with_visual_language(
         prompt, visual_language, include_human=bool(character_ids) or _prompt_contains_human(prompt)
@@ -1060,6 +1071,7 @@ def _request_from_clip(
             "visible_character_ids": character_ids,
             "character_ids": character_ids,
             "visible_characters": character_ids,
+            "cast": cast,
             "visual_language": visual_language,
             **({"promise_alignment": promise_alignment} if promise_alignment else {}),
             **_visual_agent_request_metadata(agent_intent),
@@ -1251,18 +1263,9 @@ def _validate_visual_director_intent(
     visible_character_ids = intent.get("visible_character_ids")
     if visible_character_ids is not None and not isinstance(visible_character_ids, (list, tuple)):
         raise AgentContractError("visual_director visible_character_ids must be an array.")
-    if allowed_character_ids is not None:
-        allowed = set(allowed_character_ids)
-        unknown = tuple(
-            character_id
-            for character_id in _explicit_character_ids(visible_character_ids)
-            if character_id not in allowed
-        )
-        if unknown:
-            raise AgentContractError(
-                "visual_director visible_character_ids contains unknown character ID(s): "
-                + ", ".join(unknown)
-            )
+    # Visual direction is allowed to introduce descriptive, scene-local entities.
+    # CharacterPlanningStage owns the semantic decision about whether an entity is
+    # a managed identity, recurring role, anonymous ensemble, or generic extra.
 
 
 def _validate_visual_director_scene_intent(
@@ -1351,11 +1354,12 @@ def _visual_agent_metadata(intent: dict[str, Any]) -> dict[str, Any]:
         "asset_action": action,
         "source_path": _string_or_none(intent.get("source_path")),
         "visible_character_ids": _explicit_character_ids(intent.get("visible_character_ids")),
+        "cast": _cast_members(intent.get("cast")),
     }
     return {
         key: value
         for key, value in metadata.items()
-        if key == "visible_character_ids" or value not in (None, (), "")
+        if key in {"visible_character_ids", "cast"} or value not in (None, (), "")
     }
 
 
@@ -1376,6 +1380,7 @@ def _visual_agent_request_metadata(intent: dict[str, Any] | None) -> dict[str, A
         "visual_director_visible_character_ids": _explicit_character_ids(
             intent.get("visible_character_ids")
         ),
+        "visual_director_cast": _cast_members(intent.get("cast")),
     }
     source_path = _string_or_none(intent.get("source_path"))
     if action in {"reuse_existing", "import"} and source_path is not None:
@@ -1384,7 +1389,8 @@ def _visual_agent_request_metadata(intent: dict[str, Any] | None) -> dict[str, A
     return {
         key: value
         for key, value in metadata.items()
-        if key == "visual_director_visible_character_ids" or value not in (None, (), "")
+        if key in {"visual_director_visible_character_ids", "visual_director_cast"}
+        or value not in (None, (), "")
     }
 
 
@@ -1533,6 +1539,8 @@ def _resolve_visible_character_ids(
     character_catalog: tuple[dict[str, Any], ...],
     texts: tuple[object, ...],
 ) -> tuple[str, ...]:
+    if agent_intent is not None and _cast_members(agent_intent.get("cast")):
+        return tuple(item["entity_id"] for item in _cast_members(agent_intent.get("cast")))
     if agent_intent is not None and "visible_character_ids" in agent_intent:
         return _explicit_character_ids(agent_intent.get("visible_character_ids"))
     if explicit is not None:
@@ -1560,6 +1568,166 @@ def _resolve_visible_character_ids(
         if any(_text_mentions_character(text, character_id, aliases) for text in texts):
             visible.append(character_id)
     return tuple(dict.fromkeys(visible))
+
+
+def _resolve_cast(
+    *,
+    agent_intent: dict[str, Any] | None,
+    explicit: object,
+    character_ids: tuple[str, ...],
+) -> tuple[dict[str, Any], ...]:
+    if agent_intent is not None:
+        cast = _cast_members(agent_intent.get("cast"))
+        if cast:
+            return cast
+    cast = _cast_members(explicit)
+    if cast:
+        return cast
+    return tuple(
+        {
+            "entity_id": character_id,
+            "entity_type": _default_entity_type(character_id),
+            "prominence": "primary",
+            "face_visibility": "unknown",
+            "continuity_mode": (
+                "off"
+                if _default_entity_type(character_id) in {"anonymous_ensemble", "generic_extra"}
+                else "preferred"
+            ),
+            "look_id": None,
+            "moment_id": None,
+            "state_tags": (),
+            "held_props": (),
+        }
+        for character_id in character_ids
+    )
+
+
+def _cast_members(raw: object) -> tuple[dict[str, Any], ...]:
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    members: list[dict[str, Any]] = []
+    for value in raw:
+        if not isinstance(value, dict):
+            continue
+        entity_id = _string_or_none(value.get("entity_id") or value.get("character_id"))
+        if entity_id is None:
+            continue
+        entity_type = _string_or_none(value.get("entity_type")) or _default_entity_type(entity_id)
+        if entity_type not in {
+            "named_identity",
+            "recurring_role",
+            "anonymous_ensemble",
+            "generic_extra",
+        }:
+            entity_type = _default_entity_type(entity_id)
+        prominence = _string_or_none(value.get("prominence")) or "primary"
+        if prominence not in {"primary", "secondary", "background"}:
+            prominence = "primary"
+        visibility = _string_or_none(value.get("face_visibility")) or "unknown"
+        if visibility not in {"clear", "partial", "hidden", "none", "unknown"}:
+            visibility = "unknown"
+        mode = _string_or_none(value.get("continuity_mode")) or "preferred"
+        if entity_type in {"anonymous_ensemble", "generic_extra"}:
+            mode = "off"
+        elif mode not in {"required", "preferred", "off"}:
+            mode = "preferred"
+        members.append(
+            {
+                "entity_id": entity_id,
+                "entity_type": entity_type,
+                "prominence": prominence,
+                "face_visibility": visibility,
+                "continuity_mode": mode,
+                "look_id": _string_or_none(value.get("look_id")),
+                "moment_id": _string_or_none(value.get("moment_id")),
+                "state_tags": _string_tuple(value.get("state_tags")),
+                "held_props": _string_tuple(value.get("held_props")),
+            }
+        )
+    return tuple(members)
+
+
+def _default_entity_type(character_id: str) -> str:
+    normalized = re.sub(r"[^a-z]+", " ", character_id.lower()).strip()
+    tokens = normalized.split()
+    if not tokens:
+        return "named_identity"
+    if tokens[0] in {"generic", "extra", "background", "unknown", "unnamed"}:
+        return "generic_extra"
+    collective_tokens = {
+        "group",
+        "crowd",
+        "audience",
+        "villagers",
+        "workers",
+        "soldiers",
+        "people",
+        "family",
+        "tribe",
+        "community",
+        "communities",
+        "observers",
+        "watchers",
+        "onlookers",
+        "bystanders",
+        "foragers",
+    }
+    if any(token in collective_tokens for token in tokens):
+        return "anonymous_ensemble"
+    if tokens[0] in {"anon", "anonymous"}:
+        return "generic_extra"
+    if _is_dynamic_visual_entity_id(character_id):
+        return "generic_extra"
+    return "named_identity"
+
+
+def _is_dynamic_visual_entity_id(character_id: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9]+", " ", character_id.lower()).strip()
+    tokens = normalized.split()
+    if not tokens:
+        return False
+    if tokens[0] in {"anon", "anonymous", "generic", "extra", "background", "unknown", "unnamed"}:
+        return True
+    dynamic_role_tokens = {
+        "watcher",
+        "watchers",
+        "onlooker",
+        "onlookers",
+        "bystander",
+        "bystanders",
+        "forager",
+        "foragers",
+        "observer",
+        "observers",
+        "processor",
+        "processors",
+        "worker",
+        "workers",
+        "villager",
+        "villagers",
+        "adult",
+        "child",
+        "elder",
+        "person",
+        "individual",
+        "crowd",
+        "group",
+    }
+    if any(token in dynamic_role_tokens for token in tokens) and re.search(
+        r"(?:^|[_-])\d{2,}$", character_id
+    ) is not None:
+        return True
+    contextual_tokens = {
+        "ancient",
+        "prehistoric",
+        "community",
+        "trusted",
+        "camp",
+        "sick",
+        "first",
+    }
+    return bool(set(tokens) & dynamic_role_tokens) and bool(set(tokens) & contextual_tokens)
 
 
 def _text_mentions_character(text: object, character_id: str, aliases: tuple[str, ...]) -> bool:

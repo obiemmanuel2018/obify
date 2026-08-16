@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from obify.domain import CharacterProfile, CharacterRegistry
+from obify.domain import (
+    CharacterIdentitySpec,
+    CharacterProfile,
+    CharacterReference,
+    CharacterRegistry,
+)
 
 
 class CharacterRegistryError(ValueError):
@@ -17,7 +22,21 @@ class CharacterRegistryError(ValueError):
 
 CONTINUITY_LOCKS = {"none", "soft", "high"}
 CHARACTER_SCOPES = {"channel", "episode", "generated", "generic"}
-CHARACTER_STATUSES = {"draft", "needs_reference", "ready", "rejected", "approved"}
+CHARACTER_STATUSES = {
+    "draft",
+    "needs_reference",
+    "needs_review",
+    "ready",
+    "rejected",
+    "stale",
+    "approved",
+}
+CHARACTER_ENTITY_TYPES = {
+    "named_identity",
+    "recurring_role",
+    "anonymous_ensemble",
+    "generic_extra",
+}
 SCOPED_CHARACTER_GROUPS = ("channel", "episode", "generated", "generic")
 
 
@@ -96,6 +115,10 @@ def _profile_config(profile: CharacterProfile) -> dict[str, Any]:
         "version": profile.version,
         "reference_count": profile.reference_count,
         "reference_styles": profile.reference_styles,
+        "entity_type": profile.entity_type,
+        "identity_spec": asdict(profile.identity_spec) if profile.identity_spec else None,
+        "references": tuple(asdict(reference) for reference in profile.references),
+        "profile_fingerprint": profile.profile_fingerprint,
     }
 
 
@@ -239,6 +262,10 @@ def _profile(
             "version",
             "reference_count",
             "reference_styles",
+            "entity_type",
+            "identity_spec",
+            "references",
+            "profile_fingerprint",
         }
     )
     if unknown:
@@ -253,6 +280,14 @@ def _profile(
     lock = raw.get("lock", "high" if scope == "channel" else "soft")
     if lock not in CONTINUITY_LOCKS:
         raise CharacterRegistryError(f"character {character_id!r}.lock must be none, soft, or high")
+    entity_type = raw.get("entity_type")
+    if entity_type is None:
+        entity_type = "anonymous_ensemble" if scope == "generic" else "named_identity"
+    if entity_type not in CHARACTER_ENTITY_TYPES:
+        raise CharacterRegistryError(
+            f"character {character_id!r}.entity_type must be named_identity, recurring_role, "
+            "anonymous_ensemble, or generic_extra"
+        )
     aliases = raw.get("aliases", ())
     if isinstance(aliases, str):
         aliases = (aliases,)
@@ -344,6 +379,8 @@ def _profile(
     if approved is not None and not isinstance(approved, bool):
         raise CharacterRegistryError(f"character {character_id!r}.approved must be a boolean")
     approved_value = _approved_value(approved, normalized, status)
+    identity_spec = _identity_spec(character_id.strip(), raw.get("identity_spec"))
+    typed_references = _typed_references(character_id.strip(), raw.get("references"))
     return CharacterProfile(
         character_id=character_id.strip(),
         scope=scope,
@@ -370,7 +407,66 @@ def _profile(
         version=version,
         reference_count=reference_count,
         reference_styles=tuple(value.strip() for value in reference_styles),
+        entity_type=entity_type,
+        identity_spec=identity_spec,
+        references=typed_references,
+        profile_fingerprint=(
+            str(raw["profile_fingerprint"]).strip() if raw.get("profile_fingerprint") else None
+        ),
     )
+
+
+def _identity_spec(character_id: str, raw: object) -> CharacterIdentitySpec | None:
+    if raw in (None, {}):
+        return None
+    if not isinstance(raw, dict):
+        raise CharacterRegistryError(f"character {character_id!r}.identity_spec must be a mapping")
+    allowed = {
+        "age_band",
+        "presentation",
+        "heritage",
+        "complexion",
+        "face_shape",
+        "eyes",
+        "brows",
+        "nose",
+        "hair",
+        "build",
+        "distinctive_markers",
+        "avoid_similarity_to",
+    }
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise CharacterRegistryError(
+            f"character {character_id!r}.identity_spec contains unsupported key(s): "
+            + ", ".join(unknown)
+        )
+    values = dict(raw)
+    for key in ("distinctive_markers", "avoid_similarity_to"):
+        value = values.get(key, ())
+        if isinstance(value, str):
+            value = (value,)
+        if not isinstance(value, (list, tuple)):
+            raise CharacterRegistryError(
+                f"character {character_id!r}.identity_spec.{key} must be a list of strings"
+            )
+        values[key] = tuple(str(item).strip() for item in value if str(item).strip())
+    return CharacterIdentitySpec(**values)
+
+
+def _typed_references(character_id: str, raw: object) -> tuple[CharacterReference, ...]:
+    if raw in (None, (), []):
+        return ()
+    if not isinstance(raw, (list, tuple)):
+        raise CharacterRegistryError(f"character {character_id!r}.references must be a list")
+    references: list[CharacterReference] = []
+    for index, item in enumerate(raw, start=1):
+        if not isinstance(item, dict):
+            raise CharacterRegistryError(
+                f"character {character_id!r}.references item {index} must be a mapping"
+            )
+        references.append(CharacterReference(**item))
+    return tuple(references)
 
 
 def _relative_or_absolute(project_root: Path, value: str) -> str:

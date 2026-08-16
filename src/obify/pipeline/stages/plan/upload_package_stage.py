@@ -6,6 +6,7 @@ from obify.agents import AgentRegistry
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 from obify.quality.opportunity_release import build_opportunity_release_report
+from obify.quality.packaging import build_packaging_candidates
 from obify.quality.packaging_promise import build_packaging_to_promise_report
 from obify.quality.publisher import build_publish_package_model
 
@@ -21,6 +22,7 @@ class UploadPackageStage:
         if state.episode is None or state.script is None or not state.scenes:
             return state
         package = build_publish_package_model(context, state, agents=self.agents, stage_name=self.name)
+        package = build_packaging_candidates(context, state, package, agents=self.agents)
         updated = state.with_publish_package(package)
         validation = build_packaging_to_promise_report(updated)
         validation_path = context.cache.plan_artifact(

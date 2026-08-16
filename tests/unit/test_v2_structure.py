@@ -19,6 +19,7 @@ import click
 from click.testing import CliRunner
 
 from obify.agents import AgentInput, AgentMedia, AgentRegistry, AgentResult
+from obify.agents.compliance import CompliantAgent
 from obify.agents.providers import (
     AnthropicMessagesClient,
     OpenAIResponsesClient,
@@ -64,6 +65,7 @@ from obify.domain import (
     Clip,
     ClipPlan,
     ContinuityPlan,
+    ContinuityQualityDecision,
     EditorialBeat,
     EditorialPlan,
     MotionClip,
@@ -136,6 +138,7 @@ from obify.pipeline.stages import (
     BriefResearchStage,
     AudioMixStage,
     CharacterReferenceStage,
+    CharacterReferenceQualityStage,
     CharacterPlanningStage,
     ClipPlanningStage,
     DeterministicImageProvider,
@@ -148,6 +151,7 @@ from obify.pipeline.stages import (
     MotionStage,
     PlaceholderAssetProvider,
     PlanQualityStage,
+    PlanningBundleStage,
     ProductionBriefStage,
     ResearchRequiredError,
     ResearchStage,
@@ -173,6 +177,44 @@ from obify.pipeline.stages import (
     VoiceoverDirectionStage,
     VoiceoverStage,
 )
+
+
+class _ApproveCharacterContinuityReviewer:
+    name = "approve-character-continuity"
+
+    def review_reference(
+        self,
+        profile,
+        reference_path,
+        *,
+        comparison_paths=(),
+        attempt=1,
+    ):
+        return ContinuityQualityDecision(
+            subject_id=reference_path,
+            subject_kind="reference",
+            status="approved",
+            reason="Reference is visually approved for the structural fixture.",
+            character_ids=(profile.character_id,),
+            attempt=attempt,
+        )
+
+    def review_shot(self, request, asset, *, reference_paths, attempt=1):
+        return ContinuityQualityDecision(
+            subject_id=asset.asset_id,
+            subject_kind="shot",
+            status="approved",
+            reason="Shot is visually approved for the structural fixture.",
+            character_ids=tuple(request.metadata.get("character_ids") or ()),
+            attempt=attempt,
+        )
+
+
+def _approve_character_references(context, state):
+    return CharacterReferenceQualityStage(
+        provider=DeterministicImageProvider(),
+        reviewer=_ApproveCharacterContinuityReviewer(),
+    ).run(context, state)
 from obify.quality.publisher import publish_markdown
 from obify.quality.thumbnails import publish_package_with_thumbnail_assets
 from obify.quality.source_grounding import build_source_grounding_report
@@ -1174,6 +1216,43 @@ def test_v2_rich_progress_reporter_does_not_repeat_now_text_as_work() -> None:
     assert lines[2] != f"Now   {detail}"
     assert lines[3] == "Work  waiting for detailed activity"
 
+
+def test_v2_rich_progress_reporter_replaces_stale_work_when_run_finishes() -> None:
+    from rich.console import Console
+
+    console = Console(width=96, record=True, color_system=None)
+    reporter = RichProductionProgressReporter(console=console)
+    run = ProgressRunContext(
+        command="plan", episode_id="ep-001", project_root=".", stage_count=1
+    )
+    reporter.emit(progress_event("run_started", "plan started", run=run, command="plan"))
+    reporter.emit(
+        progress_event(
+            "stage_started",
+            "Checkpoint started",
+            command="plan",
+            stage="preproduction_checkpoint",
+            run=run,
+            stage_snapshot=ProgressStageSnapshot(
+                name="preproduction_checkpoint",
+                title="Preproduction Checkpoint",
+                group="Planning",
+                status="running",
+                index=1,
+                total=1,
+                detail="running production stage",
+            ),
+        )
+    )
+    reporter.emit(
+        progress_event("run_finished", "plan finished", run=run, command="plan")
+    )
+
+    console.print(reporter.renderable())
+    lines = console.export_text(styles=False).rstrip("\n").splitlines()
+
+    assert lines[2] == "Now   plan finished"
+    assert lines[3] == "Work  all stages complete"
 
 def test_v2_rich_progress_reporter_formats_deep_research_activity() -> None:
     from rich.console import Console
@@ -2957,6 +3036,108 @@ def test_v2_stage_cache_reuses_existing_outputs_when_inputs_change(tmp_path: Pat
     assert result.artifacts["production_brief_stage_cache"]["status"] == "reused"
     assert result.artifacts["production_brief_stage_cache"]["fingerprint_match"] is False
 
+
+def test_v2_planning_bundle_cache_reuses_split_planning_outputs(tmp_path: Path) -> None:
+    project_root = tmp_path / "episode-001"
+    first_context = PipelineContext(
+        project_root=project_root,
+        episode_id="ep-001",
+        settings={"title": "The Dry Brook", "prompt": "Elijah waits beside a dry brook."},
+    )
+    split_agents = (
+        AgentRegistry(agents={})
+        .with_agent(_FakeProducerAgent())
+        .with_agent(_FakeRetentionDirectorAgent())
+        .with_agent(_FakeStoryEditorAgent())
+    )
+    PipelineOrchestrator(
+        [
+            ProductionBriefStage(agents=split_agents),
+            RetentionStage(agents=split_agents),
+            EditorialStage(agents=split_agents),
+        ]
+    ).run(first_context)
+
+    class _ExplodingPlanDirector:
+        name = "exploding_plan_director"
+        role = "plan_director"
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            raise AssertionError("planning bundle should reuse split planning cache")
+
+    second_context = PipelineContext(
+        project_root=project_root,
+        episode_id="ep-001",
+        settings={
+            "title": "Changed Brief",
+            "prompt": "A different story seed.",
+            "agents": {"prompt_overrides": {"plan_director": "Changed direction."}},
+        },
+    )
+
+    result = PipelineOrchestrator(
+        [
+            PlanningBundleStage(
+                agents=AgentRegistry(agents={"plan_director": _ExplodingPlanDirector()})
+            )
+        ]
+    ).run(second_context)
+
+    assert result.production_brief is not None
+    assert result.retention is not None
+    assert result.editorial is not None
+    assert result.artifacts["planning_bundle_stage_cache"]["status"] == "reused"
+    assert result.artifacts["planning_bundle_stage_cache"]["attrs"] == (
+        "episode",
+        "production_brief",
+        "retention",
+        "editorial",
+    )
+
+
+def test_v2_stage_cache_reuses_outputs_when_prompt_override_changes(tmp_path: Path) -> None:
+    project_root = tmp_path / "episode-001"
+    first_context = PipelineContext(
+        project_root=project_root,
+        episode_id="ep-001",
+        settings={
+            "title": "The Dry Brook",
+            "prompt": "Elijah waits beside a dry brook.",
+            "agents": {"prompt_overrides": {"producer": "Use quiet tension."}},
+        },
+    )
+    PipelineOrchestrator(
+        [ProductionBriefStage(agents=AgentRegistry(agents={"producer": _FakeProducerAgent()}))]
+    ).run(first_context)
+
+    class _CountingProducerAgent(_FakeProducerAgent):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            self.calls += 1
+            return super().run(inputs)
+
+    producer = _CountingProducerAgent()
+    second_context = PipelineContext(
+        project_root=project_root,
+        episode_id="ep-001",
+        settings={
+            "title": "The Dry Brook",
+            "prompt": "Elijah waits beside a dry brook.",
+            "agents": {"prompt_overrides": {"producer": "Use dry humor."}},
+        },
+    )
+
+    result = PipelineOrchestrator(
+        [ProductionBriefStage(agents=AgentRegistry(agents={"producer": producer}))]
+    ).run(second_context)
+
+    assert producer.calls == 0
+    assert result.production_brief is not None
+    assert result.production_brief.title == "Agent Brief"
+    assert result.artifacts["production_brief_stage_cache"]["status"] == "reused"
+    assert result.artifacts["production_brief_stage_cache"]["fingerprint_match"] is False
 
 def test_v2_stage_cache_fingerprint_is_stable_for_same_inputs(tmp_path: Path) -> None:
     context = PipelineContext(
@@ -4942,6 +5123,67 @@ def test_v2_script_quality_stage_accepts_improving_scene_writer_rewrite(tmp_path
     assert script.metadata["script_quality_status"] == "approved"
 
 
+def test_v2_script_quality_stage_reuses_cached_review_without_rewrite_agent(tmp_path: Path) -> None:
+    project_root = tmp_path / "episode-001"
+    context = PipelineContext(project_root=project_root, episode_id="ep-001")
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Hidden Cost", target_duration_sec=18.0),
+        retention=RetentionPlan(
+            core_question="What does convenience quietly cost you?",
+            opening_hook="A single tap starts a cost chain you never see.",
+            viewer_implication="The viewer may be paying without noticing.",
+            reveal_ladder=("tap", "fee", "habit"),
+            closing_payoff="Convenience is not free; it hides the cost until the habit feels normal.",
+        ),
+        script=ScriptPlan(
+            title="The Hidden Cost",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="In this video, we explore the hidden cost of convenience.",
+                    estimated_duration_sec=8.0,
+                    metadata={"visual_anchor": "Phone app checkout"},
+                ),
+                ScriptSegment(
+                    segment_id="seg-002",
+                    scene_id="scene-002",
+                    text="Small charges pile up.",
+                    estimated_duration_sec=4.0,
+                    metadata={"visual_anchor": "Bank statement"},
+                ),
+            ),
+            metadata={"source": "scene_writer_agent"},
+        ),
+    )
+    PipelineOrchestrator([ScriptQualityStage(max_rewrite_attempts=0)]).run(context, state)
+
+    class _ExplodingSceneWriterAgent:
+        name = "exploding_scene_writer"
+        role = "scene_writer"
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            raise AssertionError("script quality should be reused from stage cache")
+
+    rerun_context = PipelineContext(
+        project_root=project_root,
+        episode_id="ep-001",
+        settings={"prompt": "Changed prompt", "agents": {"prompt_overrides": {"scene_writer": "New direction."}}},
+    )
+
+    result = PipelineOrchestrator(
+        [
+            ScriptQualityStage(
+                agents=AgentRegistry(agents={"scene_writer": _ExplodingSceneWriterAgent()})
+            )
+        ]
+    ).run(rerun_context)
+
+    assert result.artifacts["script_quality"]["status"] == "revise"
+    assert result.artifacts["script_quality_stage_cache"]["status"] == "reused"
+    assert result.artifacts["script_quality_stage_cache"]["attrs"] == ("script",)
+    assert result.artifacts["script_quality_stage_cache"]["artifacts"] == ("script_quality",)
+
 def test_v2_script_and_editorial_stages_create_typed_plans(tmp_path: Path) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
@@ -6897,6 +7139,31 @@ def test_v2_sound_stage_can_use_sound_director_agent(tmp_path: Path) -> None:
     assert sound_plan["source"] == "sound_director_agent"
     assert sound_plan["design"]["agent_trace"]["agent_role"] == "sound_director"
 
+
+def test_v2_sound_stage_dedupes_duplicate_full_timeline_music_beds() -> None:
+    from obify.pipeline.stages.prepare.sound_stage import _requests_from_sound_design
+
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="The Dry Brook"),
+        timing=TimingPlan(duration_sec=12.0),
+    )
+    design = {
+        "source": "sound_director_agent",
+        "music_beds": (
+            {"prompt": "main full-episode score", "start_sec": 0.0, "end_sec": 12.0},
+            {"prompt": "secondary full-episode motif", "start_sec": 0.0, "end_sec": 12.0},
+            {"prompt": "third full-episode texture", "start_sec": 0.0, "end_sec": 12.0},
+        ),
+    }
+
+    requests = _requests_from_sound_design(
+        state=state, design=design, include_music=True, include_sfx=False
+    )
+
+    assert [request.kind for request in requests] == ["music"]
+    assert requests[0].prompt.startswith("main full-episode score")
+    assert requests[0].metadata["start_sec"] == 0.0
+    assert requests[0].metadata["end_sec"] == 12.0
 
 def test_v2_sound_stage_reuses_sound_director_plan_without_asset_plan(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
@@ -10471,6 +10738,57 @@ def test_v2_project_settings_episode_research_overrides_channel_defaults(tmp_pat
     assert settings["research"]["query"] == "episode-specific research query"
 
 
+def test_v2_project_config_merges_channel_and_episode_prompt_overrides(tmp_path: Path) -> None:
+    channel = tmp_path / "channels" / "studio"
+    episode = channel / "videos" / "episode-001"
+    episode.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "agents:\n"
+        "  prompt_overrides:\n"
+        "    plan_director: Channel plan direction.\n"
+        "    scene_writer: Channel writing direction.\n",
+        encoding="utf-8",
+    )
+    (episode / "obify.yaml").write_text(
+        "agents:\n"
+        "  prompt_overrides:\n"
+        "    plan_director: Episode plan direction.\n",
+        encoding="utf-8",
+    )
+
+    project = load_project_config(episode)
+
+    assert project.effective_config["agents"]["prompt_overrides"] == {
+        "plan_director": "Episode plan direction.",
+        "scene_writer": "Channel writing direction.",
+    }
+
+
+def test_v2_project_config_rejects_unknown_prompt_override_role(tmp_path: Path) -> None:
+    episode = tmp_path / "channels" / "studio" / "videos" / "episode-001"
+    episode.mkdir(parents=True)
+    config_path = episode / "obify.yaml"
+    config_path.write_text(
+        "agents:\n  prompt_overrides:\n    imaginary_director: Be mysterious.\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match=r"obify\.yaml: agents\.prompt_overrides\.imaginary_director"):
+        load_project_config(episode)
+
+
+def test_v2_project_config_rejects_non_string_prompt_override(tmp_path: Path) -> None:
+    episode = tmp_path / "channels" / "studio" / "videos" / "episode-001"
+    episode.mkdir(parents=True)
+    config_path = episode / "obify.yaml"
+    config_path.write_text(
+        "agents:\n  prompt_overrides:\n    scene_writer:\n      humor: dry\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match=r"obify\.yaml: agents\.prompt_overrides\.scene_writer must be a string or null"):
+        load_project_config(episode)
+
 def test_v2_real_channel_candidate_selection_blocks_wrong_profile(tmp_path: Path) -> None:
     episode = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-001"
     episode.mkdir(parents=True)
@@ -10970,9 +11288,11 @@ def test_v2_publish_markdown_skips_duplicate_chapters_section_when_description_h
 def test_v2_publisher_agent_repairs_internal_description_with_quality_feedback(
     tmp_path: Path,
 ) -> None:
+    recorder = _ProgressRecorder()
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
+        progress=recorder,
         settings={
             "publish": {
                 "description_template": {"include_chapters": False, "include_sources": False}
@@ -11028,6 +11348,21 @@ def test_v2_publisher_agent_repairs_internal_description_with_quality_feedback(
 
     assert result.publish_package is not None
     assert len(calls) == 2
+    actions = [
+        event.metadata.get("action")
+        for event in recorder.events
+        if event.event_type == "stage_message"
+    ]
+    assert actions == [
+        "asking publisher",
+        "reviewing publisher response",
+        "asking publisher for repair",
+        "accepted publisher repair",
+    ]
+    repair_event = recorder.events[2]
+    assert repair_event.stage == "upload_package"
+    assert repair_event.metadata["progress"] == "pass 2/2"
+    assert repair_event.metadata["subject"].endswith("quality finding(s)")
     assert result.publish_package.title == "Why More Money Still Feels Tight Abroad"
     assert result.publish_package.metadata["publisher_repair_status"] == "applied"
     assert "viewer-centered" not in result.publish_package.description
@@ -11163,7 +11498,9 @@ def test_v2_publisher_agent_repairs_and_fills_thumbnail_concept_count(tmp_path: 
     assert calls[0].context["thumbnail_concept_target"] == 3
     assert len(result.publish_package.thumbnail_concepts) == 3
     overlays = [concept.overlay_text for concept in result.publish_package.thumbnail_concepts]
-    assert overlays == ["STILL TIGHT?", "WHERE DID IT GO?", "WHAT EATS IT?"]
+    assert overlays[0] == "STILL TIGHT?"
+    assert len(overlays) == 3
+    assert not {"WHAT CHANGED?", "WHY NOW?", "STILL STUCK?"} & set(overlays)
     intent_trace = context.manifests.read_json(context.cache.plan_artifact("publisher-intent"))
     assert intent_trace["passes"][0]["quality_findings"][-1]["code"] == "too_few_thumbnail_concepts"
 
@@ -11261,25 +11598,13 @@ def test_v2_prepare_asset_decisions_add_planned_thumbnail_requests(tmp_path: Pat
     thumbnail_request = thumbnail_requests[0]
     assert "Create a high-retention YouTube thumbnail image" in (thumbnail_request.prompt or "")
     assert "exact established episode visual style" in (thumbnail_request.prompt or "")
-    assert "mature editorial documentary illustration" in (thumbnail_request.prompt or "")
-    assert "Do not switch to live-action realism" in (thumbnail_request.prompt or "")
-    assert "Render this exact thumbnail overlay text on the image" in (
-        thumbnail_request.prompt or ""
-    )
-    assert "copy the quoted overlay text character-for-character" in (
-        thumbnail_request.prompt or ""
-    )
-    assert "Do not paraphrase it" in (thumbnail_request.prompt or "")
-    assert "Typography hierarchy" in (thumbnail_request.prompt or "")
-    assert "Mobile readability without oversizing" in (thumbnail_request.prompt or "")
-    assert "Text scale limit" in (thumbnail_request.prompt or "")
-    assert "Overlay typography direction" in (thumbnail_request.prompt or "")
-    assert "Professional YouTube layout" in (thumbnail_request.prompt or "")
+    assert "Generate image artwork only" in (thumbnail_request.prompt or "")
+    assert "Do not render words" in (thumbnail_request.prompt or "")
+    assert "Obify adds exact overlay text afterward" in (thumbnail_request.prompt or "")
+    assert thumbnail_request.metadata["overlay_text"] not in (thumbnail_request.prompt or "")
+    assert "currency-green" not in (thumbnail_request.prompt or "")
+    assert "money prop" not in (thumbnail_request.prompt or "")
     assert "Callout device" in (thumbnail_request.prompt or "")
-    assert "curved arrow" in (thumbnail_request.prompt or "")
-    assert "Negative space" in (thumbnail_request.prompt or "")
-    assert "Avoid poster-block typography" in (thumbnail_request.prompt or "")
-    assert "no misspellings, no extra words" in (thumbnail_request.prompt or "")
     assert "Do not include extra readable text" in (thumbnail_request.prompt or "")
     assert (
         thumbnail_request.metadata["thumbnail_style_lock"] == "match_episode_visual_director_style"
@@ -11492,9 +11817,9 @@ def test_v2_prepare_assets_attach_generated_thumbnail_to_publish_package(tmp_pat
     assert result.publish_package is not None
     assert result.publish_package.thumbnail_candidates[0].candidate_id == "thumbnail-01"
     assert (
-        result.publish_package.thumbnail_candidates[0].path == "cache/assets/image/thumbnail-01.png"
+        result.publish_package.thumbnail_candidates[0].path == "cache/assets/image/thumbnail-01-final.png"
     )
-    assert result.publish_package.selected_thumbnail_path == "cache/assets/image/thumbnail-01.png"
+    assert result.publish_package.selected_thumbnail_path == "cache/assets/image/thumbnail-01-final.png"
     assert result.publish_package.metadata["thumbnail_generation_provider"] == "fake_imagegen"
     assert (context.project.root / "cache" / "assets" / "image" / "thumbnail-01.png").exists()
 
@@ -11549,7 +11874,7 @@ def test_v2_publish_handoff_exports_upload_bundle_from_cached_thumbnail(tmp_path
     assert cached_thumbnail.exists()
     assert upload_thumbnail.read_bytes() == b"fake-thumbnail"
     assert "Selected: dist/upload/thumbnail.png" in upload_markdown.read_text(encoding="utf-8")
-    assert "cache/assets/image/thumbnail-01.png" in upload_markdown.read_text(encoding="utf-8")
+    assert "cache/assets/image/thumbnail-01-final.png" in upload_markdown.read_text(encoding="utf-8")
     handoff = json.loads(upload_handoff.read_text(encoding="utf-8"))
     assert handoff["assets"]["thumbnail_path"] == "dist/upload/thumbnail.png"
     assert handoff["metadata"]["source_manifest"] == "cache/plans/publish-package.json"
@@ -12475,6 +12800,18 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     assert "docs/42-agent-role-model-recommendations.md" in channel_yaml
     assert "quality-first and balanced-cost examples" in channel_yaml
     assert "Keep true for default model-backed roles" in channel_yaml
+    assert "stick_figure_lecture" in channel_yaml
+    assert "custom_later" in channel_yaml
+    assert "storytelling:" not in channel_yaml
+    assert channel_config["agents"]["prompt_overrides"] == {
+        "plan_director": None,
+        "scene_writer": None,
+        "publisher": None,
+        "packaging_reviewer": None,
+    }
+    assert channel_config["visual_identity"]["preset"] == "stick_figure_lecture"
+    assert channel_config["visual_identity"]["strength"] == "balanced"
+    assert channel_config["visual_identity"]["art_direction"]["medium"] == "minimal stick-figure animation frames and simple whiteboard diagrams"
     preproduction = channel_config["quality"]["preproduction"]
     assert preproduction["required"] == "auto"
     assert preproduction["cost_forecast"] == {
@@ -12523,11 +12860,12 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     }
     assert channel_config["publish"]["thumbnail"] == {
         "candidate_count": 3,
-        "selected_candidate": 1,
+        "selected_candidate": "auto",
         "width": 1280,
         "height": 720,
     }
     assert channel_config["publish"]["platform"] == "youtube"
+    assert channel_config["publish"]["packaging"] == {"mode": "automatic"}
     assert channel_config["publish"]["title_style"]["max_length"] == 72
     assert channel_config["publish"]["title_style"]["pattern"] == "curiosity_with_clear_subject"
     assert "you won't believe" in channel_config["publish"]["title_style"]["avoid"]
@@ -12554,6 +12892,12 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     assert episode_config["channel_id"] == "hidden-cost"
     assert episode_config["episode_id"] == "why-we-scroll"
     assert episode_config["source_file"] == "input.md"
+    assert episode_config["agents"]["prompt_overrides"] == {
+        "plan_director": None,
+        "scene_writer": None,
+        "publisher": None,
+        "packaging_reviewer": None,
+    }
     assert episode_config["layout_strategy"] == "inherit"
     assert "motion" not in episode_config
     assert "captions" not in episode_config
@@ -13444,6 +13788,41 @@ def test_v2_gpt_researcher_provider_emits_curated_progress(tmp_path: Path) -> No
     assert any("captured=" in message for message in messages)
     assert not any("internal source discovery log" in message for message in messages)
 
+
+def test_v2_gpt_researcher_profile_defaults_do_not_apply_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _FakeResearcher:
+        def __init__(self, query: str, report_type: str):
+            self.query = query
+            self.report_type = report_type
+
+        async def conduct_research(self) -> None:
+            pass
+
+        async def write_report(self, custom_prompt: str = "") -> str:
+            return "Claim: A cited detail.\nSource: [Source](https://example.test/source)\nConfidence: high"
+
+        def get_research_sources(self):
+            return [{"title": "Source", "url": "https://example.test/source"}]
+
+    async def _fail_wait_for(*args, **kwargs):
+        raise AssertionError("default GPT Researcher profiles should not use asyncio.wait_for")
+
+    monkeypatch.setattr("obify.research.gpt_researcher.asyncio.wait_for", _fail_wait_for)
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={"title": "Curated Research", "prompt": "Research curated progress."},
+    )
+
+    dossier = GPTResearcherProvider(
+        query="Curated research progress",
+        profile="standard",
+        researcher_factory=_FakeResearcher,
+    ).research(context, PipelineState())
+
+    assert dossier is not None
 
 def test_v2_gpt_researcher_provider_captures_noisy_provider_output(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -15272,21 +15651,16 @@ def test_v2_character_reference_stage_regenerates_deleted_generated_references(
         if item == "elijah"
     )
     assert profile == "elijah"
-    regenerated = (
-        context.project.root
-        / "cache"
-        / "assets"
-        / "characters"
-        / "elijah"
-        / "v1"
-        / "reference-01.png"
-    )
-    assert regenerated.exists()
+    generated_dir = context.project.root / "cache" / "assets" / "characters" / "elijah"
+    regenerated = tuple(generated_dir.glob("reference-*.png"))
+    assert len(regenerated) == 1
     assert existing.exists()
     assert referenced.artifacts["character_reference"]["generated_character_ids"] == ("elijah",)
-    stored = context.settings["characters"]["characters"]["generated"]["elijah"]
-    assert stored["status"] == "ready"
-    assert stored["reference_images"] == (regenerated.as_posix(), existing.as_posix())
+    stored = context.settings["characters"]["generated"]["elijah"]
+    assert stored["status"] == "needs_review"
+    assert stored["approved"] is False
+    assert regenerated[0].as_posix() in stored["reference_images"]
+    assert existing.as_posix() not in stored["reference_images"]
 
 
 def test_v2_character_reference_stage_does_not_regenerate_rejected_character(
@@ -15454,7 +15828,8 @@ def test_v2_character_planning_stage_detects_episode_cast_before_reference_gener
     referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(
         context, planned
     )
-    guarded = ContinuityStage().run(context, referenced)
+    reviewed = _approve_character_references(context, referenced)
+    guarded = ContinuityStage().run(context, reviewed)
 
     registry_payload = planned.artifacts["character_registry"]
     characters = {item.character_id: item for item in registry_payload["characters"]}
@@ -15603,7 +15978,8 @@ def test_v2_character_planning_stage_projects_clip_appearances_to_visual_request
     referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(
         context, planned
     )
-    guarded = ContinuityStage().run(context, referenced)
+    reviewed = _approve_character_references(context, referenced)
+    guarded = ContinuityStage().run(context, reviewed)
 
     planned_request = planned.assets.requests[0]  # type: ignore[union-attr]
     assert planned_request.metadata["character_ids"] == ("viewer", "bank_clerk")
@@ -15689,7 +16065,7 @@ def test_v2_continuity_stage_reapplies_existing_bindings_to_asset_requests(tmp_p
     assert "Character reference rule:" in (request.prompt or "")
 
 
-def test_v2_continuity_stage_infers_character_plan_from_clips_and_binds_requests(
+def test_v2_character_pipeline_develops_clip_identity_before_binding(
     tmp_path: Path,
 ) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
@@ -15744,23 +16120,27 @@ def test_v2_continuity_stage_infers_character_plan_from_clips_and_binds_requests
         ),
     )
 
-    guarded = ContinuityStage().run(context, state)
+    planned = CharacterPlanningStage().run(context, state)
+    profile = planned.character_plan.characters[0]
+    assert profile.character_id == "elijah"
+    assert profile.lock == "soft"
+    assert profile.source == "detected"
+    assert profile.wardrobe == "rough prophet mantle"
+    assert profile.identity_spec is not None
+    referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(
+        context, planned
+    )
+    reviewed = _approve_character_references(context, referenced)
+    guarded = ContinuityStage().run(context, reviewed)
 
     assert guarded.continuity is not None
-    assert guarded.continuity.characters[0].character_id == "elijah"
-    assert guarded.continuity.characters[0].lock == "soft"
-    assert guarded.continuity.characters[0].source == "inferred"
-    assert guarded.continuity.characters[0].wardrobe == "rough prophet mantle"
-    assert guarded.continuity.metadata["inferred_character_ids"] == ("elijah",)
-    assert guarded.continuity.metadata["review"]["soft_lock_without_reference_ids"] == ("elijah",)
     request = guarded.assets.requests[0]  # type: ignore[union-attr]
     assert request.metadata["continuity_lock"] == "soft"
-    assert request.metadata["continuity_profile_sources"] == ("inferred",)
+    assert request.metadata["continuity_profile_sources"] == ("generated_reference",)
+    assert request.metadata["required_reference_images"]
     proof = guarded.artifacts["continuity_proof"]
-    assert proof["status"] == "advisory"
-    assert proof["ready"] is True
-    assert proof["inferred_character_ids"] == ("elijah",)
-    assert any(issue["code"] == "soft_lock_without_reference" for issue in proof["issues"])
+    assert proof["status"] == "pending"
+    assert proof["ready"] is False
     assert (context.project.root / "cache" / "plans" / "continuity-proof.json").exists()
 
 
@@ -15918,49 +16298,25 @@ def test_v2_character_reference_stage_generates_reference_before_continuity(tmp_
     )
 
     referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(context, state)
-    guarded = ContinuityStage().run(context, referenced)
+    reviewed = _approve_character_references(context, referenced)
+    guarded = ContinuityStage().run(context, reviewed)
 
-    assert (
-        context.project.root
-        / "cache"
-        / "assets"
-        / "characters"
-        / "elijah"
-        / "v1"
-        / "reference-01.png"
-    ).exists()
-    assert (
-        context.project.root
-        / "cache"
-        / "assets"
-        / "characters"
-        / "elijah"
-        / "v1"
-        / "reference-02.png"
-    ).exists()
-    assert (
-        context.project.root
-        / "cache"
-        / "assets"
-        / "characters"
-        / "elijah"
-        / "v1"
-        / "reference-03.png"
-    ).exists()
+    reference_dir = context.project.root / "cache" / "assets" / "characters" / "elijah"
+    assert len(tuple(reference_dir.glob("reference-*.png"))) == 1
     assert (context.project.root / "cache" / "plans" / "character-reference-plan.json").exists()
     assert guarded.continuity is not None
     assert guarded.continuity.bindings[0].character_ids == ("elijah",)
     assert guarded.continuity.bindings[0].lock == "high"
-    assert len(guarded.continuity.bindings[0].reference_images) == 3
+    assert len(guarded.continuity.bindings[0].reference_images) == 1
     assert guarded.assets.requests[0].metadata["reference_images"]
     proof = guarded.artifacts["continuity_proof"]
-    assert proof["status"] == "ready"
+    assert proof["status"] == "blocked"
     assert proof["required"] is True
     assert proof["ready_reference_character_ids"] == ("elijah",)
-    assert proof["requests"][0]["reference_count"] == 3
+    assert proof["requests"][0]["reference_count"] == 1
 
 
-def test_v2_character_reference_default_prompt_uses_2x2_face_identity_sheet() -> None:
+def test_v2_character_reference_default_prompt_uses_single_face_identity_portrait() -> None:
     from obify.domain import CharacterProfile
     from obify.pipeline.stages.prepare.character_reference_stage import (
         _reference_prompt,
@@ -15978,16 +16334,13 @@ def test_v2_character_reference_default_prompt_uses_2x2_face_identity_sheet() ->
 
     prompt = _reference_prompt(profile, reference_index=1)
 
-    assert _reference_style(profile, 1) == "2x2 face identity reference sheet"
-    assert "2x2 face identity reference sheet" in prompt
-    assert "same character must appear in every panel" in prompt
-    assert "do not create four different people" in prompt
-    assert "head-and-shoulders neutral face" in prompt
-    assert "No hands, no props" in prompt
+    assert _reference_style(profile, 1) == "single clean face identity reference portrait"
+    assert "single clean face identity reference portrait" in prompt
+    assert "head-and-shoulders identity portrait" in prompt
+    assert "Neutral expression" in prompt
+    assert "no props" in prompt
     assert "no labels" in prompt
-    assert "phone" in prompt
-    assert "laptop" in prompt
-    assert "activity poses" in prompt
+    assert "no scene action" in prompt
     assert "acting poses" not in prompt
 
 
@@ -16033,17 +16386,20 @@ def test_v2_continuity_binds_multiple_characters_and_reference_images(tmp_path: 
     binding = guarded.continuity.bindings[0]
     assert binding.character_ids == ("elijah", "widow")
     assert binding.reference_set_ids == ("elijah-v1", "widow-v1")
-    assert binding.reference_images == (*elijah_refs, *widow_refs)
-    assert guarded.assets.requests[0].metadata["reference_images"] == (*elijah_refs, *widow_refs)
+    assert binding.reference_images == (elijah_refs[0], widow_refs[0])
+    assert guarded.assets.requests[0].metadata["reference_images"] == (
+        elijah_refs[0],
+        widow_refs[0],
+    )
     assert guarded.assets.requests[0].metadata["character_reference_images"] == {
-        "elijah": tuple(elijah_refs),
+        "elijah": (elijah_refs[0],),
         "widow": tuple(widow_refs),
     }
     assert guarded.assets.requests[0].metadata["character_reference_set_ids"] == {
         "elijah": "elijah-v1",
         "widow": "widow-v1",
     }
-    assert guarded.artifacts["continuity_proof"]["status"] == "ready"
+    assert guarded.artifacts["continuity_proof"]["status"] == "blocked"
 
 
 def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model(
@@ -16081,26 +16437,23 @@ def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model
     assert guarded.continuity.metadata["ready_reference_character_ids"] == ("elijah",)
     assert guarded.artifacts["continuity_proof"]["high_lock_character_ids"] == ("elijah",)
     assert guarded.artifacts["continuity_proof"]["ready_reference_character_ids"] == ("elijah",)
-    assert guarded.artifacts["continuity_proof"]["status"] == "ready"
+    assert guarded.artifacts["continuity_proof"]["status"] == "blocked"
     bound_request = guarded.assets.requests[0]  # type: ignore[union-attr]
     assert (bound_request.prompt or "").startswith("## Scene Prompt\nElijah by a dry brook")
     assert "\n\n## Character Reference Rules\n" in (bound_request.prompt or "")
     assert "Character reference rule:" in (bound_request.prompt or "")
-    assert "only for identity continuity" in (bound_request.prompt or "")
-    assert "Do not copy the reference outfit, outfit color" in (bound_request.prompt or "")
-    assert "pose, expression, gaze, lighting, background, or framing" in (
+    assert "use attached character image(s) only to preserve identity" in (
         bound_request.prompt or ""
     )
-    assert "exact outfit or same-moment continuity" in (bound_request.prompt or "")
-    assert "Never show, redraw, collage, panel, grid, or pin the reference image/sheet itself" in (
-        bound_request.prompt or ""
-    )
-    assert "panel/grid scenes may contain only requested scene content or abstract UI" in (
+    assert "appearance contract controls wardrobe" in (bound_request.prompt or "")
+    assert "Never show, redraw, collage, panel, grid, or pin the reference image itself" in (
         bound_request.prompt or ""
     )
     assert bound_request.metadata["character_reference_mode"] == "identity_only"
-    assert "identity continuity" in bound_request.metadata["character_reference_rule"]
-    assert "exact outfit" in bound_request.metadata["character_reference_rule"]
+    assert "preserve identity" in bound_request.metadata["character_reference_rule"]
+    assert "appearance contract controls wardrobe" in bound_request.metadata[
+        "character_reference_rule"
+    ]
     client = _RecordingFalImageClient()
     asset = FalImageProvider(
         client=client,
@@ -16146,11 +16499,8 @@ def test_v2_fal_image_provider_normalizes_duplicate_character_reference_rules(
     assert "\n\n## Character Reference Rules\n" in prompt
     assert prompt.count("Character reference rule:") == 1
     assert "wardrobe palette" not in prompt
-    assert (
-        "Never show, redraw, collage, panel, grid, or pin the reference image/sheet itself"
-        in prompt
-    )
-    assert "panel/grid scenes may contain only requested scene content or abstract UI" in prompt
+    assert "appearance contract controls wardrobe" in prompt
+    assert "Never show, redraw, collage, panel, grid, or pin the reference image itself" in prompt
 
 
 def test_v2_fal_image_provider_routes_references_per_character_before_extra_angles(
@@ -18375,16 +18725,20 @@ def test_v2_agent_registry_builds_configured_model_backed_roles() -> None:
     visual = registry.get("visual_director")
     motion = registry.get("motion_director")
     publisher = registry.get("publisher")
-    assert isinstance(producer, ModelRoleAgent)
+    assert isinstance(producer, CompliantAgent)
+    assert isinstance(producer.primary, ModelRoleAgent)
     assert isinstance(producer.client, OpenAIResponsesClient)
     assert producer.client.request_timeout_sec == 45
     assert producer.client.max_output_tokens == 4096
     assert producer.client.max_retries == 0
     assert producer.client.durable_requests is True
     assert producer.client.poll_interval_sec == 1.0
-    assert isinstance(visual, ModelRoleAgent)
-    assert isinstance(motion, ModelRoleAgent)
-    assert isinstance(publisher, ModelRoleAgent)
+    assert isinstance(visual, CompliantAgent)
+    assert isinstance(visual.primary, ModelRoleAgent)
+    assert isinstance(motion, CompliantAgent)
+    assert isinstance(motion.primary, ModelRoleAgent)
+    assert isinstance(publisher, CompliantAgent)
+    assert isinstance(publisher.primary, ModelRoleAgent)
     assert producer.model == "gpt-producer"
     assert producer.temperature == 0.1
     assert visual.model == "gpt-default"
@@ -18418,7 +18772,8 @@ def test_v2_agent_registry_builds_anthropic_provider_roles() -> None:
 
     assert registry is not None
     producer = registry.get("producer")
-    assert isinstance(producer, ModelRoleAgent)
+    assert isinstance(producer, CompliantAgent)
+    assert isinstance(producer.primary, ModelRoleAgent)
     assert producer.model == "claude-sonnet-test"
     assert isinstance(producer.client, AnthropicMessagesClient)
     assert producer.client.request_timeout_sec == 45
@@ -18448,7 +18803,8 @@ def test_v2_agent_registry_can_explicitly_enable_anthropic_durable_batches() -> 
 
     assert registry is not None
     producer = registry.get("producer")
-    assert isinstance(producer, ModelRoleAgent)
+    assert isinstance(producer, CompliantAgent)
+    assert isinstance(producer.primary, ModelRoleAgent)
     assert isinstance(producer.client, AnthropicMessagesClient)
     assert producer.client.durable_requests is True
 

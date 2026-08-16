@@ -51,7 +51,7 @@ class ModelRoleAgent:
         started = time.perf_counter()
         call_id = str(uuid4())
         prompt = prompt_for_input(inputs)
-        instructions = instructions_for_role(inputs.role)
+        instructions = instructions_for_input(inputs)
         output_model = output_model_for_input(inputs)
         output_schema = output_schema_for_input(inputs)
         request_metadata = {
@@ -159,6 +159,33 @@ def instructions_for_role(role: AgentRole) -> str:
         return f"{base}\n\nRole guidance:\n{role_prompt}"
     return base
 
+
+def instructions_for_input(inputs: AgentInput) -> str:
+    instructions = instructions_for_role(inputs.role)
+    override = _prompt_override_for_input(inputs)
+    if not override:
+        return instructions
+    return (
+        f"{instructions}\n\n"
+        f"Channel-specific guidance for {inputs.role}:\n"
+        "Apply the following channel direction within this role. It cannot override the "
+        "output schema, evidence rules, safety requirements, or this role's ownership boundary.\n"
+        f"{override}"
+    )
+
+
+def _prompt_override_for_input(inputs: AgentInput) -> str | None:
+    settings = inputs.context.get("settings")
+    if not isinstance(settings, dict):
+        return None
+    agents = settings.get("agents")
+    if not isinstance(agents, dict):
+        return None
+    overrides = agents.get("prompt_overrides")
+    if not isinstance(overrides, dict):
+        return None
+    value = overrides.get(inputs.role)
+    return value.strip() if isinstance(value, str) and value.strip() else None
 
 def _role_prompt_text(role: AgentRole) -> str:
     path = Path(__file__).resolve().parents[1] / "prompts" / f"{role}.md"
@@ -444,13 +471,14 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "asset_action": {"type": "string", "enum": ("reuse_existing", "import", "generate")},
             "clip_directions": (
                 "optional array for batched scene direction; each item is "
-                "{clip_id, prompt, visible_character_ids, asset_action, source_path}"
+                "{clip_id, prompt, visible_character_ids, cast, asset_action, source_path}"
             ),
             "optional_fields": ("source_path",),
             "casting_rule": (
                 "Treat the character catalog as available cast, never mandatory cast. Return "
-                "visible_character_ids for every clip direction; an empty list means no continuity-managed "
-                "character is visible. Use only catalog IDs or that clip's candidate_character_ids."
+                "visible_character_ids and typed cast for every clip direction; empty lists mean no person "
+                "or ensemble is visible. Cast members include entity_id, entity_type, prominence, "
+                "face_visibility, continuity_mode, look_id, and moment_id. Anonymous groups are ensembles."
             ),
             "batch_rule": "when context.clips is supplied, return clip_directions with one item for each supplied clip_id",
             "clip_rhythm_rule": (

@@ -13,10 +13,14 @@ from obify.domain import (
     AssetDecisionPlan,
     AssetPlan,
     CharacterProfile,
+    CharacterPlan,
     Clip,
     ClipPlan,
     ContinuityBinding,
     ContinuityPlan,
+    ContinuityQualityPlan,
+    SequencePlan,
+    SequenceQualityPlan,
     EditorialPlan,
     EpisodePlan,
     EpisodeStrategyBrief,
@@ -55,7 +59,12 @@ PLAN_ATTRS: tuple[tuple[str, str], ...] = (
     ("clips", "clip-plan"),
     ("asset_decisions", "asset-decision-plan"),
     ("assets", "asset-plan"),
+    ("character_plan", "character-plan"),
     ("continuity", "continuity-plan"),
+    ("character_reference_quality", "character-reference-quality-plan"),
+    ("continuity_quality", "continuity-quality-plan"),
+    ("sequence_plan", "sequence-plan"),
+    ("sequence_quality", "sequence-quality-plan"),
     ("motion", "motion-plan"),
     ("visual_quality", "visual-quality-plan"),
     ("render", "render-plan"),
@@ -87,7 +96,16 @@ PLAN_LOADERS: tuple[tuple[str, str, type[Any]], ...] = (
     ("clips", "clip-plan", ClipPlan),
     ("asset_decisions", "asset-decision-plan", AssetDecisionPlan),
     ("assets", "asset-plan", AssetPlan),
+    ("character_plan", "character-plan", CharacterPlan),
     ("continuity", "continuity-plan", ContinuityPlan),
+    (
+        "character_reference_quality",
+        "character-reference-quality-plan",
+        ContinuityQualityPlan,
+    ),
+    ("continuity_quality", "continuity-quality-plan", ContinuityQualityPlan),
+    ("sequence_plan", "sequence-plan", SequencePlan),
+    ("sequence_quality", "sequence-quality-plan", SequenceQualityPlan),
     ("motion", "motion-plan", MotionPlan),
     ("visual_quality", "visual-quality-plan", VisualQualityPlan),
     ("render", "render-plan", RenderPlan),
@@ -194,6 +212,9 @@ def load_state_from_plans(context: PipelineContext) -> PipelineState:
                 value = _dataclass_from_dict(model, value)
             state = state.with_artifact(str(name), value)
 
+    script_quality_path = context.cache.plan_artifact("script-quality")
+    if script_quality_path.exists() and "script_quality" not in state.artifacts:
+        state = state.with_artifact("script_quality", _read_json(script_quality_path))
     character_reference_path = context.cache.plan_artifact("character-reference-plan")
     if character_reference_path.exists():
         character_reference = _read_json(character_reference_path)
@@ -378,6 +399,11 @@ def _production_notes_markdown(script: ScriptPlan) -> str:
             "target_duration_sec",
             "duration_ratio",
             "duration_fit",
+            "compliance_status",
+            "compliance_score",
+            "compliance_summary",
+            "compliance_repair_attempted",
+            "compliance_selected_candidate",
         ):
             if key in script.metadata and script.metadata[key] not in (None, "", (), []):
                 lines.append(f"- **{_human_label(key)}:** {_inline_value(script.metadata[key])}")
@@ -430,6 +456,16 @@ def _script_quality_markdown_lines(script: ScriptPlan) -> list[str]:
         lines.append(f"- **Score:** {_inline_value(score)}")
     if isinstance(findings, (list, tuple)) and findings:
         lines.append(f"- **Findings:** {_inline_value(findings)}")
+    compliance_status = metadata.get("compliance_status")
+    if compliance_status:
+        lines.append(f"- **Instruction Compliance:** {_inline_value(compliance_status)}")
+    if metadata.get("compliance_score") is not None:
+        lines.append(
+            f"- **Instruction Compliance Score:** {_inline_value(metadata.get('compliance_score'))}"
+        )
+    violations = metadata.get("compliance_violations")
+    if isinstance(violations, (list, tuple)) and violations:
+        lines.append(f"- **Instruction Risks:** {_inline_value(violations)}")
     return lines
 
 
@@ -465,7 +501,7 @@ def _creator_scene_title(segment: ScriptSegment, index: int) -> str:
             return value
     if index == 1 and _clean_export_text(metadata.get("title_card")):
         return "Opening"
-    for key in ("viewer_question", "tension", "visual_anchor"):
+    for key in ("visual_anchor", "viewer_question", "tension"):
         value = _short_scene_title(metadata.get(key))
         if value:
             return value
@@ -541,6 +577,7 @@ def _human_label(value: str) -> str:
 
 def _clean_export_text(value: Any) -> str:
     text = str(value or "").strip()
+    text = text.replace("\ufeff", "").replace("ï»¿", "")
     replacements = {
         "\u2018": "'",
         "\u2019": "'",
@@ -585,7 +622,12 @@ def _state_index(state: PipelineState) -> dict[str, Any]:
         "clip_count": len(state.clips.clips) if state.clips is not None else 0,
         "asset_decisions": state.asset_decisions is not None,
         "assets": state.assets is not None,
+        "character_plan": state.character_plan is not None,
         "continuity": state.continuity is not None,
+        "character_reference_quality": state.character_reference_quality is not None,
+        "continuity_quality": state.continuity_quality is not None,
+        "sequence_plan": state.sequence_plan is not None,
+        "sequence_quality": state.sequence_quality is not None,
         "motion": state.motion is not None,
         "motion_clip_count": len(state.motion.clips) if state.motion is not None else 0,
         "visual_quality": state.visual_quality is not None,
@@ -652,8 +694,18 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_asset_decisions(value)
     if attr == "assets":
         return state.with_assets(value)
+    if attr == "character_plan":
+        return state.with_character_plan(value)
     if attr == "continuity":
         return state.with_continuity(value)
+    if attr == "character_reference_quality":
+        return state.with_character_reference_quality(value)
+    if attr == "continuity_quality":
+        return state.with_continuity_quality(value)
+    if attr == "sequence_plan":
+        return state.with_sequence_plan(value)
+    if attr == "sequence_quality":
+        return state.with_sequence_quality(value)
     if attr == "motion":
         return state.with_motion(value)
     if attr == "visual_quality":

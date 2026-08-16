@@ -311,7 +311,7 @@ def _requests_from_sound_design(
 ) -> list[AssetRequest]:
     requests: list[AssetRequest] = []
     if include_music:
-        for index, bed in enumerate(_list_of_dicts(design.get("music_beds")), start=1):
+        for index, bed in enumerate(_music_beds_for_requests(design, state=state), start=1):
             requests.append(_music_request(state=state, bed=bed, index=index, design=design))
     if include_sfx:
         ambience_index = 1
@@ -324,6 +324,24 @@ def _requests_from_sound_design(
             sfx_index += 1
     return requests
 
+
+def _music_beds_for_requests(design: dict[str, Any], *, state: PipelineState) -> tuple[dict[str, Any], ...]:
+    beds = list(_list_of_dicts(design.get("music_beds")))
+    if len(beds) <= 1:
+        return tuple(beds)
+    timing = state.require_timing()
+    filtered: list[dict[str, Any]] = []
+    full_timeline_seen = False
+    for bed in beds:
+        start_sec = _float_or_default(bed.get("start_sec"), default=0.0)
+        end_sec = _float_or_default(bed.get("end_sec"), default=timing.duration_sec)
+        is_full_timeline = abs(start_sec) <= 0.01 and abs(end_sec - timing.duration_sec) <= 0.01
+        if is_full_timeline and full_timeline_seen:
+            continue
+        if is_full_timeline:
+            full_timeline_seen = True
+        filtered.append(bed)
+    return tuple(filtered)
 
 def _music_request(*, state: PipelineState, bed: dict[str, Any], index: int, design: dict[str, Any]) -> AssetRequest:
     episode = state.require_episode()
@@ -558,17 +576,22 @@ def _legacy_prompt_sound_design(intent: dict[str, Any], *, state: PipelineState)
 
 def _normalize_music_bed(item: dict[str, Any], *, index: int, state: PipelineState) -> dict[str, Any]:
     timing = state.require_timing()
-    start_sec = 0.0
-    end_sec = timing.duration_sec
+    scene = _scene_by_id(state, _string_or_none(item.get("scene_id")))
+    if scene is not None:
+        start_sec, end_sec = _bed_times(item, scene=scene)
+    else:
+        start_sec = _float_or_default(item.get("start_sec"), default=0.0)
+        end_sec = _float_or_default(item.get("end_sec"), default=timing.duration_sec)
     if end_sec <= start_sec:
         end_sec = timing.duration_sec if timing.duration_sec > start_sec else start_sec + 1.0
     prompt = _string_or_none(item.get("prompt"))
     if not prompt:
-        raise AgentContractError(f"music_beds[{index}] is missing prompt.")
+        raise AgentContractError("music_beds[%s] is missing prompt." % index)
     return {
         "id": f"music-{index:03d}",
-        "start_sec": max(0.0, start_sec),
-        "end_sec": min(max(end_sec, start_sec + 0.5), max(timing.duration_sec, start_sec + 0.5)),
+        "scene_id": scene.scene_id if scene else _string_or_none(item.get("scene_id")),
+        "start_sec": round(max(0.0, start_sec), 3),
+        "end_sec": round(min(max(end_sec, start_sec + 0.5), max(timing.duration_sec, start_sec + 0.5)), 3),
         "prompt": _instrumental_music_prompt(prompt),
         "mood": _string_or_none(item.get("mood")),
         "duck_under_voiceover": True,

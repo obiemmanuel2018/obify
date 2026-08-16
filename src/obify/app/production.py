@@ -107,6 +107,18 @@ class VisualQualityPolicy:
 
 
 @dataclass(frozen=True)
+class ContinuityQualityPolicy:
+    enabled: bool = True
+    provider: str | None = "openai"
+    model: str | None = None
+    enforce: bool = True
+    reference_repair_attempts: int = 1
+    shot_repair_attempts: int = 1
+    generated_reference_migration: str = "invalidate"
+    ensemble_policy: str = "population_profile"
+
+
+@dataclass(frozen=True)
 class GenerationPolicy:
     output: OutputSpec = OutputSpec()
     image: ImageGenerationPolicy = ImageGenerationPolicy()
@@ -114,6 +126,7 @@ class GenerationPolicy:
     music: AudioGenerationPolicy = AudioGenerationPolicy()
     sfx: AudioGenerationPolicy = AudioGenerationPolicy()
     visual_quality: VisualQualityPolicy = VisualQualityPolicy()
+    continuity_quality: ContinuityQualityPolicy = ContinuityQualityPolicy()
     video_provider: str = "fal"
     voice_provider: str = "elevenlabs"
     music_provider: str = "elevenlabs"
@@ -217,6 +230,7 @@ def load_generation_policy(config: dict[str, Any]) -> GenerationPolicy:
         music=_audio_policy(raw.get("music"), "music"),
         sfx=_audio_policy(raw.get("sfx"), "sfx"),
         visual_quality=_visual_quality_policy(config.get("quality")),
+        continuity_quality=_continuity_quality_policy(config.get("quality")),
         music_provider=_provider_name(raw, "music", "elevenlabs"),
         sfx_provider=_provider_name(raw, "sfx", "elevenlabs"),
     )
@@ -304,6 +318,59 @@ def _visual_quality_policy(raw: object) -> VisualQualityPolicy:
         model=_optional_text(visual.get("model")),
         enforce=enforce,
         max_repair_attempts=attempts,
+    )
+
+
+def _continuity_quality_policy(raw: object) -> ContinuityQualityPolicy:
+    if raw is None:
+        return ContinuityQualityPolicy()
+    if not isinstance(raw, dict):
+        raise GenerationPolicyError("quality must be a mapping")
+    continuity = raw.get("continuity")
+    if continuity is None:
+        return ContinuityQualityPolicy()
+    if not isinstance(continuity, dict):
+        raise GenerationPolicyError("quality.continuity must be a mapping")
+    provider = _optional_text(continuity.get("provider")) or "openai"
+    if provider != "openai":
+        raise GenerationPolicyError("quality.continuity.provider must be openai")
+    enabled = continuity.get("enabled", True)
+    enforce = continuity.get("enforce", True)
+    reference_attempts = continuity.get("reference_repair_attempts", 1)
+    shot_attempts = continuity.get("shot_repair_attempts", 1)
+    migration = _text(
+        continuity.get("generated_reference_migration"), "invalidate"
+    )
+    ensemble_policy = _text(continuity.get("ensemble_policy"), "population_profile")
+    if not isinstance(enabled, bool) or not isinstance(enforce, bool):
+        raise GenerationPolicyError(
+            "quality.continuity.enabled and enforce must be true or false"
+        )
+    for field, value in (
+        ("reference_repair_attempts", reference_attempts),
+        ("shot_repair_attempts", shot_attempts),
+    ):
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0 or value > 5:
+            raise GenerationPolicyError(
+                f"quality.continuity.{field} must be an integer from 0 to 5"
+            )
+    if migration not in {"invalidate", "audit", "keep"}:
+        raise GenerationPolicyError(
+            "quality.continuity.generated_reference_migration must be invalidate, audit, or keep"
+        )
+    if ensemble_policy != "population_profile":
+        raise GenerationPolicyError(
+            "quality.continuity.ensemble_policy must be population_profile"
+        )
+    return ContinuityQualityPolicy(
+        enabled=enabled,
+        provider=provider,
+        model=_optional_text(continuity.get("model")),
+        enforce=enforce,
+        reference_repair_attempts=reference_attempts,
+        shot_repair_attempts=shot_attempts,
+        generated_reference_migration=migration,
+        ensemble_policy=ensemble_policy,
     )
 
 

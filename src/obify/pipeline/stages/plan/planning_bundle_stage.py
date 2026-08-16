@@ -163,7 +163,9 @@ class PlanningBundleStage:
                 stage=self.name,
                 fallback="separate planning stages",
             )
-            if agent_fallback_policy(context.settings) == "block":
+            if agent_fallback_policy(
+                context.settings
+            ) == "block" and not _is_schema_complexity_error(exc):
                 raise PlanningBundleStageError(str(diagnostic.get("reason") or exc)) from exc
             emit_stage_activity(
                 context,
@@ -261,6 +263,13 @@ def _focus_text(context: PipelineContext, state: PipelineState, episode: Episode
             state.research.summary if state.research is not None else None,
         )
     ).strip()
+
+
+def _is_schema_complexity_error(error: Exception) -> bool:
+    """Treat provider schema limits as a capability mismatch for this optional fast path."""
+
+    reason = str(error).lower()
+    return "schema is too complex" in reason or "grammar compilation timed out" in reason
 
 
 def _research_has_evidence(state: PipelineState) -> bool:

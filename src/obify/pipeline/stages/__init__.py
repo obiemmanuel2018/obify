@@ -19,8 +19,18 @@ from obify.pipeline.stages.prepare.asset_stage import (
 from obify.pipeline.stages.prepare.asset_decision_stage import AssetDecisionError, AssetDecisionStage
 from obify.pipeline.stages.prepare.character_planning_stage import CharacterPlanningStage
 from obify.pipeline.stages.prepare.character_reference_stage import CharacterReferenceStage
+from obify.pipeline.stages.prepare.character_reference_quality_stage import (
+    CharacterReferenceQualityError,
+    CharacterReferenceQualityStage,
+)
 from obify.pipeline.stages.prepare.clip_planning_stage import ClipPlanningStage
 from obify.pipeline.stages.prepare.continuity_stage import ContinuityError, ContinuityStage
+from obify.pipeline.stages.prepare.continuity_quality_stage import (
+    ContinuityQualityError,
+    ContinuityQualityStage,
+)
+from obify.pipeline.stages.prepare.sequence_planning_stage import SequencePlanningStage
+from obify.pipeline.stages.prepare.sequence_quality_stage import SequenceQualityStage
 from obify.pipeline.stages.prepare.motion_stage import MotionStage, MotionStageError
 from obify.pipeline.stages.prepare.sound_stage import SoundStage
 from obify.pipeline.stages.prepare.timing_stage import TimingAlignmentError, TimingStage
@@ -51,6 +61,7 @@ from obify.pipeline.stages.render.audio_mix_stage import AudioMixStage
 from obify.pipeline.stages.render.depth_map_stage import DepthMapStage, DepthMapStageError
 from obify.pipeline.stages.render.motion_quality_stage import MotionQualityStage, MotionQualityStageError
 from obify.pipeline.stages.render.motion_render_stage import MotionProvider, MotionRenderStage, MotionRenderStageError
+from obify.pipeline.stages.render.sequence_motion_quality_stage import SequenceMotionQualityStage
 from obify.pipeline.stages.render.render_stage import RenderStage
 from obify.pipeline.stages.render.subtitle_stage import SubtitleStage
 from obify.pipeline.stages.review.review_stage import ReviewStage
@@ -65,10 +76,17 @@ __all__ = [
     "BriefResearchStage",
     "CharacterPlanningStage",
     "CharacterReferenceStage",
+    "CharacterReferenceQualityError",
+    "CharacterReferenceQualityStage",
     "ChannelStrategyStage",
     "ClipPlanningStage",
     "ContinuityError",
     "ContinuityStage",
+    "ContinuityQualityError",
+    "ContinuityQualityStage",
+    "SequencePlanningStage",
+    "SequenceQualityStage",
+    "SequenceMotionQualityStage",
     "DepthMapStage",
     "DepthMapStageError",
     "DeterministicImageProvider",

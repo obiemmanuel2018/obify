@@ -106,6 +106,7 @@ class RetentionStage:
             constraints=(
                 "use direct viewer address where it increases intimacy without blame",
                 "create a first-15-seconds YouTube hook that the script writer can execute as spoken narration",
+                "choose a channel-appropriate opening doorway for documentary/explainer topics: a person, object, decision, contradiction, document, place, number, or viewer problem, with evidence boundaries noted",
                 "default to narrated openings; avoid long silent or mood-only openings unless the source material explicitly requires one",
                 "each scene beat needs a viewer question, tension, and transition hook",
                 "include must-include turns, must-avoid patterns, and opening behavior guidance in notes",
@@ -288,7 +289,10 @@ def _focus_text(context: PipelineContext, state: PipelineState, episode: Episode
 
 def _direct_hook(text: str) -> str:
     first = text.split(".")[0].strip() if text else "the story begins"
-    return f"You think this begins with {first.lower()}. But the real story starts with what you do not see."
+    return (
+        f"Start with a concrete doorway into {first.lower()}: a person, object, decision, contradiction, document, place, number, or viewer problem. "
+        "Then reveal the larger story or system behind that opening moment."
+    )
 
 
 def _viewer_question(role: str, title: str) -> str:

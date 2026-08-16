@@ -277,7 +277,9 @@ def test_character_planning_cannot_reintroduce_upstream_candidate(tmp_path: Path
     assert result.artifacts["character_appearances"]["metadata"]["clip_counts"] == {"viewer": 1}
 
 
-def test_unknown_visual_director_character_id_fails_contract(tmp_path: Path) -> None:
+def test_unknown_visual_director_character_id_becomes_generic_extra(
+    tmp_path: Path,
+) -> None:
     class _UnknownCastAgent(_CurrencyGapVisualAgent):
         def run(self, inputs: AgentInput) -> AgentResult:
             clip = inputs.context["clips"][0]
@@ -309,10 +311,96 @@ def test_unknown_visual_director_character_id_fails_contract(tmp_path: Path) -> 
         )
     )
 
-    with pytest.raises(VisualStageError, match="unknown character ID"):
-        VisualStage(agents=AgentRegistry(agents={}).with_agent(_UnknownCastAgent())).run(
-            context, state
+    request = VisualStage(agents=AgentRegistry(agents={}).with_agent(_UnknownCastAgent())).run(
+        context, state
+    ).assets.requests[0]  # type: ignore[union-attr]
+
+    assert request.metadata["visible_character_ids"] == ("unknown_person",)
+    assert request.metadata["cast"] == (
+        {
+            "entity_id": "unknown_person",
+            "entity_type": "generic_extra",
+            "prominence": "primary",
+            "face_visibility": "unknown",
+            "continuity_mode": "off",
+            "look_id": None,
+            "moment_id": None,
+            "state_tags": (),
+            "held_props": (),
+        },
+    )
+
+
+def test_visual_director_dynamic_anonymous_and_generic_ids_become_typed_cast(
+    tmp_path: Path,
+) -> None:
+    class _DynamicExtrasAgent(_CurrencyGapVisualAgent):
+        def run(self, inputs: AgentInput) -> AgentResult:
+            clip = inputs.context["clips"][0]
+            return AgentResult(
+                intent={
+                    "clip_directions": [
+                        {
+                            "clip_id": clip["clip_id"],
+                            "prompt": clip["visual_brief"],
+                            "visible_character_ids": [
+                                "anon-adult-first-taster",
+                                "anon-camp-watchers",
+                                "prehistoric_processor_01",
+                                "generic_sick_forager_01",
+                                "community_observers",
+                                "prehistoric_child_observer",
+                                "prehistoric_adult_forager",
+                                "trusted_adult_ancient",
+                                "child_observer_ancient",
+                            ],
+                        }
+                    ]
+                },
+                confidence=0.9,
+            )
+
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={**_currency_gap_settings(), "agents": {"fallback_policy": "block"}},
+    )
+    state = _clip_state(
+        Clip(
+            clip_id="clip-001",
+            scene_id="scene-001",
+            start_sec=0.0,
+            end_sec=4.0,
+            visual_brief="A prehistoric camp watches a poison root test.",
         )
+    )
+
+    request = VisualStage(agents=AgentRegistry(agents={}).with_agent(_DynamicExtrasAgent())).run(
+        context, state
+    ).assets.requests[0]  # type: ignore[union-attr]
+
+    assert request.metadata["visible_character_ids"] == (
+        "anon-adult-first-taster",
+        "anon-camp-watchers",
+        "prehistoric_processor_01",
+        "generic_sick_forager_01",
+        "community_observers",
+        "prehistoric_child_observer",
+        "prehistoric_adult_forager",
+        "trusted_adult_ancient",
+        "child_observer_ancient",
+    )
+    cast_by_id = {item["entity_id"]: item for item in request.metadata["cast"]}
+    assert cast_by_id["anon-adult-first-taster"]["entity_type"] == "generic_extra"
+    assert cast_by_id["anon-adult-first-taster"]["continuity_mode"] == "off"
+    assert cast_by_id["anon-camp-watchers"]["entity_type"] == "anonymous_ensemble"
+    assert cast_by_id["prehistoric_processor_01"]["entity_type"] == "generic_extra"
+    assert cast_by_id["generic_sick_forager_01"]["entity_type"] == "generic_extra"
+    assert cast_by_id["community_observers"]["entity_type"] == "anonymous_ensemble"
+    assert cast_by_id["prehistoric_child_observer"]["entity_type"] == "generic_extra"
+    assert cast_by_id["prehistoric_adult_forager"]["entity_type"] == "generic_extra"
+    assert cast_by_id["trusted_adult_ancient"]["entity_type"] == "generic_extra"
+    assert cast_by_id["child_observer_ancient"]["entity_type"] == "generic_extra"
 
 
 def test_minimal_channel_registry_infers_continuity_and_reference_identity(

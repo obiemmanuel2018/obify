@@ -94,29 +94,38 @@ class ScriptQualityStage:
         if self.agents is None or self.agents.get("scene_writer") is None:
             return None, None
         research_packet = evidence_packet_for_role(state.research, "scene_writer")
+        target_segment_ids = _repair_segment_ids(report, state.script)
         try:
             result = run_agent_with_timeout(
                 self.agents.get("scene_writer"),  # type: ignore[arg-type]
                 AgentInput(
                     role="scene_writer",
-                    task="Rewrite the script to fix the script-quality findings while preserving the approved story.",
+                    task="Repair only the identified script segments and return their replacements in the requested order.",
                     context={
                         "episode": state.episode,
                         "production_brief": state.production_brief,
                         "retention": state.retention,
                         "editorial": state.editorial,
                         "script": _script_payload(state.script),
+                        "target_segment_ids": target_segment_ids,
+                        "target_segments": _target_segment_payload(
+                            state.script, target_segment_ids
+                        ),
                         "script_quality": report,
                         "research": research_briefing(state.research),
                         "research_packet": research_packet,
                         "settings": context.settings,
                     },
                     constraints=(
-                        "return the complete rewritten script, not notes about the script",
+                        "return exactly one replacement segment for each target_segment_id, in the same order",
+                        "do not rewrite untargeted segments",
+                        "return corrected title or synopsis only when a listed finding concerns them",
                         "fix only the issues listed in script_quality unless a sentence is clearly weak",
                         "preserve source_ids, claim_ids, and source_notes for factual segments",
                         "keep claim/source IDs out of spoken narration",
                         "start with a specific narrated hook unless the user explicitly requested a silent teaser",
+                        "for documentary/explainer topics, make the opening a strong channel-appropriate doorway: a specific evidenced person, object, decision, contradiction, document, place, number, or viewer problem",
+                        "do not invent fake named historical characters; pivot from any composite back to sourced evidence",
                         "preserve the Retention Director core question, viewer pressure, and closing payoff",
                         "do not add production metadata such as music_note, sfx_note, or timing_risk",
                     ),
@@ -124,7 +133,11 @@ class ScriptQualityStage:
                 timeout_sec=agent_timeout_sec(context.settings),
             )
             intent = validated_intent(result, role="scene_writer")
-            script = _script_from_intent(intent, fallback=state.script)
+            script = _targeted_script_from_intent(
+                intent,
+                original=state.script,
+                target_segment_ids=target_segment_ids,
+            )
             return (
                 ScriptPlan(
                     title=script.title,
@@ -145,12 +158,111 @@ class ScriptQualityStage:
             )
         except (AgentContractError, TimeoutError, ValueError) as exc:
             return None, agent_failure_diagnostic(
+                result,
                 role="scene_writer",
                 source="scene_writer_script_quality_rewrite",
                 error=exc,
-                status="rejected",
+                stage=self.name,
+                fallback="original script",
             )
 
+def _repair_segment_ids(
+    report: dict[str, Any], script: ScriptPlan
+) -> tuple[str, ...]:
+    findings = report.get("findings") if isinstance(report.get("findings"), list) else []
+    selected = [
+        str(item["segment_id"])
+        for item in findings
+        if isinstance(item, dict) and item.get("segment_id")
+    ]
+    global_codes = {
+        str(item.get("code") or "")
+        for item in findings
+        if isinstance(item, dict) and not item.get("segment_id")
+    }
+    if any(
+        isinstance(item, dict) and item.get("code") == "misplaced_opening_hook"
+        for item in findings
+    ):
+        selected.insert(0, script.segments[0].segment_id)
+    if global_codes & {
+        "lecture_like_middle",
+        "missing_transition_hooks",
+        "repetitive_rhythm",
+        "repeated_retention_heading",
+        "research_not_used",
+        "corrupt_text",
+        "prompt_leaked_into_synopsis",
+        "unsupported_scale_claim",
+        "premature_thesis",
+        "lecture_like_middle",
+        "repeated_retention_heading",
+    }:
+        selected.extend(item.segment_id for item in script.segments[1:-1])
+    if global_codes & {"corrupt_text", "prompt_leaked_into_synopsis"}:
+        selected.extend(item.segment_id for item in script.segments)
+    if not selected:
+        selected.extend(item.segment_id for item in script.segments)
+    valid = {item.segment_id for item in script.segments}
+    return tuple(dict.fromkeys(item for item in selected if item in valid))
+
+
+def _target_segment_payload(
+    script: ScriptPlan, segment_ids: tuple[str, ...]
+) -> tuple[dict[str, Any], ...]:
+    selected = set(segment_ids)
+    return tuple(
+        {
+            "segment_id": item.segment_id,
+            "text": item.text,
+            "visual_anchor": item.metadata.get("visual_anchor"),
+            "metadata": item.metadata,
+        }
+        for item in script.segments
+        if item.segment_id in selected
+    )
+
+
+def _targeted_script_from_intent(
+    intent: dict[str, Any],
+    *,
+    original: ScriptPlan,
+    target_segment_ids: tuple[str, ...],
+) -> ScriptPlan:
+    replacement_script = _script_from_intent(intent, fallback=original)
+    if len(replacement_script.segments) != len(target_segment_ids):
+        # Backward compatibility for agents that return a complete improved script.
+        if len(replacement_script.segments) >= len(original.segments):
+            return replacement_script
+        raise AgentContractError(
+            "scene_writer targeted repair must return exactly one segment per target_segment_id."
+        )
+    replacements = {
+        segment_id: replacement
+        for segment_id, replacement in zip(
+            target_segment_ids, replacement_script.segments
+        )
+    }
+    segments = []
+    for item in original.segments:
+        replacement = replacements.get(item.segment_id)
+        if replacement is None:
+            segments.append(item)
+            continue
+        segments.append(
+            replace(
+                replacement,
+                segment_id=item.segment_id,
+                scene_id=item.scene_id,
+                metadata={**item.metadata, **replacement.metadata},
+            )
+        )
+    return ScriptPlan(
+        title=replacement_script.title,
+        synopsis=replacement_script.synopsis,
+        segments=tuple(segments),
+        metadata={**original.metadata, **replacement_script.metadata},
+    )
 
 def _script_payload(script: ScriptPlan | None) -> dict[str, Any]:
     if script is None:
@@ -274,6 +386,13 @@ def _should_attempt_agent_rewrite(report: dict[str, Any]) -> bool:
         "duplicate_segment",
         "repetitive_rhythm",
         "research_not_used",
+        "corrupt_text",
+        "prompt_leaked_into_synopsis",
+        "unsupported_scale_claim",
+        "premature_thesis",
+        "lecture_like_middle",
+        "repeated_retention_heading",
+        "misplaced_opening_hook",
     }
     return bool(codes & material_codes) or score < 0.85
 

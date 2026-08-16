@@ -8,8 +8,12 @@ from obify.domain import (
     AssemblyPlan,
     AssetDecisionPlan,
     AssetPlan,
+    CharacterPlan,
     ClipPlan,
     ContinuityPlan,
+    ContinuityQualityPlan,
+    SequencePlan,
+    SequenceQualityPlan,
     EditorialPlan,
     EpisodePlan,
     MotionPlan,
@@ -46,7 +50,12 @@ class PipelineState:
     clips: ClipPlan | None = None
     asset_decisions: AssetDecisionPlan | None = None
     assets: AssetPlan | None = None
+    character_plan: CharacterPlan | None = None
     continuity: ContinuityPlan | None = None
+    character_reference_quality: ContinuityQualityPlan | None = None
+    continuity_quality: ContinuityQualityPlan | None = None
+    sequence_plan: SequencePlan | None = None
+    sequence_quality: SequenceQualityPlan | None = None
     motion: MotionPlan | None = None
     visual_quality: VisualQualityPlan | None = None
     render: RenderPlan | None = None
@@ -101,8 +110,25 @@ class PipelineState:
     def with_assets(self, assets: AssetPlan) -> "PipelineState":
         return replace(self, assets=assets)
 
+    def with_character_plan(self, character_plan: CharacterPlan) -> "PipelineState":
+        return replace(self, character_plan=character_plan)
+
     def with_continuity(self, continuity: ContinuityPlan) -> "PipelineState":
         return replace(self, continuity=continuity)
+
+    def with_character_reference_quality(
+        self, quality: ContinuityQualityPlan
+    ) -> "PipelineState":
+        return replace(self, character_reference_quality=quality)
+
+    def with_continuity_quality(self, quality: ContinuityQualityPlan) -> "PipelineState":
+        return replace(self, continuity_quality=quality)
+
+    def with_sequence_plan(self, plan: SequencePlan) -> "PipelineState":
+        return replace(self, sequence_plan=plan)
+
+    def with_sequence_quality(self, quality: SequenceQualityPlan) -> "PipelineState":
+        return replace(self, sequence_quality=quality)
 
     def with_motion(self, motion: MotionPlan) -> "PipelineState":
         return replace(self, motion=motion)

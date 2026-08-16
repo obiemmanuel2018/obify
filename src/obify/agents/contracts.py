@@ -79,6 +79,21 @@ def agent_trace_metadata(result: AgentResult, *, role: AgentRole, source: str) -
         cost = trace_metadata.get("estimated_cost_usd")
     if cost is not None:
         trace["agent_estimated_cost_usd"] = cost
+    for key in (
+        "instruction_fingerprint",
+        "instruction_override_applied",
+        "instruction_requirement_count",
+        "compliance_status",
+        "compliance_score",
+        "compliance_violations",
+        "compliance_summary",
+        "compliance_reviewer",
+        "compliance_repair_attempted",
+        "compliance_selected_candidate",
+        "compliance_candidates",
+    ):
+        if key in trace_metadata:
+            trace[key] = trace_metadata[key]
     return trace
 
 

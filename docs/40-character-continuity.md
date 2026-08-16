@@ -1,120 +1,133 @@
 # Character Continuity
 
-Obify separates identity from casting:
+Obify treats continuity as a reviewed production contract, not as proof that a file exists.
 
-- **Visual language** applies to every shot, including charts, maps, objects, environments, archive, and people.
-- **Character registry** lists identities that are available for reuse.
-- **Shot casting** decides which registered identities are actually visible in each clip.
-
-A channel character is available, not mandatory. Obify may use it for a hook or human moment and leave it out of a diagram, map, interface, object, or environment shot. There is no usage quota. When the character is cast, its references enforce identity continuity.
-
-- Channel characters are recurring identities available across episodes.
-- Episode characters are manually supplied for one video.
-- Generated characters are detected during planning and get references before visual generation.
-- Generic characters are one-off background people and do not receive reference images.
-
-References do not need a separate approval flag. A reference is usable when the file exists and the character is not `rejected`. If you dislike a generated reference, delete the cached file to regenerate it, or set the character status to `rejected` to stop regeneration until you reset it.
-
-## Channel Character
-
-Put a recurring character at channel scope. Reference paths are resolved from the channel root. The normal configuration is intentionally small:
-
-```yaml
-characters:
-  channel:
-    viewer:
-      description: Recurring audience avatar for cross-border finance stories.
-      reference_images:
-        - assets/characters/viewer/character.png
-```
-
-Nesting under `characters.channel` implies channel scope and strong identity continuity. Obify derives readiness, status, and a stable reference-set identity. Advanced fields such as `lock`, `status`, `version`, aliases, traits, wardrobe, age, setting, reference counts, and reference styles remain supported when needed.
-
-To create a channel with no recurring identity yet:
-
-```yaml
-# Characters listed here are available across episodes.
-# Obify decides when they should appear.
-characters:
-  channel: {}
-```
-
-## Episode Character
-
-Put one-video documentary characters at episode scope. Reference paths are resolved from the episode root.
-
-```yaml
-characters:
-  episode:
-    bank_clerk:
-      lock: soft
-      description: Professional clerk behind a remittance counter.
-      traits:
-        - calm
-        - procedural
-      wardrobe: blue bank uniform
-      reference_count: 2
-```
-
-If no reference images exist, Obify can generate them during prepare when the character appears in visual requests.
-
-## Automatic Characters
-
-Story and scene metadata provide `candidate_character_ids`; they do not confirm that a character is visible. The Visual Director returns `visible_character_ids` for each clip. An empty list explicitly means the shot has no continuity-managed character.
-
-When Visual Director output exists, Character Planning builds appearances and references exclusively from this final per-clip cast. Script and clip metadata may enrich descriptions but cannot add a candidate back into a shot.
-
-- Repeated or multi-scene characters become `generated` with `lock: soft`.
-- One-off characters become `generic` with `lock: none`.
-- Channel characters are never auto-cast from generic narration words such as "viewer" or "you."
-- Without a Visual Director, explicitly supplied clip casts remain authoritative; named episode candidates may be inferred only from that clip's narration and visual brief.
-- A clip with an empty cast needs no references and passes continuity as ready.
-
-## Lifecycle Rules
-
-- Existing generated reference files are reused.
-- Deleted generated reference files are removed from the active registry and regenerated.
-- Manual reference paths must exist; missing manual files fail fast.
-- `status: rejected` prevents automatic regeneration.
-- Legacy `approved: true` is accepted for compatibility, but continuity uses `status` plus file existence.
-
-Generated references are stored predictably:
+The prepare pipeline is:
 
 ```text
-cache/assets/characters/<character_id>/v<version>/reference-01.png
-cache/assets/characters/<character_id>/v<version>/reference-02.png
+Visual Direction
+→ Character Development
+→ Character Reference Generation
+→ Reference QA and Repair
+→ Continuity Binding
+→ Asset Generation
+→ Shot Continuity QA and Repair
+→ General Visual Quality
+→ Motion and Render
+→ Final Continuity Proof
 ```
 
-## Provider Routing
+## Cast contract
 
-Fal reference routing is configured under generation settings:
+Every newly planned visual uses a typed per-clip `cast`:
 
 ```yaml
-generation:
-  image:
-    provider: fal
-    model: openai/gpt-image-2
-    reference_model: openai/gpt-image-2/edit
-    reference_argument: image_urls
-    reference_mode: list
-    max_reference_images: 4
-    arguments:
-      image_size:
-        width: 1536
-        height: 1024
-      output_format: png
-      num_images: 1
-      num_inference_steps: 4
+cast:
+  - entity_id: taster
+    entity_type: named_identity
+    prominence: primary
+    face_visibility: hidden
+    continuity_mode: off
+    look_id: taster-cave-v1
+    moment_id: first-root-test
+  - entity_id: foraging_group
+    entity_type: anonymous_ensemble
+    prominence: background
+    face_visibility: partial
+    continuity_mode: off
 ```
 
-When more references are available than the provider can use, Obify selects one reference per visible character first, then fills remaining slots with extra angles.
+Legacy `visible_character_ids` are migrated to preferred appearances. New Visual Director output must use `cast`.
 
-## Acceptance
+Entity types are `named_identity`, `recurring_role`, `anonymous_ensemble`, and
+`generic_extra`. Collective concepts such as groups, crowds, audiences, villagers, and
+workers become ensembles unless configuration explicitly says otherwise. Repetition never
+promotes an ensemble into a named person.
 
-Run the production acceptance matrix after prepare/produce:
+## Identity, looks, and moments
 
-```powershell
-obify acceptance matrix <episode>
+A named identity has immutable face/body facts in `identity_spec`. Mutable wardrobe, hair,
+accessories, dirt, injuries, and props live in versioned looks. A `look_id` remains stable
+inside its `moment_id`; a change requires an explicit story transition.
+
+Obify currently creates one fingerprinted identity candidate per continuity-managed
+character:
+
+- Identity: one readable canonical face portrait.
+
+`look_id` and `moment_id` are still recorded as planning metadata, but Obify does
+not generate or bind separate look reference images. This keeps the continuity
+system simple and avoids mismatched identity/look assets. Same-moment visual flow
+is handled by sequence continuity and previous-frame handoff, not by character
+look sheets.
+
+Anonymous ensembles receive population profiles, never a shared identity sheet. Their prompts
+require visibly varied facial geometry, ages, hair, and builds, and prohibit named-character
+face leakage.
+
+## Reference lifecycle
+
+```text
+needs_reference → generated candidate → needs_review → ready
 ```
 
-The matrix includes `character_continuity`. It passes when continuity proof is ready or advisory, and fails only when continuity is blocked, such as a high-lock character without a ready reference.
+The continuity reviewer receives the actual image plus its identity/look specification and
+approved comparison identities. It checks identity accuracy, angle consistency, silhouette,
+readable face detail, malformed sheets, scene leakage, and cross-character uniqueness.
+
+A failed candidate gets one continuity-specific regeneration by default. Failed candidates
+remain under the character's `attempts` directory. Only reviewed candidates become active.
+
+Generated references are fingerprinted from their normalized specification, prompt contract,
+visual preset, provider/model arguments, and character version:
+
+```text
+cache/assets/characters/<character_id>/reference-<fingerprint>.png
+```
+
+Legacy automatically generated references are retained for audit but marked stale and
+regenerated. Manual references are retained but must pass visual QA.
+
+## Binding and provider capacity
+
+- Clear required face: bind the identity reference.
+- Partial preferred face: bind when capacity permits.
+- Hidden face, rear view, silhouette, or hands-only: bind no face reference.
+- Same moment: bind identity and the previous approved frame when capacity permits.
+- Anonymous ensemble: bind diversity instructions, no identity image.
+- Generic extra: bind no identity image.
+
+Prompts contain an ordered reference manifest, and assets persist both intended and delivered
+mappings. Required references may never be silently dropped. If required named identities
+exceed provider capacity, Obify blocks with a precise reframe/split diagnostic.
+
+## Shot QA and proof
+
+After generation, the reviewer receives the generated image, canonical identity and look
+references, previous same-moment frame, cast visibility/prominence, ensemble policy, and the
+delivered-reference manifest. It checks presence, identity, look, state, visibility, duplicate
+faces, reference leakage, and unexpected identities.
+
+A failed shot gets one repair by default and is reviewed again. Exhausted repair, missing media,
+unavailable vision review, missing required delivery, or any unverified required identity blocks
+production.
+
+The final `continuity-proof.json` includes classification, identity completeness, fingerprints,
+reference QA, selected/delivered/dropped references, shot decisions, ensemble diversity, repairs,
+and blocking findings. `ready` means every required reference and generated shot passed actual
+image inspection.
+
+## Configuration
+
+```yaml
+quality:
+  continuity:
+    enabled: true
+    enforce: true
+    provider: openai
+    model: <vision-capable-model>
+    reference_repair_attempts: 1
+    shot_repair_attempts: 1
+    generated_reference_migration: invalidate
+    ensemble_policy: population_profile
+```

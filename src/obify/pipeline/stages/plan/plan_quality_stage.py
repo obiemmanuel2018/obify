@@ -5,6 +5,10 @@ from typing import Any, Literal
 
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
+from obify.quality.agent_compliance import (
+    build_agent_compliance_report,
+    write_agent_compliance_report,
+)
 from obify.quality.agent_latency import build_agent_latency_report, write_agent_latency_report
 from obify.quality.plan_cost import build_plan_cost_report, write_plan_cost_report
 from obify.quality.source_grounding import build_source_grounding_report
@@ -21,18 +25,27 @@ class PlanQualityStage:
     name: str = "plan_quality"
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
-        report = build_plan_quality_report(context, state)
+        compliance_report = build_agent_compliance_report(state)
+        report = {
+            **build_plan_quality_report(context, state),
+            "agent_compliance_status": compliance_report["status"],
+            "agent_compliance_audited_calls": compliance_report["audited_call_count"],
+            "agent_compliance_risk_count": compliance_report[
+                "accepted_with_instruction_risk_count"
+            ],
+        }
         cost_report = build_plan_cost_report(context, state)
         latency_report = build_agent_latency_report(context, state)
         context.manifests.write_json(context.cache.plan_artifact("plan-quality"), report)
+        write_agent_compliance_report(context, compliance_report)
         write_plan_cost_report(context, cost_report)
         write_agent_latency_report(context, latency_report)
         return (
             state.with_artifact("plan_quality", report)
+            .with_artifact("agent_compliance", compliance_report)
             .with_artifact("plan_cost", cost_report)
             .with_artifact("agent_latency", latency_report)
         )
-
 
 def build_plan_quality_report(context: PipelineContext, state: PipelineState) -> dict[str, Any]:
     findings: list[dict[str, Any]] = []

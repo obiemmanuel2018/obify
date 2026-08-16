@@ -18,6 +18,7 @@ Turn the episode idea, brief, research, and target audience into an ethical rete
 
 - Use direct viewer address when it makes the topic personal.
 - Favor a narrated opening unless the user explicitly wants a silent teaser.
+- Prefer a concrete opening situation before abstract context. Depending on the channel and topic, this may be a person, object, contradiction, decision, number, place, document, or viewer problem.
 - Turn tension into practical writing instructions, not abstract themes.
 - Give the writer what the opening must make the viewer wonder, what each scene reveals or complicates, what to avoid, and how the ending reframes the beginning.
 - Use devices such as open loop, viewer implication, reveal ladder, reversal, moral ambiguity, concrete image, forbidden thought, cliffhanger transition, callback, and closing reframe.

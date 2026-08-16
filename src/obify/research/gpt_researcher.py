@@ -37,13 +37,13 @@ class CapturedProviderOutput:
 ResearcherFactory = Callable[..., Any]
 
 
-RESEARCH_PROFILE_PRESETS: dict[str, dict[str, int]] = {
+RESEARCH_PROFILE_PRESETS: dict[str, dict[str, int | None]] = {
     "draft": {
         "deep_research_breadth": 1,
         "deep_research_depth": 1,
         "deep_research_concurrency": 1,
         "total_words": 900,
-        "timeout_sec": 180,
+        "timeout_sec": None,
         "max_iterations": 1,
         "max_results_per_query": 3,
     },
@@ -52,7 +52,7 @@ RESEARCH_PROFILE_PRESETS: dict[str, dict[str, int]] = {
         "deep_research_depth": 2,
         "deep_research_concurrency": 2,
         "total_words": 2500,
-        "timeout_sec": 600,
+        "timeout_sec": None,
         "max_iterations": 3,
         "max_results_per_query": 6,
     },
@@ -61,7 +61,7 @@ RESEARCH_PROFILE_PRESETS: dict[str, dict[str, int]] = {
         "deep_research_depth": 2,
         "deep_research_concurrency": 3,
         "total_words": 3500,
-        "timeout_sec": 1200,
+        "timeout_sec": None,
         "max_iterations": 4,
         "max_results_per_query": 8,
     },
@@ -70,7 +70,7 @@ RESEARCH_PROFILE_PRESETS: dict[str, dict[str, int]] = {
         "deep_research_depth": 3,
         "deep_research_concurrency": 3,
         "total_words": 5000,
-        "timeout_sec": 1800,
+        "timeout_sec": None,
         "max_iterations": 6,
         "max_results_per_query": 10,
     },

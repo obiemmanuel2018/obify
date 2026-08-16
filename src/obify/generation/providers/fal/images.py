@@ -25,13 +25,12 @@ from obify.generation.providers.fal.responses import image_url
 from obify.generation.providers.fal.storage import cached_upload
 
 
-IDENTITY_ONLY_REFERENCE_RULE = (
-    "Character reference rule: use reference image(s) only for identity continuity "
-    "(face, hair, age, distinctive traits). Do not copy the reference outfit, outfit color, "
-    "pose, expression, gaze, lighting, background, or framing unless the prompt explicitly asks "
-    "for the exact outfit or same-moment continuity. Compose wardrobe, posture, hands, camera, "
-    "and emotion for this scene. Never show, redraw, collage, panel, grid, or pin the reference "
-    "image/sheet itself; panel/grid scenes may contain only requested scene content or abstract UI."
+CHARACTER_REFERENCE_RULE = (
+    "Character reference rule: use attached character image(s) only to preserve identity "
+    "(face, hair, age, facial geometry, build impression, and distinctive traits). The scene's "
+    "appearance contract controls wardrobe, dirt, injuries, props, pose, expression, gaze, lighting, "
+    "camera, and action. Never show, redraw, collage, panel, grid, or pin the reference image itself; "
+    "reference media are invisible production guides, not scene content."
 )
 
 
@@ -224,6 +223,15 @@ class FalImageProvider:
             raise FalImageProviderError(f"FalImageProvider cannot generate {request.kind!r} assets")
         route = _reference_route(request, max_reference_images=self._effective_max_reference_images())
         references = route.reference_images
+        required_references = _required_references(request)
+        missing_required = tuple(
+            path for path in required_references if path not in references
+        )
+        if missing_required:
+            raise FalImageProviderError(
+                f"{request.request_id}: provider routing dropped required character reference(s): "
+                + ", ".join(missing_required)
+            )
         model = self.reference_model if references else self.model
         if references and not model:
             raise FalImageProviderError(
@@ -232,7 +240,8 @@ class FalImageProvider:
         if not model:
             raise FalImageProviderError("Fal image model is required")
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        prompt = _prompt_with_identity_reference_rule(request.prompt or "", references=references)
+        prompt = _prompt_with_character_reference_rule(request.prompt or "", references=references)
+        prompt = _prompt_with_reference_manifest(prompt, request)
         generation_arguments = _request_generation_arguments(self.generation_arguments, request)
         response = self.client.generate_image(
             model=model,
@@ -257,6 +266,14 @@ class FalImageProvider:
                 "reference_image_count": len(references),
                 "reference_images_available_count": route.available_count,
                 "reference_images_dropped_count": route.dropped_count,
+                "required_reference_images": required_references,
+                "required_reference_images_delivered": tuple(
+                    path for path in required_references if path in references
+                ),
+                "sequence_reference_images": _sequence_references(request),
+                "sequence_reference_images_delivered": tuple(
+                    path for path in _sequence_references(request) if path in references
+                ),
                 "reference_routing": {
                     "provider": self.name,
                     "max_reference_images": self.max_reference_images,
@@ -304,10 +321,44 @@ def _reference_route(request: AssetRequest, *, max_reference_images: int) -> Ref
         raise FalImageProviderError("Fal max_reference_images must be at least 1")
     by_character = _character_reference_images(request)
     if by_character:
-        return _select_character_references(
-            request,
-            by_character,
-            max_reference_images=max_reference_images,
+        ordered_ids = tuple(dict.fromkeys((
+            *_request_character_ids(request),
+            *(character_id for character_id in by_character),
+        )))
+        selected: list[str] = []
+        selected_by_character: dict[str, tuple[str, ...]] = {}
+        for character_id in ordered_ids:
+            references = by_character.get(character_id, ())
+            if references and len(selected) < max_reference_images:
+                selected.append(references[0])
+                selected_by_character[character_id] = (references[0],)
+        sequence_references = _sequence_references(request)
+        base_references = _references(request)
+        remaining_character_references = tuple(
+            path
+            for character_id in ordered_ids
+            for path in by_character.get(character_id, ())[1:]
+        )
+        priority = (
+            tuple(path for path in base_references if path not in sequence_references),
+            remaining_character_references,
+            sequence_references,
+        )
+        all_candidates = tuple(dict.fromkeys((
+            *(path for group in priority for path in group),
+            *(path for paths in by_character.values() for path in paths),
+        )))
+        for path in all_candidates:
+            if path in selected:
+                continue
+            if len(selected) < max_reference_images:
+                selected.append(path)
+        return ReferenceRoute(
+            reference_images=tuple(selected),
+            selected_by_character=selected_by_character,
+            dropped_reference_images=tuple(
+                path for path in all_candidates if path not in selected
+            ),
         )
     references = _references(request)
     selected = references[:max_reference_images]
@@ -402,6 +453,17 @@ def _references(request: AssetRequest) -> tuple[str, ...]:
     return tuple(path for path in raw if path.strip())
 
 
+def _sequence_references(request: AssetRequest) -> tuple[str, ...]:
+    raw = request.metadata.get("sequence_reference_images") or ()
+    if isinstance(raw, str):
+        raw = (raw,)
+    if not isinstance(raw, (list, tuple)):
+        raise FalImageProviderError(
+            f"{request.request_id}: sequence_reference_images must be a list of paths"
+        )
+    return tuple(str(path).strip() for path in raw if str(path).strip())
+
+
 def _request_generation_arguments(
     provider_arguments: dict[str, Any] | None,
     request: AssetRequest,
@@ -428,13 +490,13 @@ def _positive_int(value: Any) -> int | None:
     return None
 
 
-def _prompt_with_identity_reference_rule(prompt: str, *, references: tuple[str, ...]) -> str:
+def _prompt_with_character_reference_rule(prompt: str, *, references: tuple[str, ...]) -> str:
     if not references:
         return prompt
     scene_prompt = _scene_prompt_without_reference_rules(prompt)
     if not scene_prompt:
-        return f"## Character Reference Rules\n{IDENTITY_ONLY_REFERENCE_RULE}"
-    return f"## Scene Prompt\n{scene_prompt}\n\n## Character Reference Rules\n{IDENTITY_ONLY_REFERENCE_RULE}"
+        return f"## Character Reference Rules\n{CHARACTER_REFERENCE_RULE}"
+    return f"## Scene Prompt\n{scene_prompt}\n\n## Character Reference Rules\n{CHARACTER_REFERENCE_RULE}"
 
 
 def _scene_prompt_without_reference_rules(prompt: str) -> str:
@@ -470,3 +532,35 @@ def _image_remote_inputs(
         "reference_images": list(reference_images),
         "generation_arguments": generation_arguments or {},
     }
+
+
+def _required_references(request: AssetRequest) -> tuple[str, ...]:
+    raw = request.metadata.get("required_reference_images") or ()
+    if isinstance(raw, str):
+        raw = (raw,)
+    if not isinstance(raw, (list, tuple)):
+        raise FalImageProviderError(
+            f"{request.request_id}: required_reference_images must be a list of paths"
+        )
+    return tuple(str(path).strip() for path in raw if str(path).strip())
+
+
+def _prompt_with_reference_manifest(prompt: str, request: AssetRequest) -> str:
+    manifest = request.metadata.get("reference_manifest") or ()
+    if isinstance(manifest, str):
+        manifest = (manifest,)
+    ensembles = request.metadata.get("ensemble_profiles") or ()
+    sections = [prompt]
+    if isinstance(manifest, (list, tuple)) and manifest:
+        sections.append(
+            "## Ordered Reference Manifest\n"
+            + "\n".join(str(item) for item in manifest if str(item).strip())
+        )
+    if isinstance(ensembles, (list, tuple)) and ensembles:
+        sections.append(
+            "## Ensemble Population Rules\n"
+            "Anonymous background ensembles must contain clearly different people with varied "
+            "ages, facial structures, hair, and builds. Do not clone faces or leak a named "
+            "character identity into the crowd."
+        )
+    return "\n\n".join(section for section in sections if section)

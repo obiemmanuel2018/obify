@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import struct
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from shutil import copy2
 from typing import Protocol
 
+from obify.agents import AgentRegistry
 from obify.domain import AssetRef, AssetRequest
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.state import PipelineState
 from obify.progress import progress_event
+from obify.quality.packaging import review_rendered_packaging
 from obify.quality.thumbnails import publish_package_with_thumbnail_assets
 from obify.storage import ArtifactRef
 
@@ -283,6 +285,7 @@ class AssetStage:
     """Resolve requested media into cached asset references."""
 
     provider: AssetProvider = PlaceholderAssetProvider()
+    packaging_agents: AgentRegistry | None = None
     name: str = "assets"
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
@@ -294,9 +297,14 @@ class AssetStage:
         unavailable_asset_count = 0
         output_aspect_stale_asset_count = 0
         output_same_aspect_reused_asset_count = 0
+        sequence_stale_request_ids: set[str] = set()
         for asset in state.assets.assets:
             request = requests_by_id.get(asset.asset_id)
             if not _asset_ref_available(context, asset):
+                unavailable_asset_count += 1
+                continue
+            if not _asset_sequence_fingerprint_matches(request, asset):
+                sequence_stale_request_ids.add(asset.asset_id)
                 unavailable_asset_count += 1
                 continue
             inspected = _inspect_image_asset(context, request, asset, allow_stale_output_aspect=True)
@@ -312,6 +320,8 @@ class AssetStage:
         existing_ids = {asset.asset_id for asset in existing_assets}
         decisions_by_request = _decisions_by_request(state)
         generated_assets: list[AssetRef] = []
+        executed_requests: list[AssetRequest] = []
+        available_assets_by_id = dict(existing_assets_by_id)
         updated = state
         total_requests = len(state.assets.requests)
         emit_stage_activity(
@@ -335,6 +345,10 @@ class AssetStage:
             },
         )
         for index, request in enumerate(state.assets.requests, start=1):
+            request = _bind_sequence_handoff(
+                context, request, available_assets_by_id=available_assets_by_id
+            )
+            executed_requests.append(request)
             if request.request_id in existing_ids:
                 _emit_asset_request_event(
                     context,
@@ -377,7 +391,12 @@ class AssetStage:
             )
             try:
                 imported_asset = _import_asset(context, request, output_path, decision=decision)
-                cached_asset = None if imported_asset is not None else _cached_asset(context, request, output_path, provider=self.provider)
+                cached_asset = (
+                    None
+                    if imported_asset is not None
+                    or request.request_id in sequence_stale_request_ids
+                    else _cached_asset(context, request, output_path, provider=self.provider)
+                )
                 action = "import" if imported_asset is not None else "cache" if cached_asset is not None else "generate"
                 asset = imported_asset or cached_asset or self.provider.generate(request, output_path)
                 asset = _inspect_image_asset(context, request, asset)
@@ -397,6 +416,7 @@ class AssetStage:
                 raise
             relative_asset = _relative_asset(context, _asset_with_decision(asset, decision, request))
             generated_assets.append(relative_asset)
+            available_assets_by_id[request.request_id] = relative_asset
             _emit_asset_request_event(
                 context,
                 "asset_request_finished",
@@ -423,7 +443,7 @@ class AssetStage:
             )
 
         plan = type(state.assets)(
-            requests=state.assets.requests,
+            requests=tuple(executed_requests),
             assets=(*existing_assets, *generated_assets),
             metadata={
                 **state.assets.metadata,
@@ -437,6 +457,7 @@ class AssetStage:
                 "unavailable_asset_ref_count": unavailable_asset_count,
                 "output_same_aspect_reused_asset_count": output_same_aspect_reused_asset_count,
                 "output_aspect_stale_asset_count": output_aspect_stale_asset_count,
+                "sequence_stale_asset_count": len(sequence_stale_request_ids),
                 "blocked_asset_request_count": sum(
                     1 for request in state.assets.requests if request.metadata.get("asset_decision_kind") == "blocked"
                 ),
@@ -446,9 +467,15 @@ class AssetStage:
         )
         updated = updated.with_assets(plan)
         if updated.publish_package is not None:
-            updated = updated.with_publish_package(
-                publish_package_with_thumbnail_assets(context, updated.publish_package, plan.assets)
+            publish_package = publish_package_with_thumbnail_assets(
+                context, updated.publish_package, plan.assets
             )
+            publish_package = review_rendered_packaging(
+                context,
+                publish_package,
+                agents=self.packaging_agents,
+            )
+            updated = updated.with_publish_package(publish_package)
         return updated
 
 
@@ -810,10 +837,76 @@ def _asset_ref_available(context: PipelineContext, asset: AssetRef) -> bool:
     return path.exists() and path.stat().st_size > 0
 
 
+def _asset_sequence_fingerprint_matches(
+    request: AssetRequest | None, asset: AssetRef
+) -> bool:
+    if request is None:
+        return True
+    expected = request.metadata.get("sequence_fingerprint")
+    if not expected:
+        return True
+    return asset.metadata.get("sequence_fingerprint") == expected
+
+
+def _bind_sequence_handoff(
+    context: PipelineContext,
+    request: AssetRequest,
+    *,
+    available_assets_by_id: dict[str, AssetRef],
+) -> AssetRequest:
+    predecessor_id = request.metadata.get("sequence_predecessor_request_id")
+    if not isinstance(predecessor_id, str) or not predecessor_id.strip():
+        return request
+    predecessor = available_assets_by_id.get(predecessor_id)
+    if predecessor is None:
+        return replace(
+            request,
+            metadata={
+                **request.metadata,
+                "sequence_handoff_delivered": False,
+                "sequence_handoff_fallback_reason": "predecessor_asset_unavailable",
+            },
+        )
+    path = context.project.resolve(predecessor.path).as_posix()
+    base_references = request.metadata.get("reference_images") or ()
+    if isinstance(base_references, str):
+        base_references = (base_references,)
+    references = tuple(dict.fromkeys((
+        *(str(item) for item in base_references if str(item).strip()),
+        path,
+    )))
+    manifest = request.metadata.get("reference_manifest") or ()
+    if isinstance(manifest, str):
+        manifest = (manifest,)
+    sequence_manifest = (
+        f"Reference image {len(references)} -> previous approved frame from "
+        f"{predecessor_id}, sequence continuity only"
+    )
+    return replace(
+        request,
+        metadata={
+            **request.metadata,
+            "reference_images": references,
+            "sequence_reference_images": (path,),
+            "sequence_handoff_path": path,
+            "sequence_handoff_delivered": True,
+            "sequence_handoff_fallback_reason": None,
+            "reference_manifest": (*tuple(manifest), sequence_manifest),
+        },
+    )
+
+
 def _asset_satisfies_request(context: PipelineContext, request: AssetRequest | None, asset: AssetRef) -> bool:
     if request is None:
         return True
-    reference_count = len(_request_reference_images(request))
+    required = request.metadata.get("required_reference_images")
+    if isinstance(required, str):
+        required = (required,)
+    reference_count = (
+        len(tuple(required))
+        if isinstance(required, (list, tuple))
+        else len(_request_reference_images(request))
+    )
     if reference_count <= 0:
         return True
     metadata = asset.metadata or {}
@@ -882,6 +975,13 @@ def _request_metadata_for_asset(request: AssetRequest) -> dict[str, object]:
         "source_hint",
         "source_asset_id",
         "reference_images",
+        "required_reference_images",
+        "reference_manifest",
+        "character_reference_images",
+        "character_reference_set_ids",
+        "look_reference_images",
+        "ensemble_profiles",
+        "cast",
         "thumbnail_style_lock",
         "visual_director_prompt",
         "visual_director_negative_prompt",
@@ -894,6 +994,23 @@ def _request_metadata_for_asset(request: AssetRequest) -> dict[str, object]:
         "composition_hints",
         "visual_anchor",
         "motion_style",
+        "sequence_id",
+        "sequence_type",
+        "sequence_confidence",
+        "sequence_execution_strategy",
+        "sequence_order",
+        "sequence_predecessor_clip_id",
+        "sequence_predecessor_request_id",
+        "sequence_handoff_required",
+        "sequence_handoff_path",
+        "sequence_handoff_delivered",
+        "sequence_handoff_fallback_reason",
+        "sequence_reference_images",
+        "sequence_fingerprint",
+        "sequence_start_state",
+        "sequence_end_state",
+        "sequence_action_delta",
+        "sequence_anchors",
     )
     return {key: request.metadata[key] for key in preserved_keys if key in request.metadata}
 

@@ -90,49 +90,58 @@ class AnthropicMessagesClient:
                     "schema": _anthropic_schema(schema, role=role),
                 }
             }
-        _print_anthropic_payload_counts(role=role, stage="request", request=request)
 
         queue_started = time.perf_counter()
         self._request_slots.acquire()
         queue_wait_sec = time.perf_counter() - queue_started
         started = time.perf_counter()
         durable_metadata: dict[str, Any] = {}
+        batch_retry_count = 0
         try:
             client = self._sdk_client()
-            if self.durable_requests:
-                response, durable_metadata = self._run_durable_batch(
-                    client,
-                    request,
-                    role=role,
-                )
-            else:
-                response = client.messages.create(**request)
-        except Exception as exc:  # pragma: no cover - integration behavior depends on SDK errors.
-            error = (
-                exc
-                if isinstance(exc, AnthropicMessagesError)
-                else AnthropicMessagesError(f"Anthropic Messages API failed for {role}: {exc}")
-            )
-            existing_metadata = getattr(error, "metadata", None)
-            error.metadata = {
-                **_error_metadata(
-                    exc,
-                    time.perf_counter() - started,
-                    queue_wait_sec=queue_wait_sec,
-                ),
-                **(existing_metadata if isinstance(existing_metadata, dict) else {}),
-            }
-            if error is exc:
-                raise error
-            raise error from exc
+            while True:
+                try:
+                    if self.durable_requests:
+                        response, durable_metadata = self._run_durable_batch(
+                            client,
+                            request,
+                            role=role,
+                        )
+                    else:
+                        response = client.messages.create(**request)
+                except (
+                    Exception
+                ) as exc:  # pragma: no cover - integration behavior depends on SDK errors.
+                    error = (
+                        exc
+                        if isinstance(exc, AnthropicMessagesError)
+                        else AnthropicMessagesError(
+                            f"Anthropic Messages API failed for {role}: {exc}"
+                        )
+                    )
+                    existing_metadata = getattr(error, "metadata", None)
+                    error.metadata = {
+                        **_error_metadata(
+                            exc,
+                            time.perf_counter() - started,
+                            queue_wait_sec=queue_wait_sec,
+                        ),
+                        **(existing_metadata if isinstance(existing_metadata, dict) else {}),
+                        "provider_batch_retry_count": batch_retry_count,
+                    }
+                    if _should_retry_batch_failure(error) and batch_retry_count < self.max_retries:
+                        batch_retry_count += 1
+                        continue
+                    if error is exc:
+                        raise error
+                    raise error from exc
+                break
         finally:
             self._request_slots.release()
-
         elapsed_sec = time.perf_counter() - started
         try:
             output = _response_json(response)
             output = _validated_response(output, output_model)
-            _print_anthropic_output_counts(role=role, output=output)
         except Exception as exc:
             error = (
                 exc
@@ -159,6 +168,7 @@ class AnthropicMessagesClient:
             **durable_metadata,
             "requested_max_output_tokens": max_output_tokens,
             "provider_execution_mode": "batch" if self.durable_requests else "synchronous",
+            "provider_batch_retry_count": batch_retry_count,
             "provider_delivery_status": "confirmed",
         }
         return output
@@ -273,6 +283,7 @@ class AnthropicMessagesClient:
                 provider_batch_error=result_error or None,
                 provider_batch_error_type=result_error.get("type"),
                 provider_batch_error_message=result_error.get("message"),
+                provider_batch_terminal_retryable=_retryable_batch_result_error(result_error),
             )
             raise error
         message = getattr(result, "message", None)
@@ -453,89 +464,6 @@ def _message_content(prompt: str, media: tuple[AgentMedia, ...]) -> str | list[d
     return content
 
 
-
-def _print_anthropic_payload_counts(
-    *, role: AgentRole, stage: str, request: dict[str, Any]
-) -> None:
-    schema = _request_schema(request)
-    metrics = _schema_metrics(schema)
-    print(
-        "[obify.anthropic] "
-        f"role={role} stage={stage} request_params={len(request)} "
-        f"request_keys={sorted(request)} schema_chars={metrics['chars']} "
-        f"schema_properties={metrics['properties']} schema_required={metrics['required']} "
-        f"schema_optional={metrics['optional']} schema_union_nodes={metrics['union_nodes']} "
-        f"schema_defs={metrics['defs']}",
-        flush=True,
-    )
-
-
-def _print_anthropic_output_counts(*, role: AgentRole, output: dict[str, Any]) -> None:
-    intent = output.get("intent")
-    intent_keys = sorted(intent) if isinstance(intent, dict) else []
-    print(
-        "[obify.anthropic] "
-        f"role={role} stage=response response_params={len(output)} "
-        f"response_keys={sorted(output)} intent_params={len(intent_keys)} "
-        f"intent_keys={intent_keys}",
-        flush=True,
-    )
-
-
-def _request_schema(request: dict[str, Any]) -> dict[str, Any] | None:
-    output_config = request.get("output_config")
-    if not isinstance(output_config, dict):
-        return None
-    output_format = output_config.get("format")
-    if not isinstance(output_format, dict):
-        return None
-    schema = output_format.get("schema")
-    return schema if isinstance(schema, dict) else None
-
-
-def _schema_metrics(schema: dict[str, Any] | None) -> dict[str, int]:
-    if schema is None:
-        return {"chars": 0, "properties": 0, "required": 0, "optional": 0, "union_nodes": 0, "defs": 0}
-    required = _count_required(schema)
-    properties = _count_properties(schema)
-    return {
-        "chars": len(json.dumps(schema, ensure_ascii=False, default=str)),
-        "properties": properties,
-        "required": required,
-        "optional": max(0, properties - required),
-        "union_nodes": _count_union_nodes(schema),
-        "defs": len(schema.get("$defs") or {}),
-    }
-
-
-def _count_properties(value: object) -> int:
-    if isinstance(value, dict):
-        total = len(value.get("properties") or {})
-        return total + sum(_count_properties(item) for item in value.values())
-    if isinstance(value, list):
-        return sum(_count_properties(item) for item in value)
-    return 0
-
-
-def _count_required(value: object) -> int:
-    if isinstance(value, dict):
-        total = len(value.get("required") or ())
-        return total + sum(_count_required(item) for item in value.values())
-    if isinstance(value, list):
-        return sum(_count_required(item) for item in value)
-    return 0
-
-
-def _count_union_nodes(value: object) -> int:
-    if isinstance(value, dict):
-        total = int("anyOf" in value or "oneOf" in value or "allOf" in value)
-        return total + sum(_count_union_nodes(item) for item in value.values())
-    if isinstance(value, list):
-        return sum(_count_union_nodes(item) for item in value)
-    return 0
-
-
-
 def _response_json(response: object) -> dict[str, Any]:
     text = "".join(_text_from_block(block) for block in getattr(response, "content", ()))
     if not text.strip():
@@ -617,6 +545,47 @@ def _retry_after_sec(error: Exception) -> float | None:
     except (TypeError, ValueError):
         return None
     return None
+
+
+def _should_retry_batch_failure(error: Exception) -> bool:
+    metadata = getattr(error, "metadata", None)
+    if not isinstance(metadata, dict):
+        return False
+    return (
+        metadata.get("provider_execution_mode") == "batch"
+        and metadata.get("provider_delivery_status") == "accepted"
+        and metadata.get("provider_batch_result_type") == "errored"
+        and metadata.get("provider_batch_terminal_retryable") is True
+    )
+
+
+def _retryable_batch_result_error(error: dict[str, Any]) -> bool:
+    if not error:
+        return True
+    error_type = str(error.get("type") or "").strip().lower()
+    if not error_type:
+        return True
+    permanent_types = {
+        "invalid_request_error",
+        "authentication_error",
+        "permission_error",
+        "not_found_error",
+        "content_filter_error",
+        "policy_error",
+        "billing_error",
+    }
+    if error_type in permanent_types:
+        return False
+    retryable_types = {
+        "api_error",
+        "overloaded_error",
+        "rate_limit_error",
+        "timeout_error",
+        "server_error",
+        "internal_error",
+        "temporarily_unavailable",
+    }
+    return error_type in retryable_types
 
 
 def _mapping(value: object) -> dict[str, Any]:

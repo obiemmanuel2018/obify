@@ -8,7 +8,7 @@ from typing import Literal
 
 ContinuityLock = Literal["none", "soft", "high"]
 CharacterScope = Literal["channel", "episode", "generated", "generic"]
-CharacterStatus = Literal["draft", "needs_reference", "ready", "rejected"]
+CharacterStatus = Literal["draft", "needs_reference", "needs_review", "ready", "rejected", "stale"]
 CharacterSource = Literal[
     "manual",
     "configured",
@@ -21,6 +21,137 @@ CharacterSource = Literal[
 ]
 CharacterProminence = Literal["primary", "secondary", "background"]
 FaceVisibility = Literal["clear", "partial", "hidden", "none", "unknown"]
+CharacterEntityType = Literal[
+    "named_identity",
+    "recurring_role",
+    "anonymous_ensemble",
+    "generic_extra",
+]
+ContinuityMode = Literal["required", "preferred", "off"]
+CharacterReferenceType = Literal["identity", "look", "same_moment"]
+
+
+@dataclass(frozen=True)
+class CharacterIdentitySpec:
+    """Immutable, character-specific appearance facts used to create and verify identity."""
+
+    age_band: str | None = None
+    presentation: str | None = None
+    heritage: str | None = None
+    complexion: str | None = None
+    face_shape: str | None = None
+    eyes: str | None = None
+    brows: str | None = None
+    nose: str | None = None
+    hair: str | None = None
+    build: str | None = None
+    distinctive_markers: tuple[str, ...] = ()
+    avoid_similarity_to: tuple[str, ...] = ()
+
+    @property
+    def is_specific(self) -> bool:
+        values = (
+            self.age_band,
+            self.presentation,
+            self.complexion,
+            self.face_shape,
+            self.eyes,
+            self.brows,
+            self.nose,
+            self.hair,
+            self.build,
+        )
+        return sum(bool(value) for value in values) + len(self.distinctive_markers) >= 3
+
+
+@dataclass(frozen=True)
+class CharacterLook:
+    """Versioned wardrobe and mutable physical state for a continuity moment."""
+
+    look_id: str
+    character_id: str
+    wardrobe: str | None = None
+    hair_state: str | None = None
+    accessories: tuple[str, ...] = ()
+    physical_state: tuple[str, ...] = ()
+    moment_id: str | None = None
+    version: int = 1
+
+
+@dataclass(frozen=True)
+class EnsembleProfile:
+    """Population-level art direction that must not become a shared face identity."""
+
+    ensemble_id: str
+    age_mix: str = "varied ages"
+    presentation_mix: str = "varied presentation"
+    complexion_range: str | None = None
+    facial_variety: str = "clearly varied facial structures"
+    hair_variety: str = "varied hair textures and styles"
+    build_variety: str = "varied body builds"
+    wardrobe_range: str | None = None
+    era: str | None = None
+    forbidden_homogenization: tuple[str, ...] = (
+        "duplicate faces",
+        "cloned people",
+        "one repeated identity across the crowd",
+    )
+
+
+@dataclass(frozen=True)
+class CharacterReference:
+    """A fingerprinted and reviewable character reference candidate."""
+
+    reference_id: str
+    character_id: str
+    path: str
+    reference_type: CharacterReferenceType = "identity"
+    fingerprint: str | None = None
+    status: CharacterStatus = "needs_review"
+    look_id: str | None = None
+    moment_id: str | None = None
+    model: str | None = None
+    provider: str | None = None
+    attempt: int = 1
+    metadata: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class CharacterPlan:
+    """Typed canonical identities, looks, ensembles, and final shot appearances."""
+
+    characters: tuple["CharacterProfile", ...] = ()
+    looks: tuple[CharacterLook, ...] = ()
+    ensembles: tuple[EnsembleProfile, ...] = ()
+    appearances: tuple["CharacterAppearance", ...] = ()
+    schema_version: int = 2
+    metadata: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ContinuityQualityDecision:
+    """Multimodal review decision for a reference or generated shot."""
+
+    subject_id: str
+    subject_kind: Literal["reference", "shot"]
+    status: Literal["approved", "retry", "blocked", "needs_human_review"]
+    reason: str
+    character_ids: tuple[str, ...] = ()
+    repair_prompt: str | None = None
+    attempt: int = 1
+    checks: dict[str, object] = field(default_factory=dict)
+    metadata: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ContinuityQualityPlan:
+    """Auditable reference and shot continuity review with repair selections."""
+
+    decisions: tuple[ContinuityQualityDecision, ...] = ()
+    selected_asset_ids: dict[str, str] = field(default_factory=dict)
+    status: Literal["ready", "blocked", "disabled"] = "ready"
+    schema_version: int = 2
+    metadata: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -57,6 +188,10 @@ class CharacterProfile:
     version: int = 1
     reference_count: int = 1
     reference_styles: tuple[str, ...] = ()
+    entity_type: CharacterEntityType = "named_identity"
+    identity_spec: CharacterIdentitySpec | None = None
+    references: tuple[CharacterReference, ...] = ()
+    profile_fingerprint: str | None = None
 
 
 @dataclass(frozen=True)
@@ -80,6 +215,12 @@ class CharacterAppearance:
     prominence: CharacterProminence = "primary"
     face_visibility: FaceVisibility = "unknown"
     continuity_required: bool = True
+    entity_type: CharacterEntityType = "named_identity"
+    continuity_mode: ContinuityMode = "preferred"
+    look_id: str | None = None
+    moment_id: str | None = None
+    state_tags: tuple[str, ...] = ()
+    held_props: tuple[str, ...] = ()
     metadata: dict[str, object] = field(default_factory=dict)
 
 
@@ -92,6 +233,10 @@ class ContinuityBinding:
     lock: ContinuityLock
     reference_images: tuple[str, ...] = ()
     reference_set_ids: tuple[str, ...] = ()
+    required_reference_images: tuple[str, ...] = ()
+    reference_manifest: tuple[str, ...] = ()
+    delivered_reference_images: tuple[str, ...] = ()
+    dropped_reference_images: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

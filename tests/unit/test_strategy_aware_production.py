@@ -285,6 +285,55 @@ def test_bundled_planner_receives_and_preserves_selected_strategy(
     assert result.retention.metadata["strategy_opportunity_id"] == strategy.opportunity_id
 
 
+def test_bundled_planner_schema_complexity_falls_back_even_when_agents_block(
+    tmp_path: Path,
+) -> None:
+    class _SchemaComplexityAgent:
+        name = "schema_complexity_agent"
+        role = "plan_director"
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            raise RuntimeError("Anthropic Messages API failed: Schema is too complex.")
+
+    context = _context(tmp_path)
+    context.settings["agents"] = {"fallback_policy": "block"}
+    state = PipelineState(episode=EpisodePlan(episode_id="episode-001", title="Agent draft"))
+
+    result = PlanningBundleStage(
+        agents=AgentRegistry(agents={}).with_agent(_SchemaComplexityAgent())
+    ).run(context, state)
+
+    assert result.production_brief is None
+    diagnostic = result.artifacts["planning_bundle"]
+    assert diagnostic["status"] == "rejected"
+    assert diagnostic["fallback"] == "separate planning stages"
+    assert "Schema is too complex" in diagnostic["reason"]
+
+
+def test_bundled_planner_grammar_timeout_falls_back_even_when_agents_block(
+    tmp_path: Path,
+) -> None:
+    class _GrammarTimeoutAgent:
+        name = "grammar_timeout_agent"
+        role = "plan_director"
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            raise RuntimeError("Anthropic Messages API failed: Grammar compilation timed out.")
+
+    context = _context(tmp_path)
+    context.settings["agents"] = {"fallback_policy": "block"}
+    state = PipelineState(episode=EpisodePlan(episode_id="episode-001", title="Agent draft"))
+
+    result = PlanningBundleStage(
+        agents=AgentRegistry(agents={}).with_agent(_GrammarTimeoutAgent())
+    ).run(context, state)
+
+    assert result.production_brief is None
+    diagnostic = result.artifacts["planning_bundle"]
+    assert diagnostic["status"] == "rejected"
+    assert diagnostic["fallback"] == "separate planning stages"
+    assert "Grammar compilation timed out" in diagnostic["reason"]
+
 def test_strategy_trace_review_reports_broken_consumer_as_advisory() -> None:
     strategy = _strategy()
     metadata = strategy_handoff_metadata(strategy)

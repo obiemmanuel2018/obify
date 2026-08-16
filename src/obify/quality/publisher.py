@@ -23,7 +23,9 @@ from obify.domain import (
     UploadChecklistItem,
 )
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.state import PipelineState
+from obify.quality.thumbnails import write_thumbnail_contact_sheet
 from obify.pipeline.strategy_handoff import (
     episode_strategy_from_state,
     episode_strategy_payload,
@@ -60,6 +62,9 @@ GENERIC_THUMBNAIL_OVERLAYS = {
     "THE TRUTH",
     "SHOCKING",
     "HIDDEN TRUTH",
+    "WHAT CHANGED",
+    "WHY NOW",
+    "STILL STUCK",
 }
 INCOMPLETE_OVERLAY_END_WORDS = {
     "A",
@@ -301,6 +306,7 @@ def _deterministic_publish_package(
             else None,
             "publish_platform": _publish_platform(publish_config),
             "publish_template": _publish_template_metadata(publish_config),
+            "agent_compliance": state.artifacts.get("agent_compliance"),
             **strategy_handoff_metadata(episode_strategy_from_state(state)),
         },
     )
@@ -364,8 +370,18 @@ def write_publish_handoff(
     upload_dir = context.project.dist_dir / "upload"
     upload_dir.mkdir(parents=True, exist_ok=True)
     thumbnail_path = _copy_selected_thumbnail(context, package, upload_dir)
+    contact_sheet_path = write_thumbnail_contact_sheet(context, package.thumbnail_candidates)
+    variant_paths = _write_packaging_variants(context, package, upload_dir)
     thumbnail_relative = (
         context.project.relative_path(thumbnail_path) if thumbnail_path is not None else None
+    )
+    package = replace(
+        package,
+        metadata={
+            **package.metadata,
+            "thumbnail_contact_sheet_path": context.project.relative_path(contact_sheet_path) if contact_sheet_path is not None else None,
+            "packaging_variant_paths": tuple(variant_paths),
+        },
     )
     markdown_path = upload_dir / "publish.md"
     upload_handoff_path = upload_dir / "upload-handoff.json"
@@ -383,6 +399,68 @@ def write_publish_handoff(
     return markdown_path, upload_handoff_path, thumbnail_path
 
 
+def _write_packaging_variants(
+    context: PipelineContext, package: PublishPackage, upload_dir: Path
+) -> tuple[str, ...]:
+    variants_dir = upload_dir / "variants"
+    paths: list[str] = []
+    thumbnails_by_concept = {
+        item.concept_id: item for item in package.thumbnail_candidates if item.concept_id
+    }
+    for index, candidate in enumerate(package.packaging_candidates, start=1):
+        thumbnail = thumbnails_by_concept.get(candidate.thumbnail.concept_id)
+        if thumbnail is None:
+            continue
+        source = context.project.resolve(thumbnail.path)
+        if not source.exists() or not source.is_file():
+            continue
+        variant_dir = variants_dir / f"{index:02d}-{candidate.candidate_id}"
+        variant_dir.mkdir(parents=True, exist_ok=True)
+        image_path = variant_dir / "thumbnail.png"
+        shutil.copyfile(source, image_path)
+        manifest_path = variant_dir / "package.json"
+        context.manifests.write_json(
+            manifest_path,
+            {
+                "candidate_id": candidate.candidate_id,
+                "selected": candidate.selected,
+                "status": candidate.status,
+                "title": candidate.title,
+                "thumbnail_path": context.project.relative_path(image_path),
+                "thumbnail": asdict(candidate.thumbnail),
+                "description_angle": candidate.viewer_promise,
+                "viewer_promise": candidate.viewer_promise,
+                "click_trigger": candidate.click_trigger,
+                "claim_support": candidate.claim_support,
+                "title_thumbnail_relationship": candidate.title_thumbnail_relationship,
+                "score": candidate.score,
+                "score_breakdown": candidate.score_breakdown,
+                "findings": candidate.findings,
+            },
+        )
+        paths.append(context.project.relative_path(manifest_path))
+    return tuple(paths)
+
+def _publish_package_ready(
+    package: PublishPackage, upload_thumbnail_path: str | None
+) -> bool:
+    if not all(item.passed for item in package.upload_checklist):
+        return False
+    if not (upload_thumbnail_path or package.selected_thumbnail_path):
+        return False
+    if not package.thumbnail_candidates or not any(
+        candidate.selected for candidate in package.thumbnail_candidates
+    ):
+        return False
+    report = package.metadata.get("thumbnail_quality_report")
+    if not isinstance(report, dict) or not report.get("candidates"):
+        return False
+    if package.metadata.get("packaging_visual_review_completed") is not True:
+        return False
+    if package.metadata.get("publisher_final_quality_ready") is False:
+        return False
+    return True
+
 def upload_handoff_payload(
     package: PublishPackage,
     *,
@@ -397,7 +475,7 @@ def upload_handoff_payload(
     return {
         "platform": platform,
         "episode_id": package.episode_id,
-        "ready_to_upload": all(item.passed for item in package.upload_checklist),
+        "ready_to_upload": _publish_package_ready(package, upload_thumbnail_path),
         "snippet": {
             "title": package.title,
             "description": package.description.rstrip(),
@@ -417,6 +495,7 @@ def upload_handoff_payload(
             "thumbnail_candidates": [
                 asdict(candidate) for candidate in package.thumbnail_candidates
             ],
+            "packaging_variants": [asdict(candidate) for candidate in package.packaging_candidates],
         },
         "checklist": [asdict(item) for item in package.upload_checklist],
         "metadata": {
@@ -445,6 +524,24 @@ def publish_markdown(package: PublishPackage, *, selected_thumbnail_path: str | 
         _publisher_status_text(package),
         "",
     ]
+    compliance = package.metadata.get("agent_compliance")
+    if isinstance(compliance, dict):
+        lines.extend(["## Agent Instruction Compliance", ""])
+        lines.append(
+            f"Status: {compliance.get('status', 'unknown')} "
+            f"(audited={compliance.get('audited_call_count', 0)}, "
+            f"risks={compliance.get('accepted_with_instruction_risk_count', 0)})"
+        )
+        risks = compliance.get("unresolved_risks")
+        if isinstance(risks, (list, tuple)):
+            for risk in risks[:5]:
+                if not isinstance(risk, dict):
+                    continue
+                lines.append(
+                    f"- {risk.get('agent_role') or risk.get('path')}: "
+                    f"{risk.get('compliance_summary') or 'accepted with instruction risk'}"
+                )
+        lines.append("")
     strategy = package.metadata.get("publisher_strategy")
     if isinstance(strategy, dict) and any(strategy.get(key) for key in strategy):
         lines.extend(["## Packaging Strategy", ""])
@@ -489,6 +586,21 @@ def publish_markdown(package: PublishPackage, *, selected_thumbnail_path: str | 
     lines.extend(["", "## Hashtags", ""])
     lines.append(" ".join(package.hashtags) if package.hashtags else "-")
     lines.extend(["", "## Pinned Comment", "", package.pinned_comment or "-"])
+    if package.packaging_candidates:
+        lines.extend(["", "## Packaging Finalists", ""])
+        for candidate in package.packaging_candidates:
+            marker = "SELECTED" if candidate.selected else "FINALIST"
+            lines.extend([
+                f"### {marker}: {candidate.title}",
+                "",
+                f"- Score: {candidate.score if candidate.score is not None else '-'}",
+                f"- Status: {candidate.status}",
+                f"- Promise: {candidate.viewer_promise or '-'}",
+                f"- Click trigger: {candidate.click_trigger or '-'}",
+                f"- Pairing: {candidate.title_thumbnail_relationship or '-'}",
+                f"- Rendered: {candidate.rendered_path or '-'}",
+                "",
+            ])
     if _section_count(package.description, "Chapters") == 0:
         lines.extend(["", "## Chapters", ""])
         if package.chapters:
@@ -607,6 +719,15 @@ def _agent_enhanced_package(
         publish_config = _publish_config(context)
         thumbnail_concept_target = _thumbnail_concept_target(publish_config)
         agent_input = _publisher_agent_input(context, state, package)
+        emit_stage_activity(
+            context,
+            stage=stage_name,
+            action="asking publisher",
+            subject="initial upload package",
+            progress="pass 1/2",
+            detail="title, description, and thumbnail concepts",
+            prefix="Upload Package",
+        )
         result = _run_publisher_agent(context, agents, agent_input)
     except Exception as exc:
         if publisher_role_enabled(context.settings):
@@ -630,6 +751,15 @@ def _agent_enhanced_package(
             intent,
             thumbnail_concept_target=thumbnail_concept_target,
         )
+        emit_stage_activity(
+            context,
+            stage=stage_name,
+            action="reviewing publisher response",
+            subject="initial upload package",
+            progress="pass 1/2",
+            detail=f"{len(intent_findings)} quality finding(s)",
+            prefix="Upload Package",
+        )
         _record_publisher_intent_artifact(
             context,
             result=result,
@@ -646,8 +776,17 @@ def _agent_enhanced_package(
                 original_result=result,
                 original_intent=intent,
                 findings=intent_findings,
+                stage_name=stage_name,
             )
             if repaired is not None:
+                emit_stage_activity(
+                    context,
+                    stage=stage_name,
+                    action="accepted publisher repair",
+                    subject=repaired.title,
+                    progress="pass 2/2",
+                    prefix="Upload Package",
+                )
                 return repaired
         updated = _apply_publisher_intent(
             package,
@@ -662,6 +801,14 @@ def _agent_enhanced_package(
             thumbnail_concept_target=thumbnail_concept_target,
         )
         if not _blocking_publisher_repair_findings(final_findings):
+            emit_stage_activity(
+                context,
+                stage=stage_name,
+                action="accepted publisher package",
+                subject=updated.title,
+                progress="pass 1/2",
+                prefix="Upload Package",
+            )
             return _package_with_metadata(
                 updated,
                 publisher_repair_status="not_required",
@@ -678,6 +825,14 @@ def _agent_enhanced_package(
             thumbnail_concept_target=thumbnail_concept_target,
         )
         if deterministic is not None:
+            emit_stage_activity(
+                context,
+                stage=stage_name,
+                action="applied deterministic repair",
+                subject=deterministic.title,
+                detail=f"{len(all_findings)} quality finding(s)",
+                prefix="Upload Package",
+            )
             return deterministic
         return _package_with_metadata(
             updated,
@@ -730,6 +885,9 @@ def _publisher_agent_input(
         prior_intent=prior_intent or asdict(package),
         constraints=(
             "return paste-ready YouTube upload copy",
+            "return exactly 12 complete packaging_candidates spanning human pressure, contradiction, hidden mechanism, dangerous object, transformation, and unanswered evidence",
+            "treat the working title as one candidate rather than the default winner",
+            "each packaging candidate must carry explicit claim support and an inseparable title-thumbnail relationship",
             "return viewer_promise, psychology_angle, click_trigger, title_thumbnail_pairing, ctr_risk, and ctr_risk_reason for audit metadata",
             "write public-facing copy for the viewer, not internal production notes",
             "act as a packaging psychologist: make the target viewer feel personally recognized without misleading them",
@@ -758,10 +916,20 @@ def _repair_publisher_intent(
     original_result: AgentResult,
     original_intent: dict[str, Any],
     findings: tuple[dict[str, str], ...],
+    stage_name: str,
 ) -> PublishPackage | None:
     publish_config = _publish_config(context)
     thumbnail_concept_target = _thumbnail_concept_target(publish_config)
     try:
+        emit_stage_activity(
+            context,
+            stage=stage_name,
+            action="asking publisher for repair",
+            subject=f"{len(findings)} quality finding(s)",
+            progress="pass 2/2",
+            detail="rewriting weak upload copy",
+            prefix="Upload Package",
+        )
         repair_result = _run_publisher_agent(
             context,
             agents,
@@ -780,6 +948,14 @@ def _repair_publisher_intent(
             required_keys=("title", "description", "thumbnail_concepts"),
         )
     except (AgentContractError, Exception):
+        emit_stage_activity(
+            context,
+            stage=stage_name,
+            action="publisher repair unavailable",
+            subject="using deterministic quality repair",
+            progress="pass 2/2",
+            prefix="Upload Package",
+        )
         return None
     repair_findings = _publisher_intent_quality_findings(
         repair_intent,
@@ -1753,6 +1929,9 @@ def _apply_publisher_intent(
     )
     metadata = {
         **package.metadata,
+        "publisher_packaging_candidates": tuple(
+            value for value in intent.get("packaging_candidates", ()) if isinstance(value, dict)
+        ),
         "phase": "phase_2_agent_polished_publish_pack",
         "publisher_used": True,
         "publisher_status": "applied",
@@ -1893,23 +2072,13 @@ def _supplemental_thumbnail_concepts(
     concepts: list[ThumbnailConcept] = []
 
     if strategy is None:
-        corpus = _clean_text(
-            " ".join(
-                value
-                for value in (
-                    title,
-                    state.retention.core_question if state.retention is not None else "",
-                    state.retention.opening_hook if state.retention is not None else "",
-                )
-                if value
-            )
-        ).casefold()
-        if any(term in corpus for term in ("salary", "money", "payday", "rent", "cost", "abroad")):
-            overlays = ("STILL TIGHT?", "WHERE DID IT GO?", "WHAT EATS IT?")
-        elif any(term in corpus for term in ("brook", "dry", "elijah")):
-            overlays = ("WHY DRY?", "WHAT CHANGED?", "WHY NOW?")
-        else:
-            overlays = ("WHAT CHANGED?", "WHY NOW?", "STILL STUCK?")
+        subject_words = [
+            word.upper().strip("?!.,:")
+            for word in title.split()
+            if len(word.strip("?!.,:")) > 3 and word.casefold() not in {"this", "that", "with", "from", "your", "their", "humanity"}
+        ]
+        anchor = " ".join(subject_words[:2]) or "THE EVIDENCE"
+        overlays = (anchor, f"{anchor} FIRST?", f"{anchor} EVIDENCE")
         for index, overlay in enumerate(overlays, start=1):
             moment = moments[(index - 1) % len(moments)] if moments else {}
             visual = moment.get("visual_moment") or moment.get("narration_pressure") or title
@@ -2365,12 +2534,11 @@ def _append_description_template_sections(
         lines.extend(f"{_timestamp(chapter.start_sec)} {chapter.label}" for chapter in chapters)
     if (
         template.get("include_sources", True)
-        and state.research is not None
-        and state.research.sources
+        and _public_sources(state)
         and not _description_has_section(lines, "Sources")
     ):
         lines.extend(["", "Sources:"])
-        for source in state.research.sources[:8]:
+        for source in _public_sources(state)[:8]:
             label = _clean_text(source.title or source.publisher or source.source_id)
             url = f" - {source.url}" if source.url else ""
             lines.append(f"- {label}{url}")
@@ -2391,6 +2559,28 @@ def _append_description_template_sections(
     if hashtags:
         lines.extend(["", " ".join(hashtags)])
 
+
+def _public_sources(state: PipelineState):
+    if state.research is None:
+        return ()
+    blocked_labels = (
+        "access denied",
+        "client challenge",
+        "checking your connection",
+        "just a moment",
+        "security check",
+        "scienceDirect",
+    )
+    result = []
+    for source in state.research.sources:
+        label = _clean_text(source.title or source.publisher or source.source_id)
+        lowered = label.casefold()
+        if not label or any(value.casefold() in lowered for value in blocked_labels):
+            continue
+        if not source.url:
+            continue
+        result.append(source)
+    return tuple(result)
 
 def _description_has_section(lines: list[str], heading: str) -> bool:
     target = heading.strip().lower().rstrip(":")
@@ -2604,7 +2794,9 @@ def _title_overlay_pair_is_strong(overlay: str, title: str) -> bool:
     if not overlay:
         return False
     overlay_lower = overlay.casefold()
-    if "?" in overlay or any(word in overlay_lower.split() for word in VIEWER_TENSION_WORDS):
+    if ("?" in overlay and overlay.rstrip("?") not in GENERIC_THUMBNAIL_OVERLAYS) or any(
+        word in overlay_lower.split() for word in VIEWER_TENSION_WORDS
+    ):
         return True
     title_words = {word for word in _normalized_overlay(title).casefold().split() if len(word) > 3}
     overlay_words = {word for word in overlay_lower.split() if len(word) > 3}
@@ -2938,14 +3130,7 @@ def _checklist(
             state.assembly.metadata.get("subtitle_status") if state.assembly else None,
         ),
         UploadChecklistItem("Title and description ready", True),
-        UploadChecklistItem(
-            "Thumbnail concept selected",
-            bool(
-                _thumbnail_concepts(
-                    state, title=state.episode.title if state.episode else "Episode"
-                )
-            ),
-        ),
+        UploadChecklistItem("Rendered thumbnail selected", False, "Generate and review real thumbnail candidates."),
     )
 
 

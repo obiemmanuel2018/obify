@@ -44,6 +44,9 @@ def build_script_quality_report(context: PipelineContext, state: PipelineState) 
     _closing_findings(findings, state)
     _retention_shape_findings(findings, state)
     _segment_findings(findings, state)
+    _text_integrity_findings(findings, state)
+    _claim_scale_findings(findings, state)
+    _narrative_progression_findings(findings, state)
     _research_findings(findings, state)
 
     status: ScriptQualityStatus = "approved"
@@ -132,6 +135,25 @@ def _opening_findings(findings: list[dict[str, Any]], state: PipelineState) -> N
                 "Rewrite the first segment so the spoken opening pays off the planned viewer question.",
                 segment_id=first.segment_id,
             )
+
+
+        if len(state.script.segments) >= 2:
+            later, later_overlap = max(
+                (
+                    (segment, _token_overlap(segment.text, state.retention.opening_hook))
+                    for segment in state.script.segments[1:]
+                ),
+                key=lambda item: item[1],
+            )
+            if later_overlap >= 3 and later_overlap >= overlap + 2:
+                _finding(
+                    findings,
+                    "error",
+                    "misplaced_opening_hook",
+                    "The planned cold open appears later in the script instead of in the first segment.",
+                    "Rewrite the first segment around the planned concrete hook and turn the later duplicate into escalation or the closing callback.",
+                    segment_id=later.segment_id,
+                )
 
 
 def _closing_findings(findings: list[dict[str, Any]], state: PipelineState) -> None:
@@ -244,6 +266,131 @@ def _segment_findings(findings: list[dict[str, Any]], state: PipelineState) -> N
             "Vary sentence openings so the narration does not feel templated.",
         )
 
+
+def _text_integrity_findings(findings: list[dict[str, Any]], state: PipelineState) -> None:
+    assert state.script is not None
+    values = (
+        state.script.title,
+        state.script.synopsis or "",
+        *(item.text for item in state.script.segments),
+    )
+    if any(
+        any(marker in value for marker in ("\ufeff", "ï»¿", "â€”", "â€™", "�"))
+        for value in values
+    ):
+        _finding(
+            findings,
+            "error",
+            "corrupt_text",
+            "Script contains BOM or mojibake characters.",
+            "Return clean UTF-8 text and remove duplicated encoding markers.",
+        )
+    synopsis = _clean(state.script.synopsis)
+    if synopsis and (
+        "create a " in synopsis.lower() or "## " in synopsis or "# " in synopsis
+    ):
+        _finding(
+            findings,
+            "warning",
+            "prompt_leaked_into_synopsis",
+            "The synopsis contains source-prompt or Markdown instructions.",
+            "Replace it with a concise audience-facing synopsis, not the episode brief.",
+        )
+
+
+_SCALE_CLAIM_PATTERN = re.compile(
+    r"\b(?:saved humanity|oldest\b[^.!?]{0,55}|first (?:in history|ever|human|food|system|surgery|city|currency)|everywhere humans|every culture|all (?:humans|cultures|societies|people))",
+    flags=re.IGNORECASE,
+)
+
+
+def _claim_scale_findings(findings: list[dict[str, Any]], state: PipelineState) -> None:
+    assert state.script is not None
+    claim_text = {
+        claim.claim_id: _normalize(claim.text)
+        for claim in (state.research.claims if state.research is not None else ())
+    }
+    title_match = _SCALE_CLAIM_PATTERN.search(state.script.title)
+    if title_match:
+        _finding(
+            findings,
+            "warning",
+            "unsupported_scale_claim",
+            f"Title contains a scale claim that requires direct evidence: '{title_match.group(0)}'.",
+            "Narrow or qualify the title unless the research explicitly proves the claim.",
+        )
+    for segment in state.script.segments:
+        match = _SCALE_CLAIM_PATTERN.search(segment.text)
+        if not match:
+            continue
+        phrase = _normalize(match.group(0))
+        bound_claims = tuple(
+            str(value) for value in segment.metadata.get("claim_ids", ())
+        )
+        supported = any(
+            claim_id in claim_text
+            and _token_overlap(phrase, claim_text[claim_id]) >= 2
+            for claim_id in bound_claims
+        )
+        if not supported:
+            _finding(
+                findings,
+                "warning",
+                "unsupported_scale_claim",
+                f"Narration contains an unsupported scale claim: '{match.group(0)}'.",
+                "Bind direct supporting evidence or rewrite the statement with narrower, honest scope.",
+                segment_id=segment.segment_id,
+            )
+
+
+def _narrative_progression_findings(
+    findings: list[dict[str, Any]], state: PipelineState
+) -> None:
+    assert state.script is not None
+    segments = state.script.segments
+    opening = " ".join(item.text for item in segments[: min(3, len(segments))])
+    if re.search(
+        r"\b(?:this is the story of|the answer is|built the first|what happened was)\b",
+        opening,
+        re.IGNORECASE,
+    ):
+        _finding(
+            findings,
+            "warning",
+            "premature_thesis",
+            "The opening stretch states the central explanation before the mystery has developed.",
+            "Keep the concrete question open and delay the full thesis until evidence and complications earn it.",
+            segment_id=segments[min(2, len(segments) - 1)].segment_id,
+        )
+    middle = segments[2:-2] if len(segments) > 6 else segments[1:-1]
+    lecture_markers = re.compile(
+        r"^\s*(?:archaeology|research|ethnobotanical|the evidence|the fact that|researchers call|now consider|this tells us)\b",
+        re.IGNORECASE,
+    )
+    lecture_count = sum(bool(lecture_markers.search(item.text)) for item in middle)
+    if middle and lecture_count / len(middle) >= 0.25:
+        _finding(
+            findings,
+            "warning",
+            "lecture_like_middle",
+            "Too much of the middle advances through academic explanation rather than dramatic turns.",
+            "Recast explanatory passages as evidence, complication, reversal, choice, or consequence.",
+        )
+    headings = [
+        _normalize(item.metadata.get("viewer_question"))
+        for item in segments
+        if _clean(item.metadata.get("viewer_question"))
+    ]
+    if headings and max(headings.count(value) for value in set(headings)) > max(
+        3, len(segments) // 3
+    ):
+        _finding(
+            findings,
+            "warning",
+            "repeated_retention_heading",
+            "One generic retention question is repeated across too many scenes.",
+            "Give scenes distinct questions or tensions that reflect their actual story purpose.",
+        )
 
 def _research_findings(findings: list[dict[str, Any]], state: PipelineState) -> None:
     if not _research_required(state):

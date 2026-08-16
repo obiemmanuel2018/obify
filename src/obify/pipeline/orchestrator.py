@@ -14,6 +14,10 @@ from obify.pipeline.stage_cache import (
     try_reuse_cached_stage,
 )
 from obify.pipeline.state import PipelineState
+from obify.quality.agent_compliance import (
+    build_agent_compliance_report,
+    write_agent_compliance_report,
+)
 
 
 @runtime_checkable
@@ -85,6 +89,22 @@ class PipelineOrchestrator:
                         stage_name=stage.name,
                         input_fingerprint=input_fingerprint,
                     )
+                compliance_report = build_agent_compliance_report(current)
+                if compliance_report["audited_call_count"]:
+                    current = current.with_artifact(
+                        "agent_compliance", compliance_report
+                    )
+                    if current.publish_package is not None:
+                        current = current.with_publish_package(
+                            replace(
+                                current.publish_package,
+                                metadata={
+                                    **current.publish_package.metadata,
+                                    "agent_compliance": compliance_report,
+                                },
+                            )
+                        )
+                    write_agent_compliance_report(context, compliance_report)
                 self.persistence.persist(
                     context,
                     current,

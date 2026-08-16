@@ -8,7 +8,15 @@ from pathlib import Path
 from typing import Any
 
 from obify.characters import load_character_registry
-from obify.domain import AssetPlan, CharacterProfile, CharacterRegistry, ContinuityBinding, ContinuityPlan
+from obify.domain import (
+    AssetPlan,
+    CharacterIdentitySpec,
+    CharacterProfile,
+    CharacterReference,
+    CharacterRegistry,
+    ContinuityBinding,
+    ContinuityPlan,
+)
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 from obify.quality.continuity_proof import build_continuity_proof_report
@@ -18,13 +26,12 @@ class ContinuityError(ValueError):
     """Raised when a production would violate an identity-continuity policy."""
 
 
-IDENTITY_ONLY_REFERENCE_RULE = (
-    "Character reference rule: use reference image(s) only for identity continuity "
-    "(face, hair, age, distinctive traits). Do not copy the reference outfit, outfit color, "
-    "pose, expression, gaze, lighting, background, or framing unless the prompt explicitly asks "
-    "for the exact outfit or same-moment continuity. Compose wardrobe, posture, hands, camera, "
-    "and emotion for this scene. Never show, redraw, collage, panel, grid, or pin the reference "
-    "image/sheet itself; panel/grid scenes may contain only requested scene content or abstract UI."
+CHARACTER_REFERENCE_RULE = (
+    "Character reference rule: use attached character image(s) only to preserve identity "
+    "(face, hair, age, facial geometry, build impression, and distinctive traits). The scene's "
+    "appearance contract controls wardrobe, dirt, injuries, props, pose, expression, gaze, lighting, "
+    "camera, and action. Never show, redraw, collage, panel, grid, or pin the reference image itself; "
+    "reference media are invisible production guides, not scene content."
 )
 
 
@@ -75,33 +82,72 @@ class ContinuityStage:
                 if profile is None:
                     raise ContinuityError(f"{request.request_id}: character {character_id!r} is not in the character registry")
                 profiles.append(profile)
-            lock = _highest_lock(tuple(profile.lock for profile in profiles))
-            reference_images = tuple(path for profile in profiles for path in profile.reference_images)
-            reference_set_ids = tuple(
-                profile.reference_set_id for profile in profiles if profile.reference_set_id is not None
-            )
-            missing_high_lock = tuple(
-                profile.character_id
+            cast = _cast_by_id(request.metadata)
+            managed_profiles = tuple(
+                profile
                 for profile in profiles
-                if profile.lock == "high" and (not profile.reference_images or profile.status == "rejected")
+                if _appearance_requires_reference(profile, cast.get(profile.character_id, {}))
             )
-            if missing_high_lock:
-                listed = ", ".join(character_ids)
+            lock = _highest_lock(tuple(profile.lock for profile in managed_profiles))
+            selected_references = tuple(
+                (profile, _references_for_appearance(profile))
+                for profile in managed_profiles
+            )
+            reference_images = tuple(
+                path
+                for _profile, identity_paths in selected_references
+                for path in identity_paths
+            )
+            reference_set_ids = tuple(
+                profile.reference_set_id
+                for profile in managed_profiles
+                if profile.reference_set_id is not None
+            )
+            missing_required = tuple(
+                profile.character_id
+                for profile, identity_paths in selected_references
+                if not identity_paths or profile.status != "ready"
+            )
+            if missing_required:
                 raise ContinuityError(
-                    f"{request.request_id}: high-lock character(s) {listed} require ready reference_images"
+                    f"{request.request_id}: continuity-managed character(s) "
+                    + ", ".join(missing_required)
+                    + " require ready reference_images that have been visually approved"
                 )
+            max_references = _max_reference_images(context.settings)
+            if len(reference_images) > max_references:
+                raise ContinuityError(
+                    f"{request.request_id}: provider capacity exceeded; requires "
+                    f"{len(reference_images)} character references "
+                    f"but the configured image provider supports {max_references}; reframe or split the shot"
+                )
+            reference_manifest_entries: list[str] = []
+            for profile, identity_paths in selected_references:
+                reference_manifest_entries.extend(
+                    f"Reference image {{index}} -> {profile.character_id}, identity only"
+                    for _path in identity_paths
+                )
+            reference_manifest = tuple(
+                entry.format(index=index)
+                for index, entry in enumerate(reference_manifest_entries, start=1)
+            )
             binding = ContinuityBinding(
                 request_id=request.request_id,
                 character_ids=character_ids,
                 lock=lock,
                 reference_images=reference_images,
                 reference_set_ids=reference_set_ids,
+                required_reference_images=reference_images,
+                reference_manifest=reference_manifest,
             )
             bindings.append(binding)
-            prompt = _prompt_with_identity_reference_rule(
+            prompt = _prompt_with_character_reference_rule(
                 request.prompt,
                 reference_images=reference_images,
             )
+            prompt = _prompt_with_character_appearance_contract(prompt, profiles, cast)
+            prompt = _prompt_with_reference_manifest(prompt, reference_manifest)
+            prompt = _prompt_with_ensemble_profiles(prompt, profiles)
             requests.append(
                 replace(
                     request,
@@ -112,24 +158,35 @@ class ContinuityStage:
                         "continuity_lock": lock,
                         "reference_images": reference_images,
                         "reference_set_ids": reference_set_ids,
+                        "required_reference_images": reference_images,
+                        "reference_manifest": reference_manifest,
                         "character_reference_images": {
-                            profile.character_id: profile.reference_images
-                            for profile in profiles
-                            if profile.reference_images
+                            profile.character_id: identity_paths
+                            for profile, identity_paths in selected_references
+                            if identity_paths
                         },
+                        "look_reference_images": {},
                         "character_reference_set_ids": {
                             profile.character_id: profile.reference_set_id
-                            for profile in profiles
+                            for profile in managed_profiles
                             if profile.reference_set_id is not None
                         },
                         "continuity_profile_sources": tuple(profile.source for profile in profiles),
                         "continuity_reference_ready": all(
-                            bool(profile.reference_images) and profile.status != "rejected"
+                            bool(identity_paths) and profile.status == "ready"
+                            for profile, identity_paths in selected_references
+                        ),
+                        "ensemble_profiles": tuple(
+                            _ensemble_payload(profile)
                             for profile in profiles
+                            if profile.entity_type == "anonymous_ensemble"
                         ),
                         "continuity_character_prominence": request.metadata.get("character_prominence", {}),
                         "continuity_face_visibility": request.metadata.get("character_face_visibility", {}),
-                        **_identity_reference_metadata(reference_images),
+                        "character_appearance_contract": _appearance_contract_payload(
+                            profiles, cast
+                        ),
+                        **_character_reference_metadata(reference_images),
                     },
                 )
             )
@@ -164,7 +221,12 @@ def _apply_existing_continuity_to_requests(state: PipelineState) -> PipelineStat
             continue
         bound_profiles = tuple(profiles[character_id] for character_id in binding.character_ids if character_id in profiles)
         reference_images = tuple(binding.reference_images)
-        prompt = _prompt_with_identity_reference_rule(request.prompt, reference_images=reference_images)
+        prompt = _prompt_with_character_reference_rule(request.prompt, reference_images=reference_images)
+        prompt = _prompt_with_character_appearance_contract(
+            prompt,
+            list(bound_profiles),
+            _cast_by_id(request.metadata),
+        )
         metadata = {
             **request.metadata,
             "character_ids": tuple(binding.character_ids),
@@ -188,7 +250,11 @@ def _apply_existing_continuity_to_requests(state: PipelineState) -> PipelineStat
             ),
             "continuity_character_prominence": request.metadata.get("character_prominence", {}),
             "continuity_face_visibility": request.metadata.get("character_face_visibility", {}),
-            **_identity_reference_metadata(reference_images),
+            "character_appearance_contract": _appearance_contract_payload(
+                list(bound_profiles),
+                _cast_by_id(request.metadata),
+            ),
+            **_character_reference_metadata(reference_images),
         }
         rebound = replace(request, prompt=prompt, metadata=metadata)
         changed = changed or rebound != request
@@ -219,13 +285,13 @@ def _highest_lock(locks: tuple[str, ...]) -> str:
     return max(locks, key=lambda lock: order[lock]) if locks else "none"
 
 
-def _prompt_with_identity_reference_rule(prompt: str | None, *, reference_images: tuple[str, ...]) -> str | None:
+def _prompt_with_character_reference_rule(prompt: str | None, *, reference_images: tuple[str, ...]) -> str | None:
     if not prompt or not reference_images:
         return prompt
     scene_prompt = _scene_prompt_without_reference_rules(prompt)
     if not scene_prompt:
-        return f"## Character Reference Rules\n{IDENTITY_ONLY_REFERENCE_RULE}"
-    return f"## Scene Prompt\n{scene_prompt}\n\n## Character Reference Rules\n{IDENTITY_ONLY_REFERENCE_RULE}"
+        return f"## Character Reference Rules\n{CHARACTER_REFERENCE_RULE}"
+    return f"## Scene Prompt\n{scene_prompt}\n\n## Character Reference Rules\n{CHARACTER_REFERENCE_RULE}"
 
 
 def _scene_prompt_without_reference_rules(prompt: str) -> str:
@@ -250,13 +316,65 @@ def _scene_prompt_without_reference_rules(prompt: str) -> str:
     return cleaned
 
 
-def _identity_reference_metadata(reference_images: tuple[str, ...]) -> dict[str, str]:
+def _character_reference_metadata(reference_images: tuple[str, ...]) -> dict[str, str]:
     if not reference_images:
         return {}
     return {
         "character_reference_mode": "identity_only",
-        "character_reference_rule": IDENTITY_ONLY_REFERENCE_RULE,
+        "character_reference_rule": CHARACTER_REFERENCE_RULE,
     }
+
+
+def _prompt_with_character_appearance_contract(
+    prompt: str | None,
+    profiles: list[CharacterProfile] | tuple[CharacterProfile, ...],
+    cast: dict[str, dict[str, Any]],
+) -> str | None:
+    payload = _appearance_contract_payload(profiles, cast)
+    if not prompt or not payload:
+        return prompt
+    lines = []
+    for item in payload:
+        details = [
+            f"{item['character_id']}: {item['entity_type']}",
+            f"prominence={item['prominence']}",
+            f"face_visibility={item['face_visibility']}",
+        ]
+        if item.get("look_id"):
+            details.append(f"look_id={item['look_id']}")
+        if item.get("moment_id"):
+            details.append(f"moment_id={item['moment_id']}")
+        if item.get("state_tags"):
+            details.append("state=" + ", ".join(item["state_tags"]))
+        if item.get("held_props"):
+            details.append("held_props=" + ", ".join(item["held_props"]))
+        lines.append("- " + "; ".join(details))
+    return prompt + "\n\n## Character Appearance Contract\n" + "\n".join(lines)
+
+
+def _appearance_contract_payload(
+    profiles: list[CharacterProfile] | tuple[CharacterProfile, ...],
+    cast: dict[str, dict[str, Any]],
+) -> tuple[dict[str, Any], ...]:
+    payload: list[dict[str, Any]] = []
+    for profile in profiles:
+        member = cast.get(profile.character_id, {})
+        if not member:
+            continue
+        payload.append(
+            {
+                "character_id": profile.character_id,
+                "entity_type": profile.entity_type,
+                "prominence": str(member.get("prominence") or "primary"),
+                "face_visibility": str(member.get("face_visibility") or "unknown"),
+                "continuity_mode": str(member.get("continuity_mode") or "preferred"),
+                "look_id": _optional_string(member.get("look_id")),
+                "moment_id": _optional_string(member.get("moment_id")),
+                "state_tags": _string_tuple(member.get("state_tags")),
+                "held_props": _string_tuple(member.get("held_props")),
+            }
+        )
+    return tuple(payload)
 
 
 def _production_character_registry(state: PipelineState, configured: CharacterRegistry) -> CharacterRegistry:
@@ -426,6 +544,41 @@ def _profile_from_character_reference_plan(raw: object) -> CharacterProfile | No
     traits = raw.get("traits") or ()
     if isinstance(traits, str):
         traits = (traits,)
+    identity_raw = raw.get("identity_spec")
+    identity_spec = None
+    if isinstance(identity_raw, dict):
+        identity_spec = CharacterIdentitySpec(
+            age_band=_optional_string(identity_raw.get("age_band")),
+            presentation=_optional_string(identity_raw.get("presentation")),
+            heritage=_optional_string(identity_raw.get("heritage")),
+            complexion=_optional_string(identity_raw.get("complexion")),
+            face_shape=_optional_string(identity_raw.get("face_shape")),
+            eyes=_optional_string(identity_raw.get("eyes")),
+            brows=_optional_string(identity_raw.get("brows")),
+            nose=_optional_string(identity_raw.get("nose")),
+            hair=_optional_string(identity_raw.get("hair")),
+            build=_optional_string(identity_raw.get("build")),
+            distinctive_markers=_string_tuple(identity_raw.get("distinctive_markers")),
+            avoid_similarity_to=_string_tuple(identity_raw.get("avoid_similarity_to")),
+        )
+    typed_references = tuple(
+        CharacterReference(
+            reference_id=str(item.get("reference_id") or f"{character_id}-reference-{index:02d}"),
+            character_id=str(item.get("character_id") or character_id),
+            path=str(item.get("path") or ""),
+            reference_type=str(item.get("reference_type") or "identity"),  # type: ignore[arg-type]
+            fingerprint=_optional_string(item.get("fingerprint")),
+            status=str(item.get("status") or "needs_review"),  # type: ignore[arg-type]
+            look_id=_optional_string(item.get("look_id")),
+            moment_id=_optional_string(item.get("moment_id")),
+            model=_optional_string(item.get("model")),
+            provider=_optional_string(item.get("provider")),
+            attempt=int(item.get("attempt") or 1),
+            metadata=dict(item.get("metadata") or {}),
+        )
+        for index, item in enumerate(raw.get("references") or (), start=1)
+        if isinstance(item, dict) and str(item.get("path") or "").strip()
+    )
     return CharacterProfile(
         character_id=character_id.strip(),
         scope=str(raw.get("scope") or "generated"),  # type: ignore[arg-type]
@@ -444,6 +597,127 @@ def _profile_from_character_reference_plan(raw: object) -> CharacterProfile | No
         version=int(raw.get("version") or 1),
         reference_count=int(raw.get("reference_count") or 1),
         reference_styles=tuple(str(value) for value in raw.get("reference_styles") or () if str(value).strip()),
+        entity_type=str(raw.get("entity_type") or "named_identity"),  # type: ignore[arg-type]
+        identity_spec=identity_spec,
+        references=typed_references,
+        profile_fingerprint=(
+            str(raw["profile_fingerprint"]) if raw.get("profile_fingerprint") else None
+        ),
+    )
+
+
+def _optional_string(value: object) -> str | None:
+    text = str(value).strip() if value is not None else ""
+    return text or None
+
+
+def _string_tuple(value: object) -> tuple[str, ...]:
+    if isinstance(value, str):
+        value = (value,)
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(str(item).strip() for item in value if str(item).strip())
+
+
+def _cast_by_id(metadata: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    raw = metadata.get("cast")
+    if not isinstance(raw, (list, tuple)):
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        entity_id = item.get("entity_id") or item.get("character_id")
+        if isinstance(entity_id, str) and entity_id.strip():
+            result[entity_id.strip()] = item
+    return result
+
+
+def _appearance_requires_reference(
+    profile: CharacterProfile, cast: dict[str, Any]
+) -> bool:
+    if profile.entity_type in {"anonymous_ensemble", "generic_extra"}:
+        return False
+    mode = str(cast.get("continuity_mode") or "preferred")
+    visibility = str(cast.get("face_visibility") or "unknown")
+    if mode == "off" or visibility in {"hidden", "none"}:
+        return False
+    return profile.lock in {"soft", "high"} or mode == "required"
+
+
+def _references_for_appearance(
+    profile: CharacterProfile,
+) -> tuple[str, ...]:
+    if not profile.references:
+        return tuple(profile.reference_images[:1])
+    return tuple(
+        item.path
+        for item in profile.references
+        if item.reference_type == "identity"
+        and item.status == "ready"
+        and Path(item.path).is_file()
+    )[:1]
+
+
+def _max_reference_images(settings: dict[str, Any]) -> int:
+    generation = settings.get("generation")
+    image = generation.get("image") if isinstance(generation, dict) else None
+    value = image.get("max_reference_images") if isinstance(image, dict) else None
+    return value if isinstance(value, int) and value > 0 else 3
+
+
+def _reference_owner(path: str, profiles: tuple[CharacterProfile, ...]) -> str:
+    return next(
+        (
+            profile.character_id
+            for profile in profiles
+            if path in profile.reference_images
+        ),
+        "unknown character",
+    )
+
+
+def _prompt_with_reference_manifest(
+    prompt: str | None, manifest: tuple[str, ...]
+) -> str | None:
+    if not prompt or not manifest:
+        return prompt
+    return prompt + "\n\n## Ordered Reference Manifest\n" + "\n".join(manifest)
+
+
+def _ensemble_payload(profile: CharacterProfile) -> dict[str, object]:
+    return {
+        "ensemble_id": profile.character_id,
+        "facial_variety": "clearly varied facial structures",
+        "hair_variety": "varied hair textures and styles",
+        "build_variety": "varied body builds",
+        "wardrobe_range": profile.wardrobe,
+        "era": profile.setting,
+        "forbidden": (
+            "duplicate faces",
+            "cloned people",
+            "named-character face leakage",
+        ),
+    }
+
+
+def _prompt_with_ensemble_profiles(
+    prompt: str | None, profiles: list[CharacterProfile]
+) -> str | None:
+    ensembles = tuple(
+        profile.character_id
+        for profile in profiles
+        if profile.entity_type == "anonymous_ensemble"
+    )
+    if not prompt or not ensembles:
+        return prompt
+    return (
+        prompt
+        + "\n\n## Ensemble Population Rules\n"
+        + "Anonymous ensemble(s) "
+        + ", ".join(ensembles)
+        + " must contain clearly different people: varied ages, facial structures, hair, and builds. "
+        "Do not repeat one face, clone a person, or copy any named character's identity into the crowd."
     )
 
 

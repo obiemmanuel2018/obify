@@ -16,10 +16,15 @@ from obify.pipeline.stages import (
     BriefResearchStage,
     CharacterPlanningStage,
     CharacterReferenceStage,
+    CharacterReferenceQualityStage,
     ChannelStrategyStage,
     ClipPlanningStage,
     PlaceholderAssetProvider,
     ContinuityStage,
+    ContinuityQualityStage,
+    SequencePlanningStage,
+    SequenceQualityStage,
+    SequenceMotionQualityStage,
     DepthMapStage,
     EditorialStage,
     EvidenceBinderStage,
@@ -53,6 +58,15 @@ from obify.pipeline.stages import (
 )
 from obify.research import ResearchProvider
 from obify.quality.visual_review import AgentVisualQualityReviewer, MetadataVisualQualityReviewer, VisualQualityReviewer
+from obify.quality.continuity_review import (
+    AgentContinuityReviewer,
+    ContinuityReviewer,
+    UnavailableContinuityReviewer,
+)
+from obify.quality.sequence_review import (
+    AgentSequenceReviewer,
+    UnavailableSequenceReviewer,
+)
 from obify.pipeline.state import PipelineState
 from obify.renderers.v2 import V2Renderer
 from obify.renderers.ffmpeg import FFmpegV2Renderer
@@ -91,6 +105,11 @@ class ProductionPipelineOptions:
     visual_quality_enabled: bool = True
     visual_repair_max_attempts: int = 1
     visual_quality_reviewer: VisualQualityReviewer | None = None
+    continuity_reviewer: ContinuityReviewer | None = None
+    continuity_quality_enabled: bool = True
+    enforce_continuity_quality: bool = True
+    character_reference_repair_max_attempts: int = 1
+    continuity_repair_max_attempts: int = 1
     progress: ProgressReporter | None = None
     progress_label: str = "run"
 
@@ -120,6 +139,18 @@ def build_production_stages(
         if options.agents is not None and options.agents.get("quality_reviewer") is not None
         else MetadataVisualQualityReviewer()
     )
+    continuity_reviewer = options.continuity_reviewer or (
+        AgentContinuityReviewer(options.agents)
+        if options.agents is not None
+        and options.agents.get("continuity_reviewer") is not None
+        else UnavailableContinuityReviewer()
+    )
+    sequence_reviewer = (
+        AgentSequenceReviewer(options.agents)
+        if options.agents is not None
+        and options.agents.get("sequence_reviewer") is not None
+        else UnavailableSequenceReviewer()
+    )
     renderers = _renderers_for_options(options)
     policy = _policy_for_options(options, renderers)
     readiness = options.readiness_policy
@@ -145,12 +176,31 @@ def build_production_stages(
         TimingStage(),
         ClipPlanningStage(agents=options.agents),
         VisualStage(agents=options.agents),
-        CharacterPlanningStage(),
+        CharacterPlanningStage(agents=options.agents),
+        SequencePlanningStage(agents=options.agents),
         CharacterReferenceStage(provider=asset_provider),
+        CharacterReferenceQualityStage(
+            provider=asset_provider,
+            reviewer=continuity_reviewer,
+            enabled=options.continuity_quality_enabled,
+            enforce=options.enforce_continuity_quality,
+            max_repair_attempts=options.character_reference_repair_max_attempts,
+        ),
         ContinuityStage(),
         SoundStage(agents=options.agents),
         AssetDecisionStage(),
-        AssetStage(provider=asset_provider),
+        AssetStage(provider=asset_provider, packaging_agents=options.agents),
+        ContinuityQualityStage(
+            provider=asset_provider,
+            reviewer=continuity_reviewer,
+            enabled=options.continuity_quality_enabled,
+            enforce=options.enforce_continuity_quality,
+            max_repair_attempts=options.continuity_repair_max_attempts,
+        ),
+        SequenceQualityStage(
+            provider=asset_provider,
+            reviewer=sequence_reviewer,
+        ),
         VisualQualityStage(reviewer=visual_quality_reviewer, enabled=options.visual_quality_enabled),
         VisualRepairStage(
             provider=asset_provider,
@@ -168,6 +218,7 @@ def build_production_stages(
             providers=options.motion_providers,
             execute=options.execute_render,
         ),
+        SequenceMotionQualityStage(reviewer=sequence_reviewer),
         MotionQualityStage(
             enabled=options.execute_render,
             enforce=options.execute_render,

@@ -21,6 +21,14 @@ from obify.app.niche_channel import (
     NicheRunOptions,
     create_channel_from_niche,
 )
+from obify.app.visual_presets import (
+    DEFAULT_VISUAL_PRESET,
+    DEFAULT_VISUAL_STRENGTH,
+    VISUAL_PRESET_IDS,
+    VISUAL_STRENGTHS,
+    visual_preset_choices,
+    visual_preset_label,
+)
 from obify.domain.niche_discovery import NicheAngle, NicheDiscoveryBrief, NicheDiscoveryReport
 from obify.intelligence.market.collection.scan import MarketScanError, MarketScanQuotaExceeded
 from obify.intelligence.market.collection.store import MarketStoreError
@@ -53,6 +61,19 @@ from obify.intelligence.youtube import PublicYouTubeApiError
 @click.option("--choose", default=None, help="Choose numbers or angle IDs, separated by commas.")
 @click.option("--channel-id", default=None, help="Create the selected channel in this folder.")
 @click.option("--name", "channel_name", default=None, help="Name for the selected channel.")
+@click.option(
+    "--visual-preset",
+    type=click.Choice(VISUAL_PRESET_IDS),
+    default=None,
+    help="Starting faceless YouTube visual format for created channels.",
+)
+@click.option(
+    "--visual-strength",
+    type=click.Choice(VISUAL_STRENGTHS),
+    default=DEFAULT_VISUAL_STRENGTH,
+    show_default=True,
+    help="How strongly Obify should lock the channel visual style.",
+)
 @click.option("--json", "as_json", is_flag=True, help="Return structured output without prompts.")
 @click.pass_context
 def new_channel_cmd(
@@ -67,6 +88,8 @@ def new_channel_cmd(
     choose: str | None,
     channel_id: str | None,
     channel_name: str | None,
+    visual_preset: str | None,
+    visual_strength: str,
     as_json: bool,
     refresh: bool,
     limit: int,
@@ -192,7 +215,12 @@ def new_channel_cmd(
         if not as_json:
             name = click.prompt(f"Channel name for {angle.name}", default=name)
             folder = click.prompt("Channel folder", default=_slug(name))
+            if visual_preset is None:
+                visual_preset = _prompt_visual_preset()
+                visual_strength = _prompt_visual_strength(visual_strength)
             should_create = click.confirm("Create this channel now?", default=True)
+        else:
+            visual_preset = visual_preset or DEFAULT_VISUAL_PRESET
         if should_create:
             try:
                 creation = create_channel_from_niche(
@@ -201,6 +229,8 @@ def new_channel_cmd(
                     angle_id=angle.angle_id,
                     channel_id=folder or _slug(name),
                     channel_name=name,
+                    visual_preset=visual_preset,
+                    visual_strength=visual_strength,
                 )
             except (NicheChannelError, OSError, UnicodeError, ValueError) as exc:
                 raise click.ClickException(str(exc)) from exc
@@ -218,6 +248,7 @@ def new_channel_cmd(
                 click.echo(
                     f"market profile: {creation.channel_path / 'strategy' / 'market-profile.yaml'}"
                 )
+                click.echo(f"visual preset: {visual_preset_label(visual_preset)}")
                 click.echo(f"next: obify next-video {creation.channel_id}")
 
     if as_json:
@@ -242,6 +273,36 @@ def new_channel_cmd(
     elif not creations:
         click.echo("No channel was created. Your niche recommendations are saved for later.")
 
+def _prompt_visual_preset() -> str:
+    console = Console(file=click.get_text_stream("stdout"), highlight=False)
+    console.print()
+    console.print(Text("Pick a starting visual format", style="bold"))
+    choices = visual_preset_choices()
+    for number, preset in enumerate(choices, start=1):
+        default = " (default)" if preset.preset_id == DEFAULT_VISUAL_PRESET else ""
+        console.print(f"{number}. {preset.label}{default} - {preset.description}")
+    selected = click.prompt(
+        "Visual format",
+        default=str(VISUAL_PRESET_IDS.index(DEFAULT_VISUAL_PRESET) + 1),
+        show_default=False,
+    ).strip()
+    if selected.isdigit():
+        index = int(selected)
+        if 1 <= index <= len(choices):
+            return choices[index - 1].preset_id
+    normalized = selected.strip().lower().replace("-", "_")
+    if normalized in VISUAL_PRESET_IDS:
+        return normalized
+    raise click.ClickException("Choose a visual format number or preset id from the displayed list.")
+
+
+def _prompt_visual_strength(default: str) -> str:
+    return click.prompt(
+        "Style lock",
+        default=default,
+        type=click.Choice(VISUAL_STRENGTHS),
+        show_choices=True,
+    )
 
 def _creator_choices(report: NicheDiscoveryReport) -> tuple[NicheAngle, ...]:
     ordered_ids = tuple(

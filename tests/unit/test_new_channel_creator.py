@@ -41,7 +41,7 @@ def test_new_channel_guides_selection_and_creates_complete_scaffold(
             "--audience",
             "working adults",
         ],
-        input="1\n\n\ny\n",
+        input="1\n\n\n\n\ny\n",
     )
 
     assert result.exit_code == 0, result.output
@@ -68,6 +68,8 @@ def test_new_channel_guides_selection_and_creates_complete_scaffold(
     )
     assert config["audience"] == "workers recovering from costly money mistakes"
     assert config["agents"]["roles"]["niche_strategist"] is True
+    assert config["visual_identity"]["preset"] == "stick_figure_lecture"
+    assert config["visual_identity"]["strength"] == "balanced"
     assert strategy["channel_promise"].startswith("Help workers recover")
     assert profile["niche"] == "financial recovery after common money mistakes"
     assert origin["angle_id"] == "money-recovery"
@@ -127,8 +129,10 @@ def test_new_channel_json_is_prompt_free_and_can_create_by_angle_id(
     assert payload["selected_angle_id"] == "hidden-costs"
     assert payload["channel_path"].endswith("hidden-cost-desk")
     assert "Developing distinct channel directions" not in result.output
-    assert (tmp_path / "channels" / "hidden-cost-desk" / "channel.yaml").exists()
-
+    channel_config = yaml.safe_load(
+        (tmp_path / "channels" / "hidden-cost-desk" / "channel.yaml").read_text(encoding="utf-8")
+    )
+    assert channel_config["visual_identity"]["preset"] == "stick_figure_lecture"
 
 def test_new_channel_refuses_existing_channel(
     tmp_path: Path,
@@ -235,7 +239,7 @@ def test_new_channel_show_more_can_create_multiple_selected_scaffolds(
             "--audience",
             "working adults",
         ],
-        input="more\n1,4\n\n\ny\n\n\ny\n",
+        input="more\n1,4\n\n\n\n\ny\n\n\ny\n",
     )
 
     assert result.exit_code == 0, result.output

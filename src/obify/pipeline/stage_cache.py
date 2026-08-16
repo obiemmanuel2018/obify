@@ -5,6 +5,7 @@ import json
 from dataclasses import asdict, fields, is_dataclass, replace
 from typing import Any
 
+from obify.agents.compliance import compliance_runtime_fingerprint
 from obify.domain import AssetPlan, AssetRequest
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.persistence import PipelineRehydrationError, load_state_from_plans
@@ -15,10 +16,11 @@ STAGE_CACHE_SCHEMA_VERSION = 1
 
 STAGE_OUTPUT_ATTRS: dict[str, tuple[str, ...]] = {
     "planning_bundle": ("episode", "production_brief", "retention", "editorial"),
-    "production_brief": ("production_brief", "research"),
+    "production_brief": ("production_brief",),
     "retention": ("retention",),
     "editorial": ("episode", "editorial"),
     "script": ("episode", "script"),
+    "script_quality": ("script",),
     "voiceover_direction": ("script", "voiceover_chunks"),
     "visual_quality": ("visual_quality",),
     "review": ("review",),
@@ -30,6 +32,7 @@ STAGE_PRIMARY_ATTR: dict[str, str] = {
     "retention": "retention",
     "editorial": "editorial",
     "script": "script",
+    "script_quality": "script",
     "voiceover_direction": "voiceover_chunks",
     "visual_quality": "visual_quality",
     "review": "review",
@@ -41,6 +44,7 @@ STAGE_INPUT_ATTRS: dict[str, tuple[str, ...]] = {
     "retention": ("episode", "production_brief", "research"),
     "editorial": ("production_brief", "research", "retention"),
     "script": ("episode", "production_brief", "research", "retention", "editorial"),
+    "script_quality": ("script",),
     "voiceover_direction": ("script",),
     "visual_quality": ("assets",),
     "review": (
@@ -62,6 +66,11 @@ STAGE_INPUT_ATTRS: dict[str, tuple[str, ...]] = {
         "publish_package",
     ),
 }
+
+STAGE_OUTPUT_ARTIFACTS: dict[str, tuple[str, ...]] = {
+    "script_quality": ("script_quality",),
+}
+
 
 ASSET_REQUEST_STAGE_INPUT_ATTRS: dict[str, tuple[str, ...]] = {
     "visual": ("episode", "production_brief", "scenes", "timing", "clips"),
@@ -100,6 +109,7 @@ def state_attrs_stage_cache_fingerprint(
     payload = {
         "schema": STAGE_CACHE_SCHEMA_VERSION,
         "stage": stage_name,
+        "agent_runtime": compliance_runtime_fingerprint(),
         "episode_id": context.episode_id,
         "settings": context.settings,
         "extra": extra or {},
@@ -126,18 +136,29 @@ def try_reuse_cached_stage(
         persisted = load_state_from_plans(context)
     except (PipelineRehydrationError, OSError, ValueError, json.JSONDecodeError):
         return state, False
-    primary = getattr(persisted, STAGE_PRIMARY_ATTR[stage_name])
-    if primary is None:
+    expected_outputs = {
+        attr: getattr(persisted, attr)
+        for attr in STAGE_OUTPUT_ATTRS[stage_name]
+    }
+    expected_artifacts = {
+        name: persisted.artifacts.get(name)
+        for name in STAGE_OUTPUT_ARTIFACTS.get(stage_name, ())
+    }
+    if any(value is None for value in expected_outputs.values()) or any(
+        value is None for value in expected_artifacts.values()
+    ):
         return state, False
+    primary = expected_outputs[STAGE_PRIMARY_ATTR[stage_name]]
     cached_fingerprint = _cached_fingerprint(primary)
     updated = state
     reused: list[str] = []
-    for attr in STAGE_OUTPUT_ATTRS[stage_name]:
-        value = getattr(persisted, attr)
-        if value is None:
-            continue
+    for attr, value in expected_outputs.items():
         updated = _state_with_attr(updated, attr, value)
         reused.append(attr)
+    reused_artifacts: list[str] = []
+    for name, value in expected_artifacts.items():
+        updated = updated.with_artifact(name, value)
+        reused_artifacts.append(name)
     return updated.with_artifact(
         f"{stage_name}_stage_cache",
         {
@@ -148,8 +169,10 @@ def try_reuse_cached_stage(
             "fingerprint_match": cached_fingerprint == input_fingerprint,
             "cache_policy": "reuse_existing_output",
             "attrs": tuple(reused),
+            "artifacts": tuple(reused_artifacts),
         },
     ), True
+
 
 
 def stamp_stage_cache_metadata(
@@ -182,6 +205,7 @@ def asset_request_stage_cache_fingerprint(
     payload = {
         "schema": STAGE_CACHE_SCHEMA_VERSION,
         "stage": stage_name,
+        "agent_runtime": compliance_runtime_fingerprint(),
         "episode_id": context.episode_id,
         "settings": _asset_request_cache_settings(context.settings, stage_name),
         "inputs": {

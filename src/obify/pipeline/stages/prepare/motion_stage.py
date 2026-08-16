@@ -7,7 +7,7 @@ import json
 import mimetypes
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Callable
 
 from obify.agents import AgentContractError, AgentInput, AgentMedia, AgentRegistry, validated_intent
 from obify.domain import AssetRef, Clip
@@ -155,15 +155,18 @@ class MotionStage:
                     or "subtle documentary motion"
                 ),
                 params=params,
-                metadata=_metadata_payload(
-                    scene_id=clip.scene_id,
-                    asset_path=asset.path,
-                    source_asset_kind=asset.kind,
-                    direction_source=direction.get("_source", "agent"),
-                    reason=direction.get("reason") or direction.get("camera_behavior"),
-                    preset=params.get("preset"),
-                    output_spec=output_spec,
-                ),
+                metadata={
+                    **_metadata_payload(
+                        scene_id=clip.scene_id,
+                        asset_path=asset.path,
+                        source_asset_kind=asset.kind,
+                        direction_source=direction.get("_source", "agent"),
+                        reason=direction.get("reason") or direction.get("camera_behavior"),
+                        preset=params.get("preset"),
+                        output_spec=output_spec,
+                    ),
+                    **_sequence_motion_metadata(asset, capabilities),
+                },
             )
             motion_clips.append(motion_clip)
             requests.append(
@@ -181,6 +184,7 @@ class MotionStage:
                         "clip_start_sec": motion_clip.start_sec,
                         "clip_end_sec": motion_clip.end_sec,
                         "output_spec": output_spec,
+                        **_sequence_motion_metadata(asset, capabilities),
                     },
                 )
             )
@@ -212,6 +216,39 @@ class MotionStage:
                 },
             )
         )
+
+
+def _sequence_motion_metadata(
+    asset: AssetRef, capabilities: MotionProviderCapabilities
+) -> dict[str, Any]:
+    strategy = asset.metadata.get("sequence_execution_strategy")
+    if strategy == "video_chain" and not capabilities.supports_action_generation:
+        strategy = "still_chain"
+    keys = (
+        "sequence_id",
+        "sequence_type",
+        "sequence_order",
+        "sequence_predecessor_clip_id",
+        "sequence_predecessor_request_id",
+        "sequence_fingerprint",
+        "sequence_action_delta",
+    )
+    payload = {
+        key: asset.metadata[key]
+        for key in keys
+        if key in asset.metadata
+    }
+    if strategy:
+        payload["sequence_execution_strategy"] = strategy
+    payload["sequence_provider_capabilities"] = {
+        "supports_first_frame": capabilities.supports_first_frame,
+        "supports_last_frame": capabilities.supports_last_frame,
+        "supports_video_extension": capabilities.supports_video_extension,
+        "supports_reference_images": capabilities.supports_reference_images,
+        "supports_action_generation": capabilities.supports_action_generation,
+        "supports_final_frame_extraction": capabilities.supports_final_frame_extraction,
+    }
+    return payload
 
 
 def _assets_by_clip(assets: tuple[AssetRef, ...]) -> dict[str, tuple[AssetRef, ...]]:
@@ -284,29 +321,8 @@ def _motion_directions(
     batch_size = _motion_director_batch_size(context)
     batches = _clip_batches(tuple(pending), batch_size)
     max_workers = _motion_director_parallelism(context, batch_count=len(batches))
-    if max_workers <= 1:
-        batch_results = tuple(
-            _run_motion_direction_batch(
-                context,
-                agents,
-                batch=batch,
-                batch_index=batch_index,
-                batch_count=len(batches),
-                assets_by_clip=assets_by_clip,
-                capabilities=capabilities,
-            )
-            for batch_index, batch in enumerate(batches, start=1)
-        )
-    else:
-        batch_results = _run_parallel_motion_direction_batches(
-            context,
-            agents,
-            batches=batches,
-            max_workers=max_workers,
-            assets_by_clip=assets_by_clip,
-            capabilities=capabilities,
-        )
-    for batch, batch_directions in zip(batches, batch_results):
+
+    def cache_batch(batch: tuple[Clip, ...], batch_directions: dict[str, dict[str, Any]]) -> None:
         directions.update(batch_directions)
         for clip in batch:
             direction = directions.get(clip.clip_id)
@@ -318,6 +334,33 @@ def _motion_directions(
                     capabilities=capabilities,
                     direction=direction,
                 )
+
+    if max_workers <= 1:
+        for batch_index, batch in enumerate(batches, start=1):
+            cache_batch(
+                batch,
+                _run_motion_direction_batch(
+                    context,
+                    agents,
+                    batch=batch,
+                    batch_index=batch_index,
+                    batch_count=len(batches),
+                    assets_by_clip=assets_by_clip,
+                    capabilities=capabilities,
+                ),
+            )
+    else:
+        _run_parallel_motion_direction_batches(
+            context,
+            agents,
+            batches=batches,
+            max_workers=max_workers,
+            assets_by_clip=assets_by_clip,
+            capabilities=capabilities,
+            on_batch_result=lambda result_index, batch_directions: cache_batch(
+                batches[result_index], batch_directions
+            ),
+        )
     return directions
 
 
@@ -329,6 +372,7 @@ def _run_parallel_motion_direction_batches(
     max_workers: int,
     assets_by_clip: dict[str, tuple[AssetRef, ...]],
     capabilities: MotionProviderCapabilities,
+    on_batch_result: Callable[[int, dict[str, dict[str, Any]]], None] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], ...]:
     batch_count = len(batches)
     ordered_results: list[dict[str, dict[str, Any]] | None] = [None] * batch_count
@@ -367,13 +411,23 @@ def _run_parallel_motion_direction_batches(
             while in_flight:
                 done, _ = wait(tuple(in_flight), return_when=FIRST_COMPLETED)
                 completed: list[tuple[int, dict[str, dict[str, Any]]]] = []
+                first_error: BaseException | None = None
                 for future in sorted(done, key=in_flight.__getitem__):
                     result_index = in_flight[future]
-                    completed.append((result_index, future.result()))
+                    try:
+                        completed.append((result_index, future.result()))
+                    except (
+                        BaseException
+                    ) as exc:  # pragma: no cover - defensive around worker failures.
+                        first_error = first_error or exc
                 for future in done:
                     del in_flight[future]
                 for result_index, result in completed:
                     ordered_results[result_index] = result
+                    if on_batch_result is not None:
+                        on_batch_result(result_index, result)
+                if first_error is not None:
+                    raise first_error
                 for _ in completed:
                     submit_next()
         except Exception:
@@ -382,7 +436,9 @@ def _run_parallel_motion_direction_batches(
             raise
 
     if any(result is None for result in ordered_results):
-        raise MotionStageError("motion direction batch scheduling ended before all results completed")
+        raise MotionStageError(
+            "motion direction batch scheduling ended before all results completed"
+        )
     return tuple(result for result in ordered_results if result is not None)
 
 
@@ -776,7 +832,35 @@ def _motion_params(
         )
     if capabilities.provider_id != "depthflow":
         _apply_output_dimensions(params, output_spec=output_spec, asset=asset)
+    _apply_sequence_motion_prompt(params, capabilities=capabilities, asset=asset)
     return {key: value for key, value in params.items() if value not in (None, "", ())}
+
+
+def _apply_sequence_motion_prompt(
+    params: dict[str, Any],
+    *,
+    capabilities: MotionProviderCapabilities,
+    asset: AssetRef | None,
+) -> None:
+    if not capabilities.supports_prompts or asset is None:
+        return
+    if asset.metadata.get("sequence_execution_strategy") != "video_chain":
+        return
+    action_delta = str(asset.metadata.get("sequence_action_delta") or "").strip()
+    if not action_delta or not capabilities.supports_action_generation:
+        return
+    start_state = asset.metadata.get("sequence_start_state")
+    end_state = asset.metadata.get("sequence_end_state")
+    prompt = str(params.get("prompt") or "").strip()
+    sequence_prompt = "\n\n".join((
+        "## Sequential Action Continuity",
+        "Animate this as the next segment of the same physical event.",
+        f"Action delta: {action_delta}",
+        f"Start state: {json.dumps(start_state, sort_keys=True, default=str)}" if start_state else "",
+        f"End state: {json.dumps(end_state, sort_keys=True, default=str)}" if end_state else "",
+        "Preserve identity, wardrobe, props, object ownership, lighting, geography, eyelines, and screen direction.",
+    )).strip()
+    params["prompt"] = "\n\n".join(part for part in (prompt, sequence_prompt) if part)
 
 
 def _depthflow_motion_params(
@@ -929,6 +1013,12 @@ def _capability_payload(capabilities: MotionProviderCapabilities) -> dict[str, A
         "display_name": capabilities.display_name,
         "supports_prompts": capabilities.supports_prompts,
         "supports_negative_prompts": capabilities.supports_negative_prompts,
+        "supports_first_frame": capabilities.supports_first_frame,
+        "supports_last_frame": capabilities.supports_last_frame,
+        "supports_video_extension": capabilities.supports_video_extension,
+        "supports_reference_images": capabilities.supports_reference_images,
+        "supports_action_generation": capabilities.supports_action_generation,
+        "supports_final_frame_extraction": capabilities.supports_final_frame_extraction,
         "runs_locally": capabilities.runs_locally,
         "source_asset_kinds": capabilities.source_asset_kinds,
         "duration": {

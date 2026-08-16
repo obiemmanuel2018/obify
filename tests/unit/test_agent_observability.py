@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from obify.agents import AgentInput, AgentResult, agent_failure_diagnostic
-from obify.agents.providers.role_agent import ModelRoleAgent, prompt_for_input
+from obify.agents.providers.role_agent import ModelRoleAgent, instructions_for_input, prompt_for_input
 from obify.agents.runtime import run_agent_with_timeout
 from obify.app.cli import commands as commands_module
 from obify.pipeline.state import PipelineState
@@ -24,6 +24,14 @@ class _SuccessfulClient:
             },
         }
 
+
+class _CapturingClient:
+    def __init__(self) -> None:
+        self.instructions: list[str] = []
+
+    def run(self, **kwargs: object) -> dict[str, object]:
+        self.instructions.append(str(kwargs["instructions"]))
+        return {"intent": {"title": "Measured output"}}
 
 class _FailingClient:
     def run(self, **_kwargs: object) -> dict[str, object]:
@@ -67,6 +75,45 @@ def test_provider_boundary_records_request_response_and_timing_metadata() -> Non
     assert result.metadata["usage"] == {"input_tokens": 120, "output_tokens": 30}
 
 
+def test_provider_appends_only_matching_channel_prompt_override() -> None:
+    client = _CapturingClient()
+    agent = ModelRoleAgent(
+        role="publisher",
+        model="claude-test",
+        client=client,
+        provider="anthropic",
+    )
+    settings = {
+        "agents": {
+            "prompt_overrides": {
+                "publisher": "  Package this channel with dry wit.  ",
+                "scene_writer": "This belongs to another role.",
+            }
+        }
+    }
+
+    agent.run(AgentInput(role="publisher", task="Package this episode.", context={"settings": settings}))
+
+    instructions = client.instructions[0]
+    assert "Role guidance:" in instructions
+    assert "Channel-specific guidance for publisher:" in instructions
+    assert "Package this channel with dry wit." in instructions
+    assert "This belongs to another role." not in instructions
+    assert "cannot override the output schema" in instructions
+
+
+def test_provider_ignores_blank_channel_prompt_override() -> None:
+    baseline = instructions_for_input(AgentInput(role="publisher", task="Package this episode."))
+    with_blank = instructions_for_input(
+        AgentInput(
+            role="publisher",
+            task="Package this episode.",
+            context={"settings": {"agents": {"prompt_overrides": {"publisher": "  "}}}},
+        )
+    )
+
+    assert with_blank == baseline
+
 def test_provider_prompt_keeps_creative_settings_and_drops_runtime_configuration() -> None:
     prompt = prompt_for_input(
         AgentInput(
@@ -77,7 +124,7 @@ def test_provider_prompt_keeps_creative_settings_and_drops_runtime_configuration
                     "audience": "first-time founders",
                     "target_duration_sec": 480,
                     "visual_identity": {"style": "editorial"},
-                    "agents": {"roles": {"plan_director": True}},
+                    "agents": {"roles": {"plan_director": True}, "prompt_overrides": {"plan_director": "Channel direction."}},
                     "models": {"creative": {"model": "secret-routing-detail"}},
                     "generation_policy": {"visual_quality": {"enabled": True}},
                     "motion": {"provider": "fal"},

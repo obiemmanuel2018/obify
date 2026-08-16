@@ -36,6 +36,26 @@ class ThumbnailCandidate:
 
 
 @dataclass(frozen=True)
+class PackagingCandidate:
+    """One inseparable public title and thumbnail promise."""
+
+    candidate_id: str
+    title: str
+    thumbnail: ThumbnailConcept
+    viewer_promise: str = ""
+    click_trigger: str = ""
+    claim_support: str = ""
+    title_thumbnail_relationship: str = ""
+    angle: str | None = None
+    score: float | None = None
+    score_breakdown: dict[str, float] = field(default_factory=dict)
+    findings: tuple[str, ...] = ()
+    status: str = "ideated"
+    rendered_path: str | None = None
+    selected: bool = False
+
+
+@dataclass(frozen=True)
 class UploadChecklistItem:
     """One human upload checklist item."""
 
@@ -58,6 +78,7 @@ class PublishPackage:
     pinned_comment: str = ""
     thumbnail_concepts: tuple[ThumbnailConcept, ...] = ()
     thumbnail_candidates: tuple[ThumbnailCandidate, ...] = ()
+    packaging_candidates: tuple[PackagingCandidate, ...] = ()
     upload_checklist: tuple[UploadChecklistItem, ...] = ()
     final_video_path: str | None = None
     selected_thumbnail_path: str | None = None

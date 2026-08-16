@@ -9,6 +9,8 @@ from typing import Any
 
 import yaml
 
+from obify.agents.base import MODEL_BACKED_AGENT_ROLES
+
 
 @dataclass(frozen=True)
 class ProjectConfig:
@@ -51,8 +53,51 @@ def _read_yaml_mapping(path: Path) -> dict[str, Any]:
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: top-level must be a mapping")
+    _validate_prompt_overrides(raw, path=path)
     return raw
 
+
+def _validate_prompt_overrides(config: dict[str, Any], *, path: Path) -> None:
+    roots = (("agents", config), ("v2.agents", config.get("v2")))
+    for prefix, root in roots:
+        if not isinstance(root, dict):
+            continue
+        agents = root.get("agents")
+        if not isinstance(agents, dict):
+            continue
+        _validate_agent_compliance(agents, path=path, prefix=prefix)
+        if "prompt_overrides" not in agents:
+            continue
+        overrides = agents["prompt_overrides"]
+        field = f"{prefix}.prompt_overrides"
+        if not isinstance(overrides, dict):
+            raise ValueError(f"{path}: {field} must be a mapping")
+        for role, value in overrides.items():
+            if role not in MODEL_BACKED_AGENT_ROLES:
+                raise ValueError(f"{path}: {field}.{role} is not a model-backed agent prompt")
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{path}: {field}.{role} must be a string or null")
+
+
+def _validate_agent_compliance(
+    agents: dict[str, Any], *, path: Path, prefix: str
+) -> None:
+    if "compliance" not in agents:
+        return
+    compliance = agents["compliance"]
+    field = f"{prefix}.compliance"
+    if not isinstance(compliance, dict):
+        raise ValueError(f"{path}: {field} must be a mapping")
+    unknown = sorted(set(compliance) - {"mode"})
+    if unknown:
+        raise ValueError(
+            f"{path}: {field} contains unknown field(s): {', '.join(unknown)}"
+        )
+    mode = compliance.get("mode", "deterministic")
+    if mode not in {"off", "deterministic", "hybrid"}:
+        raise ValueError(
+            f"{path}: {field}.mode must be off, deterministic, or hybrid"
+        )
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged = dict(base)

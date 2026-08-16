@@ -75,58 +75,74 @@ class OpenAIResponsesClient:
         total_queue_wait_sec = 0.0
         total_poll_count = 0
         total_poll_retry_count = 0
+        background_retry_count = 0
         attempt_count = 2 if output_model is not None else 1
 
         for attempt in range(attempt_count):
-            request = _response_request(
-                role=role,
-                model=model,
-                prompt=current_prompt,
-                instructions=instructions,
-                temperature=temperature,
-                output_schema=output_schema,
-                media=media,
-                max_output_tokens=max_output_tokens,
-                background=self.durable_requests,
-            )
-            queue_started = time.perf_counter()
-            self._request_slots.acquire()
-            total_queue_wait_sec += time.perf_counter() - queue_started
-            started = time.perf_counter()
-            try:
-                response = client.responses.create(**request)
-                if self.durable_requests:
-                    response, poll_count, poll_retry_count = self._await_background_response(
-                        client,
-                        response,
-                        role=role,
-                    )
-                    total_poll_count += poll_count
-                    total_poll_retry_count += poll_retry_count
-            except (
-                Exception
-            ) as exc:  # pragma: no cover - integration behavior depends on SDK errors.
-                elapsed_sec = time.perf_counter() - started
-                error = (
-                    exc
-                    if isinstance(exc, OpenAIResponsesError)
-                    else OpenAIResponsesError(f"OpenAI Responses API failed for {role}: {exc}")
+            while True:
+                request = _response_request(
+                    role=role,
+                    model=model,
+                    prompt=current_prompt,
+                    instructions=instructions,
+                    temperature=temperature,
+                    output_schema=output_schema,
+                    media=media,
+                    max_output_tokens=max_output_tokens,
+                    background=self.durable_requests,
                 )
-                existing_metadata = getattr(error, "metadata", None)
-                error.metadata = {
-                    **_error_metadata(
-                        exc,
-                        total_api_latency_sec + elapsed_sec,
-                        queue_wait_sec=total_queue_wait_sec,
-                        structured_retry_count=attempt,
-                    ),
-                    **(existing_metadata if isinstance(existing_metadata, dict) else {}),
-                }
-                if error is exc:
-                    raise error
-                raise error from exc
-            finally:
-                self._request_slots.release()
+                queue_started = time.perf_counter()
+                self._request_slots.acquire()
+                total_queue_wait_sec += time.perf_counter() - queue_started
+                started = time.perf_counter()
+                try:
+                    response = client.responses.create(**request)
+                    if self.durable_requests:
+                        response, poll_count, poll_retry_count = self._await_background_response(
+                            client,
+                            response,
+                            role=role,
+                        )
+                        total_poll_count += poll_count
+                        total_poll_retry_count += poll_retry_count
+                except (
+                    Exception
+                ) as exc:  # pragma: no cover - integration behavior depends on SDK errors.
+                    elapsed_sec = time.perf_counter() - started
+                    error = (
+                        exc
+                        if isinstance(exc, OpenAIResponsesError)
+                        else OpenAIResponsesError(f"OpenAI Responses API failed for {role}: {exc}")
+                    )
+                    existing_metadata = getattr(error, "metadata", None)
+                    error.metadata = {
+                        **_error_metadata(
+                            exc,
+                            total_api_latency_sec + elapsed_sec,
+                            queue_wait_sec=total_queue_wait_sec,
+                            structured_retry_count=attempt,
+                        ),
+                        **(existing_metadata if isinstance(existing_metadata, dict) else {}),
+                        "provider_background_retry_count": background_retry_count,
+                    }
+                    if (
+                        _should_retry_background_failure(error)
+                        and background_retry_count < self.max_retries
+                    ):
+                        total_api_latency_sec += elapsed_sec
+                        total_poll_count += _int_metadata(error.metadata, "provider_poll_count")
+                        total_poll_retry_count += _int_metadata(
+                            error.metadata,
+                            "provider_poll_retry_count",
+                        )
+                        background_retry_count += 1
+                        continue
+                    if error is exc:
+                        raise error
+                    raise error from exc
+                finally:
+                    self._request_slots.release()
+                break
 
             total_api_latency_sec += time.perf_counter() - started
             try:
@@ -177,6 +193,7 @@ class OpenAIResponsesClient:
                 ),
                 "provider_poll_count": total_poll_count,
                 "provider_poll_retry_count": total_poll_retry_count,
+                "provider_background_retry_count": background_retry_count,
                 "provider_delivery_status": "confirmed",
             }
             return output
@@ -244,8 +261,10 @@ class OpenAIResponsesClient:
 
         status = getattr(response, "status", None)
         if status != "completed":
+            response_error = _mapping(getattr(response, "error", None))
             error = OpenAIResponsesError(
                 f"OpenAI background response {response_id} ended with status {status or 'unknown'}"
+                f"{_response_error_suffix(response_error)}"
             )
             error.metadata = {
                 **_response_metadata(response, 0.0),
@@ -254,6 +273,10 @@ class OpenAIResponsesClient:
                 "provider_execution_mode": "background",
                 "provider_poll_count": poll_count,
                 "provider_poll_retry_count": poll_retry_count,
+                "provider_terminal_retryable": _retryable_response_failure(response),
+                "provider_error_code": response_error.get("code"),
+                "provider_error_type": response_error.get("type"),
+                "provider_error_message": response_error.get("message"),
             }
             raise error
         return response, poll_count, poll_retry_count
@@ -462,13 +485,82 @@ def _retry_after_sec(error: Exception) -> float | None:
     return None
 
 
+def _should_retry_background_failure(error: Exception) -> bool:
+    metadata = getattr(error, "metadata", None)
+    if not isinstance(metadata, dict):
+        return False
+    return (
+        metadata.get("provider_execution_mode") == "background"
+        and metadata.get("provider_delivery_status") == "accepted"
+        and metadata.get("provider_response_status") == "failed"
+        and metadata.get("provider_terminal_retryable") is True
+    )
+
+
+def _retryable_response_failure(response: object) -> bool:
+    if getattr(response, "status", None) != "failed":
+        return False
+    response_error = _mapping(getattr(response, "error", None))
+    if not response_error:
+        return True
+    markers = {
+        str(response_error.get(key) or "").strip().lower()
+        for key in ("code", "type")
+        if str(response_error.get(key) or "").strip()
+    }
+    permanent_markers = {
+        "invalid_request_error",
+        "authentication_error",
+        "permission_error",
+        "not_found_error",
+        "content_filter",
+        "policy_violation",
+        "unsupported_value",
+        "context_length_exceeded",
+    }
+    if markers & permanent_markers:
+        return False
+    retryable_markers = {
+        "server_error",
+        "internal_error",
+        "rate_limit_error",
+        "temporarily_unavailable",
+        "timeout",
+        "overloaded_error",
+    }
+    return bool(markers & retryable_markers) or not markers
+
+
+def _response_error_suffix(error: dict[str, Any]) -> str:
+    if not error:
+        return ""
+    code_or_type = str(error.get("code") or error.get("type") or "").strip()
+    message = str(error.get("message") or "").strip()
+    if code_or_type and message:
+        return f": {code_or_type}: {message}"
+    if message:
+        return f": {message}"
+    if code_or_type:
+        return f": {code_or_type}"
+    return ""
+
+
+def _int_metadata(metadata: dict[str, Any], key: str) -> int:
+    value = metadata.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def _mapping(value: object) -> dict[str, Any]:
     if isinstance(value, dict):
         return dict(value)
     if hasattr(value, "model_dump"):
         dumped = value.model_dump(mode="json")  # type: ignore[attr-defined]
         return dict(dumped) if isinstance(dumped, dict) else {}
-    return {}
+    return {
+        key: getattr(value, key, None)
+        for key in ("code", "type", "message")
+        if getattr(value, key, None) is not None
+    }
 
 
 def _without_none(values: dict[str, Any]) -> dict[str, Any]:

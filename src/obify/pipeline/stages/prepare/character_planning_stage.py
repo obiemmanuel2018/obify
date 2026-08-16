@@ -1,15 +1,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import hashlib
+import re
 from typing import Any
 
+from obify.agents import AgentInput, AgentRegistry, validated_intent
 from obify.characters import character_registry_to_config, load_character_registry
 from obify.domain import (
     AssetPlan,
     AssetRequest,
     CharacterAppearance,
+    CharacterIdentitySpec,
+    CharacterLook,
+    CharacterPlan,
     CharacterProfile,
     CharacterRegistry,
+    EnsembleProfile,
 )
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
@@ -20,6 +27,7 @@ class CharacterPlanningStage:
     """Build the canonical cast and appearance map before reference generation."""
 
     name: str = "character_planning"
+    agents: AgentRegistry | None = None
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         configured = load_character_registry(
@@ -27,8 +35,26 @@ class CharacterPlanningStage:
             context.settings.get("characters"),
         )
         registry = _planned_registry(state, configured)
+        registry = _complete_identity_specs(registry)
+        registry = _character_directed_registry(
+            context, registry, configured=configured, agents=self.agents
+        )
+        _validate_identity_registry(registry)
         appearances = _character_appearances(state)
         state = _bind_appearances_to_asset_requests(state, appearances)
+        character_plan = CharacterPlan(
+            characters=registry.characters,
+            looks=_character_looks(registry, appearances),
+            ensembles=_ensemble_profiles(registry),
+            appearances=appearances,
+            metadata={
+                "character_count": len(registry.characters),
+                "ensemble_count": sum(
+                    profile.entity_type == "anonymous_ensemble"
+                    for profile in registry.characters
+                ),
+            },
+        )
         _store_registry_in_settings(context, registry)
         payload = {
             "characters": registry.characters,
@@ -51,9 +77,10 @@ class CharacterPlanningStage:
             context.cache.plan_artifact("character-appearances"),
             appearances_payload,
         )
-        return state.with_artifact("character_registry", payload).with_artifact(
-            "character_appearances",
-            appearances_payload,
+        return (
+            state.with_character_plan(character_plan)
+            .with_artifact("character_registry", payload)
+            .with_artifact("character_appearances", appearances_payload)
         )
 
 
@@ -102,6 +129,7 @@ def _bind_appearances_to_request(
     character_ids = tuple(dict.fromkeys(item.character_id for item in matched))
     prominence = {item.character_id: item.prominence for item in matched}
     face_visibility = {item.character_id: item.face_visibility for item in matched}
+    continuity_modes = {item.character_id: item.continuity_mode for item in matched}
     sources = tuple(
         dict.fromkeys(str(item.metadata.get("source") or "appearance") for item in matched)
     )
@@ -114,6 +142,8 @@ def _bind_appearances_to_request(
             "visible_characters": character_ids,
             "character_prominence": prominence,
             "character_face_visibility": face_visibility,
+            "character_continuity_modes": continuity_modes,
+            "cast": tuple(_appearance_cast_payload(item) for item in matched),
             "character_appearance_sources": sources,
         },
     )
@@ -163,6 +193,7 @@ def _character_occurrences(state: PipelineState) -> dict[str, dict[str, Any]]:
     if visual_requests:
         for request in visual_requests:
             for character_id in _metadata_character_ids(request.metadata):
+                cast_member = _cast_member(request.metadata, character_id)
                 _record_character(
                     occurrences,
                     character_id,
@@ -170,6 +201,12 @@ def _character_occurrences(state: PipelineState) -> dict[str, dict[str, Any]]:
                     scene_id=request.scene_id,
                     description=request.prompt,
                     metadata=request.metadata,
+                )
+                occurrences[character_id]["entity_type"] = cast_member.get(
+                    "entity_type", _default_entity_type(character_id)
+                )
+                occurrences[character_id]["continuity_mode"] = cast_member.get(
+                    "continuity_mode", "preferred"
                 )
         _enrich_final_cast_occurrences(state, occurrences)
         return occurrences
@@ -234,6 +271,9 @@ def _record_character(
             "wardrobe": None,
             "age": None,
             "setting": None,
+            "entity_type": _default_entity_type(character_id),
+            "identity_spec": None,
+            "continuity_mode": None,
         },
     )
     entry["count"] += 1
@@ -244,13 +284,21 @@ def _record_character(
         entry["descriptions"].append(str(description))
     for key in ("traits", "character_traits"):
         traits = metadata.get(key)
+        if isinstance(traits, dict):
+            traits = traits.get(character_id)
         if isinstance(traits, str):
             entry["traits"].add(traits)
         elif isinstance(traits, (list, tuple)):
             entry["traits"].update(str(value) for value in traits if str(value).strip())
     for key in ("wardrobe", "age", "setting"):
-        if entry[key] is None and metadata.get(key):
-            entry[key] = str(metadata[key])
+        raw_value = metadata.get(key)
+        if isinstance(raw_value, dict):
+            raw_value = raw_value.get(character_id)
+        if entry[key] is None and raw_value:
+            entry[key] = str(raw_value)
+    identity_specs = metadata.get("character_identity_specs")
+    if isinstance(identity_specs, dict) and isinstance(identity_specs.get(character_id), dict):
+        entry["identity_spec"] = identity_specs[character_id]
 
 
 def _enrich_final_cast_occurrences(
@@ -290,9 +338,25 @@ def _detected_profile(character_id: str, data: dict[str, Any]) -> CharacterProfi
     count = int(data["count"])
     scene_count = len(data["scene_ids"])
 
-    lock = "soft" if count > 1 or scene_count > 1 else "none"
-    scope = "generated" if lock != "none" else "generic"
-    description = next((item for item in data["descriptions"] if item), None)
+    entity_type = str(data.get("entity_type") or _default_entity_type(character_id))
+    is_ensemble = entity_type in {"anonymous_ensemble", "generic_extra"}
+    continuity_mode = data.get("continuity_mode")
+    lock = (
+        "none"
+        if is_ensemble
+        else "high"
+        if continuity_mode == "required"
+        else "soft"
+        if continuity_mode == "preferred"
+        else "none"
+        if continuity_mode == "off"
+        else "soft"
+        if count > 1 or scene_count > 1
+        else "none"
+    )
+    scope = "generic" if is_ensemble or lock == "none" else "generated"
+    identity_spec = _identity_spec(character_id, data)
+    description = _identity_description(character_id, identity_spec, entity_type)
     return CharacterProfile(
         character_id=character_id,
         scope=scope,  # type: ignore[arg-type]
@@ -307,6 +371,9 @@ def _detected_profile(character_id: str, data: dict[str, Any]) -> CharacterProfi
         source="detected",
         reference_count=1,
         reference_styles=(),
+        entity_type=entity_type,  # type: ignore[arg-type]
+        identity_spec=identity_spec,
+        profile_fingerprint=_profile_fingerprint(character_id, entity_type, identity_spec),
     )
 
 
@@ -316,14 +383,28 @@ def _character_appearances(state: PipelineState) -> tuple[CharacterAppearance, .
     if visual_requests:
         for request in visual_requests:
             for character_id in _metadata_character_ids(request.metadata):
+                cast_member = _cast_member(request.metadata, character_id)
                 appearances.append(
                     CharacterAppearance(
                         character_id=character_id,
                         scene_id=request.scene_id,
                         clip_id=_string_or_none(request.metadata.get("clip_id")),
                         request_id=request.request_id,
-                        prominence="primary",
-                        face_visibility=_face_visibility(request.metadata),
+                        prominence=str(cast_member.get("prominence") or "primary"),  # type: ignore[arg-type]
+                        face_visibility=str(
+                            cast_member.get("face_visibility") or _face_visibility(request.metadata)
+                        ),  # type: ignore[arg-type]
+                        continuity_required=cast_member.get("continuity_mode") == "required",
+                        entity_type=str(
+                            cast_member.get("entity_type") or _default_entity_type(character_id)
+                        ),  # type: ignore[arg-type]
+                        continuity_mode=str(
+                            cast_member.get("continuity_mode") or "preferred"
+                        ),  # type: ignore[arg-type]
+                        look_id=_string_or_none(cast_member.get("look_id")),
+                        moment_id=_string_or_none(cast_member.get("moment_id")),
+                        state_tags=_string_tuple(cast_member.get("state_tags")),
+                        held_props=_string_tuple(cast_member.get("held_props")),
                         metadata={"source": "asset_request", "kind": request.kind},
                     )
                 )
@@ -424,6 +505,195 @@ def _string_or_none(value: object) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
+def _string_tuple(value: object) -> tuple[str, ...]:
+    if isinstance(value, str):
+        return (value.strip(),) if value.strip() else ()
+    if isinstance(value, (list, tuple)):
+        return tuple(str(item).strip() for item in value if str(item).strip())
+    return ()
+
+
+def _cast_member(metadata: dict[str, Any], character_id: str) -> dict[str, Any]:
+    raw = metadata.get("cast")
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            entity_id = item.get("entity_id") or item.get("character_id")
+            if str(entity_id or "").strip() == character_id:
+                return item
+    return {
+        "entity_id": character_id,
+        "entity_type": _default_entity_type(character_id),
+        "prominence": "primary",
+        "face_visibility": _face_visibility(metadata),
+        "continuity_mode": (
+            "off" if _default_entity_type(character_id) == "anonymous_ensemble" else "preferred"
+        ),
+    }
+
+
+def _default_entity_type(character_id: str) -> str:
+    words = set(re.sub(r"[^a-z]+", " ", character_id.lower()).split())
+    collective = {
+        "group",
+        "crowd",
+        "audience",
+        "villagers",
+        "workers",
+        "soldiers",
+        "people",
+        "family",
+        "tribe",
+        "community",
+    }
+    return "anonymous_ensemble" if words & collective else "named_identity"
+
+
+def _identity_spec(character_id: str, data: dict[str, Any]) -> CharacterIdentitySpec | None:
+    if data.get("entity_type") in {"anonymous_ensemble", "generic_extra"}:
+        return None
+    raw = data.get("identity_spec")
+    if isinstance(raw, dict):
+        return CharacterIdentitySpec(
+            age_band=_string_or_none(raw.get("age_band") or data.get("age")),
+            presentation=_string_or_none(raw.get("presentation")),
+            heritage=_string_or_none(raw.get("heritage")),
+            complexion=_string_or_none(raw.get("complexion")),
+            face_shape=_string_or_none(raw.get("face_shape")),
+            eyes=_string_or_none(raw.get("eyes")),
+            brows=_string_or_none(raw.get("brows")),
+            nose=_string_or_none(raw.get("nose")),
+            hair=_string_or_none(raw.get("hair")),
+            build=_string_or_none(raw.get("build")),
+            distinctive_markers=_string_tuple(raw.get("distinctive_markers")),
+            avoid_similarity_to=_string_tuple(raw.get("avoid_similarity_to")),
+        )
+    digest = hashlib.sha256(character_id.encode("utf-8")).digest()
+    role = character_id.lower()
+    age_band = (
+        "child"
+        if any(token in role for token in ("child", "boy", "girl"))
+        else "older adult"
+        if any(token in role for token in ("elder", "old", "grand"))
+        else _string_or_none(data.get("age")) or "adult"
+    )
+    face_shapes = ("long angular face", "broad square face", "oval face", "round face")
+    noses = ("narrow straight nose", "broad low bridge", "slightly crooked nose", "short rounded nose")
+    hair = ("coarse dark hair", "wavy dark hair", "close-cropped textured hair", "thick tied-back hair")
+    markers = (
+        "small scar through the left eyebrow",
+        "subtle cheek dimple",
+        "high asymmetric hairline",
+        "faint mark beside the right eye",
+    )
+    if age_band == "older adult":
+        hair_value = "coarse grey-streaked hair"
+        marker = "deep age lines around the eyes"
+    elif age_band == "child":
+        hair_value = "soft cropped dark hair"
+        marker = "round youthful cheeks"
+    else:
+        hair_value = hair[digest[2] % len(hair)]
+        marker = markers[digest[3] % len(markers)]
+    return CharacterIdentitySpec(
+        age_band=age_band,
+        face_shape=face_shapes[digest[0] % len(face_shapes)],
+        nose=noses[digest[1] % len(noses)],
+        hair=hair_value,
+        build=("lean build", "sturdy build", "slender build")[digest[4] % 3],
+        distinctive_markers=(marker,),
+    )
+
+
+def _identity_description(
+    character_id: str, spec: CharacterIdentitySpec | None, entity_type: str
+) -> str:
+    if entity_type == "anonymous_ensemble":
+        return f"Anonymous ensemble {character_id}; varied people, never one repeated identity."
+    if spec is None:
+        return f"One-off background person {character_id}."
+    details = tuple(
+        value
+        for value in (
+            spec.age_band,
+            spec.presentation,
+            spec.complexion,
+            spec.face_shape,
+            spec.eyes,
+            spec.brows,
+            spec.nose,
+            spec.hair,
+            spec.build,
+            *spec.distinctive_markers,
+        )
+        if value
+    )
+    return f"Canonical identity for {character_id}: " + ", ".join(details) + "."
+
+
+def _profile_fingerprint(
+    character_id: str, entity_type: str, spec: CharacterIdentitySpec | None
+) -> str:
+    payload = "|".join(
+        (
+            "character-profile-v2",
+            character_id,
+            entity_type,
+            repr(spec),
+        )
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _appearance_cast_payload(item: CharacterAppearance) -> dict[str, object]:
+    return {
+        "entity_id": item.character_id,
+        "entity_type": item.entity_type,
+        "prominence": item.prominence,
+        "face_visibility": item.face_visibility,
+        "continuity_mode": item.continuity_mode,
+        "look_id": item.look_id,
+        "moment_id": item.moment_id,
+        "state_tags": item.state_tags,
+        "held_props": item.held_props,
+    }
+
+
+def _character_looks(
+    registry: CharacterRegistry, appearances: tuple[CharacterAppearance, ...]
+) -> tuple[CharacterLook, ...]:
+    profiles = {profile.character_id: profile for profile in registry.characters}
+    looks: dict[str, CharacterLook] = {}
+    for appearance in appearances:
+        if not appearance.look_id:
+            continue
+        profile = profiles.get(appearance.character_id)
+        looks.setdefault(
+            appearance.look_id,
+            CharacterLook(
+                look_id=appearance.look_id,
+                character_id=appearance.character_id,
+                wardrobe=profile.wardrobe if profile else None,
+                physical_state=appearance.state_tags,
+                moment_id=appearance.moment_id,
+            ),
+        )
+    return tuple(looks.values())
+
+
+def _ensemble_profiles(registry: CharacterRegistry) -> tuple[EnsembleProfile, ...]:
+    return tuple(
+        EnsembleProfile(
+            ensemble_id=profile.character_id,
+            wardrobe_range=profile.wardrobe,
+            era=profile.setting,
+        )
+        for profile in registry.characters
+        if profile.entity_type == "anonymous_ensemble"
+    )
+
+
 def _registry_metadata(
     registry: CharacterRegistry, configured: CharacterRegistry
 ) -> dict[str, object]:
@@ -449,4 +719,169 @@ def _character_ids_for_scope(registry: CharacterRegistry, scope: str) -> tuple[s
 
 
 def _store_registry_in_settings(context: PipelineContext, registry: CharacterRegistry) -> None:
-    context.settings["characters"] = character_registry_to_config(registry)
+    context.settings["characters"] = character_registry_to_config(registry)["characters"]
+
+
+def _character_directed_registry(
+    context: PipelineContext,
+    registry: CharacterRegistry,
+    *,
+    configured: CharacterRegistry,
+    agents: AgentRegistry | None,
+) -> CharacterRegistry:
+    agent = agents.get("character_director") if agents is not None else None
+    if agent is None:
+        return registry
+    configured_ids = {profile.character_id for profile in configured.characters}
+    result = agent.run(
+        AgentInput(
+            role="character_director",
+            task="Build distinct canonical character identities and classify ensembles.",
+            context={
+                "profiles": tuple(
+                    {
+                        "character_id": profile.character_id,
+                        "entity_type": profile.entity_type,
+                        "description": profile.description,
+                        "age": profile.age,
+                        "wardrobe": profile.wardrobe,
+                        "setting": profile.setting,
+                        "configured": profile.character_id in configured_ids,
+                    }
+                    for profile in registry.characters
+                )
+            },
+            constraints=(
+                "preserve configured identity facts",
+                "never classify a collective population as one identity",
+                "return visibly distinct identity specifications for recurring people",
+                "do not invent unsupported heritage or historical facts",
+            ),
+        )
+    )
+    intent = validated_intent(
+        result, role="character_director", required_keys=("profiles",)
+    )
+    raw_profiles = intent.get("profiles")
+    if not isinstance(raw_profiles, (list, tuple)):
+        return registry
+    directed = {
+        str(item.get("character_id") or "").strip(): item
+        for item in raw_profiles
+        if isinstance(item, dict) and str(item.get("character_id") or "").strip()
+    }
+    updated: list[CharacterProfile] = []
+    for profile in registry.characters:
+        if profile.character_id in configured_ids:
+            updated.append(profile)
+            continue
+        raw = directed.get(profile.character_id)
+        if raw is None:
+            updated.append(profile)
+            continue
+        entity_type = str(raw.get("entity_type") or profile.entity_type)
+        if _default_entity_type(profile.character_id) == "anonymous_ensemble":
+            entity_type = "anonymous_ensemble"
+        identity_raw = raw.get("identity_spec")
+        identity_spec = (
+            _identity_spec(profile.character_id, {
+                "entity_type": entity_type,
+                "identity_spec": identity_raw,
+                "age": profile.age,
+            })
+            if entity_type not in {"anonymous_ensemble", "generic_extra"}
+            else None
+        )
+        lock = "none" if entity_type in {"anonymous_ensemble", "generic_extra"} else profile.lock
+        updated.append(
+            replace(
+                profile,
+                entity_type=entity_type,  # type: ignore[arg-type]
+                lock=lock,  # type: ignore[arg-type]
+                scope="generic" if lock == "none" else profile.scope,
+                description=(
+                    str(raw.get("description")).strip()
+                    if raw.get("description")
+                    else _identity_description(profile.character_id, identity_spec, entity_type)
+                ),
+                identity_spec=identity_spec,
+                wardrobe=(
+                    str(raw.get("wardrobe")).strip()
+                    if raw.get("wardrobe")
+                    else profile.wardrobe
+                ),
+                setting=(
+                    str(raw.get("setting")).strip()
+                    if raw.get("setting")
+                    else profile.setting
+                ),
+                profile_fingerprint=_profile_fingerprint(
+                    profile.character_id, entity_type, identity_spec
+                ),
+            )
+        )
+    return CharacterRegistry(characters=tuple(updated))
+
+
+def _validate_identity_registry(registry: CharacterRegistry) -> None:
+    identities = tuple(
+        profile
+        for profile in registry.characters
+        if profile.entity_type in {"named_identity", "recurring_role"}
+        and profile.lock in {"soft", "high"}
+    )
+    incomplete = tuple(
+        profile.character_id
+        for profile in identities
+        if profile.identity_spec is None or not profile.identity_spec.is_specific
+    )
+    if incomplete:
+        raise ValueError(
+            "Recurring character identity specification is incomplete: "
+            + ", ".join(incomplete)
+        )
+    descriptions: dict[str, str] = {}
+    duplicates: list[str] = []
+    for profile in identities:
+        normalized = re.sub(r"\W+", " ", profile.description or "").strip().lower()
+        previous = descriptions.get(normalized)
+        if normalized and previous is not None:
+            duplicates.extend((previous, profile.character_id))
+        elif normalized:
+            descriptions[normalized] = profile.character_id
+    if duplicates:
+        raise ValueError(
+            "Recurring characters must not share the same identity description: "
+            + ", ".join(dict.fromkeys(duplicates))
+        )
+
+
+def _complete_identity_specs(registry: CharacterRegistry) -> CharacterRegistry:
+    profiles: list[CharacterProfile] = []
+    for profile in registry.characters:
+        if (
+            profile.entity_type in {"anonymous_ensemble", "generic_extra"}
+            or profile.lock == "none"
+            or profile.identity_spec is not None
+        ):
+            profiles.append(profile)
+            continue
+        spec = _identity_spec(
+            profile.character_id,
+            {
+                "entity_type": profile.entity_type,
+                "age": profile.age,
+            },
+        )
+        profiles.append(
+            replace(
+                profile,
+                identity_spec=spec,
+                description=profile.description
+                or _identity_description(profile.character_id, spec, profile.entity_type),
+                profile_fingerprint=_profile_fingerprint(
+                    profile.character_id, profile.entity_type, spec
+                ),
+            )
+        )
+    return CharacterRegistry(characters=tuple(profiles))

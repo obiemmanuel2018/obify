@@ -20,11 +20,28 @@ from obify.domain.channel_memory import (
 from obify.domain.clips import Clip, ClipPlan, VoiceoverAlignment, VoiceoverAlignmentSegment
 from obify.domain.continuity import (
     CharacterAppearance,
+    CharacterIdentitySpec,
+    CharacterLook,
+    CharacterPlan,
     CharacterProfile,
+    CharacterReference,
     CharacterRegistry,
     CharacterReferenceSet,
     ContinuityBinding,
     ContinuityPlan,
+    ContinuityQualityDecision,
+    ContinuityQualityPlan,
+    EnsembleProfile,
+)
+from obify.domain.sequence import (
+    ContinuityStateSnapshot,
+    FrameHandoff,
+    Sequence,
+    SequenceAnchor,
+    SequencePlan,
+    SequenceQualityDecision,
+    SequenceQualityPlan,
+    SequenceShot,
 )
 from obify.domain.decisions import AssetDecision, AssetDecisionPlan
 from obify.domain.editorial import EditorialBeat, EditorialPlan
@@ -95,6 +112,7 @@ from obify.domain.motion import (
 )
 from obify.domain.production import ProductionBrief
 from obify.domain.publish import (
+    PackagingCandidate,
     PublishChapter,
     PublishPackage,
     ThumbnailCandidate,
@@ -149,6 +167,10 @@ __all__ = [
     "AssetRequest",
     "CharacterProfile",
     "CharacterAppearance",
+    "CharacterIdentitySpec",
+    "CharacterLook",
+    "CharacterPlan",
+    "CharacterReference",
     "Clip",
     "ClipPlan",
     "CharacterRegistry",
@@ -156,6 +178,9 @@ __all__ = [
     "ChannelStrategy",
     "ContinuityBinding",
     "ContinuityPlan",
+    "ContinuityQualityDecision",
+    "ContinuityQualityPlan",
+    "ContinuityStateSnapshot",
     "CreativeExperiment",
     "CreativeVariant",
     "ExperimentCollection",
@@ -192,6 +217,8 @@ __all__ = [
     "EditorialBeat",
     "EditorialPlan",
     "EpisodePlan",
+    "EnsembleProfile",
+    "FrameHandoff",
     "EpisodePostmortem",
     "EvidenceRecord",
     "EpisodeStrategyBrief",
@@ -214,6 +241,7 @@ __all__ = [
     "OpportunityPreviewStatus",
     "OpportunityScorecard",
     "OpportunityThumbnailPreview",
+    "PackagingCandidate",
     "PerformanceBaseline",
     "ProductionBrief",
     "PublishChapter",
@@ -236,6 +264,12 @@ __all__ = [
     "ReviewReport",
     "SceneBeat",
     "ScenePlan",
+    "Sequence",
+    "SequenceAnchor",
+    "SequencePlan",
+    "SequenceQualityDecision",
+    "SequenceQualityPlan",
+    "SequenceShot",
     "ScriptPlan",
     "ScriptSegment",
     "StrategyProvenance",

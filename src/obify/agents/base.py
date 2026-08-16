@@ -16,12 +16,42 @@ AgentRole = Literal[
     "voice_director",
     "creative_director",
     "visual_director",
+    "character_director",
+    "continuity_reviewer",
+    "sequence_director",
+    "sequence_reviewer",
     "motion_director",
     "sound_director",
     "timing_director",
     "quality_reviewer",
     "publisher",
+    "packaging_reviewer",
 ]
+
+MODEL_BACKED_AGENT_ROLES: frozenset[AgentRole] = frozenset(
+    {
+        "niche_strategist",
+        "market_researcher",
+        "opportunity_strategist",
+        "plan_director",
+        "producer",
+        "story_editor",
+        "retention_director",
+        "scene_writer",
+        "voice_director",
+        "creative_director",
+        "visual_director",
+        "character_director",
+        "continuity_reviewer",
+        "sequence_director",
+        "sequence_reviewer",
+        "motion_director",
+        "sound_director",
+        "quality_reviewer",
+        "publisher",
+        "packaging_reviewer",
+    }
+)
 AgentMessageLevel = Literal["info", "warning", "error"]
 AgentMediaKind = Literal["image"]
 

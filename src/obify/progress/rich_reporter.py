@@ -251,7 +251,11 @@ def _now_line(
     console: Any,
     started_at: float,
 ):
-    if current is None:
+    if state.finished:
+        detail = f"{state.command or 'pipeline'} finished"
+    elif state.failed:
+        detail = f"{state.command or 'pipeline'} failed"
+    elif current is None:
         detail = "Starting pipeline"
     else:
         detail = current.detail or "-"
@@ -266,6 +270,10 @@ def _now_line(
 
 
 def _work_line(state: ProductionProgressState, current: Any | None) -> str:
+    if state.finished:
+        return "Work  all stages complete"
+    if state.failed:
+        return "Work  stopped after stage failure"
     if state.current_stage == "assets" and state.assets.current_request_id:
         asset = state.assets
         subject = asset.current_request_id

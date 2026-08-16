@@ -133,6 +133,8 @@ class ScriptStage:
                 constraints=(
                     "base the script on ProductionBrief and ResearchDossier when available",
                     "use the RetentionPlan when supplied: open strong, sustain viewer questions, and make each transition pull into the next segment",
+                    "for documentary/explainer topics, open through the strongest channel-appropriate doorway: a specific evidenced person, object, decision, contradiction, document, place, number, or viewer problem",
+                    "do not invent fake named historical characters; if using a composite, make it role-based and pivot quickly to the evidence",
                     "use promise_alignment when supplied: make the opening, visual anchors, and payoff answer the viewer promise without clickbait",
                     "when episode_strategy is supplied, cover its required evidence, visual proof, constraints, applicable lessons, and closing payoff",
                     "return narration first: text, simple visual anchors, recurring characters, optional lower_third/title_card, and retention metadata",
@@ -238,6 +240,8 @@ class ScriptStage:
                     "keep total estimated_duration_sec at or below max_duration_sec",
                     "target the word_budget; remove repetition before removing evidence",
                     "keep a strong hook, clear turns, and a memorable ending",
+                    "preserve or add a strong channel-appropriate opening doorway when the topic is documentary, history, biography, mystery, news, science, or explainer",
+                    "do not invent fake named historical characters; use evidenced names only, otherwise use unnamed roles or composites",
                     "preserve the promise_alignment viewer promise, click trigger, and visual click object where they still fit",
                     "preserve every episode_strategy requirement while tightening duration",
                     "keep the first segment voice-led; do not convert the opening into a silent mood board",
@@ -668,7 +672,12 @@ def _script_from_intent(
     return ScriptPlan(
         title=_string_or_none(intent.get("title")) or episode.title,
         synopsis=_string_or_none(intent.get("synopsis"))
-        or (state.editorial.premise if state.editorial else episode.source_prompt),
+        or (state.editorial.premise if state.editorial else None)
+        or (
+            state.production_brief.premise
+            if state.production_brief is not None
+            else None
+        ),
         segments=segments,
         metadata={
             "source": "scene_writer_agent",

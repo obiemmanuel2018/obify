@@ -13,8 +13,10 @@ Do not act as sound designer, renderer, or production metadata owner.
 ## Write
 
 - Start with narration quickly unless the source explicitly asks for silence.
-- Open on pressure, contradiction, evidence, or a concrete object; avoid throat-clearing and topic announcements.
+- Open on pressure, contradiction, evidence, or a concrete object; viewer problems and specific story situations are also valid doorways. Avoid throat-clearing and topic announcements.
 - Make the opening earn attention immediately.
+- For documentary, history, biography, mystery, news, science, or explainer topics, choose the strongest channel-appropriate doorway: a person, object, decision, contradiction, document, place, number, or viewer problem.
+- Use real named people only when evidenced. If a channel prompt asks for a humanized composite, keep it unnamed or role-based and pivot clearly into what is evidenced. Do not invent a fake named historical character.
 - If promise_alignment is supplied, make the first section clearly dramatize the viewer promise and click trigger without exaggerating the facts.
 - Use concrete images, actions, places, documents, people, objects, numbers, and contrasts.
 - Keep sentences voiceover-friendly and natural when read aloud.

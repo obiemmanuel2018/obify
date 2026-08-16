@@ -248,6 +248,8 @@ def create_channel_from_niche(
     channel_id: str,
     channel_name: str | None = None,
     force: bool = False,
+    visual_preset: str | None = None,
+    visual_strength: str | None = None,
 ) -> NicheChannelCreation:
     """Create a normal channel scaffold from an explicit creator selection."""
 
@@ -274,8 +276,20 @@ def create_channel_from_niche(
         _write_channel_yaml_if_missing,
     )
 
-    _create_channel_workspace(channel_root, channel_id=slug, name=name, force=force)
-    config = _channel_config(channel_id=slug, name=name)
+    _create_channel_workspace(
+        channel_root,
+        channel_id=slug,
+        name=name,
+        force=force,
+        visual_preset=visual_preset,
+        visual_strength=visual_strength,
+    )
+    config = _channel_config(
+        channel_id=slug,
+        name=name,
+        visual_preset=visual_preset,
+        visual_strength=visual_strength,
+    )
     config["audience"] = angle.target_audience
     config["agents"]["roles"]["niche_strategist"] = True
     _write_channel_yaml_if_missing(channel_root / "channel.yaml", config, force=True)

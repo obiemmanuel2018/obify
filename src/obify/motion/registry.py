@@ -24,6 +24,7 @@ FAL_MOTION_CAPABILITIES = MotionProviderCapabilities(
         trim_to_requested_duration=True,
     ),
     output_format="mp4",
+    supports_action_generation=True,
     guidance={
         "prompt": (
             "Describe subtle camera movement, subject behavior, atmosphere, continuity constraints, "
@@ -54,6 +55,7 @@ DEPTHFLOW_MOTION_CAPABILITIES = MotionProviderCapabilities(
     ),
     output_format="mp4",
     runs_locally=True,
+    supports_action_generation=False,
     guidance={
         "provider_params": {
             "camera": (

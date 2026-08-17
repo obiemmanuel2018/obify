@@ -31,6 +31,23 @@ class SequencePlanningStage:
     agents: AgentRegistry | None = None
     name: str = "sequence_direction"
 
+    def cache_fingerprint(
+        self, context: PipelineContext, state: PipelineState
+    ) -> None:
+        """Use physical sequence-plan presence as the cache key."""
+        del context, state
+        return None
+
+    def materialize_cached_outputs(
+        self, context: PipelineContext, state: PipelineState
+    ) -> PipelineState:
+        """Restore sequence bindings from a physically persisted sequence plan."""
+        del context
+        if state.sequence_plan is None:
+            return state
+        plan = state.sequence_plan
+        return _bind_plan_to_requests(state, plan).with_artifact("sequence_plan", asdict(plan))
+
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         requests = _ordered_visual_requests(state)
         if not _enabled(context.settings):

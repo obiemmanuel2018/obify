@@ -998,9 +998,6 @@ def v2_proof_assembly_dry_run_cmd(
         asset_provider=PlaceholderAssetProvider(image_provider=ImportedImageProvider()),
         continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
         enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
-        character_reference_repair_max_attempts=_v2_continuity_reference_repair_attempts(
-            settings
-        ),
         continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
         agents=_v2_agent_registry_for_settings(
             settings, project_settings(click.get_current_context())
@@ -1854,9 +1851,6 @@ def v2_produce_cmd(
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
         enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
-        character_reference_repair_max_attempts=_v2_continuity_reference_repair_attempts(
-            settings
-        ),
         continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
         or readiness_policy.require_visual_quality_review,
@@ -2593,9 +2587,6 @@ def v2_run_cmd(
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
         enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
-        character_reference_repair_max_attempts=_v2_continuity_reference_repair_attempts(
-            settings
-        ),
         continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings),
         visual_repair_max_attempts=_v2_visual_repair_max_attempts(settings),
@@ -3173,7 +3164,6 @@ generation:
     reference_model: {_yaml_value(image.get("reference_model"))}
     reference_argument: {_yaml_value(image.get("reference_argument"))} # image_urls | image_url
     reference_mode: {_yaml_value(image.get("reference_mode"))} # list | single
-    max_reference_images: {_yaml_value(image.get("max_reference_images"))}
     arguments:
       image_size: {_yaml_value(image_arguments.get("image_size"))}
       quality: {_yaml_value(image_arguments.get("quality"))} # low | medium | high
@@ -3644,7 +3634,6 @@ def _channel_config(
                 "reference_model": "openai/gpt-image-2/edit",
                 "reference_argument": "image_urls",
                 "reference_mode": "list",
-                "max_reference_images": 3,
                 "arguments": {
                     "image_size": {"width": 1920, "height": 1080},
                     "quality": "medium",
@@ -6120,9 +6109,6 @@ def _guided_pipeline_context_and_options(
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
         enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
-        character_reference_repair_max_attempts=_v2_continuity_reference_repair_attempts(
-            settings
-        ),
         continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
         or readiness_policy.require_visual_quality_review,
@@ -6330,9 +6316,6 @@ def _run_pipeline_or_exit(
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
         enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
-        character_reference_repair_max_attempts=_v2_continuity_reference_repair_attempts(
-            settings
-        ),
         continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
         or readiness_policy.require_visual_quality_review,
@@ -6787,9 +6770,6 @@ def v2_resume_cmd(
         visual_quality_enabled=_v2_visual_quality_enabled(settings),
         continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
         enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
-        character_reference_repair_max_attempts=_v2_continuity_reference_repair_attempts(
-            settings
-        ),
         continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
         require_visual_quality_review=_v2_visual_quality_enforced(settings)
         or readiness_policy.require_visual_quality_review,

@@ -68,7 +68,11 @@ class VoiceoverStage:
     name: str = "voiceover"
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
-        if state.timing is not None and state.timing.voiceover is not None:
+        if (
+            state.timing is not None
+            and state.timing.voiceover is not None
+            and _voiceover_media_exists(context, state.timing.voiceover)
+        ):
             emit_stage_activity(
                 context,
                 stage=self.name,
@@ -161,6 +165,18 @@ class VoiceoverStage:
         if alignment is not None:
             updated = updated.with_voiceover_alignment(alignment)
         return updated
+
+
+def _voiceover_media_exists(context: PipelineContext, voiceover: VoiceoverPlan) -> bool:
+    if not context.project.resolve(voiceover.path).exists():
+        return False
+    chunks = voiceover.metadata.get("chunks") if isinstance(voiceover.metadata, dict) else None
+    if isinstance(chunks, (list, tuple)):
+        for chunk in chunks:
+            path = chunk.get("path") if isinstance(chunk, dict) else None
+            if isinstance(path, str) and path.strip() and not context.project.resolve(path).exists():
+                return False
+    return True
 
 
 def _should_execute_chunks(state: PipelineState) -> bool:

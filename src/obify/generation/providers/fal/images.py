@@ -22,12 +22,15 @@ from obify.generation.providers.fal.remote_outputs import (
     write_remote_output_record,
 )
 from obify.generation.providers.fal.responses import image_url
+from obify.generation.providers.fal.retry import retry_fal_transient
 from obify.generation.providers.fal.storage import cached_upload
 
 
 CHARACTER_REFERENCE_RULE = (
     "Character reference rule: use attached character image(s) only to preserve identity "
-    "(face, hair, age, facial geometry, build impression, and distinctive traits). The scene's "
+    "(same face, hairline, hair texture, age, facial geometry, build impression, and distinctive traits). "
+    "For recurring characters, do not redesign the face, hairstyle, age, facial proportions, or body type "
+    "between shots, including partial-face, profile, insert, and hidden-face compositions. The scene's "
     "appearance contract controls wardrobe, dirt, injuries, props, pose, expression, gaze, lighting, "
     "camera, and action. Never show, redraw, collage, panel, grid, or pin the reference image itself; "
     "reference media are invisible production guides, not scene content."
@@ -62,6 +65,8 @@ class FalSdkImageClient:
     request_timeout_sec: float = 120.0
     poll_interval_sec: float = 2.0
     max_wait_sec: float = 900.0
+    retry_attempts: int = 3
+    retry_backoff_sec: float = 2.0
     sdk_client: object | None = field(default=None, compare=False, repr=False)
 
     def check_reference_upload(self, reference_image: str) -> str:
@@ -101,7 +106,12 @@ class FalSdkImageClient:
                 generation_arguments=effective_arguments,
             )
             fal_client = self._fal_client()
-            response = fal_client.subscribe(model=model, arguments=arguments)
+            response = retry_fal_transient(
+                lambda: fal_client.subscribe(model=model, arguments=arguments),
+                attempts=self.retry_attempts,
+                backoff_sec=self.retry_backoff_sec,
+                label=f"Fal image generation {model}",
+            )
             url = image_url(response)
         except (FalClientError, FalModelResponseError, OSError) as exc:
             raise FalImageProviderError(
@@ -121,7 +131,14 @@ class FalSdkImageClient:
         )
         write_remote_output_record(sidecar_path, sidecar)
         try:
-            fal_client.download_url(url, output_path, timeout_sec=self.request_timeout_sec)
+            retry_fal_transient(
+                lambda: fal_client.download_url(
+                    url, output_path, timeout_sec=self.request_timeout_sec
+                ),
+                attempts=self.retry_attempts,
+                backoff_sec=self.retry_backoff_sec,
+                label=f"Fal image download {model}",
+            )
         except (FalClientError, OSError) as exc:
             raise FalImageProviderError(
                 f"Fal generation completed for model {model!r}, but downloading its output failed. "
@@ -159,7 +176,15 @@ class FalSdkImageClient:
             return None
         url = record["output_url"]
         try:
-            self._fal_client().download_url(url, output_path, timeout_sec=self.request_timeout_sec)
+            fal_client = self._fal_client()
+            retry_fal_transient(
+                lambda: fal_client.download_url(
+                    url, output_path, timeout_sec=self.request_timeout_sec
+                ),
+                attempts=self.retry_attempts,
+                backoff_sec=self.retry_backoff_sec,
+                label=f"Fal recorded image download {model}",
+            )
         except (FalClientError, OSError) as exc:
             raise FalImageProviderError(
                 f"Fal generation already completed for model {model!r}, "
@@ -177,12 +202,18 @@ class FalSdkImageClient:
 
     def _upload(self, path: Path) -> str:
         try:
-            return cached_upload(
-                client=self._fal_client(),
-                cache=self.upload_cache,
-                path=path,
-                label="reference image",
-                cache_path=self.upload_cache_path,
+            fal_client = self._fal_client()
+            return retry_fal_transient(
+                lambda: cached_upload(
+                    client=fal_client,
+                    cache=self.upload_cache,
+                    path=path,
+                    label="reference image",
+                    cache_path=self.upload_cache_path,
+                ),
+                attempts=self.retry_attempts,
+                backoff_sec=self.retry_backoff_sec,
+                label="Fal reference image upload",
             )
         except FalClientError as exc:
             raise FalImageProviderError(str(exc)) from exc
@@ -210,7 +241,7 @@ class FalImageProvider:
     client: FalImageClient
     model: str
     reference_model: str | None = None
-    max_reference_images: int = 4
+    max_reference_images: int | None = None
     reference_mode: str = "list"
     generation_arguments: dict[str, Any] | None = None
     name: str = "fal"
@@ -293,12 +324,12 @@ class FalImageProvider:
             },
         )
 
-    def _effective_max_reference_images(self) -> int:
+    def _effective_max_reference_images(self) -> int | None:
         if self.reference_mode == "single":
             return 1
         if self.reference_mode != "list":
             raise FalImageProviderError("Fal reference_mode must be list or single")
-        return self.max_reference_images
+        return None
 
 
 @dataclass(frozen=True)
@@ -316,8 +347,8 @@ class ReferenceRoute:
         return len(self.dropped_reference_images)
 
 
-def _reference_route(request: AssetRequest, *, max_reference_images: int) -> ReferenceRoute:
-    if max_reference_images < 1:
+def _reference_route(request: AssetRequest, *, max_reference_images: int | None) -> ReferenceRoute:
+    if max_reference_images is not None and max_reference_images < 1:
         raise FalImageProviderError("Fal max_reference_images must be at least 1")
     by_character = _character_reference_images(request)
     if by_character:
@@ -329,7 +360,7 @@ def _reference_route(request: AssetRequest, *, max_reference_images: int) -> Ref
         selected_by_character: dict[str, tuple[str, ...]] = {}
         for character_id in ordered_ids:
             references = by_character.get(character_id, ())
-            if references and len(selected) < max_reference_images:
+            if references and _has_reference_capacity(selected, max_reference_images):
                 selected.append(references[0])
                 selected_by_character[character_id] = (references[0],)
         sequence_references = _sequence_references(request)
@@ -351,7 +382,7 @@ def _reference_route(request: AssetRequest, *, max_reference_images: int) -> Ref
         for path in all_candidates:
             if path in selected:
                 continue
-            if len(selected) < max_reference_images:
+            if _has_reference_capacity(selected, max_reference_images):
                 selected.append(path)
         return ReferenceRoute(
             reference_images=tuple(selected),
@@ -361,12 +392,16 @@ def _reference_route(request: AssetRequest, *, max_reference_images: int) -> Ref
             ),
         )
     references = _references(request)
-    selected = references[:max_reference_images]
+    selected = references if max_reference_images is None else references[:max_reference_images]
     return ReferenceRoute(
         reference_images=selected,
         selected_by_character={},
-        dropped_reference_images=references[max_reference_images:],
+        dropped_reference_images=() if max_reference_images is None else references[max_reference_images:],
     )
+
+
+def _has_reference_capacity(selected: list[str], max_reference_images: int | None) -> bool:
+    return max_reference_images is None or len(selected) < max_reference_images
 
 
 def _character_reference_images(request: AssetRequest) -> dict[str, tuple[str, ...]]:
@@ -395,7 +430,7 @@ def _select_character_references(
     request: AssetRequest,
     by_character: dict[str, tuple[str, ...]],
     *,
-    max_reference_images: int,
+    max_reference_images: int | None,
 ) -> ReferenceRoute:
     ordered_ids = _request_character_ids(request)
     ordered_ids = tuple(
@@ -411,7 +446,7 @@ def _select_character_references(
         references = by_character.get(character_id, ())
         if not references:
             continue
-        if len(selected) < max_reference_images:
+        if _has_reference_capacity(selected, max_reference_images):
             selected.append(references[0])
             selected_by_character[character_id].append(references[0])
         else:
@@ -419,7 +454,7 @@ def _select_character_references(
 
     for character_id in ordered_ids:
         for reference in by_character.get(character_id, ())[1:]:
-            if len(selected) < max_reference_images:
+            if _has_reference_capacity(selected, max_reference_images):
                 selected.append(reference)
                 selected_by_character[character_id].append(reference)
             else:

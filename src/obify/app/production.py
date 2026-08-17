@@ -18,7 +18,6 @@ DEFAULT_IMAGE_MODEL = "openai/gpt-image-2"
 DEFAULT_IMAGE_REFERENCE_MODEL = "openai/gpt-image-2/edit"
 DEFAULT_IMAGE_REFERENCE_ARGUMENT = "image_urls"
 DEFAULT_IMAGE_REFERENCE_MODE = "list"
-DEFAULT_IMAGE_MAX_REFERENCE_IMAGES = 3
 DEFAULT_OUTPUT_ASPECT = "landscape"
 DEFAULT_OUTPUT_QUALITY = "2k"
 DEFAULT_OUTPUT_FPS = 30
@@ -77,7 +76,7 @@ class ImageGenerationPolicy:
     reference_model: str | None = DEFAULT_IMAGE_REFERENCE_MODEL
     reference_argument: str = DEFAULT_IMAGE_REFERENCE_ARGUMENT
     reference_mode: str = DEFAULT_IMAGE_REFERENCE_MODE
-    max_reference_images: int = DEFAULT_IMAGE_MAX_REFERENCE_IMAGES
+    max_reference_images: int | None = None
     arguments: dict[str, Any] = field(
         default_factory=lambda: copy.deepcopy(DEFAULT_IMAGE_GENERATION_ARGUMENTS)
     )
@@ -346,6 +345,10 @@ def _continuity_quality_policy(raw: object) -> ContinuityQualityPolicy:
         raise GenerationPolicyError(
             "quality.continuity.enabled and enforce must be true or false"
         )
+    if enforce and not enabled:
+        raise GenerationPolicyError(
+            "quality.continuity.enforce requires quality.continuity.enabled true"
+        )
     for field, value in (
         ("reference_repair_attempts", reference_attempts),
         ("shot_repair_attempts", shot_attempts),
@@ -467,9 +470,9 @@ def _reference_mode(value: object) -> str:
     return mode
 
 
-def _max_reference_images(value: object) -> int:
+def _max_reference_images(value: object) -> int | None:
     if value is None:
-        return DEFAULT_IMAGE_MAX_REFERENCE_IMAGES
+        return None
     if not isinstance(value, int) or isinstance(value, bool) or value < 1 or value > 16:
         raise GenerationPolicyError(
             "generation.image.max_reference_images must be an integer from 1 to 16"

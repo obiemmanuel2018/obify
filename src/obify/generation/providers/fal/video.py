@@ -20,6 +20,7 @@ from obify.generation.providers.fal.remote_outputs import (
     write_remote_output_record,
 )
 from obify.generation.providers.fal.responses import video_url
+from obify.generation.providers.fal.retry import retry_fal_transient
 from obify.generation.providers.fal.storage import cached_upload
 
 
@@ -33,6 +34,8 @@ class FalSdkMotionClient:
     request_timeout_sec: float = 120.0
     poll_interval_sec: float = 2.0
     max_wait_sec: float = 900.0
+    retry_attempts: int = 3
+    retry_backoff_sec: float = 2.0
     sdk_client: object | None = field(default=None, compare=False, repr=False)
 
     def render_image_to_video(
@@ -70,7 +73,12 @@ class FalSdkMotionClient:
                 negative_prompt=negative_prompt,
             )
             fal_client = self._fal_client()
-            response = fal_client.subscribe(model=model, arguments=arguments)
+            response = retry_fal_transient(
+                lambda: fal_client.subscribe(model=model, arguments=arguments),
+                attempts=self.retry_attempts,
+                backoff_sec=self.retry_backoff_sec,
+                label=f"Fal motion generation {model}",
+            )
             output_url = video_url(response)
         except (FalClientError, FalModelResponseError, OSError) as exc:
             raise FalProviderError(
@@ -86,7 +94,12 @@ class FalSdkMotionClient:
         )
         write_remote_output_record(sidecar_path, sidecar)
         try:
-            fal_client.download_url(output_url, output_path, timeout_sec=300)
+            retry_fal_transient(
+                lambda: fal_client.download_url(output_url, output_path, timeout_sec=300),
+                attempts=self.retry_attempts,
+                backoff_sec=self.retry_backoff_sec,
+                label=f"Fal motion download {model}",
+            )
         except (FalClientError, OSError) as exc:
             raise FalProviderError(
                 f"Fal motion generation completed for model {model!r}, "
@@ -121,7 +134,13 @@ class FalSdkMotionClient:
             return None
         output_url = record["output_url"]
         try:
-            self._fal_client().download_url(output_url, output_path, timeout_sec=300)
+            fal_client = self._fal_client()
+            retry_fal_transient(
+                lambda: fal_client.download_url(output_url, output_path, timeout_sec=300),
+                attempts=self.retry_attempts,
+                backoff_sec=self.retry_backoff_sec,
+                label=f"Fal recorded motion download {model}",
+            )
         except (FalClientError, OSError) as exc:
             raise FalProviderError(
                 f"Fal motion generation already completed for model {model!r}, "
@@ -140,12 +159,18 @@ class FalSdkMotionClient:
 
     def _upload(self, path: Path) -> str:
         try:
-            return cached_upload(
-                client=self._fal_client(),
-                cache=self.upload_cache,
-                path=path,
-                label="motion source image",
-                cache_path=self.upload_cache_path,
+            fal_client = self._fal_client()
+            return retry_fal_transient(
+                lambda: cached_upload(
+                    client=fal_client,
+                    cache=self.upload_cache,
+                    path=path,
+                    label="motion source image",
+                    cache_path=self.upload_cache_path,
+                ),
+                attempts=self.retry_attempts,
+                backoff_sec=self.retry_backoff_sec,
+                label="Fal motion source upload",
             )
         except FalClientError as exc:
             raise FalProviderError(str(exc)) from exc

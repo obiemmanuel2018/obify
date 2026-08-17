@@ -37,7 +37,6 @@ generation:
     reference_model: openai/gpt-image-2/edit
     reference_argument: image_urls
     reference_mode: list
-    max_reference_images: 4
     arguments:
       image_size:
         width: 1536

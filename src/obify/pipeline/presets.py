@@ -16,7 +16,6 @@ from obify.pipeline.stages import (
     BriefResearchStage,
     CharacterPlanningStage,
     CharacterReferenceStage,
-    CharacterReferenceQualityStage,
     ChannelStrategyStage,
     ClipPlanningStage,
     PlaceholderAssetProvider,
@@ -108,7 +107,6 @@ class ProductionPipelineOptions:
     continuity_reviewer: ContinuityReviewer | None = None
     continuity_quality_enabled: bool = True
     enforce_continuity_quality: bool = True
-    character_reference_repair_max_attempts: int = 1
     continuity_repair_max_attempts: int = 1
     progress: ProgressReporter | None = None
     progress_label: str = "run"
@@ -179,13 +177,6 @@ def build_production_stages(
         CharacterPlanningStage(agents=options.agents),
         SequencePlanningStage(agents=options.agents),
         CharacterReferenceStage(provider=asset_provider),
-        CharacterReferenceQualityStage(
-            provider=asset_provider,
-            reviewer=continuity_reviewer,
-            enabled=options.continuity_quality_enabled,
-            enforce=options.enforce_continuity_quality,
-            max_repair_attempts=options.character_reference_repair_max_attempts,
-        ),
         ContinuityStage(),
         SoundStage(agents=options.agents),
         AssetDecisionStage(),

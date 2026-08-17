@@ -22,6 +22,8 @@ STAGE_OUTPUT_ATTRS: dict[str, tuple[str, ...]] = {
     "script": ("episode", "script"),
     "script_quality": ("script",),
     "voiceover_direction": ("script", "voiceover_chunks"),
+    "character_planning": ("character_plan",),
+    "sequence_direction": ("sequence_plan",),
     "visual_quality": ("visual_quality",),
     "review": ("review",),
 }
@@ -34,6 +36,8 @@ STAGE_PRIMARY_ATTR: dict[str, str] = {
     "script": "script",
     "script_quality": "script",
     "voiceover_direction": "voiceover_chunks",
+    "character_planning": "character_plan",
+    "sequence_direction": "sequence_plan",
     "visual_quality": "visual_quality",
     "review": "review",
 }
@@ -413,6 +417,10 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_script(value)
     if attr == "voiceover_chunks":
         return state.with_voiceover_chunks(value)
+    if attr == "character_plan":
+        return state.with_character_plan(value)
+    if attr == "sequence_plan":
+        return state.with_sequence_plan(value)
     if attr == "visual_quality":
         return state.with_visual_quality(value)
     if attr == "review":

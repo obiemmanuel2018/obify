@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,9 @@ class ContinuityError(ValueError):
 
 CHARACTER_REFERENCE_RULE = (
     "Character reference rule: use attached character image(s) only to preserve identity "
-    "(face, hair, age, facial geometry, build impression, and distinctive traits). The scene's "
+    "(same face, hairline, hair texture, age, facial geometry, build impression, and distinctive traits). "
+    "For recurring characters, do not redesign the face, hairstyle, age, facial proportions, or body type "
+    "between shots, including partial-face, profile, insert, and hidden-face compositions. The scene's "
     "appearance contract controls wardrobe, dirt, injuries, props, pose, expression, gaze, lighting, "
     "camera, and action. Never show, redraw, collage, panel, grid, or pin the reference image itself; "
     "reference media are invisible production guides, not scene content."
@@ -80,7 +83,7 @@ class ContinuityStage:
             for character_id in character_ids:
                 profile = registry.get(character_id)
                 if profile is None:
-                    raise ContinuityError(f"{request.request_id}: character {character_id!r} is not in the character registry")
+                    profile = _anonymous_extra_profile(character_id)
                 profiles.append(profile)
             cast = _cast_by_id(request.metadata)
             managed_profiles = tuple(
@@ -113,13 +116,6 @@ class ContinuityStage:
                     f"{request.request_id}: continuity-managed character(s) "
                     + ", ".join(missing_required)
                     + " require ready reference_images that have been visually approved"
-                )
-            max_references = _max_reference_images(context.settings)
-            if len(reference_images) > max_references:
-                raise ContinuityError(
-                    f"{request.request_id}: provider capacity exceeded; requires "
-                    f"{len(reference_images)} character references "
-                    f"but the configured image provider supports {max_references}; reframe or split the shot"
                 )
             reference_manifest_entries: list[str] = []
             for profile, identity_paths in selected_references:
@@ -340,6 +336,8 @@ def _prompt_with_character_appearance_contract(
             f"prominence={item['prominence']}",
             f"face_visibility={item['face_visibility']}",
         ]
+        if item.get("identity_anchor"):
+            details.append("identity_anchor=preserve same face, hair, build, and distinctive markers")
         if item.get("look_id"):
             details.append(f"look_id={item['look_id']}")
         if item.get("moment_id"):
@@ -368,6 +366,7 @@ def _appearance_contract_payload(
                 "prominence": str(member.get("prominence") or "primary"),
                 "face_visibility": str(member.get("face_visibility") or "unknown"),
                 "continuity_mode": str(member.get("continuity_mode") or "preferred"),
+                "identity_anchor": _recurring_identity_anchor_required(profile, member),
                 "look_id": _optional_string(member.get("look_id")),
                 "moment_id": _optional_string(member.get("moment_id")),
                 "state_tags": _string_tuple(member.get("state_tags")),
@@ -378,14 +377,45 @@ def _appearance_contract_payload(
 
 
 def _production_character_registry(state: PipelineState, configured: CharacterRegistry) -> CharacterRegistry:
+    """Use configured/generated references plus clearly recurring inferred cast."""
+
     configured_ids = {profile.character_id for profile in configured.characters}
-    occurrence_data = _character_occurrences(state)
     inferred = tuple(
         _inferred_profile(character_id, data)
-        for character_id, data in sorted(occurrence_data.items())
+        for character_id, data in sorted(_character_occurrences(state).items())
         if character_id not in configured_ids
+        and _is_canonical_inference(character_id, data)
     )
     return CharacterRegistry(characters=(*configured.characters, *inferred))
+
+
+def _is_canonical_inference(character_id: str, data: dict[str, Any]) -> bool:
+    entity_type = str(data.get("entity_type") or _default_entity_type(character_id))
+    if entity_type in {"anonymous_ensemble", "generic_extra"}:
+        return False
+    continuity_mode = data.get("continuity_mode")
+    if continuity_mode == "off":
+        return False
+    if continuity_mode == "required":
+        return True
+    count = int(data.get("count") or 0)
+    scene_count = len(data.get("scene_ids") or ())
+    sources = data.get("sources") or set()
+    return count > 1 or scene_count > 1 or len(sources) > 1
+
+
+def _anonymous_extra_profile(character_id: str) -> CharacterProfile:
+    """Represent an unconfigured visible person without assigning an identity."""
+
+    return CharacterProfile(
+        character_id=character_id,
+        scope="generic",
+        lock="none",
+        status="draft",
+        source="inferred",
+        reference_count=0,
+        entity_type="generic_extra",
+    )
 
 
 def _character_occurrences(state: PipelineState) -> dict[str, dict[str, Any]]:
@@ -416,6 +446,7 @@ def _character_occurrences(state: PipelineState) -> dict[str, dict[str, Any]]:
     if state.assets is not None:
         for request in state.assets.requests:
             for character_id in _character_ids(request.metadata):
+                cast_member = _cast_by_id(request.metadata).get(character_id, {})
                 _record_character(
                     occurrences,
                     character_id,
@@ -423,6 +454,12 @@ def _character_occurrences(state: PipelineState) -> dict[str, dict[str, Any]]:
                     scene_id=request.scene_id,
                     description=request.prompt,
                     metadata=request.metadata,
+                )
+                occurrences[character_id]["entity_type"] = cast_member.get(
+                    "entity_type", _default_entity_type(character_id)
+                )
+                occurrences[character_id]["continuity_mode"] = cast_member.get(
+                    "continuity_mode", "preferred"
                 )
     return occurrences
 
@@ -447,6 +484,8 @@ def _record_character(
             "wardrobe": None,
             "age": None,
             "setting": None,
+            "entity_type": _default_entity_type(character_id),
+            "continuity_mode": None,
         },
     )
     entry["count"] += 1
@@ -469,8 +508,10 @@ def _record_character(
 def _inferred_profile(character_id: str, data: dict[str, Any]) -> CharacterProfile:
     count = int(data["count"])
     scene_count = len(data["scene_ids"])
-    lock = "soft" if count > 1 or scene_count > 1 else "none"
+    continuity_mode = data.get("continuity_mode")
+    lock = "high" if continuity_mode == "required" else "soft" if count > 1 or scene_count > 1 else "none"
     description = next((item for item in data["descriptions"] if item), None)
+    entity_type = str(data.get("entity_type") or _default_entity_type(character_id))
     return CharacterProfile(
         character_id=character_id,
         scope="generated",
@@ -485,7 +526,25 @@ def _inferred_profile(character_id: str, data: dict[str, Any]) -> CharacterProfi
         source="inferred",
         reference_count=1,
         reference_styles=(),
+        entity_type=entity_type,  # type: ignore[arg-type]
     )
+
+
+def _default_entity_type(character_id: str) -> str:
+    words = set(re.sub(r"[^a-z]+", " ", character_id.lower()).split())
+    collective = {
+        "group",
+        "crowd",
+        "audience",
+        "villagers",
+        "workers",
+        "soldiers",
+        "people",
+        "family",
+        "tribe",
+        "community",
+    }
+    return "anonymous_ensemble" if words & collective else "named_identity"
 
 
 def _registry_metadata(registry: CharacterRegistry, configured: CharacterRegistry) -> dict[str, object]:
@@ -640,9 +699,30 @@ def _appearance_requires_reference(
         return False
     mode = str(cast.get("continuity_mode") or "preferred")
     visibility = str(cast.get("face_visibility") or "unknown")
-    if mode == "off" or visibility in {"hidden", "none"}:
+    if mode == "required":
+        return True
+    if profile.lock not in {"soft", "high"}:
         return False
-    return profile.lock in {"soft", "high"} or mode == "required"
+    if mode == "off" or visibility in {"hidden", "none"}:
+        return _recurring_identity_anchor_required(profile, cast)
+    return True
+
+
+def _recurring_identity_anchor_required(profile: CharacterProfile, cast: dict[str, Any]) -> bool:
+    if profile.lock not in {"soft", "high"}:
+        return False
+    if profile.entity_type not in {"named_identity", "recurring_role"}:
+        return False
+    prominence = str(cast.get("prominence") or "primary")
+    visibility = str(cast.get("face_visibility") or "unknown")
+    if prominence in {"background", "ambient", "crowd"} and visibility in {"hidden", "none"}:
+        return False
+    return prominence in {"primary", "secondary", "foreground", "hero"} or visibility in {
+        "clear",
+        "partial",
+        "profile",
+        "unknown",
+    }
 
 
 def _references_for_appearance(
@@ -657,13 +737,6 @@ def _references_for_appearance(
         and item.status == "ready"
         and Path(item.path).is_file()
     )[:1]
-
-
-def _max_reference_images(settings: dict[str, Any]) -> int:
-    generation = settings.get("generation")
-    image = generation.get("image") if isinstance(generation, dict) else None
-    value = image.get("max_reference_images") if isinstance(image, dict) else None
-    return value if isinstance(value, int) and value > 0 else 3
 
 
 def _reference_owner(path: str, profiles: tuple[CharacterProfile, ...]) -> str:

@@ -164,6 +164,7 @@ from obify.pipeline.stages import (
     SceneStage,
     ScriptStage,
     ScriptQualityStage,
+    SequencePlanningStage,
     SoundStage,
     SubtitleStage,
     EditorialStage,
@@ -1816,11 +1817,12 @@ def test_v2_visual_director_prompt_treats_character_references_as_identity_ancho
         "Obify appends character-reference control rules separately under a dedicated heading"
         in prompt
     )
-    assert "do not copy the reference outfit" in prompt.lower()
-    assert "pose, expression, gaze, lighting, background, or framing" in prompt
-    assert "Do not copy the reference outfit, outfit color, pose, expression, gaze" in prompt
-    assert "exact outfit or same-moment continuity" in prompt
-    assert "Compose wardrobe, posture, hands, camera, and emotion" in prompt
+    assert "look_id" in prompt
+    assert "moment_id" in prompt
+    assert "state_tags" in prompt
+    assert "held_props" in prompt
+    assert "Do not rely on a separate look reference image" in prompt
+    assert "cast appearance metadata" in prompt
     assert (
         "Never show, redraw, collage, panel, grid, or pin the reference image/sheet itself"
         in prompt
@@ -2783,6 +2785,8 @@ def test_v2_standard_pipeline_runs_motion_after_visual_repair() -> None:
     names = tuple(stage.name for stage in build_production_stages(ProductionPipelineOptions()))
 
     assert "motion" in names
+    assert "character_reference_quality" not in names
+    assert names.index("character_reference") < names.index("continuity")
     assert (
         names.index("assets")
         < names.index("visual_quality")
@@ -3138,6 +3142,91 @@ def test_v2_stage_cache_reuses_outputs_when_prompt_override_changes(tmp_path: Pa
     assert result.production_brief.title == "Agent Brief"
     assert result.artifacts["production_brief_stage_cache"]["status"] == "reused"
     assert result.artifacts["production_brief_stage_cache"]["fingerprint_match"] is False
+
+
+def test_v2_character_planning_reuses_physical_plan_without_rerunning_agent(
+    tmp_path: Path,
+) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    prompt="A recurring viewer at a desk.",
+                    metadata={
+                        "stage": "visual",
+                        "clip_id": "clip-001",
+                        "character_ids": ("viewer",),
+                    },
+                ),
+            )
+        )
+    )
+    PipelineOrchestrator([CharacterPlanningStage()]).run(context, state)
+    context.cache.plan_artifact("pipeline-artifacts").unlink()
+
+    class _CharacterDirectorThatMustNotRun:
+        name = "character-director-that-must-not-run"
+        role = "character_director"
+        calls = 0
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            self.calls += 1
+            raise AssertionError("character director reran despite a physical character plan")
+
+    agent = _CharacterDirectorThatMustNotRun()
+    reused = PipelineOrchestrator(
+        [CharacterPlanningStage(agents=AgentRegistry(agents={"character_director": agent}))]
+    ).run(context, state)
+
+    assert agent.calls == 0
+    assert reused.character_plan is not None
+    assert reused.artifacts["character_planning_stage_cache"]["status"] == "reused"
+    assert reused.artifacts["character_planning_stage_cache"]["fingerprint"] is None
+    assert reused.assets.requests[0].metadata["character_ids"] == ("viewer",)  # type: ignore[union-attr]
+
+
+def test_v2_sequence_direction_reuses_physical_plan_without_rerunning_agent(
+    tmp_path: Path,
+) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id=f"visual-{index}",
+                    kind="image",
+                    scene_id="scene-001",
+                    prompt=f"Continuous visual beat {index}.",
+                    metadata={"stage": "visual", "clip_id": f"clip-{index}"},
+                )
+                for index in (1, 2)
+            )
+        )
+    )
+    PipelineOrchestrator([SequencePlanningStage()]).run(context, state)
+    context.cache.plan_artifact("pipeline-artifacts").unlink()
+
+    class _SequenceDirectorThatMustNotRun:
+        name = "sequence-director-that-must-not-run"
+        role = "sequence_director"
+        calls = 0
+
+        def run(self, inputs: AgentInput) -> AgentResult:
+            self.calls += 1
+            raise AssertionError("sequence director reran despite a physical sequence plan")
+
+    agent = _SequenceDirectorThatMustNotRun()
+    reused = PipelineOrchestrator(
+        [SequencePlanningStage(agents=AgentRegistry(agents={"sequence_director": agent}))]
+    ).run(context, state)
+
+    assert agent.calls == 0
+    assert reused.sequence_plan is not None
+    assert reused.artifacts["sequence_direction_stage_cache"]["status"] == "reused"
+    assert reused.artifacts["sequence_direction_stage_cache"]["fingerprint"] is None
 
 def test_v2_stage_cache_fingerprint_is_stable_for_same_inputs(tmp_path: Path) -> None:
     context = PipelineContext(
@@ -8536,6 +8625,68 @@ def test_v2_voiceover_stage_reuses_existing_cached_voiceover(tmp_path: Path) -> 
     assert result.timing.voiceover.metadata["cached"] is True
     assert result.timing.voiceover.metadata["cache_policy"] == "reuse_existing_output"
     assert result.artifact_registry.get("voiceover-main") is not None
+
+
+def test_v2_voiceover_stage_regenerates_when_persisted_voiceover_file_is_missing(
+    tmp_path: Path,
+) -> None:
+    class _RegeneratingVoiceProvider:
+        name = "paid_voice"
+        voice_id = "voice-123"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def output_suffix(self) -> str:
+            return ".fake.txt"
+
+        def synthesize(self, script: ScriptPlan, output_path: Path) -> VoiceoverPlan:
+            self.calls += 1
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text("Regenerated narration.\n", encoding="utf-8")
+            return VoiceoverPlan(
+                asset_id="voiceover-main",
+                path=output_path.as_posix(),
+                duration_sec=2.0,
+                provider=self.name,
+                voice_id=self.voice_id,
+            )
+
+    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
+    missing_path = "cache/assets/voiceover/voiceover.fake.txt"
+    provider = _RegeneratingVoiceProvider()
+    state = PipelineState(
+        script=ScriptPlan(
+            title="Missing Cached Voiceover",
+            segments=(
+                ScriptSegment(
+                    segment_id="seg-001",
+                    scene_id="scene-001",
+                    text="Regenerated narration.",
+                ),
+            ),
+        ),
+        timing=TimingPlan(
+            duration_sec=99.0,
+            source="voiceover",
+            voiceover=VoiceoverPlan(
+                asset_id="voiceover-main",
+                path=missing_path,
+                duration_sec=99.0,
+                provider="paid_voice",
+                voice_id="voice-123",
+            ),
+        ),
+    )
+
+    result = VoiceoverStage(provider=provider).run(context, state)
+
+    assert provider.calls == 1
+    assert result.require_timing().voiceover is not None
+    assert result.require_timing().voiceover.duration_sec == 2.0
+    assert context.project.resolve(result.require_timing().voiceover.path).read_text(
+        encoding="utf-8"
+    ) == "Regenerated narration.\n"
 
 
 def test_v2_asset_stage_accepts_swappable_image_provider(tmp_path: Path) -> None:
@@ -15757,7 +15908,7 @@ def test_v2_continuity_stage_prunes_deleted_references_from_cached_reference_pla
         ContinuityStage().run(context, state)
 
 
-def test_v2_character_planning_stage_detects_episode_cast_before_reference_generation(
+def test_v2_character_planning_promotes_recurring_cast_before_reference_generation(
     tmp_path: Path,
 ) -> None:
     channel = tmp_path / "channels" / "money-without-borders"
@@ -15852,7 +16003,7 @@ def test_v2_character_planning_stage_detects_episode_cast_before_reference_gener
     assert len(request.metadata["reference_images"]) == 2
 
 
-def test_v2_character_reference_stage_skips_generic_detected_characters(tmp_path: Path) -> None:
+def test_v2_character_reference_stage_ignores_one_off_unconfigured_characters(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
     state = PipelineState(
         assets=AssetPlan(
@@ -15875,8 +16026,7 @@ def test_v2_character_reference_stage_skips_generic_detected_characters(tmp_path
 
     registry_payload = planned.artifacts["character_registry"]
     characters = {item.character_id: item for item in registry_payload["characters"]}
-    assert characters["passerby"].scope == "generic"
-    assert characters["passerby"].lock == "none"
+    assert "passerby" not in characters
     assert referenced.artifacts["character_reference"]["generated_count"] == 0
 
 
@@ -16063,6 +16213,78 @@ def test_v2_continuity_stage_reapplies_existing_bindings_to_asset_requests(tmp_p
     assert request.metadata["continuity_lock"] == "high"
     assert request.metadata["character_reference_images"] == {"viewer": (reference.as_posix(),)}
     assert "Character reference rule:" in (request.prompt or "")
+
+
+def test_v2_continuity_keeps_primary_recurring_character_anchored_when_face_is_hidden(
+    tmp_path: Path,
+) -> None:
+    reference = tmp_path / "episode-001" / "refs" / "taster.png"
+    reference.parent.mkdir(parents=True)
+    reference.write_bytes(b"taster")
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={
+            "characters": {
+                "taster": {
+                    "lock": "high",
+                    "status": "ready",
+                    "source": "generated_reference",
+                    "entity_type": "recurring_role",
+                    "reference_images": (reference.as_posix(),),
+                    "reference_set_id": "taster-v1",
+                    "approved": True,
+                }
+            }
+        },
+    )
+    primary_insert = AssetRequest(
+        request_id="visual-002",
+        kind="image",
+        prompt="The taster's hands brush soil from the root.",
+        metadata={
+            "character_ids": ("taster",),
+            "cast": (
+                {
+                    "entity_id": "taster",
+                    "entity_type": "recurring_role",
+                    "continuity_mode": "off",
+                    "face_visibility": "none",
+                    "prominence": "primary",
+                },
+            ),
+        },
+    )
+    background_silhouette = AssetRequest(
+        request_id="visual-003",
+        kind="image",
+        prompt="A distant watcher is only a silhouette.",
+        metadata={
+            "character_ids": ("taster",),
+            "cast": (
+                {
+                    "entity_id": "taster",
+                    "entity_type": "recurring_role",
+                    "continuity_mode": "off",
+                    "face_visibility": "hidden",
+                    "prominence": "background",
+                },
+            ),
+        },
+    )
+
+    guarded = ContinuityStage().run(
+        context,
+        PipelineState(assets=AssetPlan(requests=(primary_insert, background_silhouette))),
+    )
+
+    first, second = guarded.assets.requests  # type: ignore[union-attr]
+    assert first.metadata["reference_images"] == (reference.as_posix(),)
+    assert first.metadata["reference_set_ids"] == ("taster-v1",)
+    assert "same face, hairline, hair texture" in (first.prompt or "")
+    assert "identity_anchor=preserve same face, hair, build" in (first.prompt or "")
+    assert second.metadata["reference_images"] == ()
+    assert second.metadata["continuity_lock"] == "none"
 
 
 def test_v2_character_pipeline_develops_clip_identity_before_binding(
@@ -16344,6 +16566,112 @@ def test_v2_character_reference_default_prompt_uses_single_face_identity_portrai
     assert "acting poses" not in prompt
 
 
+def test_v2_character_reference_prompt_applies_channel_visual_identity() -> None:
+    from obify.domain import CharacterProfile
+    from obify.pipeline.stages.prepare.character_reference_stage import _reference_prompt
+
+    profile = CharacterProfile(
+        character_id="taster",
+        lock="high",
+        description="Unnamed ancient food taster with a distinct broad square face.",
+    )
+    visual_identity = {
+        "variant": "premium_editorial_historical_2d",
+        "art_direction": {
+            "medium": "Premium cinematic editorial 2D historical reconstruction.",
+            "character_style": "Distinct historically grounded individuals with clean shapes.",
+            "linework": "Clean confident outer contours with selective rough ink accents.",
+            "lighting": "Strong local contrast for mobile viewing.",
+            "palette": "Deep teal, charcoal, bone white, restrained amber, and clay red.",
+        },
+        "channel_rules": {
+            "avoid": ["photorealism", "glossy 3D animation", "cloned faces"],
+        },
+    }
+
+    prompt = _reference_prompt(profile, reference_index=1, visual_identity=visual_identity)
+
+    assert "premium_editorial_historical_2d" in prompt
+    assert "Premium cinematic editorial 2D historical reconstruction" in prompt
+    assert "Clean confident outer contours" in prompt
+    assert "not a photographic" in prompt
+    assert "photorealistic" in prompt
+    assert "glossy 3D" in prompt
+    assert "photorealism" in prompt
+
+
+def test_v2_character_reference_stage_regenerates_when_visual_identity_changes(
+    tmp_path: Path,
+) -> None:
+    stale = (
+        tmp_path
+        / "episode-001"
+        / "cache"
+        / "assets"
+        / "characters"
+        / "taster"
+        / "reference-old.png"
+    )
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"old realistic portrait")
+    context = PipelineContext(
+        project_root=tmp_path / "episode-001",
+        episode_id="episode-001",
+        settings={
+            "visual_identity": {
+                "variant": "premium_editorial_historical_2d",
+                "art_direction": {
+                    "medium": "Premium cinematic editorial 2D historical reconstruction.",
+                },
+                "channel_rules": {"avoid": ["photorealism"]},
+            },
+            "characters": {
+                "generated": {
+                    "taster": {
+                        "lock": "high",
+                        "scope": "generated",
+                        "status": "needs_review",
+                        "source": "generated_reference",
+                        "reference_count": 1,
+                        "reference_images": (stale.as_posix(),),
+                        "references": (
+                            {
+                                "reference_id": "taster-identity-01",
+                                "character_id": "taster",
+                                "path": stale.as_posix(),
+                                "reference_type": "identity",
+                                "fingerprint": "old-fingerprint",
+                                "status": "needs_review",
+                            },
+                        ),
+                    }
+                }
+            },
+        },
+    )
+    state = PipelineState(
+        assets=AssetPlan(
+            requests=(
+                AssetRequest(
+                    request_id="visual-001",
+                    kind="image",
+                    prompt="The taster studies the root.",
+                    metadata={"character_ids": ("taster",)},
+                ),
+            )
+        )
+    )
+
+    referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(context, state)
+
+    stored = context.settings["characters"]["generated"]["taster"]
+    assert referenced.artifacts["character_reference"]["generated_character_ids"] == ("taster",)
+    assert stale.as_posix() not in stored["reference_images"]
+    assert stored["reference_images"][0].endswith(".png")
+    assert stored["references"][0]["fingerprint"] != "old-fingerprint"
+    assert stale.exists()
+
+
 def test_v2_continuity_binds_multiple_characters_and_reference_images(tmp_path: Path) -> None:
     elijah_refs = []
     widow_refs = []
@@ -16503,7 +16831,7 @@ def test_v2_fal_image_provider_normalizes_duplicate_character_reference_rules(
     assert "Never show, redraw, collage, panel, grid, or pin the reference image itself" in prompt
 
 
-def test_v2_fal_image_provider_routes_references_per_character_before_extra_angles(
+def test_v2_fal_image_provider_list_mode_routes_all_references_without_cap(
     tmp_path: Path,
 ) -> None:
     client = _RecordingFalImageClient()
@@ -16536,18 +16864,21 @@ def test_v2_fal_image_provider_routes_references_per_character_before_extra_angl
     ).generate(request, tmp_path / "generated.png")
 
     assert client.calls[0]["model"] == "openai/gpt-image-2/edit"
-    assert client.calls[0]["reference_images"] == ("elijah-front.png", "widow-front.png")
-    assert asset.metadata["reference_image_count"] == 2
+    assert client.calls[0]["reference_images"] == (
+        "elijah-front.png",
+        "widow-front.png",
+        "elijah-profile.png",
+        "widow-profile.png",
+    )
+    assert asset.metadata["reference_image_count"] == 4
     assert asset.metadata["reference_images_available_count"] == 4
-    assert asset.metadata["reference_images_dropped_count"] == 2
+    assert asset.metadata["reference_images_dropped_count"] == 0
     assert asset.metadata["reference_routing"]["selected_by_character"] == {
         "elijah": ("elijah-front.png",),
         "widow": ("widow-front.png",),
     }
-    assert asset.metadata["reference_routing"]["dropped_reference_images"] == (
-        "elijah-profile.png",
-        "widow-profile.png",
-    )
+    assert asset.metadata["reference_routing"]["effective_max_reference_images"] is None
+    assert asset.metadata["reference_routing"]["dropped_reference_images"] == ()
 
 
 def test_v2_fal_image_provider_single_reference_mode_routes_one_reference(tmp_path: Path) -> None:
@@ -16648,7 +16979,7 @@ def test_v2_fal_image_provider_uses_request_generation_arguments_for_thumbnails(
 
 
 def test_v2_fal_sdk_client_sets_key_for_reference_uploads(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from obify.generation.providers.fal import client as fal_client_module
 
@@ -16728,6 +17059,7 @@ def test_v2_fal_sdk_client_sets_key_for_reference_uploads(
     assert os.environ.get("FAL_KEY") is None
     assert output.read_bytes() == b"generated"
     assert second_output.read_bytes() == b"generated"
+    assert "REFERENCE IMAGES::" not in capsys.readouterr().out
 
 
 def test_v2_fal_sdk_client_uses_official_sdk_upload_by_default(
@@ -16830,6 +17162,82 @@ def test_v2_fal_sdk_client_records_remote_output_when_download_fails(
     assert recorded["generation_arguments"] == {"quality": "high"}
     assert recorded["output_url"] == "https://fal.example/generated.png"
     assert recorded["response"]["request_id"] == "fal-request-1"
+
+
+def test_v2_fal_sdk_image_client_retries_transient_generation_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from obify.generation.providers.fal import client as fal_client_module
+
+    output = tmp_path / "generated.png"
+    calls: list[str] = []
+
+    class _FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self) -> bytes:
+            return b"generated"
+
+    class _FakeFalSdk:
+        def upload_file(self, path: str) -> str:
+            raise AssertionError("not used")
+
+        def subscribe(self, application: str, arguments: dict, **kwargs) -> dict:
+            calls.append(application)
+            if len(calls) == 1:
+                raise OSError("[WinError 10060] connection attempt failed")
+            return {"images": [{"url": "https://fal.example/generated.png"}]}
+
+    monkeypatch.setattr(fal_client_module, "urlopen", lambda url, timeout: _FakeResponse())
+
+    FalSdkImageClient(
+        api_key="fal-test-key",
+        sdk_client=_FakeFalSdk(),
+        retry_attempts=2,
+        retry_backoff_sec=0.0,
+    ).generate_image(
+        model="openai/gpt-image-2",
+        prompt="Styled character reference",
+        output_path=output,
+        reference_images=(),
+    )
+
+    assert calls == ["openai/gpt-image-2", "openai/gpt-image-2"]
+    assert output.read_bytes() == b"generated"
+
+
+def test_v2_fal_sdk_image_client_does_not_retry_malformed_generation_response(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "generated.png"
+    calls: list[str] = []
+
+    class _FakeFalSdk:
+        def upload_file(self, path: str) -> str:
+            raise AssertionError("not used")
+
+        def subscribe(self, application: str, arguments: dict, **kwargs) -> dict:
+            calls.append(application)
+            return {"unexpected": []}
+
+    with pytest.raises(FalImageProviderError, match="did not contain an image URL"):
+        FalSdkImageClient(
+            api_key="fal-test-key",
+            sdk_client=_FakeFalSdk(),
+            retry_attempts=3,
+            retry_backoff_sec=0.0,
+        ).generate_image(
+            model="openai/gpt-image-2",
+            prompt="Styled character reference",
+            output_path=output,
+            reference_images=(),
+        )
+
+    assert calls == ["openai/gpt-image-2"]
 
 
 def test_v2_fal_sdk_client_recovers_recorded_remote_output_without_regenerating(
@@ -18267,6 +18675,54 @@ def test_v2_fal_sdk_motion_client_records_remote_output_when_download_fails(
     assert recorded["inputs"]["image_size_bytes"] == source.stat().st_size
 
 
+def test_v2_fal_sdk_motion_client_retries_transient_generation_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from obify.generation.providers.fal import client as fal_client_module
+
+    source = tmp_path / "source.png"
+    output = tmp_path / "motion.mp4"
+    source.write_bytes(b"png")
+    calls: list[str] = []
+
+    class _FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self) -> bytes:
+            return b"video"
+
+    class _FakeFalSdk:
+        def upload_file(self, path: str) -> str:
+            return "https://fal.example/source.png"
+
+        def subscribe(self, application: str, arguments: dict, **kwargs) -> dict:
+            calls.append(application)
+            if len(calls) == 1:
+                raise OSError("[WinError 10060] connection attempt failed")
+            return {"video": {"url": "https://fal.example/video.mp4"}}
+
+    monkeypatch.setattr(fal_client_module, "urlopen", lambda url, timeout: _FakeResponse())
+
+    FalSdkMotionClient(
+        api_key="fal-test-key",
+        sdk_client=_FakeFalSdk(),
+        retry_attempts=2,
+        retry_backoff_sec=0.0,
+    ).render_image_to_video(
+        model="fal-motion-model",
+        prompt="Slow push.",
+        image_path=source,
+        output_path=output,
+    )
+
+    assert calls == ["fal-motion-model", "fal-motion-model"]
+    assert output.read_bytes() == b"video"
+
+
 def test_v2_fal_sdk_motion_client_recovers_recorded_remote_output_without_regenerating(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -18477,7 +18933,7 @@ def test_v2_generation_policy_defaults_to_live_generation_models() -> None:
     assert policy.image.reference_model == "openai/gpt-image-2/edit"
     assert policy.image.reference_argument == "image_urls"
     assert policy.image.reference_mode == "list"
-    assert policy.image.max_reference_images == 3
+    assert policy.image.max_reference_images is None
     assert policy.image.arguments == {
         "image_size": {"width": 1920, "height": 1080},
         "quality": "medium",
@@ -18490,8 +18946,6 @@ def test_v2_generation_policy_defaults_to_live_generation_models() -> None:
 
     with pytest.raises(GenerationPolicyError, match="generation.image.enabled"):
         load_generation_policy({"generation": {"image": {"enabled": "yes"}}})
-    with pytest.raises(GenerationPolicyError, match="generation.image.max_reference_images"):
-        load_generation_policy({"generation": {"image": {"max_reference_images": 0}}})
     with pytest.raises(GenerationPolicyError, match="generation.voice.enabled"):
         load_generation_policy({"generation": {"voice": {"enabled": "yes"}}})
 
@@ -18554,6 +19008,22 @@ def test_v2_generation_policy_uses_explicit_visual_quality_enabled_switch() -> N
 
     with pytest.raises(GenerationPolicyError, match="quality.visual.enabled"):
         load_generation_policy({"quality": {"visual": {"enabled": "yes"}}})
+
+
+def test_v2_generation_policy_rejects_enforced_disabled_continuity_quality() -> None:
+    with pytest.raises(GenerationPolicyError, match="quality.continuity.enforce"):
+        load_generation_policy(
+            {
+                "quality": {
+                    "continuity": {
+                        "enabled": False,
+                        "provider": "openai",
+                        "model": "gpt-4.1",
+                        "enforce": True,
+                    }
+                }
+            }
+        )
 
 
 def test_v2_project_settings_expose_raw_generation_for_asset_decisions(tmp_path: Path) -> None:

@@ -64,7 +64,9 @@ class CharacterReferenceStage:
                 or profile.lock == "none"
                 or profile.scope == "generic"
                 or profile.status == "rejected"
-                or _has_required_reference_candidates(profile)
+                or _has_required_reference_candidates(
+                    profile, context=context, provider=self.provider
+                )
             ):
                 continue
             generated.append(
@@ -210,10 +212,26 @@ def _generate_reference(
     provider: AssetProvider,
 ) -> CharacterProfile:
     target_count = 1
-    typed_identity_paths = tuple(
-        item.path for item in profile.references if item.reference_type == "identity"
+    reference_index = 1
+    prompt = _reference_prompt(
+        profile,
+        reference_index=reference_index,
+        visual_identity=context.settings.get("visual_identity"),
     )
-    legacy_identity_paths = typed_identity_paths or profile.reference_images
+    fingerprint = _reference_fingerprint(
+        context, profile, reference_index=reference_index, prompt=prompt, provider=provider
+    )
+    if profile.source == "generated_reference":
+        legacy_identity_paths = tuple(
+            item.path
+            for item in profile.references
+            if item.reference_type == "identity" and item.fingerprint == fingerprint
+        )
+    else:
+        typed_identity_paths = tuple(
+            item.path for item in profile.references if item.reference_type == "identity"
+        )
+        legacy_identity_paths = typed_identity_paths or profile.reference_images
     reusable_references = [
         path
         for path in legacy_identity_paths
@@ -222,11 +240,6 @@ def _generate_reference(
     if reusable_references:
         reference_paths = [reusable_references[0]]
     else:
-        reference_index = 1
-        prompt = _reference_prompt(profile, reference_index=reference_index)
-        fingerprint = _reference_fingerprint(
-            context, profile, reference_index=reference_index, prompt=prompt, provider=provider
-        )
         request = AssetRequest(
             request_id=f"character-reference-{profile.character_id}",
             kind="image",
@@ -265,7 +278,11 @@ def _generate_reference(
                 context,
                 profile,
                 reference_index=index,
-                prompt=_reference_prompt(profile, reference_index=index),
+                prompt=_reference_prompt(
+                    profile,
+                    reference_index=index,
+                    visual_identity=context.settings.get("visual_identity"),
+                ),
                 provider=provider,
             ),
             status="needs_review",
@@ -300,7 +317,33 @@ def _generate_reference(
     )
 
 
-def _has_required_reference_candidates(profile: CharacterProfile) -> bool:
+def _has_required_reference_candidates(
+    profile: CharacterProfile,
+    *,
+    context: PipelineContext,
+    provider: AssetProvider,
+) -> bool:
+    if profile.source == "generated_reference":
+        prompt = _reference_prompt(
+            profile,
+            reference_index=1,
+            visual_identity=context.settings.get("visual_identity"),
+        )
+        expected_fingerprint = _reference_fingerprint(
+            context,
+            profile,
+            reference_index=1,
+            prompt=prompt,
+            provider=provider,
+        )
+        identities = tuple(
+            item
+            for item in profile.references
+            if item.reference_type == "identity"
+            and item.fingerprint == expected_fingerprint
+            and Path(item.path).is_file()
+        )
+        return bool(identities)
     if profile.references:
         identities = tuple(
             item
@@ -326,11 +369,17 @@ def _indexed_reference_paths(paths: tuple[str, ...]) -> dict[int, str]:
     return indexed
 
 
-def _reference_prompt(profile: CharacterProfile, *, reference_index: int) -> str:
+def _reference_prompt(
+    profile: CharacterProfile,
+    *,
+    reference_index: int,
+    visual_identity: object | None = None,
+) -> str:
     style = _reference_style(profile, reference_index)
     parts = [
         f"Character reference portrait for {profile.character_id}.",
         f"Reference angle/style: {style}.",
+        _visual_identity_reference_prompt(visual_identity),
         _reference_style_instruction(style),
         profile.description,
         _identity_spec_prompt(profile),
@@ -341,6 +390,39 @@ def _reference_prompt(profile: CharacterProfile, *, reference_index: int) -> str
         "Single consistent subject, neutral cinematic lighting, no readable text, no labels, no logos, no modern objects unless the character setting explicitly requires them.",
     ]
     return " ".join(part for part in parts if part)
+
+
+def _visual_identity_reference_prompt(visual_identity: object | None) -> str:
+    if not isinstance(visual_identity, dict):
+        return _default_visual_identity_reference_prompt()
+    art_direction = visual_identity.get("art_direction")
+    channel_rules = visual_identity.get("channel_rules")
+    lines: list[str] = []
+    variant = visual_identity.get("variant")
+    if isinstance(variant, str) and variant.strip():
+        lines.append(f"Match channel visual identity variant: {variant.strip()}.")
+    if isinstance(art_direction, dict):
+        for key in ("medium", "character_style", "linework", "lighting", "palette"):
+            value = art_direction.get(key)
+            if isinstance(value, str) and value.strip():
+                lines.append(f"Channel {key.replace('_', ' ')}: {value.strip()}")
+    avoid: list[str] = []
+    if isinstance(channel_rules, dict):
+        raw_avoid = channel_rules.get("avoid")
+        if isinstance(raw_avoid, (list, tuple)):
+            avoid.extend(str(item).strip() for item in raw_avoid if str(item).strip())
+    if avoid:
+        lines.append("Avoid: " + ", ".join(dict.fromkeys(avoid)) + ".")
+    lines.append(_default_visual_identity_reference_prompt())
+    return " ".join(lines)
+
+
+def _default_visual_identity_reference_prompt() -> str:
+    return (
+        "Render this as a 2D illustrated character identity reference that matches the channel style, "
+        "not a photographic, photorealistic, live-action, glossy 3D, or synthetic-camera portrait. "
+        "Use clean readable shapes, restrained painterly texture, and confident illustration linework while preserving exact identity facts."
+    )
 
 
 def _identity_spec_prompt(profile: CharacterProfile) -> str | None:

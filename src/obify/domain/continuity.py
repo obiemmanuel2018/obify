@@ -120,10 +120,10 @@ class CharacterReference:
 class CharacterPlan:
     """Typed canonical identities, looks, ensembles, and final shot appearances."""
 
-    characters: tuple["CharacterProfile", ...] = ()
+    characters: tuple[CharacterProfile, ...] = ()
     looks: tuple[CharacterLook, ...] = ()
     ensembles: tuple[EnsembleProfile, ...] = ()
-    appearances: tuple["CharacterAppearance", ...] = ()
+    appearances: tuple[CharacterAppearance, ...] = ()
     schema_version: int = 2
     metadata: dict[str, object] = field(default_factory=dict)
 

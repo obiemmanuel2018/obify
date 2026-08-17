@@ -151,7 +151,7 @@ def test_hidden_face_and_ensemble_bind_no_identity_reference(tmp_path: Path) -> 
     assert bound.continuity.bindings[0].reference_images == ()
 
 
-def test_provider_capacity_blocks_required_named_identities(tmp_path: Path) -> None:
+def test_continuity_stage_does_not_cap_required_named_identity_references(tmp_path: Path) -> None:
     references = []
     characters = {}
     for name in ("taster", "elder"):
@@ -173,10 +173,17 @@ def test_provider_capacity_blocks_required_named_identities(tmp_path: Path) -> N
         },
     )
 
-    with pytest.raises(ContinuityError, match="capacity"):
-        ContinuityStage().run(
-            context, _visual_state(_cast("taster"), _cast("elder"))
-        )
+    bound = ContinuityStage().run(
+        context, _visual_state(_cast("taster"), _cast("elder"))
+    )
+
+    request = bound.assets.requests[0]
+    assert request.metadata["required_reference_images"] == tuple(
+        path.as_posix() for path in references
+    )
+    assert bound.continuity.bindings[0].reference_images == tuple(
+        path.as_posix() for path in references
+    )
 
 
 class _ApprovedReferenceReviewer:

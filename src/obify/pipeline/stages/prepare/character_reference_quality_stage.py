@@ -15,6 +15,9 @@ from obify.domain import (
 )
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.stages.prepare.asset_stage import AssetProvider, PlaceholderAssetProvider
+from obify.pipeline.stages.prepare.character_reference_stage import (
+    _visual_identity_reference_prompt,
+)
 from obify.pipeline.state import PipelineState
 from obify.quality.continuity_review import (
     ContinuityReviewer,
@@ -183,6 +186,7 @@ class CharacterReferenceQualityStage:
             kind="image",
             prompt=(
                 f"Regenerate a clean canonical identity reference for {profile.character_id}. "
+                f"{_visual_identity_reference_prompt(context.settings.get('visual_identity'))} "
                 f"Identity: {profile.description or profile.identity_spec}. "
                 f"Repair requirement: {decision.repair_prompt or decision.reason}. "
                 "One person only; preserve the identity facts; no crowd, labels, or scene composition."

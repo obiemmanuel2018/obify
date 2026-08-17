@@ -29,6 +29,47 @@ class CharacterPlanningStage:
     name: str = "character_planning"
     agents: AgentRegistry | None = None
 
+    def cache_fingerprint(
+        self, context: PipelineContext, state: PipelineState
+    ) -> None:
+        """Use physical character-plan presence as the cache key."""
+        del context, state
+        return None
+
+    def materialize_cached_outputs(
+        self, context: PipelineContext, state: PipelineState
+    ) -> PipelineState:
+        """Restore request bindings and runtime character settings from a persisted plan."""
+        if state.character_plan is None:
+            return state
+        plan = state.character_plan
+        registry = CharacterRegistry(characters=plan.characters)
+        _store_registry_in_settings(context, registry)
+        updated = _bind_appearances_to_asset_requests(state, plan.appearances)
+        if "character_registry" not in updated.artifacts:
+            updated = updated.with_artifact(
+                "character_registry",
+                {
+                    "characters": plan.characters,
+                    "metadata": {
+                        "source": "physical_character_plan",
+                        "character_count": len(plan.characters),
+                    },
+                },
+            )
+        if "character_appearances" not in updated.artifacts:
+            updated = updated.with_artifact(
+                "character_appearances",
+                {
+                    "appearances": plan.appearances,
+                    "metadata": {
+                        "source": "physical_character_plan",
+                        "appearance_count": len(plan.appearances),
+                    },
+                },
+            )
+        return updated
+
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         configured = load_character_registry(
             context.project.root,
@@ -177,14 +218,37 @@ def _appearances_for_request(
     return by_scene
 
 
-def _planned_registry(state: PipelineState, configured: CharacterRegistry) -> CharacterRegistry:
+def _planned_registry(
+    state: PipelineState,
+    configured: CharacterRegistry,
+) -> CharacterRegistry:
+    """Promote configured and clearly recurring detected people to canonical cast."""
+
     configured_ids = {profile.character_id for profile in configured.characters}
     detected = tuple(
         _detected_profile(character_id, data)
         for character_id, data in sorted(_character_occurrences(state).items())
         if character_id not in configured_ids
+        and _is_canonical_detection(character_id, data)
     )
     return CharacterRegistry(characters=(*configured.characters, *detected))
+
+
+def _is_canonical_detection(character_id: str, data: dict[str, Any]) -> bool:
+    entity_type = str(data.get("entity_type") or _default_entity_type(character_id))
+    if entity_type in {"anonymous_ensemble", "generic_extra"}:
+        return False
+    continuity_mode = data.get("continuity_mode")
+    if continuity_mode == "off":
+        return False
+    if continuity_mode == "required":
+        return True
+    if data.get("identity_spec"):
+        return True
+    count = int(data.get("count") or 0)
+    scene_count = len(data.get("scene_ids") or ())
+    sources = data.get("sources") or set()
+    return count > 1 or scene_count > 1 or len(sources) > 1
 
 
 def _character_occurrences(state: PipelineState) -> dict[str, dict[str, Any]]:
@@ -310,18 +374,30 @@ def _enrich_final_cast_occurrences(
         for segment in state.script.segments:
             for character_id in _metadata_character_ids(segment.metadata):
                 if character_id in occurrences:
-                    _enrich_character(
-                        occurrences[character_id],
-                        segment.metadata.get("character_description")
-                        or segment.metadata.get("visual_anchor"),
-                        segment.metadata,
+                    _record_character(
+                        occurrences,
+                        character_id,
+                        source="script",
+                        scene_id=segment.scene_id,
+                        description=(
+                            segment.metadata.get("character_description")
+                            or segment.metadata.get("visual_anchor")
+                        ),
+                        metadata=segment.metadata,
                     )
     if state.clips is not None:
         for clip in state.clips.clips:
             candidate_ids = _character_ids_from_value(clip.metadata.get("candidate_character_ids"))
             for character_id in (*candidate_ids, *clip.character_ids):
                 if character_id in occurrences:
-                    _enrich_character(occurrences[character_id], clip.visual_brief, clip.metadata)
+                    _record_character(
+                        occurrences,
+                        character_id,
+                        source="clip",
+                        scene_id=clip.scene_id,
+                        description=clip.visual_brief,
+                        metadata=clip.metadata,
+                    )
 
 
 def _enrich_character(entry: dict[str, Any], description: object, metadata: dict[str, Any]) -> None:
@@ -346,8 +422,6 @@ def _detected_profile(character_id: str, data: dict[str, Any]) -> CharacterProfi
         if is_ensemble
         else "high"
         if continuity_mode == "required"
-        else "soft"
-        if continuity_mode == "preferred"
         else "none"
         if continuity_mode == "off"
         else "soft"

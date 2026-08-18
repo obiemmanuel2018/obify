@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 import subprocess
+from typing import Any
 
 from obify.domain import AssetRef, SequenceQualityPlan
 from obify.pipeline.context import PipelineContext
@@ -20,13 +21,11 @@ class SequenceMotionQualityStage:
     name: str = "sequence_motion_quality"
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        if not _enabled(context.settings):
+            return state
         if state.sequence_plan is None or state.motion is None:
             return state
-        clips = {
-            clip.clip_id: clip
-            for clip in state.motion.clips
-            if clip.status == "rendered"
-        }
+        clips = {clip.clip_id: clip for clip in state.motion.clips if clip.status == "rendered"}
         if not clips:
             return state
         existing = state.sequence_quality or SequenceQualityPlan()
@@ -113,6 +112,14 @@ class SequenceMotionQualityStage:
         return updated.with_artifact("continuity_proof", proof)
 
 
+def _enabled(settings: dict[str, Any]) -> bool:
+    quality = settings.get("quality")
+    quality = quality if isinstance(quality, dict) else {}
+    raw = quality.get("sequence_continuity")
+    raw = raw if isinstance(raw, dict) else {}
+    return raw.get("enabled") is True
+
+
 def _sample_frames(
     context: PipelineContext,
     *,
@@ -127,9 +134,7 @@ def _sample_frames(
     labels = ("first", "middle", "final")
     outputs: list[str] = []
     for label, timestamp in zip(labels, times):
-        output = context.project.cache_path(
-            "motion", "sequence-frames", f"{clip_id}.{label}.png"
-        )
+        output = context.project.cache_path("motion", "sequence-frames", f"{clip_id}.{label}.png")
         output.parent.mkdir(parents=True, exist_ok=True)
         try:
             result = subprocess.run(

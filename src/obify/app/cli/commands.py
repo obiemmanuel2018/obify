@@ -2850,6 +2850,8 @@ def _channel_yaml_template(data: dict) -> str:
     voiceover_assembly = (
         voiceover.get("assembly") if isinstance(voiceover.get("assembly"), dict) else {}
     )
+    audio_mix = data.get("audio_mix") if isinstance(data.get("audio_mix"), dict) else {}
+    audio_ducking = audio_mix.get("ducking") if isinstance(audio_mix.get("ducking"), dict) else {}
     agents = data.get("agents") if isinstance(data.get("agents"), dict) else {}
     roles = agents.get("roles") if isinstance(agents.get("roles"), dict) else {}
     generation = data.get("generation") if isinstance(data.get("generation"), dict) else {}
@@ -3151,6 +3153,25 @@ voiceover:
     stitch_master: {_yaml_value(voiceover_assembly.get("stitch_master"))}
     pause_between_chunks_sec: {_yaml_value(voiceover_assembly.get("pause_between_chunks_sec"))}
     loudness_lufs: {_yaml_value(voiceover_assembly.get("loudness_lufs"))}
+
+# ============================================================
+# Audio Mix — narration-first defaults for explainers
+# Volume values are gain multipliers: 1.0 = original level,
+# 0.5 = half amplitude, and 0.0 = muted.
+# ============================================================
+
+audio_mix:
+  target_lufs: {_yaml_value(audio_mix.get("target_lufs"))} # Final program loudness; -16 is a strong online-video target.
+  target_true_peak_db: {_yaml_value(audio_mix.get("target_true_peak_db"))} # Peak ceiling that prevents clipping after encoding.
+  target_lra: {_yaml_value(audio_mix.get("target_lra"))} # Loudness range; lower is steadier, higher is more cinematic.
+  voiceover_volume: {_yaml_value(audio_mix.get("voiceover_volume"))} # Narration anchor; normally leave at 1.0.
+  music_volume: {_yaml_value(audio_mix.get("music_volume"))} # Background score before ducking; keep below narration.
+  ambience_volume: {_yaml_value(audio_mix.get("ambience_volume"))} # Room tone and environmental beds.
+  sfx_volume: {_yaml_value(audio_mix.get("sfx_volume"))} # General sound effects that support the explanation.
+  sfx_moment_volume: {_yaml_value(audio_mix.get("sfx_moment_volume"))} # Short reveal/impact accents; louder than beds, below voiceover.
+  ducking:
+    enabled: {_yaml_value(audio_ducking.get("enabled"))} # Reduce beds whose sound plan marks them under voiceover.
+    factor: {_yaml_value(audio_ducking.get("factor"))} # Multiplier while ducked; 0.70 keeps 70% of the configured level.
 
 # ============================================================
 # Generation Providers
@@ -3578,6 +3599,17 @@ def _channel_config(
                 "pause_between_chunks_sec": 0.35,
                 "loudness_lufs": -16,
             },
+        },
+        "audio_mix": {
+            "target_lufs": -16.0,
+            "target_true_peak_db": -1.5,
+            "target_lra": 11.0,
+            "voiceover_volume": 1.0,
+            "music_volume": 0.18,
+            "ambience_volume": 0.08,
+            "sfx_volume": 0.15,
+            "sfx_moment_volume": 0.40,
+            "ducking": {"enabled": True, "factor": 0.70},
         },
         "readiness": {
             "profile": "draft",
@@ -4525,6 +4557,7 @@ def _v2_project_settings(
         "layout_strategy",
         "intelligence",
         "quality",
+        "audio_mix",
     ):
         value = v2_config.get(key) if key in v2_config else config.get(key)
         if value is not None:

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
-from pathlib import Path
 
 from obify.domain import (
     AssetPlan,
+    AssetRef,
     AssetRequest,
     ContinuityQualityDecision,
     ContinuityQualityPlan,
@@ -58,10 +58,12 @@ class ContinuityQualityStage:
             moment_id = _moment_id(request)
             if moment_id and moment_id in previous_by_moment:
                 references = (*references, previous_by_moment[moment_id])
+            review_asset = _absolute_asset(context, asset)
+            review_references = _absolute_paths(context, references)
             decision = self.reviewer.review_shot(
                 request,
-                asset,
-                reference_paths=references,
+                review_asset,
+                reference_paths=review_references,
                 attempt=1,
             )
             decisions.append(decision)
@@ -72,7 +74,7 @@ class ContinuityQualityStage:
                     request,
                     decision=decision,
                     attempt=1,
-                    reference_paths=references,
+                    reference_paths=review_references,
                 )
                 decisions.append(repaired)
                 decision = repaired
@@ -178,9 +180,10 @@ class ContinuityQualityStage:
         repaired_asset = self.provider.generate(repair_request, output)
         repaired = self.reviewer.review_shot(
             repair_request,
-            repaired_asset,
-            reference_paths=tuple(
-                repair_request.metadata.get("required_reference_images") or ()
+            _absolute_asset(context, repaired_asset),
+            reference_paths=_absolute_paths(
+                context,
+                tuple(repair_request.metadata.get("required_reference_images") or ()),
             ),
             attempt=attempt + 1,
         )
@@ -224,3 +227,15 @@ def _moment_id(request: AssetRequest) -> str | None:
         if isinstance(item, dict) and item.get("moment_id")
     }
     return next(iter(values)) if len(values) == 1 else None
+
+
+def _absolute_asset(context: PipelineContext, asset: AssetRef) -> AssetRef:
+    return replace(asset, path=context.project.resolve(asset.path).as_posix())
+
+
+def _absolute_paths(context: PipelineContext, paths: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(
+        context.project.resolve(str(path)).as_posix()
+        for path in paths
+        if str(path).strip()
+    )

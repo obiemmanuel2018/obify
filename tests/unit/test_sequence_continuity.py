@@ -11,7 +11,11 @@ from obify.domain import (
     Clip,
     ClipPlan,
     ContinuityStateSnapshot,
+    MotionClip,
+    MotionPlan,
     MotionProviderRequest,
+    Sequence,
+    SequencePlan,
     SequenceQualityDecision,
     SequenceShot,
 )
@@ -21,6 +25,7 @@ from obify.pipeline.stages import (
     DeterministicImageProvider,
     SequencePlanningStage,
     SequenceQualityStage,
+    SequenceMotionQualityStage,
 )
 from obify.pipeline.stages.prepare.motion_stage import _motion_params
 
@@ -68,6 +73,86 @@ def _state(*requests: AssetRequest) -> PipelineState:
         ),
         assets=AssetPlan(requests=requests),
     )
+
+
+def _motion_boundary_state() -> PipelineState:
+    shots = (
+        SequenceShot(clip_id="clip-a", request_id="visual-a", order=1),
+        SequenceShot(
+            clip_id="clip-b",
+            request_id="visual-b",
+            order=2,
+            predecessor_clip_id="clip-a",
+            predecessor_request_id="visual-a",
+        ),
+    )
+    clips = tuple(
+        MotionClip(
+            clip_id=clip_id,
+            source_asset_id=request_id,
+            provider="depthflow",
+            output_path=f"cache/motion/clips/{clip_id}.motion.mp4",
+            start_sec=float(index),
+            end_sec=float(index + 1),
+            duration_sec=1.0,
+            motion_intent="subtle push",
+            status="rendered",
+        )
+        for index, (clip_id, request_id) in enumerate(
+            (("clip-a", "visual-a"), ("clip-b", "visual-b"))
+        )
+    )
+    return PipelineState(
+        sequence_plan=SequencePlan(
+            sequences=(
+                Sequence(
+                    sequence_id="sequence-001",
+                    sequence_type="continuous_action",
+                    execution_strategy="still_chain",
+                    shots=shots,
+                ),
+            )
+        ),
+        motion=MotionPlan(provider="depthflow", clips=clips),
+    )
+
+
+def test_sequence_motion_quality_requires_explicit_enabled_setting(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from obify.pipeline.stages.render import sequence_motion_quality_stage as stage_module
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        stage_module, "_sample_frames", lambda *args, **kwargs: calls.append("sample")
+    )
+    for settings in ({}, {"quality": {"sequence_continuity": {"enabled": False}}}):
+        context = PipelineContext(tmp_path / "episode", "episode", settings=settings)
+        state = _motion_boundary_state()
+        assert SequenceMotionQualityStage().run(context, state) is state
+    assert calls == []
+
+
+def test_sequence_motion_quality_runs_when_explicitly_enabled(tmp_path: Path, monkeypatch) -> None:
+    from obify.pipeline.stages.render import sequence_motion_quality_stage as stage_module
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        stage_module,
+        "_sample_frames",
+        lambda *args, **kwargs: calls.append("sample") or (),
+    )
+    context = PipelineContext(
+        tmp_path / "episode",
+        "episode",
+        settings={"quality": {"sequence_continuity": {"enabled": True}}},
+    )
+
+    result = SequenceMotionQualityStage().run(context, _motion_boundary_state())
+
+    assert calls == ["sample", "sample"]
+    assert result.sequence_quality is not None
+    assert result.sequence_quality.status == "degraded"
 
 
 @dataclass
@@ -135,17 +220,22 @@ def test_car_flow_links_in_order_with_action_state_contracts(tmp_path: Path) -> 
     assert linked.shots[2].start_state.props["car-door"] == "hand on handle"
     request = planned.assets.requests[2]
     assert "## Action Delta" in request.prompt
-    assert request.metadata["sequence_fingerprint"] != planned.assets.requests[1].metadata[
-        "sequence_fingerprint"
-    ]
+    assert (
+        request.metadata["sequence_fingerprint"]
+        != planned.assets.requests[1].metadata["sequence_fingerprint"]
+    )
 
 
 def test_poison_taster_same_moment_fallback_keeps_root_flow(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode", episode_id="episode")
     state = _state(
         _request("extract", prompt="hands pull the root from dirt", moment_id="first-root-test"),
-        _request("examine", prompt="same root is examined near the fire", moment_id="first-root-test"),
-        _request("taste", prompt="same root is lifted toward the mouth", moment_id="first-root-test"),
+        _request(
+            "examine", prompt="same root is examined near the fire", moment_id="first-root-test"
+        ),
+        _request(
+            "taste", prompt="same root is lifted toward the mouth", moment_id="first-root-test"
+        ),
         _request("later", scene_id="village", prompt="later village aftermath"),
     )
 

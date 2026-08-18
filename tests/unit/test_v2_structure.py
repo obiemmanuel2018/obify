@@ -216,6 +216,8 @@ def _approve_character_references(context, state):
         provider=DeterministicImageProvider(),
         reviewer=_ApproveCharacterContinuityReviewer(),
     ).run(context, state)
+
+
 from obify.quality.publisher import publish_markdown
 from obify.quality.thumbnails import publish_package_with_thumbnail_assets
 from obify.quality.source_grounding import build_source_grounding_report
@@ -1223,9 +1225,7 @@ def test_v2_rich_progress_reporter_replaces_stale_work_when_run_finishes() -> No
 
     console = Console(width=96, record=True, color_system=None)
     reporter = RichProductionProgressReporter(console=console)
-    run = ProgressRunContext(
-        command="plan", episode_id="ep-001", project_root=".", stage_count=1
-    )
+    run = ProgressRunContext(command="plan", episode_id="ep-001", project_root=".", stage_count=1)
     reporter.emit(progress_event("run_started", "plan started", run=run, command="plan"))
     reporter.emit(
         progress_event(
@@ -1245,15 +1245,14 @@ def test_v2_rich_progress_reporter_replaces_stale_work_when_run_finishes() -> No
             ),
         )
     )
-    reporter.emit(
-        progress_event("run_finished", "plan finished", run=run, command="plan")
-    )
+    reporter.emit(progress_event("run_finished", "plan finished", run=run, command="plan"))
 
     console.print(reporter.renderable())
     lines = console.export_text(styles=False).rstrip("\n").splitlines()
 
     assert lines[2] == "Now   plan finished"
     assert lines[3] == "Work  all stages complete"
+
 
 def test_v2_rich_progress_reporter_formats_deep_research_activity() -> None:
     from rich.console import Console
@@ -1687,7 +1686,9 @@ def test_v2_motion_provider_registry_rejects_unknown_provider() -> None:
 def test_v2_motion_director_uses_provider_specific_structured_output_schema() -> None:
     from obify.motion.providers.depthflow.presets import DepthFlowPresetName, depthflow_preset_names
 
-    inputs = AgentInput(role="motion_director", task="Direct motion.", context={"provider": "depthflow"})
+    inputs = AgentInput(
+        role="motion_director", task="Direct motion.", context={"provider": "depthflow"}
+    )
     output_model = output_model_for_input(inputs)
     output_schema = output_schema_for_input(inputs)
 
@@ -3227,6 +3228,7 @@ def test_v2_sequence_direction_reuses_physical_plan_without_rerunning_agent(
     assert reused.sequence_plan is not None
     assert reused.artifacts["sequence_direction_stage_cache"]["status"] == "reused"
     assert reused.artifacts["sequence_direction_stage_cache"]["fingerprint"] is None
+
 
 def test_v2_stage_cache_fingerprint_is_stable_for_same_inputs(tmp_path: Path) -> None:
     context = PipelineContext(
@@ -5257,7 +5259,10 @@ def test_v2_script_quality_stage_reuses_cached_review_without_rewrite_agent(tmp_
     rerun_context = PipelineContext(
         project_root=project_root,
         episode_id="ep-001",
-        settings={"prompt": "Changed prompt", "agents": {"prompt_overrides": {"scene_writer": "New direction."}}},
+        settings={
+            "prompt": "Changed prompt",
+            "agents": {"prompt_overrides": {"scene_writer": "New direction."}},
+        },
     )
 
     result = PipelineOrchestrator(
@@ -5272,6 +5277,7 @@ def test_v2_script_quality_stage_reuses_cached_review_without_rewrite_agent(tmp_
     assert result.artifacts["script_quality_stage_cache"]["status"] == "reused"
     assert result.artifacts["script_quality_stage_cache"]["attrs"] == ("script",)
     assert result.artifacts["script_quality_stage_cache"]["artifacts"] == ("script_quality",)
+
 
 def test_v2_script_and_editorial_stages_create_typed_plans(tmp_path: Path) -> None:
     context = PipelineContext(
@@ -7254,6 +7260,7 @@ def test_v2_sound_stage_dedupes_duplicate_full_timeline_music_beds() -> None:
     assert requests[0].metadata["start_sec"] == 0.0
     assert requests[0].metadata["end_sec"] == 12.0
 
+
 def test_v2_sound_stage_reuses_sound_director_plan_without_asset_plan(tmp_path: Path) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
     state = PipelineState(
@@ -8684,9 +8691,10 @@ def test_v2_voiceover_stage_regenerates_when_persisted_voiceover_file_is_missing
     assert provider.calls == 1
     assert result.require_timing().voiceover is not None
     assert result.require_timing().voiceover.duration_sec == 2.0
-    assert context.project.resolve(result.require_timing().voiceover.path).read_text(
-        encoding="utf-8"
-    ) == "Regenerated narration.\n"
+    assert (
+        context.project.resolve(result.require_timing().voiceover.path).read_text(encoding="utf-8")
+        == "Regenerated narration.\n"
+    )
 
 
 def test_v2_asset_stage_accepts_swappable_image_provider(tmp_path: Path) -> None:
@@ -10163,9 +10171,42 @@ def test_v2_audio_mix_stage_maps_sound_design_metadata_to_mix_inputs(
     assert inputs[1].duration_sec == 30.0
     assert inputs[2].start_sec == 5.0
     assert inputs[2].duration_sec == 10.0
+    assert inputs[0].volume == 1.0
+    assert inputs[1].volume == 0.126
+    assert inputs[2].volume == 0.056
+    assert inputs[3].volume == 0.40
     assert inputs[2].volume < inputs[1].volume
     assert inputs[3].duck_under_voiceover is False
     assert inputs[3].volume > inputs[2].volume
+
+
+def test_v2_audio_mix_policy_reads_channel_levels_and_ducking() -> None:
+    from obify.pipeline.stages.render import audio_mix_stage as audio_mix_module
+
+    policy = audio_mix_module._AudioMixPolicy.from_settings(
+        {
+            "audio_mix": {
+                "target_lufs": -17,
+                "target_true_peak_db": -2,
+                "target_lra": 8,
+                "voiceover_volume": 0.95,
+                "music_volume": 0.22,
+                "ambience_volume": 0.09,
+                "sfx_volume": 0.17,
+                "sfx_moment_volume": 0.35,
+                "ducking": {"enabled": True, "factor": 0.5},
+            }
+        }
+    )
+
+    assert policy.target_lufs == -17
+    assert policy.target_true_peak_db == -2
+    assert policy.target_lra == 8
+    assert policy.voiceover_volume == 0.95
+    assert policy.volume_for("music", "music_bed", duck=True) == 0.11
+    assert policy.volume_for("sfx", "ambience_bed", duck=True) == 0.045
+    assert policy.volume_for("sfx", "sfx", duck=False) == 0.17
+    assert policy.volume_for("sfx", "sfx_moment", duck=True) == 0.35
 
 
 def test_v2_subtitle_stage_burns_captioned_video_and_writes_report(
@@ -10750,7 +10791,10 @@ def test_v2_project_settings_inherit_channel_research_without_episode_config(
         "research:\n"
         "  provider: gpt_researcher\n"
         "  depth: standard\n"
-        "  query: channel-level research query\n",
+        "  query: channel-level research query\n"
+        "audio_mix:\n"
+        "  music_volume: 0.18\n"
+        "  ducking: {enabled: true, factor: 0.70}\n",
         encoding="utf-8",
     )
 
@@ -10760,6 +10804,10 @@ def test_v2_project_settings_inherit_channel_research_without_episode_config(
     assert settings["prompt"] == "Channel default documentary prompt."
     assert settings["research"]["provider"] == "gpt_researcher"
     assert settings["research"]["query"] == "channel-level research query"
+    assert settings["audio_mix"] == {
+        "music_volume": 0.18,
+        "ducking": {"enabled": True, "factor": 0.70},
+    }
 
 
 def test_v2_project_settings_reads_episode_source_file(tmp_path: Path) -> None:
@@ -10901,9 +10949,7 @@ def test_v2_project_config_merges_channel_and_episode_prompt_overrides(tmp_path:
         encoding="utf-8",
     )
     (episode / "obify.yaml").write_text(
-        "agents:\n"
-        "  prompt_overrides:\n"
-        "    plan_director: Episode plan direction.\n",
+        "agents:\n  prompt_overrides:\n    plan_director: Episode plan direction.\n",
         encoding="utf-8",
     )
 
@@ -10924,7 +10970,9 @@ def test_v2_project_config_rejects_unknown_prompt_override_role(tmp_path: Path) 
         encoding="utf-8",
     )
 
-    with pytest.raises(ValueError, match=r"obify\.yaml: agents\.prompt_overrides\.imaginary_director"):
+    with pytest.raises(
+        ValueError, match=r"obify\.yaml: agents\.prompt_overrides\.imaginary_director"
+    ):
         load_project_config(episode)
 
 
@@ -10937,8 +10985,12 @@ def test_v2_project_config_rejects_non_string_prompt_override(tmp_path: Path) ->
         encoding="utf-8",
     )
 
-    with pytest.raises(ValueError, match=r"obify\.yaml: agents\.prompt_overrides\.scene_writer must be a string or null"):
+    with pytest.raises(
+        ValueError,
+        match=r"obify\.yaml: agents\.prompt_overrides\.scene_writer must be a string or null",
+    ):
         load_project_config(episode)
+
 
 def test_v2_real_channel_candidate_selection_blocks_wrong_profile(tmp_path: Path) -> None:
     episode = tmp_path / "channels" / "the-footnoted" / "videos" / "episode-001"
@@ -11968,9 +12020,13 @@ def test_v2_prepare_assets_attach_generated_thumbnail_to_publish_package(tmp_pat
     assert result.publish_package is not None
     assert result.publish_package.thumbnail_candidates[0].candidate_id == "thumbnail-01"
     assert (
-        result.publish_package.thumbnail_candidates[0].path == "cache/assets/image/thumbnail-01-final.png"
+        result.publish_package.thumbnail_candidates[0].path
+        == "cache/assets/image/thumbnail-01-final.png"
     )
-    assert result.publish_package.selected_thumbnail_path == "cache/assets/image/thumbnail-01-final.png"
+    assert (
+        result.publish_package.selected_thumbnail_path
+        == "cache/assets/image/thumbnail-01-final.png"
+    )
     assert result.publish_package.metadata["thumbnail_generation_provider"] == "fake_imagegen"
     assert (context.project.root / "cache" / "assets" / "image" / "thumbnail-01.png").exists()
 
@@ -12025,7 +12081,9 @@ def test_v2_publish_handoff_exports_upload_bundle_from_cached_thumbnail(tmp_path
     assert cached_thumbnail.exists()
     assert upload_thumbnail.read_bytes() == b"fake-thumbnail"
     assert "Selected: dist/upload/thumbnail.png" in upload_markdown.read_text(encoding="utf-8")
-    assert "cache/assets/image/thumbnail-01-final.png" in upload_markdown.read_text(encoding="utf-8")
+    assert "cache/assets/image/thumbnail-01-final.png" in upload_markdown.read_text(
+        encoding="utf-8"
+    )
     handoff = json.loads(upload_handoff.read_text(encoding="utf-8"))
     assert handoff["assets"]["thumbnail_path"] == "dist/upload/thumbnail.png"
     assert handoff["metadata"]["source_manifest"] == "cache/plans/publish-package.json"
@@ -12953,6 +13011,8 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     assert "Keep true for default model-backed roles" in channel_yaml
     assert "stick_figure_lecture" in channel_yaml
     assert "custom_later" in channel_yaml
+    assert "Volume values are gain multipliers" in channel_yaml
+    assert "Multiplier while ducked" in channel_yaml
     assert "storytelling:" not in channel_yaml
     assert channel_config["agents"]["prompt_overrides"] == {
         "plan_director": None,
@@ -12962,7 +13022,10 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     }
     assert channel_config["visual_identity"]["preset"] == "stick_figure_lecture"
     assert channel_config["visual_identity"]["strength"] == "balanced"
-    assert channel_config["visual_identity"]["art_direction"]["medium"] == "minimal stick-figure animation frames and simple whiteboard diagrams"
+    assert (
+        channel_config["visual_identity"]["art_direction"]["medium"]
+        == "minimal stick-figure animation frames and simple whiteboard diagrams"
+    )
     preproduction = channel_config["quality"]["preproduction"]
     assert preproduction["required"] == "auto"
     assert preproduction["cost_forecast"] == {
@@ -13008,6 +13071,17 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
         "min_duration_sec": 0.24,
         "fade_ms": 60,
         "mode": "smart",
+    }
+    assert channel_config["audio_mix"] == {
+        "target_lufs": -16.0,
+        "target_true_peak_db": -1.5,
+        "target_lra": 11.0,
+        "voiceover_volume": 1.0,
+        "music_volume": 0.18,
+        "ambience_volume": 0.08,
+        "sfx_volume": 0.15,
+        "sfx_moment_volume": 0.40,
+        "ducking": {"enabled": True, "factor": 0.70},
     }
     assert channel_config["publish"]["thumbnail"] == {
         "candidate_count": 3,
@@ -13974,6 +14048,7 @@ def test_v2_gpt_researcher_profile_defaults_do_not_apply_timeout(
     ).research(context, PipelineState())
 
     assert dossier is not None
+
 
 def test_v2_gpt_researcher_provider_captures_noisy_provider_output(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -16003,7 +16078,9 @@ def test_v2_character_planning_promotes_recurring_cast_before_reference_generati
     assert len(request.metadata["reference_images"]) == 2
 
 
-def test_v2_character_reference_stage_ignores_one_off_unconfigured_characters(tmp_path: Path) -> None:
+def test_v2_character_reference_stage_ignores_one_off_unconfigured_characters(
+    tmp_path: Path,
+) -> None:
     context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
     state = PipelineState(
         assets=AssetPlan(
@@ -16779,9 +16856,10 @@ def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model
     )
     assert bound_request.metadata["character_reference_mode"] == "identity_only"
     assert "preserve identity" in bound_request.metadata["character_reference_rule"]
-    assert "appearance contract controls wardrobe" in bound_request.metadata[
-        "character_reference_rule"
-    ]
+    assert (
+        "appearance contract controls wardrobe"
+        in bound_request.metadata["character_reference_rule"]
+    )
     client = _RecordingFalImageClient()
     asset = FalImageProvider(
         client=client,
@@ -20088,3 +20166,80 @@ def test_render_stage_keeps_duplicate_scene_id_segments_separate(tmp_path: Path)
     assert all(
         clip["end_sec"] > clip["start_sec"] for job in jobs for clip in job.metadata["timed_clips"]
     )
+
+
+def test_render_stage_rebases_clips_when_alignment_clock_drifts_from_scene_timeline(
+    tmp_path: Path,
+) -> None:
+    context = PipelineContext(project_root=tmp_path, episode_id="ep-001")
+    scene = ScenePlan(
+        scene_id="scene-012",
+        title="Drifted scene",
+        narration="Narration",
+        script_segment_ids=("seg-012",),
+        metadata={"start_sec": 229.0, "end_sec": 245.0},
+    )
+    clips = ClipPlan(
+        clips=(
+            Clip(
+                "scene-012-clip-01",
+                "scene-012",
+                218.0,
+                222.0,
+                metadata={"script_segment_id": "seg-012"},
+            ),
+            Clip(
+                "scene-012-clip-02",
+                "scene-012",
+                222.0,
+                228.0,
+                metadata={"script_segment_id": "seg-012"},
+            ),
+            Clip(
+                "scene-012-clip-03",
+                "scene-012",
+                228.0,
+                232.0,
+                metadata={"script_segment_id": "seg-012"},
+            ),
+        )
+    )
+    assets = AssetPlan(
+        assets=tuple(
+            AssetRef(
+                asset_id=f"asset-{clip.clip_id}",
+                kind="image",
+                path=f"cache/assets/{clip.clip_id}.png",
+                scene_id=clip.scene_id,
+                metadata={"clip_id": clip.clip_id},
+            )
+            for clip in clips.clips
+        )
+    )
+    state = PipelineState(
+        scenes=(scene,),
+        timing=TimingPlan(
+            duration_sec=245.0,
+            cues=(
+                TimingCue(
+                    "cue-012",
+                    "scene-012",
+                    229.0,
+                    245.0,
+                    script_segment_id="seg-012",
+                ),
+            ),
+        ),
+        clips=clips,
+        assets=assets,
+    )
+
+    result = RenderStage().run(context, state)
+
+    assert result.render is not None
+    timed_clips = result.render.jobs[0].metadata["timed_clips"]
+    assert [(clip["start_sec"], clip["end_sec"]) for clip in timed_clips] == [
+        (0.0, 4.0),
+        (4.0, 10.0),
+        (10.0, 16.0),
+    ]

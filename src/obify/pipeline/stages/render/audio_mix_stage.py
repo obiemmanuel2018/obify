@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import json
-import math
 import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from obify.domain import AssemblyPlan
 from obify.pipeline.context import PipelineContext
@@ -13,9 +13,99 @@ from obify.pipeline.state import PipelineState
 from obify.storage import ArtifactRef
 
 
-TARGET_INTEGRATED_LUFS = -16.0
-TARGET_TRUE_PEAK_DB = -1.5
-TARGET_LRA = 11.0
+DEFAULT_TARGET_INTEGRATED_LUFS = -16.0
+DEFAULT_TARGET_TRUE_PEAK_DB = -1.5
+DEFAULT_TARGET_LRA = 11.0
+
+
+@dataclass(frozen=True)
+class _AudioMixPolicy:
+    """Narration-first defaults suitable for documentary and explainer channels."""
+
+    target_lufs: float = DEFAULT_TARGET_INTEGRATED_LUFS
+    target_true_peak_db: float = DEFAULT_TARGET_TRUE_PEAK_DB
+    target_lra: float = DEFAULT_TARGET_LRA
+    voiceover_volume: float = 1.0
+    music_volume: float = 0.18
+    ambience_volume: float = 0.08
+    sfx_volume: float = 0.15
+    sfx_moment_volume: float = 0.40
+    ducking_enabled: bool = True
+    ducking_factor: float = 0.70
+
+    @classmethod
+    def from_settings(cls, settings: dict[str, Any]) -> "_AudioMixPolicy":
+        raw = settings.get("audio_mix")
+        mix = raw if isinstance(raw, dict) else {}
+        raw_ducking = mix.get("ducking")
+        ducking = raw_ducking if isinstance(raw_ducking, dict) else {}
+        defaults = cls()
+        return cls(
+            target_lufs=_float_setting(
+                mix, "target_lufs", defaults.target_lufs, minimum=-30.0, maximum=-8.0
+            ),
+            target_true_peak_db=_float_setting(
+                mix,
+                "target_true_peak_db",
+                defaults.target_true_peak_db,
+                minimum=-12.0,
+                maximum=-0.1,
+            ),
+            target_lra=_float_setting(
+                mix, "target_lra", defaults.target_lra, minimum=1.0, maximum=20.0
+            ),
+            voiceover_volume=_float_setting(
+                mix, "voiceover_volume", defaults.voiceover_volume, minimum=0.0, maximum=2.0
+            ),
+            music_volume=_float_setting(
+                mix, "music_volume", defaults.music_volume, minimum=0.0, maximum=2.0
+            ),
+            ambience_volume=_float_setting(
+                mix, "ambience_volume", defaults.ambience_volume, minimum=0.0, maximum=2.0
+            ),
+            sfx_volume=_float_setting(
+                mix, "sfx_volume", defaults.sfx_volume, minimum=0.0, maximum=2.0
+            ),
+            sfx_moment_volume=_float_setting(
+                mix, "sfx_moment_volume", defaults.sfx_moment_volume, minimum=0.0, maximum=2.0
+            ),
+            ducking_enabled=_bool_setting(ducking, "enabled", defaults.ducking_enabled),
+            ducking_factor=_float_setting(
+                ducking, "factor", defaults.ducking_factor, minimum=0.0, maximum=1.0
+            ),
+        )
+
+    def volume_for(self, kind: str, audio_role: str, *, duck: bool) -> float:
+        if kind == "voiceover":
+            return self.voiceover_volume
+        volumes = {
+            "music_bed": self.music_volume,
+            "ambience_bed": self.ambience_volume,
+            "sfx_moment": self.sfx_moment_volume,
+            "sfx": self.sfx_volume,
+        }
+        volume = volumes.get(audio_role, self.music_volume if kind == "music" else self.sfx_volume)
+        if duck and self.ducking_enabled and audio_role != "sfx_moment":
+            volume *= self.ducking_factor
+        return round(volume, 4)
+
+    def report(self) -> dict[str, object]:
+        return {
+            "target_lufs": self.target_lufs,
+            "target_true_peak_db": self.target_true_peak_db,
+            "target_lra": self.target_lra,
+            "normalization_filter": "loudnorm",
+            "limiter": "alimiter=limit=0.95",
+            "mix_owner": "audio_mix_stage",
+            "voiceover_volume": self.voiceover_volume,
+            "music_volume": self.music_volume,
+            "ambience_volume": self.ambience_volume,
+            "sfx_volume": self.sfx_volume,
+            "sfx_moment_volume": self.sfx_moment_volume,
+            "ducking_enabled": self.ducking_enabled,
+            "ducking_factor": self.ducking_factor,
+            "sfx_moment_policy": "short accents sit above music/ambience while staying below voiceover",
+        }
 
 
 @dataclass(frozen=True)
@@ -46,11 +136,14 @@ class AudioMixStage:
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         if state.assembly is None:
             raise ValueError("PipelineState does not contain an AssemblyPlan.")
+        policy = _AudioMixPolicy.from_settings(context.settings)
         source_path = _base_picture_source_path(context.project.resolve(state.assembly.output_path))
         report_path = context.cache.review_artifact("audio-mix")
-        inputs = _audio_inputs(context, state)
+        inputs = _audio_inputs(context, state, policy=policy)
         if not source_path.exists() or not inputs:
-            skip_reason = "missing_picture_source" if not source_path.exists() else "no_usable_audio_inputs"
+            skip_reason = (
+                "missing_picture_source" if not source_path.exists() else "no_usable_audio_inputs"
+            )
             emit_stage_activity(
                 context,
                 stage=self.name,
@@ -65,12 +158,18 @@ class AudioMixStage:
                 source_path=source_path,
                 output_path=source_path,
                 inputs=inputs,
+                policy=policy,
                 skip_reason=skip_reason,
             )
             emit_file_written(context, stage=self.name, kind="log", path=report_path)
-            assembly = _assembly_with_audio_mix_status(state.assembly, "skipped")
+            assembly = _assembly_with_audio_mix_status(state.assembly, "skipped", policy=policy)
             return state.with_assembly(assembly).with_artifact(
-                "audio_mix", {"status": "skipped", "path": context.project.relative_path(report_path), "reason": skip_reason}
+                "audio_mix",
+                {
+                    "status": "skipped",
+                    "path": context.project.relative_path(report_path),
+                    "reason": skip_reason,
+                },
             )
 
         output_path = _audio_mix_output_path(source_path)
@@ -82,7 +181,13 @@ class AudioMixStage:
             detail=context.project.relative_path(output_path),
             prefix="Audio Mix",
         )
-        result = _mix_command(self.ffmpeg_exe, source_path=source_path, output_path=output_path, inputs=inputs)
+        result = _mix_command(
+            self.ffmpeg_exe,
+            source_path=source_path,
+            output_path=output_path,
+            inputs=inputs,
+            policy=policy,
+        )
         if result.returncode != 0 or not output_path.exists():
             emit_stage_activity(
                 context,
@@ -99,18 +204,21 @@ class AudioMixStage:
                 source_path=source_path,
                 output_path=output_path,
                 inputs=inputs,
+                policy=policy,
                 error=result.stderr.strip() or "ffmpeg audio mix did not create output",
             )
             emit_file_written(context, stage=self.name, kind="log", path=report_path)
-            assembly = _assembly_with_audio_mix_status(state.assembly, "failed")
+            assembly = _assembly_with_audio_mix_status(state.assembly, "failed", policy=policy)
             return state.with_assembly(assembly).with_artifact(
-                "audio_mix", {"status": "failed", "path": context.project.relative_path(report_path)}
+                "audio_mix",
+                {"status": "failed", "path": context.project.relative_path(report_path)},
             )
 
         measurements = _measure_audio(output_path)
         assembly = _assembly_with_audio_mix_status(
             replace(state.assembly, output_path=context.project.relative_path(output_path)),
             "mixed",
+            policy=policy,
             measurements=measurements,
         )
         emit_stage_activity(
@@ -127,13 +235,18 @@ class AudioMixStage:
             source_path=source_path,
             output_path=output_path,
             inputs=inputs,
+            policy=policy,
             measurements=measurements,
         )
         emit_file_written(context, stage=self.name, kind="log", path=report_path)
         return (
             state.with_assembly(assembly)
-            .with_artifact("audio_mix", {"status": "mixed", "path": context.project.relative_path(report_path)})
-            .with_registered_artifact(ArtifactRef("assembly-final-audio", output_path, "audio", self.name, {}))
+            .with_artifact(
+                "audio_mix", {"status": "mixed", "path": context.project.relative_path(report_path)}
+            )
+            .with_registered_artifact(
+                ArtifactRef("assembly-final-audio", output_path, "audio", self.name, {})
+            )
         )
 
 
@@ -141,14 +254,16 @@ def _assembly_with_audio_mix_status(
     assembly: AssemblyPlan,
     status: str,
     *,
+    policy: _AudioMixPolicy | None = None,
     measurements: dict[str, float | str] | None = None,
 ) -> AssemblyPlan:
+    policy = policy or _AudioMixPolicy()
     metadata = {
         **assembly.metadata,
         "audio_mix_status": status,
-        "audio_target_lufs": TARGET_INTEGRATED_LUFS,
-        "audio_target_true_peak_db": TARGET_TRUE_PEAK_DB,
-        "audio_target_lra": TARGET_LRA,
+        "audio_target_lufs": policy.target_lufs,
+        "audio_target_true_peak_db": policy.target_true_peak_db,
+        "audio_target_lra": policy.target_lra,
     }
     if measurements:
         metadata.update({f"audio_{key}": value for key, value in measurements.items()})
@@ -173,16 +288,22 @@ def _strip_audio_suffixes(stem: str) -> str:
     return stem
 
 
-def _audio_inputs(context: PipelineContext, state: PipelineState) -> list[_AudioInput]:
+def _audio_inputs(
+    context: PipelineContext,
+    state: PipelineState,
+    *,
+    policy: _AudioMixPolicy | None = None,
+) -> list[_AudioInput]:
+    policy = policy or _AudioMixPolicy.from_settings(context.settings)
     candidates: list[_AudioInput] = []
     if state.timing is not None and state.timing.voiceover is not None:
         candidates.append(
             _AudioInput(
                 "voiceover",
                 context.project.resolve(state.timing.voiceover.path),
-                target_lufs=TARGET_INTEGRATED_LUFS,
+                target_lufs=policy.target_lufs,
                 audio_role="voiceover",
-                volume=1.0,
+                volume=policy.voiceover_volume,
             )
         )
     if state.assets is not None:
@@ -203,10 +324,14 @@ def _audio_inputs(context: PipelineContext, state: PipelineState) -> list[_Audio
                         audio_role=audio_role,
                         target_lufs=target_lufs,
                         duck_under_voiceover=duck,
-                        volume=_volume_for_audio_input(asset.kind, audio_role=audio_role, target_lufs=target_lufs, duck=duck),
+                        volume=policy.volume_for(asset.kind, audio_role, duck=duck),
                     )
                 )
-    return [candidate for candidate in candidates if candidate.path.exists() and _has_audio_stream(candidate.path)]
+    return [
+        candidate
+        for candidate in candidates
+        if candidate.path.exists() and _has_audio_stream(candidate.path)
+    ]
 
 
 def _cue_start_sec(metadata: dict[str, object]) -> float:
@@ -251,32 +376,43 @@ def _target_lufs(kind: str, audio_role: str, metadata: dict[str, object]) -> flo
     return -26.0
 
 
-def _volume_for_audio_input(kind: str, *, audio_role: str, target_lufs: float, duck: bool) -> float:
-    if kind == "voiceover":
-        return 1.0
-    role_caps = {
-        "music_bed": 0.25,
-        "ambience_bed": 0.12,
-        "sfx_moment": 0.55,
-        "sfx": 0.20,
-    }
-    role_floors = {
-        "music_bed": 0.06,
-        "ambience_bed": 0.025,
-        "sfx_moment": 0.09,
-        "sfx": 0.04,
-    }
-    relative = math.pow(10.0, (target_lufs - TARGET_INTEGRATED_LUFS) / 20.0)
-    if duck and audio_role != "sfx_moment":
-        relative *= 0.82
-    floor = role_floors.get(audio_role, role_floors.get(kind, 0.04))
-    cap = role_caps.get(audio_role, role_caps.get(kind, 0.2))
-    return round(min(cap, max(floor, relative)), 4)
+def _float_setting(
+    settings: dict[str, object],
+    key: str,
+    default: float,
+    *,
+    minimum: float,
+    maximum: float,
+) -> float:
+    raw = settings.get(key)
+    if isinstance(raw, bool):
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if minimum <= value <= maximum else default
+
+
+def _bool_setting(settings: dict[str, object], key: str, default: bool) -> bool:
+    raw = settings.get(key)
+    return raw if isinstance(raw, bool) else default
 
 
 def _has_audio_stream(path: Path) -> bool:
     result = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_type", "-of", "json", str(path)],
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "json",
+            str(path),
+        ],
         capture_output=True,
         text=True,
     )
@@ -294,7 +430,9 @@ def _mix_command(
     source_path: Path,
     output_path: Path,
     inputs: list[_AudioInput],
+    policy: _AudioMixPolicy | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    policy = policy or _AudioMixPolicy()
     duration_sec = _source_duration_sec(source_path)
     args = [
         ffmpeg_exe,
@@ -322,11 +460,13 @@ def _mix_command(
         trim = ""
         if audio.duration_sec is not None and audio.duration_sec > 0:
             trim = f",atrim=0:{audio.duration_sec:.6f},asetpts=PTS-STARTPTS"
-        filters.append(f"[{index}:a]aresample=48000{trim},volume={audio.volume:.4f}{delay}[a{index}]")
+        filters.append(
+            f"[{index}:a]aresample=48000{trim},volume={audio.volume:.4f}{delay}[a{index}]"
+        )
         labels.append(f"[a{index}]")
     filters.append(
         f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:dropout_transition=0:normalize=0,"
-        f"alimiter=limit=0.95,loudnorm=I={TARGET_INTEGRATED_LUFS}:TP={TARGET_TRUE_PEAK_DB}:LRA={TARGET_LRA}[mix]"
+        f"alimiter=limit=0.95,loudnorm=I={policy.target_lufs}:TP={policy.target_true_peak_db}:LRA={policy.target_lra}[mix]"
     )
     return subprocess.run(
         [
@@ -354,7 +494,16 @@ def _mix_command(
 
 def _source_duration_sec(path: Path) -> float:
     result = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(path)],
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=nw=1:nk=1",
+            str(path),
+        ],
         capture_output=True,
         text=True,
     )
@@ -412,26 +561,16 @@ def _write_report(
     source_path: Path,
     output_path: Path,
     inputs: list[_AudioInput],
+    policy: _AudioMixPolicy | None = None,
     measurements: dict[str, float | str] | None = None,
     error: str | None = None,
     skip_reason: str | None = None,
 ) -> None:
+    policy = policy or _AudioMixPolicy()
     payload = {
         "kind": "obify.v2.audio_mix",
         "status": status,
-        "policy": {
-            "target_lufs": TARGET_INTEGRATED_LUFS,
-            "target_true_peak_db": TARGET_TRUE_PEAK_DB,
-            "target_lra": TARGET_LRA,
-            "normalization_filter": "loudnorm",
-            "limiter": "alimiter=limit=0.95",
-            "mix_owner": "audio_mix_stage",
-            "voiceover_volume": 1.0,
-            "music_default_target_lufs": -24.0,
-            "ambience_default_target_lufs": -30.0,
-            "sfx_default_target_lufs": -19.0,
-            "sfx_moment_policy": "short accents sit above music/ambience while staying below voiceover",
-        },
+        "policy": policy.report(),
         "source_path": str(source_path),
         "output_path": str(output_path),
         "inputs": [

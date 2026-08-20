@@ -17,7 +17,7 @@
   "interface": {
     "displayName": "Obify",
     "shortDescription": "AI production command center for cinematic videos",
-    "longDescription": "Obify helps creators move from raw story ideas to production-ready video episodes: develop scripts, plan scenes, lock character references, control media-generation budgets, generate stills, motion, voiceover, music, and SFX, render MP4s, and inspect delivery readiness through the Obify MCP server.",
+    "longDescription": "Obify helps creators move from raw story ideas to production-ready video episodes: develop scripts, plan scenes, lock character references, forecast media-generation costs, generate stills, motion, voiceover, music, and SFX, render MP4s, and inspect delivery readiness through the Obify MCP server.",
     "developerName": "Obify",
     "category": "Productivity",
     "capabilities": [

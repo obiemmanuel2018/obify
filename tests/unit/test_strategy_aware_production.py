@@ -17,7 +17,6 @@ from obify.domain import (
 )
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.stage_cache import asset_request_stage_cache_fingerprint
-from obify.pipeline.stages.plan.planning_bundle_stage import PlanningBundleStage
 from obify.pipeline.stages.plan.production_brief_stage import ProductionBriefStage
 from obify.pipeline.stages.plan.retention_stage import RetentionStage
 from obify.pipeline.stages.plan.script_stage import ScriptStage
@@ -61,7 +60,7 @@ def test_selected_strategy_changes_planning_and_visual_cache_fingerprints(
     )
     changed = base.with_artifact("episode_strategy_brief", second)
 
-    for stage in (PlanningBundleStage(), ProductionBriefStage(), RetentionStage()):
+    for stage in (ProductionBriefStage(), RetentionStage()):
         assert stage.cache_fingerprint(context, base) != stage.cache_fingerprint(context, changed)
 
     first_brief = apply_strategy_to_production_brief(
@@ -239,100 +238,6 @@ def test_creative_agents_receive_strategy_and_cannot_override_contract(
     assert state.assets is not None
     assert state.assets.metadata["strategy_opportunity_id"] == strategy.opportunity_id
 
-
-def test_bundled_planner_receives_and_preserves_selected_strategy(
-    tmp_path: Path,
-) -> None:
-    strategy = _strategy()
-    context = _context(tmp_path)
-    intent = {
-        "production_brief": _producer_intent(),
-        "retention": _retention_intent(),
-        "editorial": {
-            "title": "Agent editorial title",
-            "premise": "Agent editorial premise.",
-            "beats": [
-                {
-                    "summary": "Show the first charge.",
-                    "purpose": "hook",
-                    "visual_anchor": "The first bill.",
-                },
-                {
-                    "summary": "Reveal the intervention point.",
-                    "purpose": "payoff",
-                    "visual_anchor": "The stopped fee timeline.",
-                },
-            ],
-        },
-    }
-    agent = _CaptureAgent("plan_director", intent)
-    state = PipelineState(
-        episode=EpisodePlan(episode_id="episode-001", title="Agent draft"),
-        artifacts={"episode_strategy_brief": strategy},
-    )
-
-    result = PlanningBundleStage(agents=AgentRegistry(agents={}).with_agent(agent)).run(
-        context, state
-    )
-
-    assert agent.last_input is not None
-    assert agent.last_input.context["episode_strategy"]["opportunity_id"] == strategy.opportunity_id
-    assert result.production_brief is not None
-    assert result.production_brief.hook == strategy.opening_contract
-    assert result.production_brief.metadata["strategy_opportunity_id"] == strategy.opportunity_id
-    assert result.retention is not None
-    assert result.retention.closing_payoff == strategy.payoff
-    assert result.retention.metadata["strategy_opportunity_id"] == strategy.opportunity_id
-
-
-def test_bundled_planner_schema_complexity_falls_back_even_when_agents_block(
-    tmp_path: Path,
-) -> None:
-    class _SchemaComplexityAgent:
-        name = "schema_complexity_agent"
-        role = "plan_director"
-
-        def run(self, inputs: AgentInput) -> AgentResult:
-            raise RuntimeError("Anthropic Messages API failed: Schema is too complex.")
-
-    context = _context(tmp_path)
-    context.settings["agents"] = {"fallback_policy": "block"}
-    state = PipelineState(episode=EpisodePlan(episode_id="episode-001", title="Agent draft"))
-
-    result = PlanningBundleStage(
-        agents=AgentRegistry(agents={}).with_agent(_SchemaComplexityAgent())
-    ).run(context, state)
-
-    assert result.production_brief is None
-    diagnostic = result.artifacts["planning_bundle"]
-    assert diagnostic["status"] == "rejected"
-    assert diagnostic["fallback"] == "separate planning stages"
-    assert "Schema is too complex" in diagnostic["reason"]
-
-
-def test_bundled_planner_grammar_timeout_falls_back_even_when_agents_block(
-    tmp_path: Path,
-) -> None:
-    class _GrammarTimeoutAgent:
-        name = "grammar_timeout_agent"
-        role = "plan_director"
-
-        def run(self, inputs: AgentInput) -> AgentResult:
-            raise RuntimeError("Anthropic Messages API failed: Grammar compilation timed out.")
-
-    context = _context(tmp_path)
-    context.settings["agents"] = {"fallback_policy": "block"}
-    state = PipelineState(episode=EpisodePlan(episode_id="episode-001", title="Agent draft"))
-
-    result = PlanningBundleStage(
-        agents=AgentRegistry(agents={}).with_agent(_GrammarTimeoutAgent())
-    ).run(context, state)
-
-    assert result.production_brief is None
-    diagnostic = result.artifacts["planning_bundle"]
-    assert diagnostic["status"] == "rejected"
-    assert diagnostic["fallback"] == "separate planning stages"
-    assert "Grammar compilation timed out" in diagnostic["reason"]
 
 def test_strategy_trace_review_reports_broken_consumer_as_advisory() -> None:
     strategy = _strategy()

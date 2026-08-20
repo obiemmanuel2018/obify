@@ -19,7 +19,11 @@ from obify.agents import (
 )
 from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec, run_agent_with_timeout
 from obify.domain import AssetPlan, AssetRequest, Clip, SceneBeat, ScenePlan
-from obify.pipeline.creative_brief import promise_alignment_metadata, promise_alignment_payload
+from obify.pipeline.creative_brief import (
+    creative_brief_for_role,
+    promise_alignment_metadata,
+    promise_alignment_payload,
+)
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.strategy_handoff import (
     episode_strategy_from_state,
@@ -253,6 +257,7 @@ class VisualStage:
             return None, None
         agent_input = AgentInput(
             role="visual_director",
+            creative_brief=creative_brief_for_role(context, state, "visual_director"),
             task="Create visual generation intent for a timed scene beat.",
             context={
                 "scene_id": scene.scene_id,
@@ -365,6 +370,8 @@ class VisualStage:
                 continue
             pending.append(batch)
 
+        uncached_scene_count = len(pending)
+        completed_offset = 0
         max_workers = _visual_director_parallelism(context.settings, scene_count=len(pending))
         if scene_batches:
             _visual_subprogress(
@@ -373,6 +380,49 @@ class VisualStage:
                 f"{len(scene_batches)} scene(s)",
                 detail=f"{cached_scene_count} cached | {len(pending)} to run | parallel {max_workers}",
             )
+
+        # Prove the provider and response contract before launching a parallel wave. Otherwise a
+        # systematic failure can spend time and money on every scene before reporting the error.
+        if pending and agent_fallback_policy(context.settings) == "block":
+            canary = pending.pop(0)
+            _visual_subprogress(
+                context,
+                "RUN",
+                canary.scene_id,
+                detail=f"first-batch check | {len(canary.clips)} clip(s)",
+            )
+            result = _run_scene_visual_batch(
+                context, state, agent, batch=canary, stage_name=self.name
+            )
+            agent_call_count += 1
+            if result.diagnostic is not None:
+                failure_path = _write_scene_visual_failure(
+                    context, state, batch=canary, diagnostic=result.diagnostic
+                )
+                _visual_subprogress(
+                    context,
+                    "BLOCK",
+                    canary.scene_id,
+                    progress=f"1/{uncached_scene_count}",
+                    detail=f"recorded {failure_path.name}; remaining batches not started",
+                )
+                _raise_if_agent_fallback_blocked(
+                    context.settings,
+                    [result.diagnostic],
+                    failure_path=failure_path,
+                )
+            intents.update(result.intents)
+            _write_cached_scene_visual_direction(
+                context, state, batch=canary, intents=result.intents
+            )
+            _visual_subprogress(
+                context,
+                "DONE",
+                canary.scene_id,
+                progress=f"1/{uncached_scene_count}",
+                detail="first-batch check passed",
+            )
+            completed_offset = 1
         if max_workers <= 1 or len(pending) <= 1:
             for completed, batch in enumerate(pending, start=1):
                 _visual_subprogress(
@@ -385,7 +435,10 @@ class VisualStage:
                 if result.diagnostic is not None:
                     diagnostics.append(result.diagnostic)
                     _visual_subprogress(
-                        context, "FAIL", batch.scene_id, progress=f"{completed}/{len(pending)}"
+                        context,
+                        "FAIL",
+                        batch.scene_id,
+                        progress=f"{completed + completed_offset}/{uncached_scene_count}",
                     )
                     continue
                 intents.update(result.intents)
@@ -396,7 +449,7 @@ class VisualStage:
                     context,
                     "DONE",
                     batch.scene_id,
-                    progress=f"{completed}/{len(pending)}",
+                    progress=f"{completed + completed_offset}/{uncached_scene_count}",
                 )
         else:
             by_index = {batch.scene_id: index for index, batch in enumerate(scene_batches)}
@@ -441,7 +494,7 @@ class VisualStage:
                             context,
                             "WAIT",
                             "scene batches",
-                            progress=f"{completed}/{len(pending)}",
+                            progress=f"{completed + completed_offset}/{uncached_scene_count}",
                         )
                         continue
                     completed_results: list[tuple[Future, _SceneVisualBatchResult]] = []
@@ -467,14 +520,14 @@ class VisualStage:
                                 context,
                                 "DONE",
                                 result.scene_id,
-                                progress=f"{completed}/{len(pending)}",
+                                progress=f"{completed + completed_offset}/{uncached_scene_count}",
                             )
                         else:
                             _visual_subprogress(
                                 context,
                                 "FAIL",
                                 result.scene_id,
-                                progress=f"{completed}/{len(pending)}",
+                                progress=f"{completed + completed_offset}/{uncached_scene_count}",
                             )
                     for _ in completed_results:
                         if submit_next():
@@ -488,6 +541,7 @@ class VisualStage:
 
     def _agent_intent_for_clip(
         self,
+        context: PipelineContext,
         clip: Clip,
         *,
         scene: ScenePlan | None,
@@ -498,6 +552,7 @@ class VisualStage:
         result = self.agents.run(
             AgentInput(
                 role="visual_director",
+                creative_brief=creative_brief_for_role(context, state, "visual_director"),
                 task="Create visual generation prompt for a timed clip.",
                 context={
                     "clip_id": clip.clip_id,
@@ -581,6 +636,7 @@ def _run_scene_visual_batch(
 ) -> _SceneVisualBatchResult:
     agent_input = AgentInput(
         role="visual_director",
+        creative_brief=creative_brief_for_role(context, state, "visual_director"),
         task="Create visual generation direction for all timed clips in one scene.",
         context={
             "scene_id": batch.scene_id,
@@ -736,6 +792,33 @@ def _write_cached_scene_visual_direction(
     )
 
 
+def _write_scene_visual_failure(
+    context: PipelineContext,
+    state: PipelineState,
+    *,
+    batch: _SceneVisualBatch,
+    diagnostic: dict,
+) -> Path:
+    fingerprint = _scene_visual_cache_fingerprint(context, state, batch=batch)
+    path = (
+        context.project.plans_dir
+        / "visual-director-failures"
+        / f"{_safe_cache_name(batch.scene_id)}-{fingerprint[:12]}.json"
+    )
+    context.manifests.write_json(
+        path,
+        {
+            "kind": "obify.v2.visual_director_scene_failure",
+            "schema": 1,
+            "scene_id": batch.scene_id,
+            "clip_ids": tuple(clip.clip_id for clip in batch.clips),
+            "fingerprint": fingerprint,
+            "diagnostic": diagnostic,
+        },
+    )
+    return path
+
+
 def _scene_visual_cache_path(context: PipelineContext, scene_id: str) -> Path:
     return (
         context.project.plans_dir / "visual-director-scenes" / f"{_safe_cache_name(scene_id)}.json"
@@ -863,6 +946,7 @@ def _visual_progress_action(status: str) -> str:
         "WAIT": "waiting for scene batch",
         "DONE": "saved visual direction",
         "FAIL": "using fallback direction",
+        "BLOCK": "stopping after failed first batch",
     }.get(status, "working")
 
 
@@ -915,7 +999,12 @@ def _iter_visual_beats(scenes: tuple[ScenePlan, ...]) -> tuple[tuple[ScenePlan, 
     )
 
 
-def _raise_if_agent_fallback_blocked(settings: dict[str, Any], diagnostics: list[dict]) -> None:
+def _raise_if_agent_fallback_blocked(
+    settings: dict[str, Any],
+    diagnostics: list[dict],
+    *,
+    failure_path: Path | None = None,
+) -> None:
     if not diagnostics or agent_fallback_policy(settings) != "block":
         return
     reasons = tuple(
@@ -924,9 +1013,10 @@ def _raise_if_agent_fallback_blocked(settings: dict[str, Any], diagnostics: list
     )
     scene_ids = tuple(str(item.get("scene_id")) for item in diagnostics if item.get("scene_id"))
     location = f" scene(s): {', '.join(scene_ids)}." if scene_ids else ""
+    failure_record = f" Failure record: {failure_path}." if failure_path is not None else ""
     raise VisualStageError(
         "Visual Director failed while agents.fallback_policy is block."
-        f"{location} Reason(s): {'; '.join(reasons[:3])}"
+        f"{location} Reason(s): {'; '.join(reasons[:3])}.{failure_record}"
     )
 
 
@@ -1714,9 +1804,10 @@ def _is_dynamic_visual_entity_id(character_id: str) -> bool:
         "crowd",
         "group",
     }
-    if any(token in dynamic_role_tokens for token in tokens) and re.search(
-        r"(?:^|[_-])\d{2,}$", character_id
-    ) is not None:
+    if (
+        any(token in dynamic_role_tokens for token in tokens)
+        and re.search(r"(?:^|[_-])\d{2,}$", character_id) is not None
+    ):
         return True
     contextual_tokens = {
         "ancient",

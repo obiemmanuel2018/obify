@@ -65,4 +65,4 @@ rendering, review, approval, and publishing were not started.
 three non-blocking plan warnings by preserving the Scene Writer evidence packet
 in script metadata and refining weak internal claim-alignment advisories. It
 will aim to move episode 11 from plan quality `revise` to `approved`, then give
-the creator a clean pre-production checkpoint before any costly media work.
+the automatic production gate a clean packaging contract before any costly media work.

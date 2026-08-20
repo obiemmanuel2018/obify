@@ -8,7 +8,7 @@ from typing import Literal
 
 ContinuityLock = Literal["none", "soft", "high"]
 CharacterScope = Literal["channel", "episode", "generated", "generic"]
-CharacterStatus = Literal["draft", "needs_reference", "needs_review", "ready", "rejected", "stale"]
+CharacterStatus = Literal["draft", "needs_reference", "ready", "rejected", "stale"]
 CharacterSource = Literal[
     "manual",
     "configured",
@@ -100,14 +100,14 @@ class EnsembleProfile:
 
 @dataclass(frozen=True)
 class CharacterReference:
-    """A fingerprinted and reviewable character reference candidate."""
+    """A fingerprinted, technically validated character reference."""
 
     reference_id: str
     character_id: str
     path: str
     reference_type: CharacterReferenceType = "identity"
     fingerprint: str | None = None
-    status: CharacterStatus = "needs_review"
+    status: CharacterStatus = "needs_reference"
     look_id: str | None = None
     moment_id: str | None = None
     model: str | None = None
@@ -124,32 +124,6 @@ class CharacterPlan:
     looks: tuple[CharacterLook, ...] = ()
     ensembles: tuple[EnsembleProfile, ...] = ()
     appearances: tuple[CharacterAppearance, ...] = ()
-    schema_version: int = 2
-    metadata: dict[str, object] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class ContinuityQualityDecision:
-    """Multimodal review decision for a reference or generated shot."""
-
-    subject_id: str
-    subject_kind: Literal["reference", "shot"]
-    status: Literal["approved", "retry", "blocked", "needs_human_review"]
-    reason: str
-    character_ids: tuple[str, ...] = ()
-    repair_prompt: str | None = None
-    attempt: int = 1
-    checks: dict[str, object] = field(default_factory=dict)
-    metadata: dict[str, object] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class ContinuityQualityPlan:
-    """Auditable reference and shot continuity review with repair selections."""
-
-    decisions: tuple[ContinuityQualityDecision, ...] = ()
-    selected_asset_ids: dict[str, str] = field(default_factory=dict)
-    status: Literal["ready", "blocked", "disabled"] = "ready"
     schema_version: int = 2
     metadata: dict[str, object] = field(default_factory=dict)
 

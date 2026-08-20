@@ -3,7 +3,11 @@ from __future__ import annotations
 from typing import Any
 
 from obify.motion.contracts import MotionProviderCapabilities
-from obify.motion.providers.depthflow.presets import DepthFlowPresetError, resolve_depthflow_preset
+from obify.motion.providers.depthflow.presets import (
+    DEPTHFLOW_RISK_FLAGS,
+    DepthFlowPresetError,
+    validate_depthflow_controls,
+)
 
 
 class MotionDirectionValidationError(ValueError):
@@ -43,14 +47,7 @@ def validate_motion_director_intent(
                 raise MotionDirectionValidationError(
                     f"motion_director clip {clip_id} must choose preset, not raw camera values"
                 )
-            preset = _required_string(item, "preset")
-            try:
-                resolved_preset = resolve_depthflow_preset(preset)
-            except DepthFlowPresetError as exc:
-                raise MotionDirectionValidationError(
-                    f"motion_director clip {clip_id} supplied invalid depthflow preset: {exc}"
-                ) from exc
-            item["preset"] = resolved_preset.name
+            _validate_depthflow_direction(item, clip_id=clip_id)
         elif capabilities.provider_id == "fal":
             _required_string(item, "prompt")
             options = item.get("options")
@@ -70,6 +67,58 @@ def validate_motion_director_intent(
                 "motion_director returned unexpected clip_id(s): " + ", ".join(extra)
             )
     return intent
+
+
+def _validate_depthflow_direction(item: dict[str, Any], *, clip_id: str) -> None:
+    treatment = _required_string(item, "treatment")
+    confidence = item.get("confidence")
+    if not isinstance(confidence, (int, float)) or isinstance(confidence, bool):
+        raise MotionDirectionValidationError(
+            f"motion_director clip {clip_id} confidence must be between 0 and 1"
+        )
+    if not 0 <= float(confidence) <= 1:
+        raise MotionDirectionValidationError(
+            f"motion_director clip {clip_id} confidence must be between 0 and 1"
+        )
+    risks = item.get("risk_flags", [])
+    if not isinstance(risks, list) or any(not isinstance(flag, str) for flag in risks):
+        raise MotionDirectionValidationError(
+            f"motion_director clip {clip_id} risk_flags must be an array of validated strings"
+        )
+    unknown_risks = tuple(flag for flag in risks if flag not in DEPTHFLOW_RISK_FLAGS)
+    if unknown_risks:
+        raise MotionDirectionValidationError(
+            f"motion_director clip {clip_id} supplied unknown risk_flags: "
+            + ", ".join(unknown_risks)
+        )
+    if treatment == "still":
+        forbidden = tuple(key for key in ("preset", "intensity", "direction") if item.get(key))
+        if forbidden:
+            raise MotionDirectionValidationError(
+                f"motion_director clip {clip_id} still treatment cannot include: "
+                + ", ".join(forbidden)
+            )
+        return
+    if treatment != "depthflow":
+        raise MotionDirectionValidationError(
+            f"motion_director clip {clip_id} treatment must be still or depthflow"
+        )
+    preset = _required_string(item, "preset")
+    intensity = _required_string(item, "intensity")
+    direction = _required_string(item, "direction")
+    try:
+        resolved = validate_depthflow_controls(
+            preset,
+            intensity=intensity,
+            direction=direction,
+            confidence=float(confidence),
+            risk_flags=tuple(risks),
+        )
+    except DepthFlowPresetError as exc:
+        raise MotionDirectionValidationError(
+            f"motion_director clip {clip_id} supplied invalid depthflow controls: {exc}"
+        ) from exc
+    item["preset"] = resolved.name
 
 
 def _required_string(mapping: dict[str, Any], key: str) -> str:

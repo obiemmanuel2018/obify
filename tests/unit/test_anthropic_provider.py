@@ -16,6 +16,11 @@ from obify.agents import AgentMedia
 from obify.agents.providers.anthropic import (
     AnthropicMessagesClient,
     AnthropicMessagesError,
+    _anthropic_schema,
+)
+from obify.agents.structured_outputs import (
+    PublisherAgentOutput,
+    VisualDirectorSceneAgentOutput,
 )
 
 
@@ -175,9 +180,9 @@ def test_direct_anthropic_call_uses_messages_structured_output(
         max_output_tokens=4096,
         max_retries=1,
     ).run(
-        role="plan_director",
+        role="producer",
         model="claude-sonnet-test",
-        prompt="Build the planning bundle.",
+        prompt="Build the production brief.",
         instructions="Return the requested schema.",
         temperature=0.2,
         output_schema={"type": "object"},
@@ -200,7 +205,7 @@ def test_direct_anthropic_call_uses_messages_structured_output(
             "cache_control": {"type": "ephemeral"},
         }
     ]
-    assert request["messages"] == [{"role": "user", "content": "Build the planning bundle."}]
+    assert request["messages"] == [{"role": "user", "content": "Build the production brief."}]
     assert request["temperature"] == 0.2
     assert request["output_config"] == {
         "format": {
@@ -258,6 +263,96 @@ def test_direct_anthropic_uses_json_schema_config_for_pydantic_constraints(
         }
     }
     assert result["score"] == 0.75
+
+
+def test_visual_director_scene_uses_compact_role_specific_schema() -> None:
+    original = VisualDirectorSceneAgentOutput.model_json_schema()
+
+    schema = _anthropic_schema(original, role="visual_director")
+
+    serialized = json.dumps(schema)
+    assert "$defs" not in serialized
+    assert "$ref" not in serialized
+    assert "anyOf" not in serialized
+    assert "brief_application" not in serialized
+    assert len(serialized) < len(json.dumps(original))
+    intent = schema["properties"]["intent"]
+    assert set(intent["properties"]) == {"clip_directions"}
+    direction = intent["properties"]["clip_directions"]["items"]
+    assert set(direction["properties"]) == {
+        "clip_id",
+        "prompt",
+        "visible_character_ids",
+        "cast",
+        "asset_action",
+        "source_path",
+    }
+    assert _optional_schema_parameter_count(schema) == 0
+
+
+def test_publisher_uses_compact_role_specific_schema() -> None:
+    original = PublisherAgentOutput.model_json_schema()
+
+    schema = _anthropic_schema(original, role="publisher")
+
+    serialized = json.dumps(schema)
+    assert "$defs" not in serialized
+    assert "$ref" not in serialized
+    assert "anyOf" not in serialized
+    assert "brief_application" not in serialized
+    assert len(serialized) < len(json.dumps(original)) * 3 / 4
+    intent = schema["properties"]["intent"]
+    original_intent = original["$defs"]["PublisherIntentOutput"]
+    assert set(intent["properties"]) == set(original_intent["properties"])
+    candidates = intent["properties"]["packaging_candidates"]
+    assert "minItems" not in candidates
+    assert "maxItems" not in candidates
+    assert "packaging_candidates" in intent["required"]
+    candidate = candidates["items"]
+    original_candidate = original["$defs"]["PublisherPackagingCandidateOutput"]
+    assert set(candidate["properties"]) == set(original_candidate["properties"])
+    assert "art_direction" in candidate["properties"]
+    assert "click_question" in candidate["properties"]
+    assert "viewer_promise" in intent["properties"]
+    assert _optional_schema_parameter_count(schema) <= 24
+
+
+def _optional_schema_parameter_count(value: object) -> int:
+    if not isinstance(value, dict):
+        return 0
+    properties = value.get("properties")
+    optional = 0
+    if isinstance(properties, dict):
+        required = value.get("required")
+        required_names = set(required) if isinstance(required, list) else set()
+        optional += len(set(properties) - required_names)
+        optional += sum(_optional_schema_parameter_count(item) for item in properties.values())
+    items = value.get("items")
+    if isinstance(items, dict):
+        optional += _optional_schema_parameter_count(items)
+    return optional
+
+
+def test_direct_anthropic_reports_output_limit_instead_of_malformed_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = _response({"intent": {"status": "incomplete"}})
+    response.content = [SimpleNamespace(type="text", text='{"intent":{"title":"cut off')]
+    response.stop_reason = "max_tokens"
+    captured: dict[str, object] = {}
+    _install_fake_anthropic(monkeypatch, captured=captured, response=response)
+
+    with pytest.raises(AnthropicMessagesError, match="4096-token output limit") as raised:
+        AnthropicMessagesClient(api_key="sk-ant-test", max_output_tokens=4096).run(
+            role="publisher",
+            model="claude-sonnet-test",
+            prompt="Build the upload package.",
+            instructions="Return the requested schema.",
+            temperature=0.2,
+        )
+
+    assert raised.value.metadata["provider_stop_reason"] == "max_tokens"
+    assert raised.value.metadata["requested_max_output_tokens"] == 4096
 
 
 def test_direct_anthropic_call_sends_attached_images(

@@ -2,13 +2,24 @@
 
 Obify helps you turn an idea into a finished YouTube-style video.
 
-You give Obify the idea. Obify helps plan the story, write the script, prepare upload copy and thumbnail prompts, create or reuse media, generate thumbnail candidates, make voiceover timing, add motion, render the video, and review it.
+You give Obify the idea. Obify plans the story, writes the script, prepares upload copy and thumbnail prompts, creates voiceover timing, locks recurring character identities, generates or reuses still visuals, renders the video, and prepares it for creator review. Motion, enhanced sound, and caption burn-in are optional.
 
 The normal user flow is:
 
 ```text
 idea -> plan -> prepare -> render -> review
 ```
+The V2 graph has 11 durable milestones:
+
+```text
+plan_foundation -> story -> plan_validation
+-> voiceover -> timing -> visual
+-> character_continuity -> assets -> render -> finalize -> review
+```
+
+Internal steps are persisted for recovery without crowding the creator-facing flow.
+
+Inside `visual`, Obify creates an episode visual bible, one plan per scene, and exactly one timed shot card per clip. Inside `character_continuity`, it builds balanced identity/look/location/prop anchors and binds the required references to each shot before generation.
 
 You do not need to understand Python, virtual environments, or FFmpeg to start. Run the setup script and follow the messages.
 
@@ -136,6 +147,10 @@ Obify will create a video folder with:
 - `README.md`
 - asset folders
 
+Episodes may remain directly under `videos/` or be organized in nested category folders,
+for example `videos/football/01-player-story/`. Pass the nested episode path to production
+commands; channel settings and character references are inherited from the same channel.
+
 Put your idea, notes, story, research, or long prompt into:
 
 ```text
@@ -163,15 +178,39 @@ What each command means:
 
 ```text
 plan     Obify thinks through the idea, writes the script plan, and prepares upload copy plus thumbnail prompts.
-prepare  Obify creates voice timing, visuals, sound plans, thumbnail candidates, and assets.
+prepare  Obify creates voice timing, a complete shot plan, canonical identity/location/prop anchors, still visuals, thumbnail candidates, and assets.
 render   Obify builds the video file.
 review   Obify checks what was made and tells you what to inspect.
 ```
 
+New channels use a modest narration speed increase before Obify calculates scene,
+motion, and caption timing:
+
+~~~yaml
+voiceover:
+  speed_multiplier: 1.08
+~~~
+
+Values above 1.0 make only the spoken voice faster while preserving pitch and
+configured pauses. They do not accelerate the completed video, music, transitions,
+or effects. Existing channels without this field retain 1.0. An episode can
+override its channel by putting the same field in obify.yaml; supported values
+are 0.90 through 1.15.
+
+During planning, Obify resolves the channel identity, episode input, selected
+strategy, accepted lessons, and role overrides into one inspectable agent creative
+brief. It writes that brief to `cache/plans/agent-creative-brief.json`. The brief
+leads tone, angle, pacing, visual identity, and packaging, while safety, evidence,
+schemas, and each role's ownership boundary remain fixed. `obify inspect` shows the
+brief sources, role fingerprints, repair attempts, and unresolved alignment misses.
+
+New channels enable Producer, Story Editor, and Retention Director as part of the
+planning team. Existing channel YAML is not changed automatically.
+
 The final video is usually written under:
 
 ```text
-videos/<your-video>/dist/final.audio.mp4
+videos/[category/]<your-video>/dist/final.audio.mp4
 ```
 
 Upload-ready copy and thumbnail files are split like this:
@@ -184,11 +223,33 @@ cache/assets/image/thumbnail-03.png
 dist/upload/publish.md                copy-and-paste upload notes
 dist/upload/upload-handoff.json       machine-readable upload handoff
 dist/upload/thumbnail.png             selected thumbnail copied from the cache
+dist/upload/thumbnail-contact-sheet.png comparison of all rendered finalists
+dist/upload/variants/*/thumbnail.png     three test-ready finalist thumbnails
+dist/upload/variants/*/mobile-preview.png 320x180 mobile-feed previews
+dist/upload/variants/*/package.json      paired title, promise, hypothesis, scores, and findings
+dist/upload/packaging-report.json        CTR-risk status, review availability, and repair advice
+dist/upload/experiment-manifest.json     creator-controlled title-only and thumbnail-only test plan
 ```
+
+
+Packaging is mobile-first: Obify prefers titles at or below 60 characters, keeps
+YouTube's 100-character maximum, ranks complete title-thumbnail pairs, and exports
+three finalists. Missing visual review or weak/placeholder artwork is reported as
+CTR risk with repair advice, but it does not silently trigger another paid
+generation or publish anything. The creator reviews the 320x180 previews and
+controls any YouTube deployment.
 
 ## Optional Motion Setup
 
-Obify can add local cinematic motion to still images with DepthFlow.
+Obify can optionally add local cinematic motion to still images with DepthFlow. New channels start with `motion.enabled: false`; enable it only when the video needs camera movement.
+
+DepthFlow uses the version 2 safety-bounded preset library. The Motion Director chooses either
+an intentional still hold or a validated preset, intensity, and direction for each image. Still
+decisions do not generate a video asset. If a rendered motion clip fails deterministic duration,
+resolution, motion-change, or jump checks, Obify records the finding and renders that clip from
+its original still instead. The production presets are `subject_focus_push`,
+`horizontal_parallax`, `slow_reveal_push`, `ambient_depth_drift`, `pressure_drift_push`,
+`micro_push_in`, `micro_pull_out`, and `soft_depth_float`.
 
 To install the motion tools:
 

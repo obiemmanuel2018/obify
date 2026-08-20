@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from obify.pipeline.graph import PRODUCTION_STAGE_SPECS
+
 
 @dataclass(frozen=True)
 class StageProgressCopy:
@@ -52,12 +54,6 @@ STAGE_PROGRESS_COPY: dict[str, StageProgressCopy] = {
         "loading durable channel direction and selected opportunity",
         "Planning",
         "loading channel memory and episode strategy",
-    ),
-    "planning_bundle": StageProgressCopy(
-        "Plan Director",
-        "bundling producer, retention, and story structure",
-        "Planning",
-        "bundling producer, retention, and story structure",
     ),
     "production_brief": StageProgressCopy(
         "Producer",
@@ -191,18 +187,6 @@ STAGE_PROGRESS_COPY: dict[str, StageProgressCopy] = {
         "Preparation",
         "producing or loading media assets",
     ),
-    "visual_quality": StageProgressCopy(
-        "Visual Review",
-        "reviewing generated visuals against the brief",
-        "Preparation",
-        "reviewing generated visuals against prompt and continuity",
-    ),
-    "visual_repair": StageProgressCopy(
-        "Visual Repair",
-        "repairing visuals that miss the creative brief",
-        "Preparation",
-        "repairing visuals that miss the creative brief",
-    ),
     "motion": StageProgressCopy(
         "Motion Director",
         "planning motion style for visual clips",
@@ -258,3 +242,21 @@ STAGE_PROGRESS_COPY: dict[str, StageProgressCopy] = {
         "checking publish readiness and unresolved issues",
     ),
 }
+
+
+STAGE_PROGRESS_COPY.update(
+    {
+        spec.name: StageProgressCopy(
+            spec.title,
+            spec.purpose,
+            {
+                "plan": "Planning",
+                "prepare": "Preparation",
+                "render": "Rendering",
+                "review": "Review",
+            }[spec.phase],
+            spec.idle_work,
+        )
+        for spec in PRODUCTION_STAGE_SPECS
+    }
+)

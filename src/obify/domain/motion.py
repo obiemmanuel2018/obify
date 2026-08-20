@@ -6,6 +6,24 @@ from typing import Any, Literal
 
 MotionProviderKind = Literal["fal", "depthflow", "ffmpeg"]
 MotionStatus = Literal["planned", "ready", "rendered", "failed", "skipped"]
+MotionTreatment = Literal["still", "depthflow"]
+MotionIntensity = Literal["micro", "subtle", "expressive"]
+MotionDirection = Literal["centered", "left", "right", "up", "down"]
+
+
+@dataclass(frozen=True)
+class MotionDecision:
+    """Auditable per-clip choice to preserve a still or create bounded local motion."""
+
+    clip_id: str
+    treatment: MotionTreatment
+    reason: str
+    preset: str | None = None
+    intensity: MotionIntensity | None = None
+    direction: MotionDirection | None = None
+    risk_flags: tuple[str, ...] = ()
+    confidence: float = 0.0
+    source: str = "deterministic"
 
 
 @dataclass(frozen=True)
@@ -84,6 +102,7 @@ class MotionPlan:
     """Provider-agnostic motion plan for all visual clips in an episode."""
 
     provider: MotionProviderKind
+    decisions: tuple[MotionDecision, ...] = ()
     clips: tuple[MotionClip, ...] = ()
     requests: tuple[MotionProviderRequest, ...] = ()
     results: tuple[MotionProviderResult, ...] = ()

@@ -80,6 +80,10 @@ from obify.pipeline import (
     resume_option_flags_for_stage,
     run_production_pipeline,
 )
+from obify.pipeline.graph import (
+    PRODUCTION_STAGE_ORDER,
+    stage_is_complete,
+)
 from obify.pipeline.progress import create_cli_progress_reporter
 from obify.pipeline.stages import (
     AssetDecisionStage,
@@ -90,14 +94,11 @@ from obify.pipeline.stages import (
     PlaceholderAssetProvider,
     ProductionBriefStage,
     ResearchStage,
-    ReviewStage,
     RoutedAssetProvider,
     SceneStage,
     ScriptStage,
     MotionQualityStageError,
     TimingAlignmentError,
-    VisualRepairError,
-    VisualQualityError,
     VisualStage,
 )
 from obify.generation.providers import (
@@ -106,8 +107,6 @@ from obify.generation.providers import (
     ElevenLabsVoiceoverProvider,
     FalImageProvider,
     FalSdkImageClient,
-    OpenAIResponsesVisionClient,
-    OpenAIVisionQualityReviewer,
 )
 from obify.generation.providers.elevenlabs import (
     ElevenLabsAudioProviderError,
@@ -116,7 +115,6 @@ from obify.generation.providers.elevenlabs import (
 )
 from obify.generation.providers.fal import FalImageProviderError
 from obify.generation.providers.fal.storage import load_upload_cache
-from obify.generation.providers.openai_vision import OpenAIVisionReviewError
 from obify.motion import (
     MotionProviderRegistryError,
     motion_provider_capabilities_from_config,
@@ -126,14 +124,11 @@ from obify.quality.acceptance import build_production_acceptance_matrix
 from obify.quality.approval import build_publish_readiness_report, write_human_approval
 from obify.quality.fixtures import create_publish_profile_fixtures
 from obify.quality.plan_cost import build_plan_cost_report_from_artifacts, write_plan_cost_report
-from obify.quality.preproduction import (
-    CHECKPOINT_ARTIFACT,
-    CHECKPOINT_PLAN,
-    PreProductionApprovalError,
-    apply_preproduction_decision,
-    build_preproduction_checkpoint,
+from obify.quality.production_gate import (
+    GATE_ARTIFACT,
+    GATE_PLAN,
+    ProductionGateError,
 )
-from obify.quality.production_cost import FORECAST_ARTIFACT, FORECAST_PLAN
 from obify.quality.proof import evaluate_proof_video_gate
 from obify.quality.source_grounding import build_source_grounding_report
 from obify.research import (
@@ -208,6 +203,7 @@ def v2_init_channel_cmd(
     click.echo(f"path: {channel}")
     click.echo(f"guide: {channel / 'README.md'}")
     click.echo(f"next: obify init episode {channel_slug} <episode-id>")
+
 
 @v2_init_group.command(name="episode")
 @click.argument("channel_id")
@@ -292,10 +288,6 @@ def v2_proof_group() -> None:
 def v2_review_group() -> None:
     """Creator-facing draft review actions."""
 
-
-@v2_group.group(name="preproduction")
-def v2_preproduction_group() -> None:
-    """Review and approve a completed plan before media production."""
 
 
 @v2_group.group(name="research")
@@ -931,7 +923,6 @@ def v2_proof_video_cmd(
         f"voiceover: {_proof_metadata_status(report.metadata.get('voiceover'), key='source')}"
     )
     click.echo(f"visual media: {_proof_visual_media_status(report.metadata.get('media'))}")
-    click.echo(f"visual quality: {_proof_metadata_status(report.metadata.get('visual_quality'))}")
     click.echo(f"audio mix: {_proof_metadata_status(report.metadata.get('audio_mix'))}")
     click.echo(
         f"source grounding: {_proof_metadata_status(report.metadata.get('source_grounding'))}"
@@ -961,7 +952,7 @@ def v2_proof_video_cmd(
 )
 @click.option(
     "--stop-after",
-    type=click.Choice(("asset_decisions", "assets", "visual_quality")),
+    type=click.Choice(PRODUCTION_STAGE_ORDER),
     default="assets",
     show_default=True,
     help="Last planning stage to execute during the no-spend dry run.",
@@ -996,9 +987,6 @@ def v2_proof_assembly_dry_run_cmd(
         production_mode=production_mode,  # type: ignore[arg-type]
         include_review=False,
         asset_provider=PlaceholderAssetProvider(image_provider=ImportedImageProvider()),
-        continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
-        enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
-        continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
         agents=_v2_agent_registry_for_settings(
             settings, project_settings(click.get_current_context())
         ),
@@ -1007,8 +995,6 @@ def v2_proof_assembly_dry_run_cmd(
         state = _run_production_until(context, options=options, stop_after=stop_after)
     except (
         TimingAlignmentError,
-        VisualQualityError,
-        VisualRepairError,
         MotionQualityStageError,
     ) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -1216,7 +1202,7 @@ def v2_package_cmd(ctx: click.Context, episode: Path) -> None:
         execute_render=False,
         require_rendered_assembly=False,
         include_review=False,
-        stop_after="upload_package",
+        stop_after="plan_validation",
     )
     try:
         state = load_state_from_plans(context)
@@ -1241,9 +1227,24 @@ def v2_package_cmd(ctx: click.Context, episode: Path) -> None:
     PipelineStatePersistence().persist(context, state, stage_name="assets")
     write_publish_package(context, state)
     click.secho("packaging: generated and ranked 3 title-thumbnail finalists", fg="green")
+    risk = package.metadata.get("packaging_ctr_risk", "medium")
+    review_status = package.metadata.get("packaging_visual_review_status", "unavailable")
+    click.echo(f"CTR risk: {risk}")
+    click.echo(f"visual review: {review_status}")
+    click.echo(f"variants: {context.project.dist_dir / 'upload' / 'variants'}")
+    click.echo(f"report: {context.project.dist_dir / 'upload' / 'packaging-report.json'}")
+    click.echo(
+        "recommended action: "
+        + (
+            "repair the report findings before deployment"
+            if risk == "high"
+            else "review mobile previews and test one variable at a time"
+        )
+    )
     click.echo(f"selected title: {package.title}")
     click.echo(f"selected thumbnail: {package.selected_thumbnail_path}")
     click.echo(f"handoff: {context.project.dist_dir / 'upload' / 'publish.md'}")
+
 
 @v2_group.command(name="plan")
 @click.argument("episode", type=click.Path(exists=False, file_okay=False, path_type=Path))
@@ -1302,7 +1303,8 @@ def _resolve_plan_episode_path(
     channels_root = root / "channels"
     if channels_root.is_dir():
         candidates.extend(
-            path.resolve() for path in sorted(channels_root.glob(f"*/videos/{requested.name}"))
+            path.resolve()
+            for path in sorted(channels_root.glob(f"*/videos/**/{requested.name}"))
         )
     initialized = tuple(
         dict.fromkeys(path for path in candidates if (path / "obify.yaml").is_file())
@@ -1354,11 +1356,16 @@ def run_guided_plan_entrypoint(
         execute_render=False,
         require_rendered_assembly=False,
         include_review=False,
-        stop_after="preproduction_checkpoint",
+        stop_after="plan_validation",
     )
+    initial_state = _load_optional_pipeline_state(context, command="plan")
     try:
         result = _run_guided_until(
-            context, options=options, stop_after="preproduction_checkpoint", label="plan"
+            context,
+            options=options,
+            stop_after="plan_validation",
+            label="plan",
+            initial_state=initial_state,
         )
     except Exception:
         _write_partial_plan_cost_report(context)
@@ -1373,120 +1380,18 @@ def run_guided_plan_entrypoint(
     _print_plan_cost_command_summary(context, plan_cost if isinstance(plan_cost, dict) else None)
     _print_agent_latency_command_summary(context)
     _print_upload_package_summary(context, result.publish_package)
-    checkpoint = result.artifacts.get(CHECKPOINT_ARTIFACT, {})
-    _print_preproduction_checkpoint_summary(
+    gate = result.artifacts.get(GATE_ARTIFACT, {})
+    _print_production_gate_summary(
         context,
-        checkpoint if isinstance(checkpoint, dict) else None,
+        gate if isinstance(gate, dict) else None,
         include_next=False,
     )
-    if plan_quality.get("status") == "approved" and isinstance(checkpoint, dict):
-        click.echo(f"next: {checkpoint.get('next_action') or f'obify prepare {episode}'}")
+    if plan_quality.get("status") == "approved" and isinstance(gate, dict):
+        click.echo(f"next: {gate.get('next_action') or f'obify prepare {episode}'}")
     else:
         click.echo(
             f"next: inspect {context.cache.plan_artifact('plan-quality')}, then rerun obify plan {episode}"
         )
-
-
-@v2_preproduction_group.command(name="summary")
-@click.argument("episode", type=click.Path(exists=False, file_okay=False, path_type=Path))
-def v2_preproduction_summary_cmd(episode: Path) -> None:
-    """Show the creator decision contract before media production."""
-
-    context, state = _preproduction_context_and_state(episode)
-    checkpoint = build_preproduction_checkpoint(context, state)
-    forecast = checkpoint["cost"]["forecast"]
-    updated = state.with_artifact(FORECAST_ARTIFACT, forecast).with_artifact(
-        CHECKPOINT_ARTIFACT, checkpoint
-    )
-    context.manifests.write_json(context.cache.plan_artifact(FORECAST_PLAN), forecast)
-    context.manifests.write_json(context.cache.plan_artifact(CHECKPOINT_PLAN), checkpoint)
-    PipelineStatePersistence().persist(
-        context,
-        updated,
-        stage_name="preproduction_checkpoint",
-        prune_missing_plans=False,
-    )
-    _print_preproduction_checkpoint_summary(context, checkpoint)
-
-
-@v2_preproduction_group.command(name="approve")
-@click.argument("episode", type=click.Path(exists=False, file_okay=False, path_type=Path))
-@click.option("--note", required=True, help="Why this plan is approved for production.")
-@click.option("--reviewer", default="creator", show_default=True)
-def v2_preproduction_approve_cmd(episode: Path, note: str, reviewer: str) -> None:
-    """Approve the current fingerprinted plan for media production."""
-
-    context, state = _preproduction_context_and_state(episode)
-    try:
-        updated = apply_preproduction_decision(
-            context,
-            state,
-            decision="approved",
-            note=note,
-            reviewer=reviewer,
-        )
-    except (PreProductionApprovalError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
-    PipelineStatePersistence().persist(
-        context,
-        updated,
-        stage_name="preproduction_approval",
-        prune_missing_plans=False,
-    )
-    click.secho(f"pre-production approved: {episode.name}", fg="green")
-    _print_preproduction_checkpoint_summary(
-        context,
-        updated.artifacts[CHECKPOINT_ARTIFACT],
-    )
-
-
-@v2_preproduction_group.command(name="request-revision")
-@click.argument("episode", type=click.Path(exists=False, file_okay=False, path_type=Path))
-@click.option("--note", required=True, help="What must change before production.")
-@click.option("--reviewer", default="creator", show_default=True)
-def v2_preproduction_request_revision_cmd(
-    episode: Path,
-    note: str,
-    reviewer: str,
-) -> None:
-    """Reject the current plan and record the requested revision."""
-
-    context, state = _preproduction_context_and_state(episode)
-    updated = apply_preproduction_decision(
-        context,
-        state,
-        decision="revision_requested",
-        note=note,
-        reviewer=reviewer,
-    )
-    PipelineStatePersistence().persist(
-        context,
-        updated,
-        stage_name="preproduction_approval",
-        prune_missing_plans=False,
-    )
-    click.secho(f"pre-production revision requested: {episode.name}", fg="yellow")
-    _print_preproduction_checkpoint_summary(
-        context,
-        updated.artifacts[CHECKPOINT_ARTIFACT],
-    )
-
-
-def _preproduction_context_and_state(
-    episode: Path,
-) -> tuple[PipelineContext, PipelineState]:
-    settings = _v2_project_settings(episode)
-    context = PipelineContext(
-        project_root=episode,
-        episode_id=episode.name,
-        settings=settings,
-    )
-    state = _load_required_pipeline_state(
-        context,
-        command="preproduction",
-        episode=episode,
-    )
-    return context, state
 
 
 @v2_group.command(name="prepare")
@@ -1508,17 +1413,16 @@ def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | Non
         execute_render=False,
         require_rendered_assembly=False,
         include_review=False,
-        stop_after="motion",
+        stop_after="assets",
     )
     initial_state = _load_required_pipeline_state(context, command="prepare", episode=episode)
-    initial_state = _approve_preproduction_when_preparing(context, initial_state)
     result = _run_guided_until(
         context,
         options=options,
-        stop_after="motion",
+        stop_after="assets",
         label="prepare",
         initial_state=initial_state,
-        start_after="upload_package",
+        start_after="plan_validation",
     )
     asset_count = len(result.assets.assets) if result.assets else 0
     _print_command_result_header("prepared")
@@ -1531,44 +1435,6 @@ def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | Non
     _print_upload_package_summary(context, result.publish_package)
     _print_motion_prepare_command_summary(result)
     _print_command_next("render", episode)
-
-
-def _approve_preproduction_when_preparing(
-    context: PipelineContext,
-    state: PipelineState,
-) -> PipelineState:
-    """Treat an explicit prepare command as creator approval for a ready checkpoint."""
-
-    checkpoint = build_preproduction_checkpoint(context, state)
-    if checkpoint.get("approval_required") is not True:
-        return state
-    if checkpoint.get("approval_status") == "approved":
-        return state
-    if not checkpoint.get("ready"):
-        return state
-    updated = apply_preproduction_decision(
-        context,
-        state,
-        decision="approved",
-        note="Creator proceeded to prepare; approved for production.",
-        reviewer="creator",
-    )
-    PipelineStatePersistence().persist(
-        context,
-        updated,
-        stage_name="preproduction_approval",
-        prune_missing_plans=False,
-    )
-    approved_checkpoint = updated.artifacts.get(CHECKPOINT_ARTIFACT, {})
-    if isinstance(approved_checkpoint, dict):
-        click.secho(
-            "pre-production approved: recorded from prepare command",
-            fg="green",
-        )
-        click.echo(
-            f"pre-production approval: required=true status={approved_checkpoint.get('approval_status', 'approved')}"
-        )
-    return updated
 
 
 @v2_group.command(name="render")
@@ -1590,16 +1456,16 @@ def v2_render_cmd(ctx: click.Context, episode: Path, production_mode: str | None
         execute_render=True,
         require_rendered_assembly=True,
         include_review=False,
-        stop_after="subtitles",
+        stop_after="finalize",
     )
     initial_state = _load_required_pipeline_state(context, command="render", episode=episode)
     result = _run_guided_until(
         context,
         options=options,
-        stop_after="subtitles",
+        stop_after="finalize",
         label="render",
         initial_state=initial_state,
-        start_after="visual_repair",
+        start_after="assets",
     )
     final_output = result.assembly.output_path if result.assembly else None
     failed_render_jobs = tuple(
@@ -1669,10 +1535,12 @@ def _print_motion_prepare_command_summary(state: PipelineState) -> None:
         return
     planned = len(motion.requests)
     skipped = motion.metadata.get("skipped_clip_count", 0)
+    still = motion.metadata.get("still_count", 0)
+    moving = motion.metadata.get("depthflow_count", planned)
     click.echo(
         "motion: "
         f"provider={motion.provider} engine={_motion_provider_engine(motion.provider)} "
-        f"planned={planned} skipped={skipped}"
+        f"planned={planned} still={still} moving={moving} skipped={skipped}"
     )
 
 
@@ -1790,12 +1658,6 @@ def _float_or_none(value: object) -> float | None:
     default=None,
     help="Renderer policy mode. Defaults to episode/channel config, then ffmpeg.",
 )
-@click.option(
-    "--repair-attempts",
-    type=click.IntRange(1, 5),
-    default=None,
-    help="Maximum automatic visual repair attempts. Defaults to at least 2 for produce.",
-)
 @click.pass_context
 def v2_produce_cmd(
     ctx: click.Context,
@@ -1804,7 +1666,6 @@ def v2_produce_cmd(
     prompt: str | None,
     prompt_file: Path | None,
     production_mode: str | None,
-    repair_attempts: int | None,
 ) -> None:
     """Produce a creator-review draft from an idea, story, script, or episode config."""
 
@@ -1845,40 +1706,27 @@ def v2_produce_cmd(
         motion_providers=_v2_motion_providers_for_settings(
             system_settings, episode, context=context
         ),
-        visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(
-            settings, system_settings, episode
-        ),
-        visual_quality_enabled=_v2_visual_quality_enabled(settings),
-        continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
-        enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
-        continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
-        require_visual_quality_review=_v2_visual_quality_enforced(settings)
-        or readiness_policy.require_visual_quality_review,
-        enforce_quality_reviewer=readiness_policy.enforce_quality_reviewer,
         readiness_policy=readiness_policy,
-        visual_repair_max_attempts=repair_attempts
-        or max(2, _v2_visual_repair_max_attempts(settings)),
         agents=_v2_agent_registry_for_settings(settings, system_settings),
         renderers=_v2_renderers_for_cli(ctx),
         progress=create_cli_progress_reporter(label="produce", settings=settings),
         progress_label="produce",
     )
     try:
-        result = run_production_pipeline(context, options=options)
-    except PreProductionApprovalError as exc:
-        click.secho(f"produce blocked by pre-production approval: {exc}", fg="red")
-        click.echo(f"checkpoint: {context.cache.plan_artifact(CHECKPOINT_PLAN)}")
+        result = _run_production_until(
+            context,
+            options=options,
+            stop_after="review",
+            initial_state=_load_optional_pipeline_state(context, command="produce"),
+        )
+    except ProductionGateError as exc:
+        click.secho(f"produce blocked by automatic production gate: {exc}", fg="red")
+        click.echo(f"production gate: {context.cache.plan_artifact(GATE_PLAN)}")
         raise SystemExit(1) from exc
     except MotionQualityStageError as exc:
         click.secho(f"produce blocked by motion quality: {exc}", fg="red")
         click.echo(
             "Inspect cache/plans/motion-quality.json and rerun render after motion outputs are fixed."
-        )
-        raise SystemExit(1) from exc
-    except (VisualQualityError, VisualRepairError) as exc:
-        click.secho(f"produce blocked by visual quality: {exc}", fg="red")
-        click.echo(
-            "Obify could not complete the automatic visual repair loop. Inspect visual-quality-plan.json."
         )
         raise SystemExit(1) from exc
     except TimingAlignmentError as exc:
@@ -1891,7 +1739,6 @@ def v2_produce_cmd(
         ElevenLabsProviderError,
         ElevenLabsAudioProviderError,
         FalImageProviderError,
-        OpenAIVisionReviewError,
     ) as exc:
         click.secho(f"produce failed by provider: {exc}", fg="red")
         click.echo("Retry after the provider recovers, or resume from the latest persisted stage.")
@@ -1902,13 +1749,8 @@ def v2_produce_cmd(
     click.echo(f"status: {summary['status']}")
     click.echo(f"final video: {summary.get('final_output_path') or '-'}")
     click.echo(f"review: {summary['review']['status']} - {summary['review']['summary']}")
-    repairs = summary["auto_repair"]
-    click.echo(
-        "auto repairs: "
-        f"visual_attempts={repairs['visual_attempt_count']} "
-        f"selected_visual_repairs={repairs['selected_visual_repair_count']} "
-        f"audio_mix={repairs['audio_mix_status']}"
-    )
+    postproduction = summary["auto_repair"]
+    click.echo(f"post-production audio mix: {postproduction['audio_mix_status']}")
     click.echo(f"unresolved issues: {summary['unresolved_issue_count']}")
     for issue in list(summary["unresolved_issues"])[:3]:
         click.echo(f"- {issue['severity']} {issue['category']}: {issue['message']}")
@@ -1925,23 +1767,19 @@ def v2_review_summary_cmd(ctx: click.Context, episode: Path) -> None:
     settings = _v2_project_settings(episode)
     context = PipelineContext(project_root=episode, episode_id=episode.name, settings=settings)
     _print_command_start("review", episode)
-    try:
-        state = load_state_from_plans(context)
-    except PipelineRehydrationError as exc:
-        raise click.ClickException(
-            f"review requires existing plans. Run `obify render {episode}` first. {exc}"
-        ) from exc
-    readiness_policy = load_readiness_policy(settings)
-    result = PipelineOrchestrator(
-        [
-            ReviewStage(
-                agents=_v2_agent_registry_for_settings(settings, project_settings(ctx)),
-                enforce_quality_reviewer=readiness_policy.enforce_quality_reviewer,
-            )
-        ],
-        progress=create_cli_progress_reporter(label="review", settings=settings),
-        progress_label="review",
-    ).run(context, state)
+    state = _load_required_pipeline_state(context, command="review", episode=episode)
+    result = _run_production_until(
+        context,
+        options=ProductionPipelineOptions(
+            include_review=True,
+            agents=None,
+            progress=create_cli_progress_reporter(label="review", settings=settings),
+            progress_label="review",
+        ),
+        stop_after="review",
+        initial_state=state,
+        start_after="finalize",
+    )
     review = result.review
     _print_command_result_header("passed" if review and review.passed else "needs_attention")
     click.echo(f"review: {review.summary if review else '-'}")
@@ -2495,34 +2333,7 @@ def v2_media_inspect_cmd(project: Path, strict: bool) -> None:
 )
 @click.option(
     "--stop-after",
-    type=click.Choice(
-        (
-            "production_brief",
-            "retention",
-            "editorial",
-            "script",
-            "script_quality",
-            "scene",
-            "evidence_binder",
-            "plan_quality",
-            "upload_package",
-            "voiceover",
-            "timing",
-            "clip_planning",
-            "visual",
-            "character_reference",
-            "continuity",
-            "sound",
-            "asset_decisions",
-            "assets",
-            "visual_quality",
-            "visual_repair",
-            "render",
-            "assembly",
-            "audio_mix",
-            "review",
-        )
-    ),
+    type=click.Choice(PRODUCTION_STAGE_ORDER),
     default=None,
     help="Stop after one stage and persist the checkpoint.",
 )
@@ -2581,15 +2392,6 @@ def v2_run_cmd(
         motion_providers=_v2_motion_providers_for_settings(
             system_settings, episode, context=context
         ),
-        visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(
-            settings, system_settings, episode
-        ),
-        visual_quality_enabled=_v2_visual_quality_enabled(settings),
-        continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
-        enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
-        continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
-        require_visual_quality_review=_v2_visual_quality_enforced(settings),
-        visual_repair_max_attempts=_v2_visual_repair_max_attempts(settings),
         agents=_v2_agent_registry_for_settings(settings, system_settings),
         renderers=_v2_renderers_for_cli(ctx),
     )
@@ -2598,14 +2400,12 @@ def v2_run_cmd(
             result = run_production_pipeline(context, options=options)
         else:
             result = _run_production_until(context, options=options, stop_after=stop_after)
-    except PreProductionApprovalError as exc:
-        click.secho(f"run blocked by pre-production approval: {exc}", fg="red")
+    except ProductionGateError as exc:
+        click.secho(f"run blocked by automatic production gate: {exc}", fg="red")
         raise SystemExit(1) from exc
-    except (VisualQualityError, VisualRepairError, MotionQualityStageError) as exc:
-        click.secho(f"run blocked by visual quality: {exc}", fg="red")
-        click.echo(
-            "resume after the reviewer is available, or inspect cache/plans/visual-quality-plan.json."
-        )
+    except MotionQualityStageError as exc:
+        click.secho(f"run blocked by motion quality: {exc}", fg="red")
+        click.echo("inspect cache/plans/motion-quality.json before rendering.")
         raise SystemExit(1) from exc
     except TimingAlignmentError as exc:
         click.secho(f"run blocked by voiceover timing: {exc}", fg="red")
@@ -2617,7 +2417,6 @@ def v2_run_cmd(
         ElevenLabsProviderError,
         ElevenLabsAudioProviderError,
         FalImageProviderError,
-        OpenAIVisionReviewError,
     ) as exc:
         click.secho(f"run failed by provider: {exc}", fg="red")
         click.echo(
@@ -2626,10 +2425,7 @@ def v2_run_cmd(
         raise SystemExit(1) from exc
 
     click.secho(f"Obify complete: {episode.name}", fg="green")
-    click.echo(
-        "pipeline: research -> production_brief -> retention -> editorial -> script -> scene -> voiceover_direction -> voiceover -> timing -> clip_planning -> visual -> character_reference -> continuity -> sound "
-        "-> asset_decisions -> assets -> visual_quality -> visual_repair -> render -> assembly -> audio_mix -> review"
-    )
+    click.echo("pipeline: " + " -> ".join(PRODUCTION_STAGE_ORDER))
     click.echo(f"production mode: {production_mode}")
     if stop_after is not None:
         click.echo(f"stopped after: {stop_after}")
@@ -2653,9 +2449,9 @@ def v2_run_cmd(
 
 def _prompt_text(*, prompt: str | None, prompt_file: Path | None) -> str | None:
     if prompt is not None:
-        return prompt
+        return _normalize_creative_source_text(prompt)
     if prompt_file is not None:
-        return prompt_file.read_text(encoding="utf-8").strip()
+        return _normalize_creative_source_text(prompt_file.read_text(encoding="utf-8-sig"))
     return None
 
 
@@ -2861,18 +2657,12 @@ def _channel_yaml_template(data: dict) -> str:
     music = generation.get("music") if isinstance(generation.get("music"), dict) else {}
     sfx = generation.get("sfx") if isinstance(generation.get("sfx"), dict) else {}
     quality = data.get("quality") if isinstance(data.get("quality"), dict) else {}
-    visual_quality = quality.get("visual") if isinstance(quality.get("visual"), dict) else {}
-    continuity_quality = (
-        quality.get("continuity")
-        if isinstance(quality.get("continuity"), dict)
-        else {}
-    )
-    preproduction_quality = (
-        quality.get("preproduction") if isinstance(quality.get("preproduction"), dict) else {}
+    production_gate_quality = (
+        quality.get("production_gate") if isinstance(quality.get("production_gate"), dict) else {}
     )
     cost_forecast = (
-        preproduction_quality.get("cost_forecast")
-        if isinstance(preproduction_quality.get("cost_forecast"), dict)
+        production_gate_quality.get("cost_forecast")
+        if isinstance(production_gate_quality.get("cost_forecast"), dict)
         else {}
     )
     forecast_pricing = (
@@ -2893,9 +2683,6 @@ def _channel_yaml_template(data: dict) -> str:
     sfx_pricing = (
         forecast_pricing.get("sfx") if isinstance(forecast_pricing.get("sfx"), dict) else {}
     )
-    review_pricing = (
-        forecast_pricing.get("review") if isinstance(forecast_pricing.get("review"), dict) else {}
-    )
     readiness = data.get("readiness") if isinstance(data.get("readiness"), dict) else {}
     stage_cache = data.get("stage_cache") if isinstance(data.get("stage_cache"), dict) else {}
     visual_identity = (
@@ -2912,9 +2699,7 @@ def _channel_yaml_template(data: dict) -> str:
         else {}
     )
     prompt_overrides = (
-        agents.get("prompt_overrides")
-        if isinstance(agents.get("prompt_overrides"), dict)
-        else {}
+        agents.get("prompt_overrides") if isinstance(agents.get("prompt_overrides"), dict) else {}
     )
     return f"""# ============================================================
 # Channel Identity
@@ -2926,6 +2711,8 @@ language: {_yaml_value(data.get("language", "en"))}
 audience: {_yaml_value(data.get("audience"))}
 tone: {_yaml_value(data.get("tone"))}
 
+# This is the only channel-facing visual input. Obify derives the visual bible,
+# shot cards, and balanced production anchors internally.
 visual_identity:
   preset: {_yaml_value(visual_identity.get("preset"))} # stick_figure_lecture | whiteboard_hand_drawn | infographic_explainer | cinematic_documentary_broll | archival_mystery | dark_horror_stills | motion_graphic_minimal | screen_record_tutorial | curiosity_listicle | custom_later
   variant: {_yaml_value(visual_identity.get("variant"))}
@@ -3025,9 +2812,11 @@ agents:
   poll_interval_sec: {_yaml_value(agents.get("poll_interval_sec"))} # provider job status interval
   max_concurrent_requests: {_yaml_value(agents.get("max_concurrent_requests"))} # shared provider limit
   # Keys match files in src/obify/agents/prompts without the .md extension.
-  # Episode obify.yaml may override individual channel entries.
+  # Episode obify.yaml may add higher-authority direction for individual roles.
   prompt_overrides:
-    plan_director: {_yaml_value(prompt_overrides.get("plan_director"))}
+    producer: {_yaml_value(prompt_overrides.get("producer"))}
+    story_editor: {_yaml_value(prompt_overrides.get("story_editor"))}
+    retention_director: {_yaml_value(prompt_overrides.get("retention_director"))}
     scene_writer: {_yaml_value(prompt_overrides.get("scene_writer"))}
     publisher: {_yaml_value(prompt_overrides.get("publisher"))}
     packaging_reviewer: {_yaml_value(prompt_overrides.get("packaging_reviewer"))}
@@ -3036,14 +2825,12 @@ agents:
   motion_director:
     max_parallel_batches: {_yaml_value((agents.get("motion_director") if isinstance(agents.get("motion_director"), dict) else {}).get("max_parallel_batches"))}
   roles:
-    plan_director: {_yaml_value(roles.get("plan_director"))}
     niche_strategist: {_yaml_value(roles.get("niche_strategist"))}
     market_researcher: {_yaml_value(roles.get("market_researcher"))}
     opportunity_strategist: {_yaml_value(roles.get("opportunity_strategist"))}
 
     scene_writer: {_yaml_value(roles.get("scene_writer"))}
     voice_director: {_yaml_value(roles.get("voice_director"))}
-    creative_director: {_yaml_value(roles.get("creative_director"))}
     visual_director: {_yaml_value(roles.get("visual_director"))}
     motion_director: {_yaml_value(roles.get("motion_director"))}
     sound_director: {_yaml_value(roles.get("sound_director"))}
@@ -3051,7 +2838,7 @@ agents:
     publisher: {_yaml_value(roles.get("publisher"))}
     packaging_reviewer: {_yaml_value(roles.get("packaging_reviewer"))}
 
-    # Advanced fallback roles. Usually leave false when plan_director is enabled.
+    # Specialized planning roles.
     producer: {_yaml_value(roles.get("producer"))}
     story_editor: {_yaml_value(roles.get("story_editor"))}
     retention_director: {_yaml_value(roles.get("retention_director"))}
@@ -3092,6 +2879,7 @@ motion:
 
 captions:
   enabled: {_yaml_value(captions.get("enabled"))}
+  burn_in: {_yaml_value(captions.get("burn_in"))}
   highlight:
     enabled: {_yaml_value(caption_highlight.get("enabled"))}
     color: {_yaml_value(caption_highlight.get("color"))} # hex color used for active spoken words
@@ -3107,6 +2895,7 @@ publish:
   platform: {_yaml_value(publish.get("platform"))} # youtube
   packaging:
     mode: {_yaml_value((publish.get("packaging") if isinstance(publish.get("packaging"), dict) else {}).get("mode"))}
+    quality_policy: {_yaml_value((publish.get("packaging") if isinstance(publish.get("packaging"), dict) else {}).get("quality_policy"))} # warn
   thumbnail:
     candidate_count: {_yaml_value(publish_thumbnail.get("candidate_count"))} # number of candidates to generate
     selected_candidate: {_yaml_value(publish_thumbnail.get("selected_candidate"))} # selected in publish package
@@ -3114,6 +2903,8 @@ publish:
     height: {_yaml_value(publish_thumbnail.get("height"))}
   title_style:
     max_length: {_yaml_value(publish_title_style.get("max_length"))}
+    preferred_length: {_yaml_value(publish_title_style.get("preferred_length"))}
+    max_emphasized_words: {_yaml_value(publish_title_style.get("max_emphasized_words"))}
     pattern: {_yaml_value(publish_title_style.get("pattern"))} # curiosity_with_clear_subject
     avoid: {_yaml_value(publish_title_style.get("avoid", []))}
   thumbnail_style:
@@ -3123,6 +2914,10 @@ publish:
     stroke_color: {_yaml_value(publish_thumbnail_style.get("stroke_color"))}
     font: {_yaml_value(publish_thumbnail_style.get("font"))}
     callout_device: {_yaml_value(publish_thumbnail_style.get("callout_device"))} # auto | none | arrow | circle | underline | custom
+    layout_diversity: {_yaml_value(publish_thumbnail_style.get("layout_diversity"))}
+    graphic_device: {_yaml_value(publish_thumbnail_style.get("graphic_device"))}
+    mobile_preview: {_yaml_value(publish_thumbnail_style.get("mobile_preview"))}
+    safe_margin: {_yaml_value(publish_thumbnail_style.get("safe_margin"))}
     callout_instruction: {_yaml_value(publish_thumbnail_style.get("callout_instruction"))}
     mood: {_yaml_value(publish_thumbnail_style.get("mood"))}
     avoid: {_yaml_value(publish_thumbnail_style.get("avoid", []))}
@@ -3142,6 +2937,7 @@ publish:
 # ============================================================
 
 voiceover:
+  speed_multiplier: {_yaml_value(voiceover.get("speed_multiplier"))} # Above 1.0 is faster; affects narration only.
   mode: {_yaml_value(voiceover.get("mode"))} # chunked | single
   chunking:
     min_duration_sec: {_yaml_value(voiceover_chunking.get("min_duration_sec"))}
@@ -3208,37 +3004,17 @@ generation:
 # ============================================================
 
 quality:
-  preproduction:
-    required: {_yaml_value(preproduction_quality.get("required"))} # auto | true | false
+  production_gate:
     cost_forecast:
       enabled: {_yaml_value(cost_forecast.get("enabled"))}
       contingency_percent: {_yaml_value(cost_forecast.get("contingency_percent"))}
       warning_limit_usd: {_yaml_value(cost_forecast.get("warning_limit_usd"))}
-      hard_limit_usd: {_yaml_value(cost_forecast.get("hard_limit_usd"))}
-      require_complete_pricing_for_hard_limit: {_yaml_value(cost_forecast.get("require_complete_pricing_for_hard_limit"))}
       pricing:
         voice: {{provider: {_yaml_value(voice_pricing.get("provider"))}, per_1000_characters_usd: {_yaml_value(voice_pricing.get("per_1000_characters_usd"))}}}
         image: {{provider: {_yaml_value(image_pricing.get("provider"))}, per_generation_usd: {_yaml_value(image_pricing.get("per_generation_usd"))}}}
         motion: {{provider: {_yaml_value(motion_pricing.get("provider"))}, per_second_usd: {_yaml_value(motion_pricing.get("per_second_usd"))}}}
         music: {{provider: {_yaml_value(music_pricing.get("provider"))}, per_minute_usd: {_yaml_value(music_pricing.get("per_minute_usd"))}}}
         sfx: {{provider: {_yaml_value(sfx_pricing.get("provider"))}, per_generation_usd: {_yaml_value(sfx_pricing.get("per_generation_usd"))}}}
-        review: {{provider: {_yaml_value(review_pricing.get("provider"))}, per_asset_usd: {_yaml_value(review_pricing.get("per_asset_usd"))}}}
-  visual:
-    enabled: {_yaml_value(visual_quality.get("enabled"))}
-    provider: {_yaml_value(visual_quality.get("provider"))} # openai | none
-    model: {_yaml_value(visual_quality.get("model"))}
-    enforce: {_yaml_value(visual_quality.get("enforce"))}
-    max_repair_attempts: {_yaml_value(visual_quality.get("max_repair_attempts"))}
-  continuity:
-    enabled: {_yaml_value(continuity_quality.get("enabled"))}
-    provider: {_yaml_value(continuity_quality.get("provider"))}
-    model: {_yaml_value(continuity_quality.get("model"))}
-    enforce: {_yaml_value(continuity_quality.get("enforce"))}
-    reference_repair_attempts: {_yaml_value(continuity_quality.get("reference_repair_attempts"))}
-    shot_repair_attempts: {_yaml_value(continuity_quality.get("shot_repair_attempts"))}
-    generated_reference_migration: {_yaml_value(continuity_quality.get("generated_reference_migration"))}
-    ensemble_policy: {_yaml_value(continuity_quality.get("ensemble_policy"))}
-
 readiness:
   profile: {_yaml_value(readiness.get("profile"))} # draft | pilot | publish
 
@@ -3278,10 +3054,12 @@ layout_strategy: {_yaml_value(data.get("layout_strategy"))} # inherit | channel-
 # Episode Agent Direction
 # ============================================================
 
-# null inherits the channel prompt; text replaces that agent's channel prompt for this episode.
+# null uses channel direction; text adds higher-authority direction for this episode.
 agents:
   prompt_overrides:
-    plan_director: null
+    producer: null
+    story_editor: null
+    retention_director: null
     scene_writer: null
     publisher: null
     packaging_reviewer: null
@@ -3451,11 +3229,6 @@ def _channel_config(
                     "temperature": 0.1,
                 },
                 "roles": {
-                    "plan_director": {
-                        "model": "gpt-4.1",
-                        "temperature": 0.25,
-                        "max_output_tokens": 12_288,
-                    },
                     "scene_writer": {
                         "max_output_tokens": 12_288,
                     },
@@ -3467,7 +3240,7 @@ def _channel_config(
                     "publisher": {
                         "model": "gpt-4.1",
                         "temperature": 0.2,
-                        "max_output_tokens": 4_096,
+                        "max_output_tokens": 12_288,
                     },
                 },
             },
@@ -3515,7 +3288,7 @@ def _channel_config(
             "min_clip_duration_sec": 2.0,
         },
         "motion": {
-            "enabled": True,
+            "enabled": False,
             "provider": "depthflow",
             "depthflow": {
                 "exe": None,
@@ -3531,6 +3304,7 @@ def _channel_config(
         },
         "captions": {
             "enabled": True,
+            "burn_in": False,
             "highlight": {
                 "enabled": True,
                 "color": "#FFBF5A",
@@ -3541,7 +3315,7 @@ def _channel_config(
         },
         "publish": {
             "platform": "youtube",
-            "packaging": {"mode": "automatic"},
+            "packaging": {"mode": "automatic", "quality_policy": "warn"},
             "thumbnail": {
                 "candidate_count": 3,
                 "selected_candidate": "auto",
@@ -3549,7 +3323,9 @@ def _channel_config(
                 "height": 720,
             },
             "title_style": {
-                "max_length": 72,
+                "preferred_length": 60,
+                "max_length": 100,
+                "max_emphasized_words": 1,
                 "pattern": "curiosity_with_clear_subject",
                 "avoid": [
                     "shocking",
@@ -3562,6 +3338,10 @@ def _channel_config(
                 "text_position": "left side",
                 "text_color": "warm off-white",
                 "stroke_color": "dark charcoal",
+                "layout_diversity": True,
+                "graphic_device": "auto",
+                "mobile_preview": True,
+                "safe_margin": 70,
                 "font": "bold condensed sans-serif",
                 "callout_device": "auto",
                 "callout_instruction": None,
@@ -3586,6 +3366,7 @@ def _channel_config(
             "recurring_cta": "Subscribe for more cinematic documentary stories.",
         },
         "voiceover": {
+            "speed_multiplier": 1.08,
             "mode": "chunked",
             "chunking": {
                 "min_duration_sec": 25,
@@ -3624,7 +3405,9 @@ def _channel_config(
             "max_concurrent_requests": 4,
             "timeout_sec": DEFAULT_AGENT_TIMEOUT_SEC,
             "prompt_overrides": {
-                "plan_director": None,
+                "producer": None,
+                "story_editor": None,
+                "retention_director": None,
                 "scene_writer": None,
                 "publisher": None,
                 "packaging_reviewer": None,
@@ -3636,26 +3419,21 @@ def _channel_config(
                 "max_parallel_batches": 2,
             },
             "roles": {
-                "plan_director": True,
                 "niche_strategist": True,
                 "market_researcher": True,
                 "opportunity_strategist": True,
                 "scene_writer": True,
                 "voice_director": True,
-                "creative_director": False,
                 "visual_director": True,
                 "character_director": True,
-                "continuity_reviewer": True,
-                "sequence_director": True,
-                "sequence_reviewer": True,
                 "motion_director": True,
                 "sound_director": True,
                 "quality_reviewer": False,
                 "publisher": True,
                 "packaging_reviewer": True,
-                "producer": False,
-                "story_editor": False,
-                "retention_director": False,
+                "producer": True,
+                "story_editor": True,
+                "retention_director": True,
             },
         },
         "generation": {
@@ -3674,10 +3452,6 @@ def _channel_config(
                     "num_inference_steps": 4,
                 },
             },
-            "sequence_continuity": {
-                "enabled": True,
-                "mode": "hybrid",
-            },
             "voice": {
                 "enabled": True,
                 "provider": "elevenlabs",
@@ -3686,54 +3460,27 @@ def _channel_config(
             },
             "music": {
                 "provider": "elevenlabs",
-                "enabled": True,
+                "enabled": False,
             },
             "sfx": {
                 "provider": "elevenlabs",
-                "enabled": True,
+                "enabled": False,
             },
         },
         "quality": {
-            "preproduction": {
-                "required": "auto",
+            "production_gate": {
                 "cost_forecast": {
                     "enabled": True,
                     "contingency_percent": 20,
                     "warning_limit_usd": None,
-                    "hard_limit_usd": None,
-                    "require_complete_pricing_for_hard_limit": True,
                     "pricing": {
                         "voice": {"provider": "elevenlabs", "per_1000_characters_usd": None},
                         "image": {"provider": "fal", "per_generation_usd": None},
                         "motion": {"provider": "depthflow", "per_second_usd": 0.0},
                         "music": {"provider": "elevenlabs", "per_minute_usd": None},
                         "sfx": {"provider": "elevenlabs", "per_generation_usd": None},
-                        "review": {"provider": "openai", "per_asset_usd": None},
                     },
                 },
-            },
-            "visual": {
-                "enabled": False,
-                "provider": "openai",
-                "model": "gpt-4.1",
-                "enforce": False,
-                "max_repair_attempts": 1,
-            },
-            "continuity": {
-                "enabled": True,
-                "provider": "openai",
-                "model": "gpt-4.1",
-                "enforce": True,
-                "reference_repair_attempts": 1,
-                "shot_repair_attempts": 1,
-                "generated_reference_migration": "invalidate",
-                "ensemble_policy": "population_profile",
-            },
-            "sequence_continuity": {
-                "enabled": True,
-                "enforce": False,
-                "shot_repair_attempts": 1,
-                "bridge_fallback_attempts": 1,
             },
         },
         "stage_cache": {
@@ -4098,7 +3845,7 @@ research_need: auto
 
 For allowed setting values, read the comments inside `channel.yaml` and each episode's `obify.yaml`.
 
-Motion, captions, provider defaults, quality settings, and cache behavior are controlled in `channel.yaml` unless a specific episode needs to override them. New channels use DepthFlow by default, which turns still images into local cinematic camera motion. You can switch `motion.provider` to `fal` when a video needs premium cloud image-to-video movement. Obify uses the voiceover timing and clip plan to decide how long each motion clip should be, so do not set fixed motion durations manually.
+Motion, caption burn-in, enhanced sound, provider defaults, and cache behavior are controlled in `channel.yaml` unless a specific episode needs to override them. Motion is opt-in; enable `motion.enabled` to use DepthFlow for local cinematic camera movement or switch `motion.provider` to `fal` for premium cloud image-to-video. Obify uses voiceover timing to determine motion duration.
 
 ## Step 3: Add Any Media You Already Have
 
@@ -4310,7 +4057,7 @@ For setting explanations and allowed values, open the channel-level `README.md`.
 
 Most episodes only need you to edit `input.md`, `title`, `target_duration_sec`, `production_mode`, and `research_need`.
 
-Motion normally comes from the channel defaults. New channels use DepthFlow by default for local cinematic motion; switch an episode to `fal` only when that video needs premium cloud image-to-video movement. Motion clip duration follows the voiceover timing, so do not set fixed motion durations manually.
+Motion is opt-in and normally comes from the channel defaults. Enable it for an episode only when still-image camera movement is needed. Motion clip duration follows the voiceover timing.
 
 ## Step 2: Add Optional Media
 
@@ -4511,7 +4258,8 @@ def _v2_project_settings(
     prompt_file: Path | None = None,
     production_mode: str | None = None,
 ) -> dict:
-    config = load_project_config(project).effective_config
+    project_config = load_project_config(project)
+    config = project_config.effective_config
     v2_config = config.get("v2") if isinstance(config.get("v2"), dict) else {}
     prompt_text = _prompt_text(prompt=prompt, prompt_file=prompt_file)
     config_prompt = _string_or_none(v2_config.get("prompt")) or _string_or_none(
@@ -4536,6 +4284,14 @@ def _v2_project_settings(
         "title": selected_title,
         "prompt": selected_prompt,
         "production_mode": selected_mode,
+        "_creative_prompt_sources": {
+            "channel_role_overrides": _prompt_overrides_from_config(
+                project_config.channel_config
+            ),
+            "episode_role_overrides": _prompt_overrides_from_config(
+                project_config.video_config
+            ),
+        },
     }
     for key in (
         "audience",
@@ -4589,6 +4345,19 @@ def _v2_project_settings(
     except (GenerationPolicyError, MotionProviderRegistryError) as exc:
         raise click.ClickException(str(exc)) from exc
     return settings
+
+
+def _prompt_overrides_from_config(config: dict) -> dict[str, str]:
+    v2 = config.get("v2") if isinstance(config.get("v2"), dict) else {}
+    agents = v2.get("agents") if isinstance(v2.get("agents"), dict) else config.get("agents")
+    overrides = agents.get("prompt_overrides") if isinstance(agents, dict) else None
+    if not isinstance(overrides, dict):
+        return {}
+    return {
+        str(role): value.strip()
+        for role, value in overrides.items()
+        if isinstance(value, str) and value.strip()
+    }
 
 
 def _readiness_config(config: dict, v2_config: dict) -> dict:
@@ -4667,7 +4436,7 @@ def _project_source_text(project: Path, *, config: dict, v2_config: dict) -> str
         source_path = _resolve_project_text_file(project, configured)
         if not source_path.exists():
             raise click.ClickException(f"source_file is missing: {source_path}")
-        text = source_path.read_text(encoding="utf-8").strip()
+        text = _normalize_creative_source_text(source_path.read_text(encoding="utf-8-sig"))
         if not text:
             raise click.ClickException(f"source_file is empty: {source_path}")
         if _is_episode_input_guide_text(text):
@@ -4678,10 +4447,17 @@ def _project_source_text(project: Path, *, config: dict, v2_config: dict) -> str
     for filename in ("input.md", "story.md"):
         path = project / filename
         if path.exists():
-            text = path.read_text(encoding="utf-8").strip()
+            text = _normalize_creative_source_text(path.read_text(encoding="utf-8-sig"))
             if text and not _is_episode_input_guide_text(text):
                 return text
     return None
+
+
+def _normalize_creative_source_text(value: str) -> str:
+    text = value.strip()
+    while text.startswith(("\ufeff", "ï»¿")):
+        text = text.removeprefix("\ufeff").removeprefix("ï»¿").lstrip()
+    return text
 
 
 def _resolve_project_text_file(project: Path, value: str) -> Path:
@@ -5011,96 +4787,10 @@ def _v2_voiceover_provider_for_settings(
 def _stop_after_reaches_stage(stop_after: str | None, stage_name: str) -> bool:
     if stop_after is None:
         return True
-    order = (
-        "research",
-        "production_brief",
-        "brief_research",
-        "retention",
-        "editorial",
-        "script",
-        "script_quality",
-        "scene",
-        "evidence_binder",
-        "plan_quality",
-        "upload_package",
-        "preproduction_checkpoint",
-        "preproduction_approval",
-        "voiceover_direction",
-        "voiceover",
-        "timing",
-        "clip_planning",
-        "visual",
-        "character_reference",
-        "continuity",
-        "sound",
-        "asset_decisions",
-        "assets",
-        "visual_quality",
-        "visual_repair",
-        "render",
-        "assembly",
-        "audio_mix",
-        "review",
-    )
     try:
-        return order.index(stop_after) >= order.index(stage_name)
+        return PRODUCTION_STAGE_ORDER.index(stop_after) >= PRODUCTION_STAGE_ORDER.index(stage_name)
     except ValueError:
         return True
-
-
-def _v2_visual_quality_reviewer_for_settings(settings: dict, system_settings, project: Path):
-    policy = settings.get("generation_policy")
-    if (
-        policy is None
-        or not policy.visual_quality.enabled
-        or policy.visual_quality.provider != "openai"
-        or not policy.visual_quality.model
-    ):
-        return None
-    return OpenAIVisionQualityReviewer(
-        client=OpenAIResponsesVisionClient(api_key=system_settings.providers.openai.api_key),
-        model=policy.visual_quality.model,
-        project_root=project,
-    )
-
-
-def _v2_visual_quality_enabled(settings: dict) -> bool:
-    policy = settings.get("generation_policy")
-    return bool(policy and policy.visual_quality.enabled)
-
-
-def _v2_visual_quality_enforced(settings: dict) -> bool:
-    policy = settings.get("generation_policy")
-    return bool(policy and policy.visual_quality.enabled and policy.visual_quality.enforce)
-
-
-def _v2_visual_repair_max_attempts(settings: dict) -> int:
-    policy = settings.get("generation_policy")
-    return policy.visual_quality.max_repair_attempts if policy else 1
-
-
-def _v2_continuity_quality_enabled(settings: dict) -> bool:
-    policy = settings.get("generation_policy")
-    return bool(policy and policy.continuity_quality.enabled)
-
-
-def _v2_continuity_quality_enforced(settings: dict) -> bool:
-    policy = settings.get("generation_policy")
-    return bool(
-        policy
-        and policy.continuity_quality.enabled
-        and policy.continuity_quality.enforce
-    )
-
-
-def _v2_continuity_reference_repair_attempts(settings: dict) -> int:
-    policy = settings.get("generation_policy")
-    return policy.continuity_quality.reference_repair_attempts if policy else 1
-
-
-def _v2_continuity_shot_repair_attempts(settings: dict) -> int:
-    policy = settings.get("generation_policy")
-    return policy.continuity_quality.shot_repair_attempts if policy else 1
 
 
 def _v2_agent_registry_for_settings(settings: dict, system_settings=None) -> AgentRegistry | None:
@@ -5707,6 +5397,7 @@ def _agent_compliance_mode(agents_config: dict) -> str:
     mode = compliance.get("mode") if isinstance(compliance, dict) else None
     return mode if mode in {"off", "deterministic", "hybrid"} else "deterministic"
 
+
 def _agent_model_for_role(
     role: str, role_config: dict, agents_config: dict, *, default_provider: str
 ) -> tuple[str, str]:
@@ -5751,8 +5442,6 @@ def _agent_model_bucket(role: str) -> str:
         return "writing"
     if role in {
         "quality_reviewer",
-        "continuity_reviewer",
-        "sequence_reviewer",
         "publisher",
         "packaging_reviewer",
     }:
@@ -5761,22 +5450,17 @@ def _agent_model_bucket(role: str) -> str:
 
 
 _DEFAULT_ROLE_MAX_OUTPUT_TOKENS = {
-    "plan_director": 12_288,
     "scene_writer": 12_288,
     "niche_strategist": 8_192,
     "market_researcher": 8_192,
     "opportunity_strategist": 8_192,
     "visual_director": 8_192,
     "character_director": 8_192,
-    "continuity_reviewer": 4_096,
-    "sequence_director": 8_192,
-    "sequence_reviewer": 4_096,
     "producer": 6_144,
     "story_editor": 6_144,
     "retention_director": 6_144,
     "voice_director": 4_096,
-    "creative_director": 4_096,
-    "publisher": 4_096,
+    "publisher": 12_288,
     "packaging_reviewer": 4_096,
     "motion_director": 3_072,
     "sound_director": 3_072,
@@ -6136,18 +5820,7 @@ def _guided_pipeline_context_and_options(
         motion_providers=_v2_motion_providers_for_settings(
             system_settings, episode, context=context
         ),
-        visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(
-            settings, system_settings, episode
-        ),
-        visual_quality_enabled=_v2_visual_quality_enabled(settings),
-        continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
-        enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
-        continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
-        require_visual_quality_review=_v2_visual_quality_enforced(settings)
-        or readiness_policy.require_visual_quality_review,
-        enforce_quality_reviewer=readiness_policy.enforce_quality_reviewer,
         readiness_policy=readiness_policy,
-        visual_repair_max_attempts=_v2_visual_repair_max_attempts(settings),
         agents=_v2_agent_registry_for_settings(settings, system_settings),
         renderers=_v2_renderers_for_cli(ctx),
     )
@@ -6176,18 +5849,15 @@ def _run_guided_until(
             initial_state=initial_state,
             start_after=start_after,
         )
-    except PreProductionApprovalError as exc:
-        click.secho(f"{label} blocked by pre-production approval: {exc}", fg="red")
-        click.echo(f"checkpoint: {context.cache.plan_artifact(CHECKPOINT_PLAN)}")
+    except ProductionGateError as exc:
+        click.secho(f"{label} blocked by automatic production gate: {exc}", fg="red")
+        click.echo(f"production gate: {context.cache.plan_artifact(GATE_PLAN)}")
         raise SystemExit(1) from exc
     except MotionQualityStageError as exc:
         click.secho(f"{label} blocked by motion quality: {exc}", fg="red")
         click.echo(
             "Inspect cache/plans/motion-quality.json and rerun render after motion outputs are fixed."
         )
-        raise SystemExit(1) from exc
-    except (VisualQualityError, VisualRepairError) as exc:
-        click.secho(f"{label} blocked by visual quality: {exc}", fg="red")
         raise SystemExit(1) from exc
     except TimingAlignmentError as exc:
         click.secho(f"{label} blocked by voiceover timing: {exc}", fg="red")
@@ -6198,7 +5868,6 @@ def _run_guided_until(
         ElevenLabsAudioProviderError,
         FalImageProviderError,
         GPTResearcherError,
-        OpenAIVisionReviewError,
         TavilyResearchError,
     ) as exc:
         click.secho(f"{label} failed by provider: {exc}", fg="red")
@@ -6234,12 +5903,104 @@ def _run_production_until(
             fg="red",
         )
         raise SystemExit(1)
+    selected_stages = stages[start_index : stop_index + 1]
+    if initial_state is not None:
+        completed_count = _completed_stage_prefix_count(selected_stages, initial_state)
+        if completed_count:
+            completed_names = tuple(stage.name for stage in selected_stages[:completed_count])
+            selected_stages = selected_stages[completed_count:]
+            if selected_stages:
+                click.echo(
+                    f"cache: reused {', '.join(completed_names)}; "
+                    f"resuming at {selected_stages[0].name}"
+                )
+            else:
+                click.echo(f"cache: reused {', '.join(completed_names)}; nothing to regenerate")
+                return initial_state
+        if selected_stages:
+            initial_state = _invalidate_downstream_state(
+                initial_state, first_stage=selected_stages[0].name
+            )
     return PipelineOrchestrator(
-        stages[start_index : stop_index + 1],
+        selected_stages,
         progress=options.progress,
         progress_label=options.progress_label,
         prune_missing_plans=False,
     ).run(context, initial_state)
+
+
+def _completed_stage_prefix_count(stages, state: PipelineState) -> int:
+    """Return the completed prefix; downstream work is rerun after the first cache miss."""
+
+    count = 0
+    for stage in stages:
+        if not stage_is_complete(state, stage.name):
+            break
+        count += 1
+    return count
+
+
+def _invalidate_downstream_state(
+    state: PipelineState, *, first_stage: str
+) -> PipelineState:
+    """Discard downstream contracts when an earlier milestone must run again."""
+
+    first_index = PRODUCTION_STAGE_ORDER.index(first_stage)
+    stage_index = {name: index for index, name in enumerate(PRODUCTION_STAGE_ORDER)}
+    changes: dict[str, object] = {}
+    artifacts = dict(state.artifacts)
+    if first_index <= stage_index["plan_foundation"]:
+        changes["production_brief"] = None
+    if first_index <= stage_index["story"]:
+        changes.update(episode=None, retention=None, editorial=None, script=None, scenes=())
+        for key in ("script_quality", "source_grounding_repair"):
+            artifacts.pop(key, None)
+    if first_index <= stage_index["plan_validation"]:
+        changes["publish_package"] = None
+        for key in (
+            "evidence_binder",
+            "plan_quality",
+            "agent_compliance",
+            "plan_cost",
+            "agent_latency",
+            "production_gate",
+            "opportunity_release_gate",
+            "packaging_to_promise_validation",
+        ):
+            artifacts.pop(key, None)
+    if first_index <= stage_index["voiceover"]:
+        changes.update(voiceover_chunks=None, timing=None, voiceover_alignment=None)
+    if first_index <= stage_index["timing"]:
+        changes["clips"] = None
+    if first_index <= stage_index["visual"]:
+        changes.update(visual_plan=None, assets=None)
+    if first_index <= stage_index["character_continuity"]:
+        changes.update(character_plan=None, continuity=None)
+    if first_index <= stage_index["assets"]:
+        changes["asset_decisions"] = None
+        if state.assets is not None and "assets" not in changes:
+            changes["assets"] = replace(state.assets, assets=())
+    if first_index <= stage_index["render"]:
+        changes.update(motion=None, render=None)
+    if first_index <= stage_index["finalize"]:
+        changes["assembly"] = None
+    if first_index <= stage_index["review"]:
+        changes["review"] = None
+    if artifacts != state.artifacts:
+        changes["artifacts"] = artifacts
+    return replace(state, **changes)
+
+
+def _load_optional_pipeline_state(
+    context: PipelineContext, *, command: str
+) -> PipelineState:
+    """Load a reusable cache when present, or start clean when it is absent or invalid."""
+
+    try:
+        return load_state_from_plans(context)
+    except (PipelineRehydrationError, OSError, ValueError, json.JSONDecodeError) as exc:
+        click.echo(f"cache: {command} could not load saved state ({exc}); regenerating")
+        return PipelineState()
 
 
 def _load_required_pipeline_state(
@@ -6271,6 +6032,13 @@ def _load_required_pipeline_state(
                 f"render requires completed prepare artifacts; missing {', '.join(missing_prepare)}. "
                 f"Run: obify prepare {episode}"
             )
+    if command == "review":
+        missing_render = _missing_render_artifacts(state)
+        if missing_render:
+            raise click.ClickException(
+                f"review requires a finalized render; missing {', '.join(missing_render)}. "
+                f"Run: obify render {episode}"
+            )
     return state
 
 
@@ -6288,6 +6056,20 @@ def _missing_prepare_artifacts(state: PipelineState) -> list[str]:
         missing.append("asset-plan.json")
     if state.motion is None:
         missing.append("motion-plan.json")
+    return missing
+
+
+def _missing_render_artifacts(state: PipelineState) -> list[str]:
+    missing: list[str] = []
+    if state.render is None:
+        missing.append("render-plan.json")
+    if state.assembly is None:
+        missing.append("assembly-plan.json")
+        return missing
+    if "audio_mix_status" not in state.assembly.metadata:
+        missing.append("audio mix")
+    if "subtitle_status" not in state.assembly.metadata:
+        missing.append("captions")
     return missing
 
 
@@ -6343,38 +6125,23 @@ def _run_pipeline_or_exit(
         motion_providers=_v2_motion_providers_for_settings(
             system_settings, episode, context=context
         ),
-        visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(
-            settings, system_settings, episode
-        ),
-        visual_quality_enabled=_v2_visual_quality_enabled(settings),
-        continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
-        enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
-        continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
-        require_visual_quality_review=_v2_visual_quality_enforced(settings)
-        or readiness_policy.require_visual_quality_review,
-        enforce_quality_reviewer=readiness_policy.enforce_quality_reviewer,
         readiness_policy=readiness_policy,
-        visual_repair_max_attempts=_v2_visual_repair_max_attempts(settings),
         agents=_v2_agent_registry_for_settings(settings, system_settings),
         progress=create_cli_progress_reporter(label=failure_label, settings=settings),
         progress_label=failure_label,
     )
     try:
         result = run_production_pipeline(context, options=options)
-    except PreProductionApprovalError as exc:
-        click.secho(f"{failure_label} blocked by pre-production approval: {exc}", fg="red")
+    except ProductionGateError as exc:
+        click.secho(f"{failure_label} blocked by automatic production gate: {exc}", fg="red")
         raise SystemExit(1) from exc
     except MotionQualityStageError as exc:
         click.secho(f"{failure_label} blocked by motion quality: {exc}", fg="red")
-        raise SystemExit(1) from exc
-    except (VisualQualityError, VisualRepairError) as exc:
-        click.secho(f"{failure_label} blocked by visual quality: {exc}", fg="red")
         raise SystemExit(1) from exc
     except (
         ElevenLabsProviderError,
         ElevenLabsAudioProviderError,
         FalImageProviderError,
-        OpenAIVisionReviewError,
     ) as exc:
         click.secho(f"{failure_label} failed by provider: {exc}", fg="red")
         raise SystemExit(1) from exc
@@ -6549,35 +6316,14 @@ def _print_research_summary(summary: dict) -> None:
 
 
 def _produce_auto_repair_summary(state: PipelineState) -> dict:
-    visual_metadata = state.visual_quality.metadata if state.visual_quality is not None else {}
-    selected = visual_metadata.get("selected_asset_ids", {})
     assembly_metadata = state.assembly.metadata if state.assembly is not None else {}
+    audio_status = str(assembly_metadata.get("audio_mix_status") or "unknown")
     return {
-        "visual_attempt_count": _int_metadata(visual_metadata.get("repair_attempt_count")),
-        "selected_visual_repair_count": len(selected) if isinstance(selected, dict) else 0,
-        "audio_mix_status": str(assembly_metadata.get("audio_mix_status") or "unknown"),
+        "audio_mix_status": audio_status,
         "audio_mean_volume_db": assembly_metadata.get("audio_mean_volume_db"),
         "audio_max_volume_db": assembly_metadata.get("audio_max_volume_db"),
-        "notes": _produce_repair_notes(state),
+        "notes": (f"Audio mix status: {audio_status}.",),
     }
-
-
-def _produce_repair_notes(state: PipelineState) -> tuple[str, ...]:
-    notes: list[str] = []
-    if state.visual_quality is not None:
-        attempts = _int_metadata(state.visual_quality.metadata.get("repair_attempt_count"))
-        selected = state.visual_quality.metadata.get("selected_asset_ids", {})
-        selected_count = len(selected) if isinstance(selected, dict) else 0
-        if attempts:
-            notes.append(
-                f"Visual quality repair attempted {attempts} time(s); selected {selected_count} repaired asset(s)."
-            )
-    if state.assembly is not None:
-        audio_status = state.assembly.metadata.get("audio_mix_status")
-        if audio_status:
-            notes.append(f"Audio mix status: {audio_status}.")
-    return tuple(notes)
-
 
 def _produce_issue_payload(finding: ReviewFinding) -> dict:
     return {
@@ -6594,7 +6340,7 @@ def _produce_issue_payload(finding: ReviewFinding) -> dict:
 
 def _produce_issue_action(finding: ReviewFinding) -> str:
     if finding.category == "visual":
-        return "Let Obify retry visual repair or replace the affected media."
+        return "Replace the affected media, then rerun prepare and render."
     if finding.category == "audio":
         return "Let Obify remix audio or inspect the audio mix report."
     if finding.category == "timing":
@@ -6622,7 +6368,6 @@ def _print_acceptance_inspect_summary(episode: Path, *, include_publish_gate: bo
         project_root=episode, episode_id=episode.name, settings=_v2_project_settings(episode)
     )
     _print_provider_asset_summary(context)
-    _print_visual_quality_summary(context)
     _print_motion_summary(context)
     _print_motion_quality_summary(context)
     _print_audio_mix_summary(context)
@@ -6663,11 +6408,11 @@ def v2_inspect_cmd(project: Path) -> None:
     _print_plan_summary(context, "plan-quality", label="plan quality")
     _print_plan_summary(context, "plan-cost", label="plan cost")
     _print_plan_summary(context, "agent-latency", label="agent latency")
+    _print_agent_creative_brief_summary(context)
     _print_agent_compliance_summary(context)
     _print_media_source_report_summary(context)
     _print_media_source_summary(context)
     _print_provider_asset_summary(context)
-    _print_visual_quality_summary(context)
     _print_motion_summary(context)
     _print_motion_quality_summary(context)
     _print_plan_summary(context, "render-plan", label="render plan")
@@ -6675,7 +6420,7 @@ def v2_inspect_cmd(project: Path) -> None:
     _print_audio_mix_summary(context)
     _print_plan_summary(context, "review-report", label="review")
     _print_upload_package_summary(context)
-    _print_preproduction_checkpoint_summary(context)
+    _print_production_gate_summary(context)
     _print_publish_gate_summary(context)
     try:
         typed_state = load_state_from_plans(context)
@@ -6797,18 +6542,7 @@ def v2_resume_cmd(
         motion_providers=_v2_motion_providers_for_settings(
             system_settings, project, context=context
         ),
-        visual_quality_reviewer=_v2_visual_quality_reviewer_for_settings(
-            settings, system_settings, project
-        ),
-        visual_quality_enabled=_v2_visual_quality_enabled(settings),
-        continuity_quality_enabled=_v2_continuity_quality_enabled(settings),
-        enforce_continuity_quality=_v2_continuity_quality_enforced(settings),
-        continuity_repair_max_attempts=_v2_continuity_shot_repair_attempts(settings),
-        require_visual_quality_review=_v2_visual_quality_enforced(settings)
-        or readiness_policy.require_visual_quality_review,
-        enforce_quality_reviewer=readiness_policy.enforce_quality_reviewer,
         readiness_policy=readiness_policy,
-        visual_repair_max_attempts=_v2_visual_repair_max_attempts(settings),
         agents=_v2_agent_registry_for_settings(settings, system_settings),
         renderers=_v2_renderers_for_cli(ctx),
     )
@@ -6831,16 +6565,13 @@ def v2_resume_cmd(
             )
             dry_run = run_result.dry_run
             typed_state = run_result.state
-    except PreProductionApprovalError as exc:
-        click.secho(f"resume blocked by pre-production approval: {exc}", fg="red")
-        click.echo(f"checkpoint: {context.cache.plan_artifact(CHECKPOINT_PLAN)}")
+    except ProductionGateError as exc:
+        click.secho(f"resume blocked by automatic production gate: {exc}", fg="red")
+        click.echo(f"production gate: {context.cache.plan_artifact(GATE_PLAN)}")
         raise SystemExit(1) from exc
     except MotionQualityStageError as exc:
         click.secho(f"resume blocked by motion quality: {exc}", fg="red")
         click.echo("inspect cache/plans/motion-quality.json before rendering.")
-        raise SystemExit(1) from exc
-    except (VisualQualityError, VisualRepairError) as exc:
-        click.secho(f"resume blocked by visual quality: {exc}", fg="red")
         raise SystemExit(1) from exc
     except TimingAlignmentError as exc:
         click.secho(f"resume blocked by voiceover timing: {exc}", fg="red")
@@ -6916,15 +6647,15 @@ def _print_plan_summary(context: PipelineContext, plan_name: str, *, label: str)
         click.echo(f"{label}: {status} - {data.get('summary', '')}")
 
 
-def _print_preproduction_checkpoint_summary(
+def _print_production_gate_summary(
     context: PipelineContext,
-    checkpoint: dict | None = None,
+    gate: dict | None = None,
     *,
     include_next: bool = True,
 ) -> None:
-    payload = checkpoint
+    payload = gate
     if payload is None:
-        path = context.cache.plan_artifact(CHECKPOINT_PLAN)
+        path = context.cache.plan_artifact(GATE_PLAN)
         if not path.exists():
             return
         loaded = _read_json(path)
@@ -6932,103 +6663,38 @@ def _print_preproduction_checkpoint_summary(
     if not payload:
         return
     click.echo(
-        "pre-production: "
+        "automatic production gate: "
         f"{payload.get('status', 'unknown')} "
         f"ready={str(bool(payload.get('ready'))).lower()}"
     )
-    click.echo(
-        "pre-production approval: "
-        f"required={str(bool(payload.get('approval_required'))).lower()} "
-        f"status={payload.get('approval_status', 'unknown')}"
-    )
-    opportunity = payload.get("opportunity") if isinstance(payload.get("opportunity"), dict) else {}
-    if opportunity.get("selected"):
-        click.echo(
-            f"opportunity: {opportunity.get('topic') or '-'} "
-            f"[{opportunity.get('opportunity_id') or '-'}]"
-        )
-        click.echo(f"viewer promise: {opportunity.get('viewer_promise') or '-'}")
-    script = payload.get("script") if isinstance(payload.get("script"), dict) else {}
-    click.echo(
-        "script checkpoint: "
-        f"segments={script.get('segment_count', 0)} "
-        f"duration={float(script.get('duration_sec') or 0.0):.1f}s"
-    )
-    evidence = payload.get("evidence") if isinstance(payload.get("evidence"), dict) else {}
-    click.echo(
-        "evidence checkpoint: "
-        f"grounding={evidence.get('source_grounding_status') or '-'} "
-        f"sources={evidence.get('source_count', 0)} "
-        f"claims={evidence.get('claim_count', 0)} "
-        f"bound_segments={evidence.get('bound_segment_count', 0)}"
-    )
-    packaging = payload.get("packaging") if isinstance(payload.get("packaging"), dict) else {}
-    click.echo(f"package title: {packaging.get('title') or '-'}")
-    concepts = (
-        packaging.get("thumbnail_concepts")
-        if isinstance(packaging.get("thumbnail_concepts"), list)
-        else []
-    )
-    if concepts:
-        overlays = ", ".join(
-            str(item.get("overlay_text") or "-") for item in concepts if isinstance(item, dict)
-        )
-        click.echo(f"thumbnail options: {overlays}")
     cost = payload.get("cost") if isinstance(payload.get("cost"), dict) else {}
-    remaining = cost.get("estimated_remaining_cost_usd")
-    upper = cost.get("estimated_remaining_upper_usd")
-    remaining_text = (
-        f"USD {float(remaining):.4f}" if isinstance(remaining, (int, float)) else "unknown"
-    )
-    upper_text = f"USD {float(upper):.4f}" if isinstance(upper, (int, float)) else "unknown"
-    click.echo(
-        "cost checkpoint: "
-        f"planning=USD {float(cost.get('known_planning_cost_usd') or 0.0):.4f} "
-        f"remaining={remaining_text} upper={upper_text} "
-        f"forecast={cost.get('forecast_status') or 'missing'}"
-    )
     forecast = cost.get("forecast") if isinstance(cost.get("forecast"), dict) else {}
-    components = (
-        forecast.get("components") if isinstance(forecast.get("components"), (list, tuple)) else ()
-    )
-    for item in components:
-        if not isinstance(item, dict):
-            continue
-        amount = item.get("expected_cost_usd")
-        amount_text = (
-            f"USD {float(amount):.4f}" if isinstance(amount, (int, float)) else "price unknown"
-        )
-        click.echo(
-            f"- {item.get('component')}: {item.get('provider')} "
-            f"{item.get('expected_quantity')} {item.get('unit')} = {amount_text}"
-        )
     budget = forecast.get("budget") if isinstance(forecast.get("budget"), dict) else {}
     click.echo(
-        "budget guard: "
-        f"status={budget.get('status', 'not_configured')} "
-        f"warning={budget.get('warning_limit_usd')} hard={budget.get('hard_limit_usd')}"
+        "cost forecast: "
+        f"planning=USD {float(cost.get('known_planning_cost_usd') or 0.0):.4f} "
+        f"remaining={cost.get('estimated_remaining_cost_usd')} "
+        f"total_upper={cost.get('estimated_total_upper_usd')}"
     )
-    limitations = payload.get("limitations") if isinstance(payload.get("limitations"), list) else []
-    if limitations:
-        click.echo(f"known limitations: {len(limitations)}")
-        for item in limitations[:4]:
-            if isinstance(item, dict):
-                click.echo(f"- {item.get('message') or item.get('code') or 'Unknown limitation.'}")
+    click.echo(
+        "cost forecast: "
+        f"status={budget.get('status', 'not_configured')} "
+        f"warning={budget.get('warning_limit_usd')}"
+    )
     failed = tuple(
         item
         for item in payload.get("checks", ())
         if isinstance(item, dict) and item.get("required") and not item.get("passed")
     )
     if failed:
-        click.echo(f"failed checkpoint checks: {len(failed)}")
+        click.echo(f"failed automatic checks: {len(failed)}")
         for item in failed:
             click.echo(f"- {item.get('id')}: {item.get('detail')}")
     click.echo(
-        f"pre-production report: {context.project.relative_path(context.cache.plan_artifact(CHECKPOINT_PLAN))}"
+        f"production gate report: {context.project.relative_path(context.cache.plan_artifact(GATE_PLAN))}"
     )
     if include_next:
-        click.echo(f"next: {payload.get('next_action') or 'Inspect the checkpoint.'}")
-
+        click.echo(f"next: {payload.get('next_action') or 'Inspect the production gate.'}")
 
 def _print_upload_package_summary(context: PipelineContext, package: object | None = None) -> None:
     payload = _upload_package_payload(context, package)
@@ -7106,8 +6772,66 @@ def _print_agent_compliance_summary(context: PipelineContext) -> None:
         "agent compliance: "
         f"{report.get('status', 'unknown')} "
         f"(audited={report.get('audited_call_count', 0)}, "
-        f"risks={report.get('accepted_with_instruction_risk_count', 0)}, non-blocking)"
+        f"risks={report.get('accepted_with_instruction_risk_count', 0)}, "
+        f"brief_repairs={report.get('brief_repair_attempt_count', 0)}, "
+        f"brief_misses={report.get('brief_alignment_problem_count', 0)}, non-blocking)"
     )
+    entries = report.get("entries") if isinstance(report.get("entries"), list) else ()
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("creative_brief_fingerprint"):
+            continue
+        applied = entry.get("creative_brief_applied_directive_ids")
+        applied = tuple(applied) if isinstance(applied, list) else ()
+        violations = entry.get("compliance_violations")
+        unresolved = any(
+            isinstance(item, dict)
+            and str(item.get("requirement_id") or "").startswith("BRIEF-")
+            for item in violations
+        ) if isinstance(violations, list) else False
+        click.echo(
+            "agent brief application: "
+            f"role={entry.get('agent_role') or '-'} "
+            f"fingerprint={entry.get('creative_brief_fingerprint')} "
+            f"applied={_format_list(applied)} "
+            f"repair={str(entry.get('compliance_repair_attempted') is True).lower()} "
+            f"unresolved={str(unresolved).lower()}"
+        )
+
+
+def _print_agent_creative_brief_summary(context: PipelineContext) -> None:
+    path = context.cache.plan_artifact("agent-creative-brief")
+    if not path.exists():
+        return
+    payload = _read_json(path)
+    roles = payload.get("roles") if isinstance(payload, dict) else None
+    if not isinstance(roles, dict):
+        return
+    fingerprints = {
+        str(value.get("fingerprint"))
+        for value in roles.values()
+        if isinstance(value, dict) and value.get("fingerprint")
+    }
+    sources = {
+        str(directive.get("source"))
+        for value in roles.values()
+        if isinstance(value, dict)
+        for directive in value.get("directives", ())
+        if isinstance(directive, dict) and directive.get("source")
+    }
+    click.echo(
+        "agent creative brief: "
+        f"roles={len(roles)}, fingerprints={len(fingerprints)}, "
+        f"sources={_format_list(tuple(sorted(sources)))}"
+    )
+    for role, value in sorted(roles.items()):
+        if not isinstance(value, dict):
+            continue
+        click.echo(
+            f"- {role}: fingerprint={value.get('fingerprint') or '-'} "
+            f"directives={len(value.get('directives') or ())}"
+        )
+    click.echo(f"agent creative brief artifact: {context.project.relative_path(path)}")
+
 
 def _print_plan_quality_command_summary(plan_quality: dict, *, label: str = "plan quality") -> None:
     if not isinstance(plan_quality, dict) or not plan_quality:
@@ -7280,35 +7004,6 @@ def _print_provider_asset_summary(context: PipelineContext) -> None:
     )
 
 
-def _print_visual_quality_summary(context: PipelineContext) -> None:
-    path = context.cache.plan_artifact("visual-quality-plan")
-    if not path.exists():
-        return
-    data = _read_json(path)
-    decisions = [item for item in data.get("decisions", []) if isinstance(item, dict)]
-    statuses = _counts(item.get("status", "unknown") for item in decisions)
-    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
-    selected = (
-        metadata.get("selected_asset_ids")
-        if isinstance(metadata.get("selected_asset_ids"), dict)
-        else {}
-    )
-    click.echo(
-        "visual quality: "
-        f"decisions={len(decisions)} statuses={_format_counts(statuses)} "
-        f"reviewer={metadata.get('reviewer', '-')} repairs={metadata.get('repair_attempt_count', 0)} "
-        f"selected_repairs={len(selected)}"
-    )
-    unresolved = [
-        str(item.get("asset_id") or "-")
-        for item in decisions
-        if item.get("status") not in {"approved"}
-        and str(item.get("asset_id") or "").split("--repair-", 1)[0] not in selected
-    ]
-    if unresolved:
-        click.echo(f"visual quality unresolved: {', '.join(unresolved[:8])}")
-
-
 def _print_motion_summary(context: PipelineContext) -> None:
     path = context.cache.plan_artifact("motion-plan")
     if not path.exists():
@@ -7317,6 +7012,7 @@ def _print_motion_summary(context: PipelineContext) -> None:
     clips = [item for item in data.get("clips", []) if isinstance(item, dict)]
     results = [item for item in data.get("results", []) if isinstance(item, dict)]
     metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    decisions = [item for item in data.get("decisions", []) if isinstance(item, dict)]
     result_statuses = _counts(item.get("status", "unknown") for item in results)
     ready = sum(1 for item in clips if item.get("status") in {"rendered", "ready"})
     failed = sum(1 for item in clips if item.get("status") == "failed")
@@ -7330,6 +7026,18 @@ def _print_motion_summary(context: PipelineContext) -> None:
         f"new={metadata.get('motion_render_new_count', 0)} "
         f"render_failed={metadata.get('motion_render_failed_count', 0)}"
     )
+    if decisions:
+        treatments = _counts(item.get("treatment", "unknown") for item in decisions)
+        intensities = _counts(
+            item.get("intensity", "none") for item in decisions if item.get("intensity")
+        )
+        click.echo(
+            "motion decisions: "
+            f"total={len(decisions)} treatments={_format_counts(treatments)} "
+            f"intensities={_format_counts(intensities) if intensities else '-'} "
+            f"preset_version={metadata.get('preset_library_version', 1)} "
+            f"fallbacks={metadata.get('quality_fallback_count', 0)}"
+        )
 
 
 def _print_motion_quality_summary(context: PipelineContext) -> None:
@@ -7346,6 +7054,7 @@ def _print_motion_quality_summary(context: PipelineContext) -> None:
         f"status={data.get('status', 'unknown')} "
         f"checked={metadata.get('checked_count', len(data.get('checked_clip_ids') or []))} "
         f"failed={metadata.get('failed_count', len(failed))} "
+        f"fallbacks={metadata.get('fallback_count', 0)} "
         f"issues={_format_counts(issue_counts) if issue_counts else '-'}"
     )
     if failed:
@@ -7501,8 +7210,6 @@ def _format_list(values) -> str:
 
 def _recommended_resume_command(project: Path, dry_run) -> str:
     base = f"obify resume {project}"
-    if dry_run.next_stage == "preproduction_approval":
-        return f"obify preproduction summary {project}"
     if dry_run.next_stage is None:
         return f"obify inspect {project}"
     flags = ("--execute-next-stage",) + resume_option_flags_for_stage(dry_run.next_stage)
@@ -7542,18 +7249,15 @@ def _missing_expected_plan_names(snapshot) -> tuple[str, ...]:
         "evidence_binder": "evidence-binder.json",
         "plan_quality": "plan-quality.json",
         "upload_package": "publish-package.json",
-        "preproduction_checkpoint": "preproduction-checkpoint.json",
-        "preproduction_approval": "preproduction-approval.json",
         "voiceover": "timing-plan.json",
         "timing": "timing-plan.json",
         "clip_planning": "clip-plan.json",
-        "visual": "asset-plan.json",
+        "visual": "visual-plan.json",
+        "visual_plan": "visual-plan.json",
         "continuity": "continuity-plan.json",
         "sound": "asset-plan.json",
         "asset_decisions": "asset-decision-plan.json",
         "assets": "asset-plan.json",
-        "visual_quality": "visual-quality-plan.json",
-        "visual_repair": "visual-quality-plan.json",
         "render": "render-plan.json",
         "assembly": "assembly-plan.json",
         "review": "review-report.json",
@@ -7572,8 +7276,6 @@ def _plan_rehydration_diagnostic() -> str:
 
 
 def _stage_execution_diagnostic(stage_name: str | None) -> str:
-    if stage_name == "preproduction_approval":
-        return "review and approve the current plan with obify preproduction summary <episode>."
     if stage_name is None:
         return "no next stage is available; run `obify inspect` to confirm completion."
     flags = resume_option_flags_for_stage(stage_name)

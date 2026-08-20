@@ -48,6 +48,29 @@ Model prompts include only creative settings such as audience, format, duration,
 tone, research posture, and visual identity. Provider routing, generation policy,
 and other runtime configuration are intentionally excluded.
 
+## Creative Brief and Prompt Authority
+
+Every model-backed role receives a typed, role-sized projection of the same
+`AgentCreativeBrief`. The complete resolved artifact is written to
+`cache/plans/agent-creative-brief.json`. Its authority order is:
+
+1. safety, evidence, output schema, and role ownership boundaries;
+2. explicitly selected episode strategy;
+3. episode input and episode-level role overrides;
+4. channel strategy and channel-level role overrides;
+5. bundled role heuristics, used as defaults only when the brief is silent.
+
+Long episode source text stays in the working context once. The brief carries its
+direction or a reference plus source hash, so changing only the channel prompt or
+video input changes the relevant role fingerprint without duplicating the full text.
+
+Provider responses return `brief_application` beside business `intent`. Obify
+checks the exact brief fingerprint, known directive IDs, all required directives,
+and a short decision explanation. A miss gets one complete correction call. A
+second miss blocks or uses the existing deterministic fallback according to
+`agents.fallback_policy`. This trace is audit metadata and never becomes domain
+creative content.
+
 Visual and Motion Director use bounded rolling queues: they submit only the active
 window, replenish it after completed work succeeds, and stop scheduling new batches
 after an exception. New projects set `agents.visual_director.max_parallel_scene_batches:
@@ -63,15 +86,21 @@ numeric `provider_retry_after_sec` when the provider sends `Retry-After` headers
 ## Role-Aware Request Policy
 
 When no global `max_output_tokens` is configured, Obify applies role-sized output
-ceilings: 12,288 for the bundled plan and script, 8,192 for research/strategy and
-visual direction, 6,144 for fallback planning roles, 4,096 for voice/publishing,
-and 3,072 for motion, sound, and quality review. A role or bucket override remains
+ceilings: 12,288 for the bundled plan, script, and publisher package; 8,192 for
+research/strategy and visual direction; 6,144 for fallback planning roles; 4,096
+for voice; and 3,072 for motion, sound, and quality review. A role or bucket override remains
 authoritative. Setting a global limit disables these automatic ceilings except
 where a role has an explicit override.
 
-New channel scaffolds use the stronger existing writing model for `plan_director`,
-`scene_writer`, `visual_director`, and `publisher`, with role-specific temperatures
-and output budgets. Existing channels keep their current routing.
+Publisher output is intentionally larger than ordinary review output because one response
+contains 12 title-thumbnail candidate pairs plus the upload copy. Explicit publisher limits
+below the default remain authoritative, but a provider response that reaches that ceiling now
+fails with an output-limit diagnostic instead of being reported as generic malformed JSON.
+
+New channel scaffolds enable Producer, Story Editor, and Retention Director and use
+the stronger existing writing model for `scene_writer`, `visual_director`, and
+`publisher`, with role-specific temperatures and output budgets. Existing channels
+keep their current roles and routing.
 
 OpenAI performs one correction call only when local schema validation fails.
 Provider refusals, empty responses, and malformed JSON fail immediately instead

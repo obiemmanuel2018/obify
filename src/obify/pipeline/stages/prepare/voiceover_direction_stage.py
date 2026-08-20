@@ -17,6 +17,7 @@ from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec, run_a
 from obify.domain import ScriptPlan, ScriptSegment, VoiceoverChunk, VoiceoverChunkPlan
 from obify.generation.providers.elevenlabs.tags import elevenlabs_v3_tag_guide_for_agent
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.creative_brief import creative_brief_for_role
 from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.state import PipelineState
 
@@ -119,6 +120,7 @@ class VoiceoverDirectionStage:
             )
             chunk_plan, directed_script = self._agent_chunk_plan(
                 context,
+                state,
                 directed_script,
                 chunk_plan,
             )
@@ -135,6 +137,7 @@ class VoiceoverDirectionStage:
     def _agent_chunk_plan(
         self,
         context: PipelineContext,
+        state: PipelineState,
         script: ScriptPlan,
         chunk_plan: VoiceoverChunkPlan,
     ) -> tuple[VoiceoverChunkPlan, ScriptPlan]:
@@ -142,6 +145,7 @@ class VoiceoverDirectionStage:
         agent = self.agents.require("voice_director")
         agent_input = AgentInput(
             role="voice_director",
+            creative_brief=creative_brief_for_role(context, state, "voice_director"),
             task="Transform clean narration chunks into ElevenLabs-ready performed narration.",
             context=_voice_director_context(context, script, chunk_plan),
             constraints=(

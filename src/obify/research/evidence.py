@@ -103,7 +103,6 @@ def evidence_packets_for_agents(
             "retention_director",
             "story_editor",
             "scene_writer",
-            "creative_director",
             "visual_director",
             "sound_director",
             "quality_reviewer",

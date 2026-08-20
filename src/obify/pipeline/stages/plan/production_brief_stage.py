@@ -13,6 +13,7 @@ from obify.agents import (
 )
 from obify.domain import ProductionBrief, ResearchClaim, ResearchDossier, ResearchSource
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.creative_brief import creative_brief_for_role
 from obify.pipeline.stage_cache import STAGE_INPUT_ATTRS, state_attrs_stage_cache_fingerprint
 from obify.pipeline.state import PipelineState
 from obify.pipeline.strategy_handoff import (
@@ -73,6 +74,7 @@ class ProductionBriefStage:
         result = self.agents.run(
             AgentInput(
                 role="producer",
+                creative_brief=creative_brief_for_role(context, state, "producer"),
                 task="Create a production brief for one Obify episode.",
                 context={
                     "title": context.settings.get("title") or context.episode_id,

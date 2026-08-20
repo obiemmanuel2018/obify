@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import math
 import subprocess
 import struct
 import zlib
@@ -16,7 +17,9 @@ from obify.quality.packaging import finalize_rendered_packaging, packaging_candi
 DEFAULT_THUMBNAIL_WIDTH = 1280
 DEFAULT_THUMBNAIL_HEIGHT = 720
 DEFAULT_THUMBNAIL_CALLOUT_DEVICE = "auto"
-THUMBNAIL_CALLOUT_DEVICES = {"auto", "none", "arrow", "circle", "underline", "custom"}
+THUMBNAIL_CALLOUT_DEVICES = {
+    "auto", "none", "arrow", "circle", "underline", "highlight", "divider", "custom"
+}
 THUMBNAIL_VIEWER_TENSION_WORDS = {
     "broke",
     "cost",
@@ -129,7 +132,9 @@ def generate_thumbnail_candidates(
             if not output_path.exists():
                 raise RuntimeError(f"{candidate_id}: thumbnail provider {provider.name!r} did not write {output_path}")
             composited_path = context.cache.asset_artifact("image", f"{candidate_id}-final.png")
-            _composite_thumbnail(output_path, composited_path, concept=concept, settings=settings)
+            _composite_thumbnail(
+                output_path, composited_path, package=package, concept=concept, settings=settings
+            )
             output_path = composited_path
             prompt_records.append(
                 {
@@ -169,14 +174,18 @@ def generate_thumbnail_candidates(
             )
         )
 
-    quality_report = build_thumbnail_quality_report(package, tuple(candidates), settings=settings)
+    scoring_package = replace(
+        package,
+        metadata={**package.metadata, "thumbnail_placeholder": provider is None},
+    )
+    quality_report = build_thumbnail_quality_report(scoring_package, tuple(candidates), settings=settings)
     selected_index = _automatic_selection_index(settings, quality_report, candidates)
     candidates = [
         replace(candidate, selected=index == selected_index)
         for index, candidate in enumerate(candidates, start=1)
     ]
     scored_settings = replace(settings, selected_candidate=selected_index)
-    quality_report = build_thumbnail_quality_report(package, tuple(candidates), settings=scored_settings)
+    quality_report = build_thumbnail_quality_report(scoring_package, tuple(candidates), settings=scored_settings)
     selected = candidates[selected_index - 1]
     selected_path = context.project.dist_dir / "upload" / "thumbnail.png"
     selected_path.parent.mkdir(parents=True, exist_ok=True)
@@ -192,6 +201,7 @@ def generate_thumbnail_candidates(
         },
         "thumbnail_generation_provider": provider.name if provider is not None else "deterministic_thumbnail",
         "thumbnail_prompts": tuple(prompt_records),
+        "thumbnail_placeholder": provider is None,
         "thumbnail_quality_report": quality_report,
         "thumbnail_recommended_candidate": quality_report.get("recommended_candidate_id"),
         "thumbnail_selection_status": quality_report.get("selection_status"),
@@ -266,7 +276,9 @@ def publish_package_with_thumbnail_assets(
         source_path = context.project.resolve(asset.path)
         output_path = context.cache.asset_artifact("image", f"{candidate_id}-final.png")
         if source_path.exists():
-            _composite_thumbnail(source_path, output_path, concept=concept, settings=settings)
+            _composite_thumbnail(
+                source_path, output_path, package=package, concept=concept, settings=settings
+            )
         else:
             output_path = source_path
         candidates.append(
@@ -281,14 +293,18 @@ def publish_package_with_thumbnail_assets(
         )
     if not candidates:
         return package
-    quality_report = build_thumbnail_quality_report(package, tuple(candidates), settings=settings)
+    placeholder = any(bool(asset.metadata.get("placeholder")) for asset in thumbnail_assets)
+    scoring_package = replace(
+        package, metadata={**package.metadata, "thumbnail_placeholder": placeholder}
+    )
+    quality_report = build_thumbnail_quality_report(scoring_package, tuple(candidates), settings=settings)
     selected_index = _automatic_selection_index(settings, quality_report, candidates)
     candidates = [
         replace(candidate, selected=index == selected_index)
         for index, candidate in enumerate(candidates, start=1)
     ]
     scored_settings = replace(settings, selected_candidate=selected_index)
-    quality_report = build_thumbnail_quality_report(package, tuple(candidates), settings=scored_settings)
+    quality_report = build_thumbnail_quality_report(scoring_package, tuple(candidates), settings=scored_settings)
     selected = candidates[selected_index - 1]
     checklist = tuple(item for item in package.upload_checklist if item.item not in {"Thumbnail candidates generated", "Rendered thumbnail selected"})
     updated = replace(
@@ -313,6 +329,7 @@ def publish_package_with_thumbnail_assets(
             "thumbnail_asset_request_ids": tuple(candidate.candidate_id for candidate in candidates),
             "thumbnail_quality_report": quality_report,
             "thumbnail_recommended_candidate": quality_report.get("recommended_candidate_id"),
+            "thumbnail_placeholder": placeholder,
             "thumbnail_selection_status": quality_report.get("selection_status"),
         },
     )
@@ -428,6 +445,13 @@ def _thumbnail_candidate_score(
         findings.append(_thumbnail_finding(candidate, "wrong_aspect_ratio", "Thumbnail candidate is not 16:9."))
     if candidate.width < settings.width or candidate.height < settings.height:
         score -= 0.1
+    if package.metadata.get("thumbnail_placeholder"):
+        score = min(score, 0.59)
+        findings.append(
+            _thumbnail_finding(
+                candidate, "placeholder_artwork", "Placeholder artwork requires manual replacement."
+            )
+        )
         findings.append(_thumbnail_finding(candidate, "low_resolution", "Thumbnail candidate is smaller than configured output size."))
 
     paired = packaging_candidate_for_concept(package, candidate.concept_id)
@@ -520,6 +544,11 @@ def _thumbnail_asset_request(
         metadata={
             "stage": "thumbnail",
             "publish_thumbnail": True,
+            "source_resolution_status": (
+                "resolved"
+                if source_context.source_asset_id or source_context.reference_images
+                else "missing_explicit_evidence"
+            ),
             "title": paired_title,
             "concept_id": concept.concept_id,
             "overlay_text": concept.overlay_text,
@@ -554,6 +583,8 @@ def _thumbnail_prompt(
     source_context: ThumbnailSourceContext | None = None,
 ) -> str:
     source_context = source_context or ThumbnailSourceContext()
+    art = concept.art_direction
+    layout = art.visual_strategy if art is not None else "unanswered_evidence"
     paired_candidate = packaging_candidate_for_concept(package, concept.concept_id)
     paired_title = paired_candidate.title if paired_candidate is not None else package.title
     thumbnail_style = _thumbnail_style(package)
@@ -562,14 +593,24 @@ def _thumbnail_prompt(
         f"Canvas: {settings.width}x{settings.height}, {settings.aspect_ratio} aspect ratio.",
         f"Video title for context only: {paired_title}.",
         f"Visual direction: {concept.visual_direction}.",
+        f"What the title communicates: {paired_candidate.title_message if paired_candidate else paired_title}.",
+        f"What the thumbnail adds: {paired_candidate.thumbnail_message if paired_candidate else concept.visual_direction}.",
+        f"Unresolved click question: {paired_candidate.click_question if paired_candidate else ''}.",
+        f"Click trigger: {paired_candidate.click_trigger if paired_candidate else ''}.",
+        f"Viewer promise: {paired_candidate.viewer_promise if paired_candidate else ''}.",
+        f"Personal stakes: {paired_candidate.personal_stakes if paired_candidate else ''}.",
+        f"Claim support: {paired_candidate.claim_support if paired_candidate else ''}.",
+        f"Controlled layout family: {layout}.",
         (
             "Generate image artwork only. Do not render words, letters, numbers, captions, logos, "
             "watermarks, UI, signs, or random typography; Obify adds exact overlay text afterward. "
             "Do not include extra readable text anywhere in the artwork."
         ),
         (
-            "Composition: one dominant expressive human, object, or action and at most one supporting "
-            "proof object. The idea must read instantly at mobile size."
+            "Composition must follow the controlled layout family: reaction plus evidence, split-screen "
+            "contradiction, hidden-mechanism diagram, before-and-after transformation, surprising object "
+            "close-up, or unanswered evidence. Use only the people and proof objects that layout needs. "
+            "The idea must read instantly at mobile size."
         ),
         (
             "Reserve a clean high-contrast text-safe area opposite the subject when the concept uses "
@@ -596,6 +637,14 @@ def _thumbnail_prompt(
         lines.append(f"Episode source visual prompt to match: {_short_prompt(source_context.source_prompt)}")
     if source_context.negative_prompt:
         lines.append(f"Also avoid: {_short_prompt(source_context.negative_prompt)}")
+    if art is not None:
+        lines.extend((
+            f"Primary subject: {art.primary_subject}. Emotional read: {art.emotional_read}.",
+            f"Supporting proof object: {art.supporting_proof or 'none'}.",
+            f"Composition instruction: {art.composition}.",
+            f"Text-safe zone: {art.text_safe_zone}. Graphic device: {art.graphic_device}.",
+            f"Truthful evidence anchor: {art.evidence_anchor}.",
+        ))
     if concept.source_hint:
         lines.append(f"Source/reference hint: {concept.source_hint}.")
     if concept.rationale:
@@ -622,13 +671,23 @@ def _thumbnail_source_context(
 
 def _source_asset_for_concept(concept: ThumbnailConcept, *, source_assets: tuple[AssetRef, ...]) -> AssetRef | None:
     hint = _clean_path_hint(concept.source_hint)
+    art = concept.art_direction
+    explicit_ids = tuple(
+        value.strip()
+        for value in (
+            concept.source_hint,
+            art.evidence_anchor if art is not None else None,
+            art.supporting_proof if art is not None else None,
+        )
+        if value and value.strip()
+    )
+    for asset in source_assets:
+        if asset.asset_id in explicit_ids:
+            return asset
     if hint:
         for asset in source_assets:
             if asset.path.replace("\\", "/").endswith(hint):
                 return asset
-    for asset in source_assets:
-        if asset.kind == "image" and asset.metadata.get("stage") == "visual":
-            return asset
     return None
 
 
@@ -694,27 +753,23 @@ def _thumbnail_callout_instruction(package: PublishPackage) -> str:
     if device == "custom":
         instruction = _thumbnail_callout_instruction_text(style)
         if instruction:
-            return f"Callout device: {instruction}"
+            return (
+                f"Callout device: {instruction}. Reserve composition for this later callout. "
+                "Do not draw it in the artwork; Obify adds the exact graphic afterward."
+            )
     if device == "none":
-        return "Callout device: do not add arrows, circles, underlines, pointer marks, or other callout graphics."
-    if device == "arrow":
         return (
-            "Callout device: add one thick, hand-drawn curved arrow only when it clarifies the click idea; "
-            "the arrow should point from the text area toward the subject or money clue."
+            "Callout device: do not add arrows, circles, underlines, highlights, "
+            "dividers, pointer marks, or other callout graphics."
         )
-    if device == "circle":
+    if device == "auto":
         return (
-            "Callout device: add one thick, hand-drawn circle only when it clarifies the click idea; "
-            "the circle should highlight the subject or money clue without crowding the overlay text."
-        )
-    if device == "underline":
-        return (
-            "Callout device: add one thick, hand-drawn underline only when it clarifies the click idea; "
-            "the underline should reinforce the overlay text or subject without becoming the main focal point."
+            "Callout device: auto. Reserve a clean path between the text-safe zone and the evidence subject. "
+            "Do not draw callout graphics; Obify selects and adds one afterward."
         )
     return (
-        "Callout device: add one thick, hand-drawn curved arrow, circle, or underline only when it clarifies the "
-        "click idea; the callout should point from the text area toward the subject or money clue."
+        f"Reserve composition for one {device} callout that clarifies the evidence. "
+        "Do not draw it in the artwork; Obify adds the exact graphic afterward."
     )
 
 
@@ -726,7 +781,7 @@ def _thumbnail_callout_instruction_text(style: dict[str, Any]) -> str:
 
 
 def _thumbnail_callout_device(style: dict[str, Any]) -> str:
-    raw = style.get("callout_device")
+    raw = style.get("graphic_device", style.get("callout_device"))
     if not isinstance(raw, str):
         return DEFAULT_THUMBNAIL_CALLOUT_DEVICE
     value = raw.strip().lower().replace("-", "_")
@@ -779,6 +834,148 @@ def _concept_for_id(
     if package.thumbnail_concepts:
         return package.thumbnail_concepts[(index - 1) % len(package.thumbnail_concepts)]
     return _fallback_concept(package, index)
+def _thumbnail_style_mapping(package: PublishPackage) -> dict[str, Any]:
+    template = package.metadata.get("publish_template")
+    style = template.get("thumbnail_style") if isinstance(template, dict) else None
+    return style if isinstance(style, dict) else {}
+
+
+def _ffmpeg_color(value: Any, default: str) -> str:
+    text = str(value or "").strip().replace("#", "0x")
+    if text.startswith("0x") and all(char in "0123456789abcdefABCDEFx" for char in text):
+        return text
+    if text.lower() in {
+        "black", "white", "yellow", "red", "blue", "orange", "cyan", "magenta"
+    }:
+        return text.lower()
+    return default
+
+
+def _wrapped_overlay(value: str, *, width: int) -> str:
+    words = value.split()
+    lines: list[str] = []
+    current = ""
+    for word in words:
+        candidate = f"{current} {word}".strip()
+        if current and len(candidate) > width:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return "\n".join(lines[:3])
+
+
+def _graphic_rgb(value: str) -> tuple[int, int, int]:
+    normalized = value.removeprefix("0x")
+    if len(normalized) == 6:
+        try:
+            return tuple(int(normalized[index : index + 2], 16) for index in (0, 2, 4))  # type: ignore[return-value]
+        except ValueError:
+            pass
+    return {
+        "yellow": (255, 212, 0),
+        "red": (255, 56, 56),
+        "orange": (255, 145, 48),
+        "cyan": (44, 220, 240),
+        "magenta": (245, 71, 255),
+        "white": (255, 255, 255),
+    }.get(value, (255, 212, 0))
+
+
+def _write_graphic_overlay(
+    path: Path,
+    *,
+    device: str,
+    width: int,
+    height: int,
+    accent: str,
+    text_side: str,
+    margin: int,
+) -> Path | None:
+    if device not in {"arrow", "circle", "underline", "highlight", "divider"}:
+        return None
+    pixels = bytearray(width * height * 4)
+    color = _graphic_rgb(accent)
+
+    def pixel(x: int, y: int, alpha: int = 235) -> None:
+        if 0 <= x < width and 0 <= y < height:
+            offset = (y * width + x) * 4
+            pixels[offset : offset + 4] = bytes((*color, alpha))
+
+    def rect(x: int, y: int, box_width: int, box_height: int, alpha: int = 235) -> None:
+        for row in range(max(0, y), min(height, y + box_height)):
+            for column in range(max(0, x), min(width, x + box_width)):
+                pixel(column, row, alpha)
+
+    def line(x0: int, y0: int, x1: int, y1: int, thickness: int = 10) -> None:
+        steps = max(abs(x1 - x0), abs(y1 - y0), 1)
+        for step in range(steps + 1):
+            x = round(x0 + (x1 - x0) * step / steps)
+            y = round(y0 + (y1 - y0) * step / steps)
+            rect(x - thickness // 2, y - thickness // 2, thickness, thickness)
+
+    subject_x = int(width * (0.72 if text_side == "left" else 0.28))
+    text_x = margin if text_side == "left" else int(width * 0.55)
+    if device == "divider":
+        rect(width // 2 - 4, margin, 8, height - margin * 2)
+    elif device == "highlight":
+        rect(text_x, int(height * 0.38), int(width * 0.38), int(height * 0.24), 72)
+    elif device == "underline":
+        rect(text_x, int(height * 0.69), int(width * 0.34), 12)
+    elif device == "arrow":
+        start_x = int(width * (0.42 if text_side == "left" else 0.58))
+        end_x = subject_x
+        y = int(height * 0.5)
+        line(start_x, y, end_x, y, 12)
+        direction = 1 if end_x > start_x else -1
+        line(end_x, y, end_x - direction * 45, y - 34, 12)
+        line(end_x, y, end_x - direction * 45, y + 34, 12)
+    elif device == "circle":
+        center_x = subject_x
+        center_y = height // 2
+        radius_x = int(width * 0.15)
+        radius_y = int(height * 0.28)
+        for degree in range(360):
+            radians = degree * 3.141592653589793 / 180
+            x = round(center_x + radius_x * math.cos(radians))
+            y = round(center_y + radius_y * math.sin(radians))
+            rect(x - 5, y - 5, 10, 10)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(_encode_rgba_png(width, height, bytes(pixels)))
+    return path
+
+
+def _encode_rgba_png(width: int, height: int, rgba: bytes) -> bytes:
+    stride = width * 4
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)
+        raw.extend(rgba[y * stride : (y + 1) * stride])
+    return b"".join(
+        (
+            bytes.fromhex("89504e470d0a1a0a"),
+            _chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)),
+            _chunk(b"IDAT", zlib.compress(bytes(raw), 6)),
+            _chunk(b"IEND", b""),
+        )
+    )
+
+
+
+def _text_xy(position: str, *, margin: int) -> tuple[str, str, str]:
+    side = "right" if "right" in position else "left"
+    x = f"w-text_w-{margin}" if side == "right" else str(margin)
+    if "top" in position:
+        y = str(margin)
+    elif "bottom" in position:
+        y = f"h-text_h-{margin}"
+    else:
+        y = "(h-text_h)/2"
+    return x, y, side
+
+
 
 
 def _composite_thumbnail(
@@ -787,6 +984,7 @@ def _composite_thumbnail(
     *,
     concept: ThumbnailConcept,
     settings: ThumbnailSettings,
+    package: PublishPackage,
 ) -> bool:
     """Normalize image artwork and add exact overlay copy outside the image model."""
 
@@ -801,8 +999,34 @@ def _composite_thumbnail(
             f"crop={settings.width}:{settings.height}"
         )
     ]
+    style = _thumbnail_style_mapping(package)
+    margin = _bounded_int(style.get("safe_margin"), default=70, minimum=24, maximum=180)
+    position = _style_text(style.get("text_position"), default=(
+        concept.art_direction.text_safe_zone if concept.art_direction else "left"
+    )).lower()
+    x, y, text_side = _text_xy(position, margin=margin)
+    font = _style_text(style.get("font"), default="Arial").replace("'", "")
+    font_size = _bounded_int(style.get("font_size"), default=76, minimum=42, maximum=110)
+    wrap_width = _bounded_int(style.get("max_chars_per_line"), default=14, minimum=7, maximum=24)
+    font_color = _ffmpeg_color(style.get("text_color"), "0xFFF8E7")
+    stroke_color = _ffmpeg_color(style.get("stroke_color"), "0x171717")
+    backplate = _ffmpeg_color(style.get("backplate_color"), "0x111111")
+    accent = _ffmpeg_color(style.get("accent_color"), "0xFFD400")
+    device = (
+        concept.art_direction.graphic_device if concept.art_direction else "auto"
+    )
+    device = _thumbnail_callout_device(style) if device == "auto" else device
+    graphic_path = _write_graphic_overlay(
+        output_path.with_name(f"{output_path.stem}-graphics.png"),
+        device=device,
+        width=settings.width,
+        height=settings.height,
+        accent=accent,
+        text_side=text_side,
+        margin=margin,
+    )
     if overlay:
-        font_size = max(52, min(92, 800 // max(8, len(overlay))))
+        overlay = _wrapped_overlay(overlay, width=wrap_width)
         escaped = (
             overlay.replace("\\", "\\\\")
             .replace("'", "\\'")
@@ -811,10 +1035,10 @@ def _composite_thumbnail(
         )
         filters.append(
             "drawtext="
-            f"text='{escaped}':expansion=none:font='Arial':fontsize={font_size}:"
-            "fontcolor=0xFFF8E7:borderw=4:bordercolor=0x171717:"
-            "box=1:boxcolor=0x11111199:boxborderw=24:"
-            "x=70:y=(h-text_h)/2"
+            f"text='{escaped}':expansion=none:font='{font}':fontsize={font_size}:"
+            f"fontcolor={font_color}:borderw=4:bordercolor={stroke_color}:"
+            f"box=1:boxcolor={backplate}@0.60:boxborderw=24:"
+            f"x={x}:y={y}"
         )
     command = [
         "ffmpeg",
@@ -824,12 +1048,25 @@ def _composite_thumbnail(
         "-y",
         "-i",
         str(source_path),
-        "-vf",
-        ",".join(filters),
+    ]
+    if graphic_path is not None:
+        command.extend(
+            [
+                "-i",
+                str(graphic_path),
+                "-filter_complex",
+                f"[0:v]{','.join(filters)}[base];[base][1:v]overlay=0:0:format=auto[out]",
+                "-map",
+                "[out]",
+            ]
+        )
+    else:
+        command.extend(["-vf", ",".join(filters)])
+    command.extend([
         "-frames:v",
         "1",
         str(output_path),
-    ]
+    ])
     try:
         completed = subprocess.run(command, check=False, capture_output=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
@@ -838,6 +1075,35 @@ def _composite_thumbnail(
         shutil.copyfile(source_path, output_path)
         return False
     return True
+
+
+def write_thumbnail_mobile_preview(source: Path, target: Path) -> Path | None:
+    """Write a 320x180 preview that reflects a mobile feed impression."""
+
+    if not source.exists() or not _looks_like_image(source):
+        return None
+    target.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        str(source),
+        "-vf",
+        "scale=320:180:force_original_aspect_ratio=increase,crop=320:180",
+        "-frames:v",
+        "1",
+        str(target),
+    ]
+    try:
+        completed = subprocess.run(command, check=False, capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        completed = None
+    if completed is None or completed.returncode != 0 or not target.exists():
+        shutil.copyfile(source, target)
+    return target
 
 
 def write_thumbnail_contact_sheet(
@@ -879,8 +1145,8 @@ def _looks_like_image(path: Path) -> bool:
         return False
     header = path.read_bytes()[:12]
     return (
-        header.startswith(b"\\x89PNG\\r\\n\\x1a\\n")
-        or header.startswith(b"\\xff\\xd8\\xff")
+        header.startswith(bytes.fromhex("89504e470d0a1a0a"))
+        or header.startswith(bytes.fromhex("ffd8ff"))
         or header.startswith(b"RIFF") and header[8:12] == b"WEBP"
     )
 

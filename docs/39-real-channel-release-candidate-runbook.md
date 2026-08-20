@@ -152,7 +152,7 @@ Stop and fix before continuing when:
 - required credentials or media are missing
 - voiceover alignment is missing
 - clip timing does not cover the narration
-- visual quality review has unresolved retry or review items
+- technical media preflight or continuity binding is incomplete
 - layout or render planning is incomplete
 - audio mix is too quiet, clipped, or doubled
 - proof video validation fails

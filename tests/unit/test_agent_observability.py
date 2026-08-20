@@ -117,16 +117,16 @@ def test_provider_ignores_blank_channel_prompt_override() -> None:
 def test_provider_prompt_keeps_creative_settings_and_drops_runtime_configuration() -> None:
     prompt = prompt_for_input(
         AgentInput(
-            role="plan_director",
+            role="scene_writer",
             task="Plan an episode.",
             context={
                 "settings": {
                     "audience": "first-time founders",
                     "target_duration_sec": 480,
                     "visual_identity": {"style": "editorial"},
-                    "agents": {"roles": {"plan_director": True}, "prompt_overrides": {"plan_director": "Channel direction."}},
+                    "agents": {"roles": {"scene_writer": True}, "prompt_overrides": {"scene_writer": "Channel direction."}},
                     "models": {"creative": {"model": "secret-routing-detail"}},
-                    "generation_policy": {"visual_quality": {"enabled": True}},
+                    "generation_policy": {"image": {"enabled": True}},
                     "motion": {"provider": "fal"},
                 },
                 "episode": {"title": "The hidden deadline"},
@@ -189,7 +189,7 @@ def test_latency_report_accepts_generic_latency_and_deduplicates_call_ids() -> N
     trace = {
         "agent_call_id": "call-1",
         "agent_status": "succeeded",
-        "role": "plan_director",
+        "role": "scene_writer",
         "provider": "anthropic",
         "model": "claude-test",
         "latency_sec": 4.2,
@@ -258,7 +258,7 @@ def test_plan_cost_report_deduplicates_shared_call_ids() -> None:
 def test_role_output_budgets_honor_specific_overrides_and_explicit_global_limit() -> None:
     config = {
         "roles": {
-            "plan_director": True,
+            "scene_writer": True,
             "publisher": True,
             "motion_director": {"max_output_tokens": 2048},
         },
@@ -277,7 +277,7 @@ def test_role_output_budgets_honor_specific_overrides_and_explicit_global_limit(
     )
 
     assert defaults == {
-        "plan_director": 12_288,
+        "scene_writer": 12_288,
         "publisher": 3584,
         "motion_director": 2048,
     }
@@ -302,24 +302,27 @@ def test_new_channel_defaults_route_high_impact_roles_and_role_budgets() -> None
     registry = commands_module._v2_agent_registry_for_settings(settings, system_settings)
 
     assert registry is not None
-    plan = registry.require("plan_director")
+    script = registry.require("scene_writer")
     script = registry.require("scene_writer")
     visual = registry.require("visual_director")
     publisher = registry.require("publisher")
     motion = registry.require("motion_director")
-    assert plan.model == "gpt-4.1"
+    assert script.model == "gpt-4.1"
     assert script.model == "gpt-4.1"
     assert visual.model == "gpt-4.1"
     assert publisher.model == "gpt-4.1"
     assert motion.model == "gpt-4.1-mini"
-    assert plan.client is script.client is visual.client is publisher.client is motion.client
-    assert plan.client.role_max_output_tokens["plan_director"] == 12_288
-    assert plan.client.role_max_output_tokens["scene_writer"] == 12_288
-    assert plan.client.role_max_output_tokens["visual_director"] == 8_192
-    assert plan.client.role_max_output_tokens["publisher"] == 4_096
-    assert plan.client.role_max_output_tokens["motion_director"] == 3_072
-    assert plan.client.max_concurrent_requests == 4
+    assert script.client is visual.client is publisher.client is motion.client
+    assert script.client.role_max_output_tokens["scene_writer"] == 12_288
+    assert script.client.role_max_output_tokens["scene_writer"] == 12_288
+    assert script.client.role_max_output_tokens["visual_director"] == 8_192
+    assert script.client.role_max_output_tokens["publisher"] == 12_288
+    assert script.client.role_max_output_tokens["motion_director"] == 3_072
+    assert script.client.max_concurrent_requests == 4
     assert settings["agents"]["max_concurrent_requests"] == 4
+    assert settings["agents"]["roles"]["producer"] is True
+    assert settings["agents"]["roles"]["story_editor"] is True
+    assert settings["agents"]["roles"]["retention_director"] is True
 
 
 def test_existing_agent_config_keeps_direct_provider_defaults() -> None:

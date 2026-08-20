@@ -1,8 +1,10 @@
 """Fal image-provider boundary with explicit character-reference routing."""
 
 from __future__ import annotations
+
 from dataclasses import dataclass, field
 from pathlib import Path
+import re
 from typing import Any, Protocol
 
 from obify.domain import AssetRef, AssetRequest
@@ -24,17 +26,6 @@ from obify.generation.providers.fal.remote_outputs import (
 from obify.generation.providers.fal.responses import image_url
 from obify.generation.providers.fal.retry import retry_fal_transient
 from obify.generation.providers.fal.storage import cached_upload
-
-
-CHARACTER_REFERENCE_RULE = (
-    "Character reference rule: use attached character image(s) only to preserve identity "
-    "(same face, hairline, hair texture, age, facial geometry, build impression, and distinctive traits). "
-    "For recurring characters, do not redesign the face, hairstyle, age, facial proportions, or body type "
-    "between shots, including partial-face, profile, insert, and hidden-face compositions. The scene's "
-    "appearance contract controls wardrobe, dirt, injuries, props, pose, expression, gaze, lighting, "
-    "camera, and action. Never show, redraw, collage, panel, grid, or pin the reference image itself; "
-    "reference media are invisible production guides, not scene content."
-)
 
 
 class FalImageClient(Protocol):
@@ -271,7 +262,7 @@ class FalImageProvider:
         if not model:
             raise FalImageProviderError("Fal image model is required")
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        prompt = _prompt_with_character_reference_rule(request.prompt or "", references=references)
+        prompt = _prompt_without_legacy_character_reference_rules(request.prompt or "")
         prompt = _prompt_with_reference_manifest(prompt, request)
         generation_arguments = _request_generation_arguments(self.generation_arguments, request)
         response = self.client.generate_image(
@@ -301,10 +292,6 @@ class FalImageProvider:
                 "required_reference_images_delivered": tuple(
                     path for path in required_references if path in references
                 ),
-                "sequence_reference_images": _sequence_references(request),
-                "sequence_reference_images_delivered": tuple(
-                    path for path in _sequence_references(request) if path in references
-                ),
                 "reference_routing": {
                     "provider": self.name,
                     "max_reference_images": self.max_reference_images,
@@ -318,7 +305,6 @@ class FalImageProvider:
                 "continuity_lock": request.metadata.get("continuity_lock", "none"),
                 "source_request_id": request.request_id,
                 "character_reference_mode": "identity_only" if references else "none",
-                "character_reference_rule_applied": bool(references),
                 "generation_arguments": generation_arguments,
                 "provider_response": response,
             },
@@ -363,7 +349,6 @@ def _reference_route(request: AssetRequest, *, max_reference_images: int | None)
             if references and _has_reference_capacity(selected, max_reference_images):
                 selected.append(references[0])
                 selected_by_character[character_id] = (references[0],)
-        sequence_references = _sequence_references(request)
         base_references = _references(request)
         remaining_character_references = tuple(
             path
@@ -371,9 +356,8 @@ def _reference_route(request: AssetRequest, *, max_reference_images: int | None)
             for path in by_character.get(character_id, ())[1:]
         )
         priority = (
-            tuple(path for path in base_references if path not in sequence_references),
+            base_references,
             remaining_character_references,
-            sequence_references,
         )
         all_candidates = tuple(dict.fromkeys((
             *(path for group in priority for path in group),
@@ -488,17 +472,6 @@ def _references(request: AssetRequest) -> tuple[str, ...]:
     return tuple(path for path in raw if path.strip())
 
 
-def _sequence_references(request: AssetRequest) -> tuple[str, ...]:
-    raw = request.metadata.get("sequence_reference_images") or ()
-    if isinstance(raw, str):
-        raw = (raw,)
-    if not isinstance(raw, (list, tuple)):
-        raise FalImageProviderError(
-            f"{request.request_id}: sequence_reference_images must be a list of paths"
-        )
-    return tuple(str(path).strip() for path in raw if str(path).strip())
-
-
 def _request_generation_arguments(
     provider_arguments: dict[str, Any] | None,
     request: AssetRequest,
@@ -525,35 +498,21 @@ def _positive_int(value: Any) -> int | None:
     return None
 
 
-def _prompt_with_character_reference_rule(prompt: str, *, references: tuple[str, ...]) -> str:
-    if not references:
-        return prompt
-    scene_prompt = _scene_prompt_without_reference_rules(prompt)
-    if not scene_prompt:
-        return f"## Character Reference Rules\n{CHARACTER_REFERENCE_RULE}"
-    return f"## Scene Prompt\n{scene_prompt}\n\n## Character Reference Rules\n{CHARACTER_REFERENCE_RULE}"
+def _prompt_without_legacy_character_reference_rules(prompt: str) -> str:
+    """Prevent persisted provider-injected reference rules from reaching Fal."""
 
-
-def _scene_prompt_without_reference_rules(prompt: str) -> str:
-    cleaned = prompt.strip()
-    lowered = cleaned.lower()
-    starts = tuple(
-        index
-        for marker in (
-            "## character reference rules",
-            "### character reference rules",
-            "character reference rules:",
-            "character reference rule:",
-        )
-        if (index := lowered.find(marker)) >= 0
+    cleaned = re.sub(
+        r"(?ims)^\s*#{2,3}\s+character reference rules\s*\n.*?"
+        r"(?=^\s*#{2,3}\s+|\Z)",
+        "",
+        prompt,
     )
-    if starts:
-        cleaned = cleaned[: min(starts)].strip()
-        lowered = cleaned.lower()
-    for marker in ("## scene prompt", "### scene prompt", "scene prompt:"):
-        if lowered.startswith(marker):
-            return cleaned[len(marker) :].lstrip(" \t\r\n:-")
-    return cleaned
+    cleaned = re.sub(
+        r"(?im)^\s*character reference rules?:.*(?:\n|$)",
+        "",
+        cleaned,
+    )
+    return cleaned.strip()
 
 
 def _image_remote_inputs(

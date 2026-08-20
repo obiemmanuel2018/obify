@@ -71,6 +71,12 @@ def agent_trace_metadata(result: AgentResult, *, role: AgentRole, source: str) -
         ("provider_stop_reason", "agent_provider_stop_reason"),
         ("provider_session_id", "agent_provider_session_id"),
         ("provider_request_id", "agent_provider_request_id"),
+        ("creative_brief_fingerprint", "creative_brief_fingerprint"),
+        (
+            "creative_brief_applied_directive_ids",
+            "creative_brief_applied_directive_ids",
+        ),
+        ("creative_brief_decision_summary", "creative_brief_decision_summary"),
     ):
         if trace_metadata.get(source_key) is not None:
             trace[trace_key] = trace_metadata[source_key]

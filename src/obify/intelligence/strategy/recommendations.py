@@ -258,8 +258,10 @@ def load_episode_topic_references(channel: ChannelRef) -> tuple[TopicReference, 
     if not videos_dir.exists():
         return ()
     references: list[TopicReference] = []
-    for episode in sorted(path for path in videos_dir.iterdir() if path.is_dir()):
-        if episode.name.startswith("__"):
+    episode_roots = sorted(path.parent for path in videos_dir.rglob("obify.yaml"))
+    for episode in episode_roots:
+        relative_parts = episode.relative_to(videos_dir).parts
+        if any(part.startswith("__") for part in relative_parts):
             continue
         text = _episode_topic_text(episode)
         if text:

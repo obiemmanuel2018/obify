@@ -11,9 +11,6 @@ from obify.domain import (
     CharacterPlan,
     ClipPlan,
     ContinuityPlan,
-    ContinuityQualityPlan,
-    SequencePlan,
-    SequenceQualityPlan,
     EditorialPlan,
     EpisodePlan,
     MotionPlan,
@@ -28,7 +25,7 @@ from obify.domain import (
     TimingPlan,
     VoiceoverAlignment,
     VoiceoverChunkPlan,
-    VisualQualityPlan,
+    VisualPlan,
 )
 from obify.storage import ArtifactRef, ArtifactRegistry
 
@@ -48,16 +45,12 @@ class PipelineState:
     voiceover_chunks: VoiceoverChunkPlan | None = None
     voiceover_alignment: VoiceoverAlignment | None = None
     clips: ClipPlan | None = None
+    visual_plan: VisualPlan | None = None
     asset_decisions: AssetDecisionPlan | None = None
     assets: AssetPlan | None = None
     character_plan: CharacterPlan | None = None
     continuity: ContinuityPlan | None = None
-    character_reference_quality: ContinuityQualityPlan | None = None
-    continuity_quality: ContinuityQualityPlan | None = None
-    sequence_plan: SequencePlan | None = None
-    sequence_quality: SequenceQualityPlan | None = None
     motion: MotionPlan | None = None
-    visual_quality: VisualQualityPlan | None = None
     render: RenderPlan | None = None
     assembly: AssemblyPlan | None = None
     review: ReviewReport | None = None
@@ -104,6 +97,9 @@ class PipelineState:
     def with_clips(self, clips: ClipPlan) -> "PipelineState":
         return replace(self, clips=clips)
 
+    def with_visual_plan(self, visual_plan: VisualPlan) -> "PipelineState":
+        return replace(self, visual_plan=visual_plan)
+
     def with_asset_decisions(self, asset_decisions: AssetDecisionPlan) -> "PipelineState":
         return replace(self, asset_decisions=asset_decisions)
 
@@ -116,25 +112,8 @@ class PipelineState:
     def with_continuity(self, continuity: ContinuityPlan) -> "PipelineState":
         return replace(self, continuity=continuity)
 
-    def with_character_reference_quality(
-        self, quality: ContinuityQualityPlan
-    ) -> "PipelineState":
-        return replace(self, character_reference_quality=quality)
-
-    def with_continuity_quality(self, quality: ContinuityQualityPlan) -> "PipelineState":
-        return replace(self, continuity_quality=quality)
-
-    def with_sequence_plan(self, plan: SequencePlan) -> "PipelineState":
-        return replace(self, sequence_plan=plan)
-
-    def with_sequence_quality(self, quality: SequenceQualityPlan) -> "PipelineState":
-        return replace(self, sequence_quality=quality)
-
     def with_motion(self, motion: MotionPlan) -> "PipelineState":
         return replace(self, motion=motion)
-
-    def with_visual_quality(self, visual_quality: VisualQualityPlan) -> "PipelineState":
-        return replace(self, visual_quality=visual_quality)
 
     def with_render(self, render: RenderPlan) -> "PipelineState":
         return replace(self, render=render)

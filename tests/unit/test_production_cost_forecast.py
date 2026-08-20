@@ -2,19 +2,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from obify.domain import EpisodePlan, PublishPackage, SceneBeat, ScenePlan, ThumbnailConcept
 from obify.domain.script import ScriptPlan, ScriptSegment
 from obify.pipeline.context import PipelineContext
-from obify.pipeline.stages.plan.preproduction_stage import PreProductionCheckpointStage
+from obify.pipeline.stages.plan.production_gate_stage import ProductionGateStage
 from obify.pipeline.state import PipelineState
-from obify.quality.preproduction import (
-    PreProductionApprovalError,
-    apply_preproduction_decision,
-    build_preproduction_checkpoint,
-    require_preproduction_approval,
-)
+from obify.quality.production_gate import GATE_ARTIFACT
 from obify.quality.production_cost import build_production_cost_forecast
 
 
@@ -43,7 +36,7 @@ def test_forecast_uses_provider_matched_rates_and_plan_quantities(tmp_path: Path
 
 def test_provider_mismatch_is_unknown_instead_of_using_stale_price(tmp_path: Path) -> None:
     config = _complete_forecast_config()
-    config["quality"]["preproduction"]["cost_forecast"]["pricing"]["image"]["provider"] = "other"
+    config["quality"]["production_gate"]["cost_forecast"]["pricing"]["image"]["provider"] = "other"
 
     forecast = build_production_cost_forecast(_context(tmp_path, config), _state())
 
@@ -57,7 +50,7 @@ def test_provider_mismatch_is_unknown_instead_of_using_stale_price(tmp_path: Pat
 
 def test_warning_limit_reports_risk_without_blocking(tmp_path: Path) -> None:
     config = _complete_forecast_config()
-    config["quality"]["preproduction"]["cost_forecast"]["warning_limit_usd"] = 2.0
+    config["quality"]["production_gate"]["cost_forecast"]["warning_limit_usd"] = 1.0
 
     forecast = build_production_cost_forecast(
         _context(tmp_path, config),
@@ -67,58 +60,37 @@ def test_warning_limit_reports_risk_without_blocking(tmp_path: Path) -> None:
 
     assert forecast["status"] == "warning"
     assert forecast["budget"]["status"] == "warning"
-    assert "exceeds the $2.0000 warning limit" in forecast["budget"]["reasons"][0]
+    assert "exceeds the $1.0000 warning limit" in forecast["budget"]["reasons"][0]
 
 
-def test_hard_limit_blocks_even_when_creator_approval_is_disabled(tmp_path: Path) -> None:
+def test_warning_limit_remains_advisory(tmp_path: Path) -> None:
     config = _complete_forecast_config()
-    preproduction = config["quality"]["preproduction"]
-    preproduction["required"] = False
-    preproduction["cost_forecast"]["hard_limit_usd"] = 2.0
-    context = _context(tmp_path, config)
+    config["quality"]["production_gate"]["cost_forecast"]["warning_limit_usd"] = 1.0
 
-    with pytest.raises(PreProductionApprovalError, match="hard limit"):
-        require_preproduction_approval(context, _state())
+    forecast = build_production_cost_forecast(_context(tmp_path, config), _state())
 
+    assert forecast["status"] == "warning"
+    assert forecast["budget"]["status"] == "warning"
 
-def test_hard_limit_requires_complete_prices_by_default(tmp_path: Path) -> None:
+def test_unknown_prices_leave_the_forecast_partial(tmp_path: Path) -> None:
     config = _complete_forecast_config()
-    forecast_config = config["quality"]["preproduction"]["cost_forecast"]
-    forecast_config["hard_limit_usd"] = 10.0
+    forecast_config = config["quality"]["production_gate"]["cost_forecast"]
     forecast_config["pricing"]["voice"]["per_1000_characters_usd"] = None
 
     forecast = build_production_cost_forecast(_context(tmp_path, config), _state())
 
-    assert forecast["status"] == "blocked"
-    assert forecast["budget"]["status"] == "blocked"
-    assert "unknown prices" in forecast["budget"]["reasons"][0]
+    assert forecast["status"] == "partial"
+    assert forecast["budget"]["status"] == "not_configured"
+    assert forecast["unknown_components"] == ("voice",)
 
 
-def test_pricing_change_invalidates_existing_creator_approval(tmp_path: Path) -> None:
-    config = _complete_forecast_config()
-    context = _context(tmp_path, config)
-    approved = apply_preproduction_decision(
-        context,
-        _state(),
-        decision="approved",
-        note="The plan and forecast are acceptable.",
-    )
-    config["quality"]["preproduction"]["cost_forecast"]["pricing"]["image"][
-        "per_generation_usd"
-    ] = 0.3
-
-    changed = build_preproduction_checkpoint(_context(tmp_path, config), approved)
-
-    assert changed["approval_status"] == "stale"
-    assert changed["cost"]["estimated_remaining_cost_usd"] == 1.7
-
-
-def test_checkpoint_stage_persists_standalone_forecast_artifact(tmp_path: Path) -> None:
+def test_production_gate_stage_persists_standalone_forecast_artifact(tmp_path: Path) -> None:
     context = _context(tmp_path, _complete_forecast_config())
 
-    updated = PreProductionCheckpointStage().run(context, _state())
+    updated = ProductionGateStage().run(context, _state())
 
     assert updated.artifacts["production_cost_forecast"]["status"] == "ready"
+    assert GATE_ARTIFACT in updated.artifacts
     assert context.cache.plan_artifact("production-cost-forecast").exists()
 
 def _context(tmp_path: Path, settings: dict) -> PipelineContext:
@@ -217,14 +189,11 @@ def _complete_forecast_config() -> dict:
             "depthflow": {"model": "depth-model"},
         },
         "quality": {
-            "preproduction": {
-                "required": True,
+            "production_gate": {
                 "cost_forecast": {
                     "enabled": True,
                     "contingency_percent": 20,
                     "warning_limit_usd": None,
-                    "hard_limit_usd": None,
-                    "require_complete_pricing_for_hard_limit": True,
                     "pricing": {
                         "voice": {
                             "provider": "elevenlabs",

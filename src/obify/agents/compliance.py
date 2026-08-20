@@ -11,7 +11,8 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from obify.agents.base import AgentInput, AgentResult, AgentRole, CreativeAgent
+from obify.agents.base import AgentInput, AgentMessage, AgentResult, AgentRole, CreativeAgent
+from obify.agents.contracts import AgentContractError
 from obify.agents.providers.role_agent import (
     ModelClient,
     instructions_for_role,
@@ -90,16 +91,12 @@ class ComplianceReviewer(Protocol):
 SUBJECTIVE_REVIEW_ROLES: frozenset[AgentRole] = frozenset(
     {
         "opportunity_strategist",
-        "plan_director",
         "producer",
         "story_editor",
         "retention_director",
         "scene_writer",
         "voice_director",
-        "creative_director",
         "visual_director",
-        "sequence_director",
-        "sequence_reviewer",
         "motion_director",
         "sound_director",
         "quality_reviewer",
@@ -192,7 +189,7 @@ class CompliantAgent:
     def temperature(self) -> float | None:
         return getattr(self.primary, "temperature", None)
     def run(self, inputs: AgentInput) -> AgentResult:
-        if self.mode == "off":
+        if self.mode == "off" and inputs.creative_brief is None:
             return self.primary.run(inputs)
         bundle = instruction_bundle(inputs)
         initial = self.primary.run(inputs)
@@ -204,7 +201,9 @@ class CompliantAgent:
         repair_report: AgentComplianceReport | None = None
         repair_error: str | None = None
         selection = "initial"
-        if initial_report.status == "revise":
+        if initial_report.status == "revise" or _has_unresolved_brief_alignment(
+            initial_report
+        ):
             repair_attempted = True
             try:
                 repaired = self.primary.run(_repair_input(inputs, initial, initial_report))
@@ -227,8 +226,22 @@ class CompliantAgent:
             if final_report.status == "compliant"
             else "accepted_with_instruction_risk"
         )
-        return replace(
+        messages = final.messages
+        if _has_unresolved_brief_alignment(final_report):
+            messages = (
+                *messages,
+                AgentMessage(
+                    level="error",
+                    code="creative_brief_alignment_failed",
+                    message=(
+                        "The agent did not prove alignment with the creative brief after one "
+                        "complete repair attempt."
+                    ),
+                ),
+            )
+        resolved = replace(
             final,
+            messages=messages,
             metadata={
                 **final.metadata,
                 "instruction_fingerprint": bundle.fingerprint,
@@ -251,6 +264,13 @@ class CompliantAgent:
                 },
             },
         )
+        if _has_unresolved_brief_alignment(final_report) and _fallback_policy(inputs) == "block":
+            error = AgentContractError(
+                f"{inputs.role} agent failed creative brief alignment after one repair attempt."
+            )
+            error.metadata = dict(resolved.metadata)  # type: ignore[attr-defined]
+            raise error
+        return resolved
 
     def _evaluate(
         self,
@@ -304,10 +324,29 @@ def instruction_bundle(inputs: AgentInput) -> InstructionBundle:
                 InstructionRequirement(f"CONSTRAINT-{index:03d}", "constraint", "hard", str(text).strip())
             )
     override = _prompt_override(inputs)
-    for index, text in enumerate(_instruction_lines(override or ""), start=1):
+    override_in_brief = bool(
+        override
+        and inputs.creative_brief is not None
+        and any(
+            directive.text.strip() == override
+            for directive in inputs.creative_brief.directives
+        )
+    )
+    legacy_override = None if override_in_brief else override
+    for index, text in enumerate(_instruction_lines(legacy_override or ""), start=1):
         requirements.append(
             InstructionRequirement(f"OVERRIDE-{index:03d}", "override", "creative", text)
         )
+    if inputs.creative_brief is not None:
+        for directive in inputs.creative_brief.directives:
+            requirements.append(
+                InstructionRequirement(
+                    f"BRIEF-{directive.directive_id}",
+                    directive.source,
+                    "hard" if directive.required else "creative",
+                    directive.text,
+                )
+            )
     serialized = json.dumps([asdict(item) for item in requirements], sort_keys=True, ensure_ascii=False)
     return InstructionBundle(
         role=inputs.role,
@@ -338,6 +377,7 @@ def deterministic_compliance(
         violations.extend(_public_claim_violations(result.intent))
     if inputs.role == "scene_writer":
         violations.extend(_scene_writer_violations(inputs, result.intent))
+    violations.extend(_creative_brief_violations(inputs, result))
     violations = list(_dedupe_violations(tuple(violations)))
     score = max(0.0, 1.0 - sum(0.3 if item.severity == "error" else 0.12 for item in violations))
     return AgentComplianceReport(
@@ -379,9 +419,98 @@ def compliance_metadata(result: AgentResult) -> dict[str, Any]:
             "compliance_reviewer",
             "compliance_repair_attempted",
             "compliance_selected_candidate",
+            "creative_brief_fingerprint",
+            "creative_brief_applied_directive_ids",
+            "creative_brief_decision_summary",
         )
         if key in result.metadata
     }
+
+
+def _creative_brief_violations(
+    inputs: AgentInput,
+    result: AgentResult,
+) -> tuple[ComplianceViolation, ...]:
+    brief = inputs.creative_brief
+    if brief is None:
+        return ()
+    application = result.metadata.get("creative_brief_application")
+    if not isinstance(application, dict):
+        return (
+            ComplianceViolation(
+                "BRIEF-APPLICATION",
+                "error",
+                "Response is missing the creative brief application trace.",
+                repair_instruction=(
+                    "Return brief_application with the exact brief fingerprint, every applied "
+                    "required directive ID, and a short decision summary."
+                ),
+            ),
+        )
+    violations: list[ComplianceViolation] = []
+    fingerprint = application.get("brief_fingerprint")
+    if fingerprint != brief.fingerprint:
+        violations.append(
+            ComplianceViolation(
+                "BRIEF-FINGERPRINT",
+                "error",
+                "Response used the wrong creative brief fingerprint.",
+                evidence=str(fingerprint or "missing"),
+                repair_instruction=f"Use this exact fingerprint: {brief.fingerprint}",
+            )
+        )
+    raw_ids = application.get("applied_directive_ids")
+    applied_ids = {
+        str(item).strip()
+        for item in raw_ids
+        if isinstance(item, str) and item.strip()
+    } if isinstance(raw_ids, list) else set()
+    known_ids = {item.directive_id for item in brief.directives}
+    unknown_ids = sorted(applied_ids - known_ids)
+    if unknown_ids:
+        violations.append(
+            ComplianceViolation(
+                "BRIEF-DIRECTIVES",
+                "error",
+                "Response claims unknown creative brief directive IDs.",
+                evidence=", ".join(unknown_ids),
+                repair_instruction="Use only directive IDs present in the supplied creative brief.",
+            )
+        )
+    missing_ids = sorted(set(brief.required_directive_ids) - applied_ids)
+    if missing_ids:
+        violations.append(
+            ComplianceViolation(
+                "BRIEF-DIRECTIVES",
+                "error",
+                "Response omitted required creative brief directive IDs.",
+                evidence=", ".join(missing_ids),
+                repair_instruction=(
+                    "Apply and list every required directive ID from the supplied creative brief."
+                ),
+            )
+        )
+    if not str(application.get("decision_summary") or "").strip():
+        violations.append(
+            ComplianceViolation(
+                "BRIEF-SUMMARY",
+                "error",
+                "Response did not explain which decisions the brief affected.",
+                repair_instruction="Add a short, concrete decision_summary to brief_application.",
+            )
+        )
+    return tuple(violations)
+
+
+def _has_unresolved_brief_alignment(report: AgentComplianceReport) -> bool:
+    return any(item.requirement_id.startswith("BRIEF-") for item in report.violations)
+
+
+def _fallback_policy(inputs: AgentInput) -> str:
+    settings = inputs.context.get("settings")
+    agents = settings.get("agents") if isinstance(settings, dict) else None
+    policy = agents.get("fallback_policy") if isinstance(agents, dict) else None
+    return policy if policy in {"block", "warn"} else "block"
 
 
 def _candidate_audit(

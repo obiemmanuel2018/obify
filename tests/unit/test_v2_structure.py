@@ -65,7 +65,6 @@ from obify.domain import (
     Clip,
     ClipPlan,
     ContinuityPlan,
-    ContinuityQualityDecision,
     EditorialBeat,
     EditorialPlan,
     MotionClip,
@@ -98,8 +97,6 @@ from obify.domain import (
     VoiceoverChunk,
     VoiceoverChunkPlan,
     VoiceoverPlan,
-    VisualQualityDecision,
-    VisualQualityPlan,
 )
 from obify.pipeline import (
     CliProgressReporter,
@@ -138,7 +135,6 @@ from obify.pipeline.stages import (
     BriefResearchStage,
     AudioMixStage,
     CharacterReferenceStage,
-    CharacterReferenceQualityStage,
     CharacterPlanningStage,
     ClipPlanningStage,
     DeterministicImageProvider,
@@ -151,7 +147,6 @@ from obify.pipeline.stages import (
     MotionStage,
     PlaceholderAssetProvider,
     PlanQualityStage,
-    PlanningBundleStage,
     ProductionBriefStage,
     ResearchRequiredError,
     ResearchStage,
@@ -164,7 +159,6 @@ from obify.pipeline.stages import (
     SceneStage,
     ScriptStage,
     ScriptQualityStage,
-    SequencePlanningStage,
     SoundStage,
     SubtitleStage,
     EditorialStage,
@@ -172,65 +166,21 @@ from obify.pipeline.stages import (
     TimingStage,
     UploadPackageStage,
     VisualStage,
-    VisualQualityError,
-    VisualQualityStage,
-    VisualRepairStage,
     VoiceoverDirectionStage,
     VoiceoverStage,
 )
 
 
-class _ApproveCharacterContinuityReviewer:
-    name = "approve-character-continuity"
-
-    def review_reference(
-        self,
-        profile,
-        reference_path,
-        *,
-        comparison_paths=(),
-        attempt=1,
-    ):
-        return ContinuityQualityDecision(
-            subject_id=reference_path,
-            subject_kind="reference",
-            status="approved",
-            reason="Reference is visually approved for the structural fixture.",
-            character_ids=(profile.character_id,),
-            attempt=attempt,
-        )
-
-    def review_shot(self, request, asset, *, reference_paths, attempt=1):
-        return ContinuityQualityDecision(
-            subject_id=asset.asset_id,
-            subject_kind="shot",
-            status="approved",
-            reason="Shot is visually approved for the structural fixture.",
-            character_ids=tuple(request.metadata.get("character_ids") or ()),
-            attempt=attempt,
-        )
-
-
-def _approve_character_references(context, state):
-    return CharacterReferenceQualityStage(
-        provider=DeterministicImageProvider(),
-        reviewer=_ApproveCharacterContinuityReviewer(),
-    ).run(context, state)
-
-
 from obify.quality.publisher import publish_markdown
 from obify.quality.thumbnails import publish_package_with_thumbnail_assets
 from obify.quality.source_grounding import build_source_grounding_report
-from obify.quality.visual_review import AgentVisualQualityReviewer
 from obify.quality.approval import (
     build_publish_gate,
     build_publish_readiness_report,
     readiness_policy_for_profile,
     write_human_approval,
 )
-from obify.quality.acceptance import (
-    build_production_acceptance_matrix,
-)
+from obify.quality.acceptance import build_production_acceptance_matrix
 from obify.quality.fixtures import create_publish_profile_fixtures
 from obify.quality.proof import evaluate_proof_video_gate
 from obify.research import (
@@ -263,7 +213,6 @@ from obify.generation.providers.fal import (
 from obify.motion.providers.fal import FalMotionProvider, FalMotionProviderError, FalSdkMotionClient
 from obify.motion.duration import MotionDurationFitResult, split_target_duration
 from obify.motion.quality import MotionOutputInspection
-from obify.generation.providers.openai_vision import OpenAIVisionQualityReviewer
 from obify.generation.subtitles import (
     SubtitleCue,
     build_subtitle_cues,
@@ -272,7 +221,6 @@ from obify.generation.subtitles import (
     write_subtitle_files,
 )
 from obify.app.cli.main import cli as public_cli
-
 
 class _RecordingStage:
     name = "recording"
@@ -393,22 +341,6 @@ class _FakeVoiceDirectorAgent:
             },
             confidence=0.91,
         ).with_message("Voice performance created.", code="voice.intent")
-
-
-class _FakeCreativeAgent:
-    name = "fake_creative_director"
-    role = "creative_director"
-
-    def __init__(self, intent: dict, confidence: float = 0.86) -> None:
-        self.intent = intent
-        self.confidence = confidence
-        self.calls = 0
-
-    def run(self, inputs: AgentInput) -> AgentResult:
-        self.calls += 1
-        return AgentResult(intent=self.intent, confidence=self.confidence).with_message(
-            "Visual recommendation created.", code="visual.recommendation"
-        )
 
 
 class _FakeProducerAgent:
@@ -1232,11 +1164,11 @@ def test_v2_rich_progress_reporter_replaces_stale_work_when_run_finishes() -> No
             "stage_started",
             "Checkpoint started",
             command="plan",
-            stage="preproduction_checkpoint",
+            stage="plan_validation",
             run=run,
             stage_snapshot=ProgressStageSnapshot(
-                name="preproduction_checkpoint",
-                title="Preproduction Checkpoint",
+                name="plan_validation",
+                title="Plan Validation",
                 group="Planning",
                 status="running",
                 index=1,
@@ -1696,12 +1628,33 @@ def test_v2_motion_director_uses_provider_specific_structured_output_schema() ->
     assert output_model.__name__ == "DepthFlowMotionDirectorAgentOutput"
     assert output_schema is not None
     intent_props = output_schema["$defs"]["DepthFlowMotionDirectorIntentOutput"]["properties"]
-    clip_props = output_schema["$defs"]["DepthFlowMotionDirectorClipOutput"]["properties"]
+    moving_props = output_schema["$defs"][
+        "DepthFlowRenderedMotionDirectorClipOutput"
+    ]["properties"]
+    still_props = output_schema["$defs"]["DepthFlowStillMotionDirectorClipOutput"][
+        "properties"
+    ]
     assert set(intent_props) == {"clip_directions"}
-    assert set(clip_props) == {"clip_id", "reason", "preset"}
-    assert "provider" not in clip_props
+    assert set(moving_props) == {
+        "clip_id",
+        "treatment",
+        "reason",
+        "preset",
+        "intensity",
+        "direction",
+        "risk_flags",
+        "confidence",
+    }
+    assert set(still_props) == {
+        "clip_id",
+        "treatment",
+        "reason",
+        "risk_flags",
+        "confidence",
+    }
+    assert "provider" not in moving_props
     assert get_args(DepthFlowPresetName) == depthflow_preset_names()
-    assert clip_props["preset"]["enum"] == list(depthflow_preset_names())
+    assert moving_props["preset"]["enum"] == list(depthflow_preset_names())
 
 
 def test_v2_motion_director_structured_output_rejects_unknown_depthflow_preset() -> None:
@@ -1719,7 +1672,11 @@ def test_v2_motion_director_structured_output_rejects_unknown_depthflow_preset()
                     "clip_directions": [
                         {
                             "clip_id": "clip-001",
+                            "treatment": "depthflow",
                             "preset": "static_hold",
+                            "intensity": "micro",
+                            "direction": "centered",
+                            "confidence": 0.9,
                             "reason": "Keep the evidence still.",
                         }
                     ],
@@ -1740,7 +1697,11 @@ def test_v2_motion_director_structured_output_keeps_only_executable_fields() -> 
                 "clip_directions": [
                     {
                         "clip_id": "clip-001",
+                        "treatment": "depthflow",
                         "preset": "ambient_depth_drift",
+                        "intensity": "subtle",
+                        "direction": "centered",
+                        "confidence": 0.8,
                         "reason": "Keep it atmospheric.",
                     }
                 ],
@@ -1752,16 +1713,12 @@ def test_v2_motion_director_structured_output_keeps_only_executable_fields() -> 
     assert "provider" not in parsed.intent.model_dump()
 
 
-def test_v2_retired_creative_and_slim_sound_director_schemas() -> None:
-    creative_model = output_model_for_role("creative_director")
-    creative_schema = output_schema_for_role("creative_director")
+def test_v2_sound_and_publisher_schemas() -> None:
     sound_model = output_model_for_role("sound_director")
     sound_schema = output_schema_for_role("sound_director")
     publisher_model = output_model_for_role("publisher")
     publisher_schema = output_schema_for_role("publisher")
 
-    assert creative_model is None
-    assert creative_schema is None
 
     assert sound_model is not None
     assert sound_model.__name__ == "SoundDirectorAgentOutput"
@@ -1909,7 +1866,12 @@ def test_v2_motion_director_intent_validation_accepts_depthflow_preset() -> None
             {
                 "clip_id": "clip-001",
                 "provider": "depthflow",
+                "treatment": "depthflow",
                 "preset": "subject_focus_push",
+                "intensity": "subtle",
+                "direction": "centered",
+                "risk_flags": [],
+                "confidence": 0.9,
                 "reason": "Close phone/face shot, so use a validated subject-focused push-in.",
             }
         ],
@@ -1938,7 +1900,11 @@ def test_v2_motion_director_intent_validation_rejects_depthflow_text_video_field
                     "clip_directions": [
                         {
                             "clip_id": "clip-001",
+                            "treatment": "depthflow",
                             "preset": "subject_focus_push",
+                            "intensity": "subtle",
+                            "direction": "centered",
+                            "confidence": 0.9,
                             "reason": "Use restrained parallax.",
                             "negative_prompt": "watermark",
                         }
@@ -1962,7 +1928,11 @@ def test_v2_motion_director_intent_validation_rejects_depthflow_provider_params(
                     "clip_directions": [
                         {
                             "clip_id": "clip-001",
+                            "treatment": "depthflow",
                             "preset": "subject_focus_push",
+                            "intensity": "subtle",
+                            "direction": "centered",
+                            "confidence": 0.9,
                             "reason": "Use restrained parallax.",
                             "provider_params": {"camera": {"zoom_end": 4.0}},
                         }
@@ -1986,7 +1956,11 @@ def test_v2_motion_director_intent_validation_rejects_raw_depthflow_camera_value
                     "clip_directions": [
                         {
                             "clip_id": "clip-001",
+                            "treatment": "depthflow",
                             "preset": "subject_focus_push",
+                            "intensity": "subtle",
+                            "direction": "centered",
+                            "confidence": 0.9,
                             "reason": "Use restrained parallax.",
                             "camera": {"offset_x": 0.2},
                         }
@@ -2009,7 +1983,11 @@ def test_v2_motion_director_intent_validation_rejects_unapproved_depthflow_prese
             {
                 "clip_id": "clip-001",
                 "provider": "depthflow",
+                "treatment": "depthflow",
                 "preset": "micro_parallax_left",
+                "intensity": "subtle",
+                "direction": "left",
+                "confidence": 0.9,
                 "reason": "Use parallax.",
             }
         ],
@@ -2034,7 +2012,11 @@ def test_v2_motion_director_intent_validation_rejects_depthflow_preset_alias() -
             {
                 "clip_id": "clip-001",
                 "provider": "depthflow",
+                "treatment": "depthflow",
                 "preset": "gentle_reveal",
+                "intensity": "subtle",
+                "direction": "centered",
+                "confidence": 0.9,
                 "reason": "A gentle reveal supports the narration.",
             }
         ],
@@ -2060,7 +2042,11 @@ def test_v2_motion_director_intent_validation_rejects_depthflow_fake_camera_cont
                     "clip_directions": [
                         {
                             "clip_id": "clip-001",
+                            "treatment": "depthflow",
                             "preset": "subject_focus_push",
+                            "intensity": "subtle",
+                            "direction": "centered",
+                            "confidence": 0.9,
                             "reason": "Use restrained parallax.",
                             "provider": "depthflow",
                         }
@@ -2144,7 +2130,7 @@ def test_v2_motion_stage_creates_requests_from_resolved_image_assets(tmp_path: P
     assert result.motion.requests[0].duration_sec == 4.25
 
 
-def test_v2_motion_stage_depthflow_deterministic_default_uses_visible_push(tmp_path: Path) -> None:
+def test_v2_motion_stage_depthflow_deterministic_default_preserves_still(tmp_path: Path) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
         episode_id="episode-001",
@@ -2183,15 +2169,35 @@ def test_v2_motion_stage_depthflow_deterministic_default_uses_visible_push(tmp_p
 
     assert result.motion is not None
     assert result.motion.provider == "depthflow"
-    assert result.motion.clips[0].params["preset"] == "subject_focus_push"
-    assert result.motion.clips[0].params["depthflow_scene"] == "subject_focus_push"
-    assert "camera" not in result.motion.clips[0].params
-    assert "preset_safe_crop" not in result.motion.clips[0].params
-    assert result.motion.requests[0].params["preset"] == "subject_focus_push"
-    assert result.motion.clips[0].metadata["direction_source"] == "deterministic"
+    assert result.motion.clips == ()
+    assert result.motion.requests == ()
+    assert result.motion.decisions[0].treatment == "still"
+    assert result.motion.decisions[0].source == "deterministic"
 
 
 def test_v2_motion_stage_depthflow_uses_output_spec_dimensions(tmp_path: Path) -> None:
+    class _MotionDirector:
+        name = "motion_director"
+        role = "motion_director"
+
+        def run(self, _inputs: AgentInput) -> AgentResult:
+            return AgentResult(
+                intent={
+                    "clip_directions": [
+                        {
+                            "clip_id": "clip-001",
+                            "treatment": "depthflow",
+                            "preset": "subject_focus_push",
+                            "intensity": "subtle",
+                            "direction": "centered",
+                            "risk_flags": [],
+                            "confidence": 0.9,
+                            "reason": "A restrained subject push supports the beat.",
+                        }
+                    ]
+                }
+            )
+
     output_spec = {"aspect": "landscape", "quality": "2k", "width": 1920, "height": 1080, "fps": 30}
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
@@ -2226,7 +2232,9 @@ def test_v2_motion_stage_depthflow_uses_output_spec_dimensions(tmp_path: Path) -
         ),
     )
 
-    result = MotionStage().run(context, state)
+    result = MotionStage(agents=AgentRegistry(agents={}).with_agent(_MotionDirector())).run(
+        context, state
+    )
 
     assert result.motion is not None
     request = result.motion.requests[0]
@@ -2404,13 +2412,12 @@ def test_v2_motion_stage_uses_depthflow_motion_director_camera_params(tmp_path: 
             expected_names = [
                 "subject_focus_push",
                 "horizontal_parallax",
-                "vertical_parallax",
                 "slow_reveal_push",
                 "ambient_depth_drift",
-                "diagonal_parallax",
                 "pressure_drift_push",
-                "breathing_depth_sway",
-                "orbital_parallax",
+                "micro_push_in",
+                "micro_pull_out",
+                "soft_depth_float",
             ]
             assert inputs.context["provider_guidance"]["allowed_preset_names"] == tuple(
                 expected_names
@@ -2431,7 +2438,12 @@ def test_v2_motion_stage_uses_depthflow_motion_director_camera_params(tmp_path: 
                         {
                             "clip_id": "clip-001",
                             "provider": "depthflow",
+                            "treatment": "depthflow",
                             "preset": "subject_focus_push",
+                            "intensity": "subtle",
+                            "direction": "centered",
+                            "risk_flags": [],
+                            "confidence": 0.9,
                             "reason": "Close phone/face shot, so use validated subject-focused push-in.",
                         }
                     ],
@@ -2570,8 +2582,13 @@ def test_v2_motion_stage_batches_multimodal_motion_director_inputs(tmp_path: Pat
                             {
                                 "clip_id": clip_id,
                                 "provider": "depthflow",
+                                "treatment": "depthflow",
                                 "reason": "Image supports gentle parallax.",
                                 "preset": "subject_focus_push",
+                                "intensity": "subtle",
+                                "direction": "centered",
+                                "risk_flags": [],
+                                "confidence": 0.9,
                             }
                             for clip_id in clip_ids
                         ],
@@ -2681,8 +2698,13 @@ def test_v2_motion_stage_reuses_stale_depthflow_direction_cache(tmp_path: Path) 
                         {
                             "clip_id": "clip-001",
                             "provider": "depthflow",
+                            "treatment": "depthflow",
                             "reason": "A gentle push keeps the source image stable.",
                             "preset": "subject_focus_push",
+                            "intensity": "subtle",
+                            "direction": "centered",
+                            "risk_flags": [],
+                            "confidence": 0.9,
                         }
                     ],
                 }
@@ -2782,26 +2804,22 @@ def test_v2_motion_stage_skips_video_assets(tmp_path: Path) -> None:
     assert result.motion.metadata["skipped_clips"][0]["reason"] == "video_asset"
 
 
-def test_v2_standard_pipeline_runs_motion_after_visual_repair() -> None:
+def test_v2_standard_pipeline_exposes_thirteen_canonical_milestones() -> None:
     names = tuple(stage.name for stage in build_production_stages(ProductionPipelineOptions()))
 
-    assert "motion" in names
-    assert "character_reference_quality" not in names
-    assert names.index("character_reference") < names.index("continuity")
-    assert (
-        names.index("assets")
-        < names.index("visual_quality")
-        < names.index("visual_repair")
-        < names.index("motion")
+    assert names == (
+        "plan_foundation",
+        "story",
+        "plan_validation",
+        "voiceover",
+        "timing",
+        "visual",
+        "character_continuity",
+        "assets",
+        "render",
+        "finalize",
+        "review",
     )
-    assert names.index("motion") < names.index("depth_maps") < names.index("motion_render")
-    assert (
-        names.index("assembly")
-        < names.index("audio_mix")
-        < names.index("subtitles")
-        < names.index("review")
-    )
-    assert names[-1] == "review"
 
 
 def test_v2_pipeline_orchestrator_persists_stage_snapshots(tmp_path: Path) -> None:
@@ -3042,64 +3060,6 @@ def test_v2_stage_cache_reuses_existing_outputs_when_inputs_change(tmp_path: Pat
     assert result.artifacts["production_brief_stage_cache"]["fingerprint_match"] is False
 
 
-def test_v2_planning_bundle_cache_reuses_split_planning_outputs(tmp_path: Path) -> None:
-    project_root = tmp_path / "episode-001"
-    first_context = PipelineContext(
-        project_root=project_root,
-        episode_id="ep-001",
-        settings={"title": "The Dry Brook", "prompt": "Elijah waits beside a dry brook."},
-    )
-    split_agents = (
-        AgentRegistry(agents={})
-        .with_agent(_FakeProducerAgent())
-        .with_agent(_FakeRetentionDirectorAgent())
-        .with_agent(_FakeStoryEditorAgent())
-    )
-    PipelineOrchestrator(
-        [
-            ProductionBriefStage(agents=split_agents),
-            RetentionStage(agents=split_agents),
-            EditorialStage(agents=split_agents),
-        ]
-    ).run(first_context)
-
-    class _ExplodingPlanDirector:
-        name = "exploding_plan_director"
-        role = "plan_director"
-
-        def run(self, inputs: AgentInput) -> AgentResult:
-            raise AssertionError("planning bundle should reuse split planning cache")
-
-    second_context = PipelineContext(
-        project_root=project_root,
-        episode_id="ep-001",
-        settings={
-            "title": "Changed Brief",
-            "prompt": "A different story seed.",
-            "agents": {"prompt_overrides": {"plan_director": "Changed direction."}},
-        },
-    )
-
-    result = PipelineOrchestrator(
-        [
-            PlanningBundleStage(
-                agents=AgentRegistry(agents={"plan_director": _ExplodingPlanDirector()})
-            )
-        ]
-    ).run(second_context)
-
-    assert result.production_brief is not None
-    assert result.retention is not None
-    assert result.editorial is not None
-    assert result.artifacts["planning_bundle_stage_cache"]["status"] == "reused"
-    assert result.artifacts["planning_bundle_stage_cache"]["attrs"] == (
-        "episode",
-        "production_brief",
-        "retention",
-        "editorial",
-    )
-
-
 def test_v2_stage_cache_reuses_outputs_when_prompt_override_changes(tmp_path: Path) -> None:
     project_root = tmp_path / "episode-001"
     first_context = PipelineContext(
@@ -3189,47 +3149,6 @@ def test_v2_character_planning_reuses_physical_plan_without_rerunning_agent(
     assert reused.assets.requests[0].metadata["character_ids"] == ("viewer",)  # type: ignore[union-attr]
 
 
-def test_v2_sequence_direction_reuses_physical_plan_without_rerunning_agent(
-    tmp_path: Path,
-) -> None:
-    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
-    state = PipelineState(
-        assets=AssetPlan(
-            requests=(
-                AssetRequest(
-                    request_id=f"visual-{index}",
-                    kind="image",
-                    scene_id="scene-001",
-                    prompt=f"Continuous visual beat {index}.",
-                    metadata={"stage": "visual", "clip_id": f"clip-{index}"},
-                )
-                for index in (1, 2)
-            )
-        )
-    )
-    PipelineOrchestrator([SequencePlanningStage()]).run(context, state)
-    context.cache.plan_artifact("pipeline-artifacts").unlink()
-
-    class _SequenceDirectorThatMustNotRun:
-        name = "sequence-director-that-must-not-run"
-        role = "sequence_director"
-        calls = 0
-
-        def run(self, inputs: AgentInput) -> AgentResult:
-            self.calls += 1
-            raise AssertionError("sequence director reran despite a physical sequence plan")
-
-    agent = _SequenceDirectorThatMustNotRun()
-    reused = PipelineOrchestrator(
-        [SequencePlanningStage(agents=AgentRegistry(agents={"sequence_director": agent}))]
-    ).run(context, state)
-
-    assert agent.calls == 0
-    assert reused.sequence_plan is not None
-    assert reused.artifacts["sequence_direction_stage_cache"]["status"] == "reused"
-    assert reused.artifacts["sequence_direction_stage_cache"]["fingerprint"] is None
-
-
 def test_v2_stage_cache_fingerprint_is_stable_for_same_inputs(tmp_path: Path) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode-001",
@@ -3279,12 +3198,12 @@ def test_v2_resume_dry_run_reports_next_missing_stage() -> None:
 
     assert dry_run.complete is False
     assert dry_run.completed_stages == ()
-    assert dry_run.next_stage == "production_brief"
-    assert dry_run.remaining_stages[0] == "production_brief"
+    assert dry_run.next_stage == "plan_foundation"
+    assert dry_run.remaining_stages[0] == "plan_foundation"
     assert dry_run.remaining_stages[-1] == "review"
 
 
-def test_v2_resume_dry_run_reports_subtitles_after_audio_mix() -> None:
+def test_v2_resume_dry_run_reports_incomplete_finalize() -> None:
     state = PipelineState(
         assembly=AssemblyPlan(
             segment_paths=("cache/renders/scene.mp4",),
@@ -3293,17 +3212,17 @@ def test_v2_resume_dry_run_reports_subtitles_after_audio_mix() -> None:
         ),
     )
 
-    dry_run = plan_resume_dry_run(state, stage_order=("audio_mix", "subtitles", "review"))
+    dry_run = plan_resume_dry_run(state, stage_order=("finalize", "review"))
 
-    assert dry_run.next_stage == "subtitles"
-    assert dry_run.remaining_stages[0] == "subtitles"
+    assert dry_run.next_stage == "finalize"
+    assert dry_run.remaining_stages[0] == "finalize"
 
 
 def test_v2_resume_option_flags_are_stage_specific() -> None:
     assert resume_option_flags_for_stage(None) == ()
     assert resume_option_flags_for_stage("voiceover") == ()
     assert resume_option_flags_for_stage("render") == ("--execute-render",)
-    assert resume_option_flags_for_stage("assembly") == ("--require-rendered-assembly",)
+    assert resume_option_flags_for_stage("finalize") == ("--require-rendered-assembly",)
 
 
 def test_v2_resume_executes_exactly_one_next_stage(tmp_path: Path) -> None:
@@ -3324,11 +3243,11 @@ def test_v2_resume_executes_exactly_one_next_stage(tmp_path: Path) -> None:
     )
 
     assert result.executed is True
-    assert result.stage_name == "production_brief"
+    assert result.stage_name == "plan_foundation"
     assert result.state.production_brief is not None
-    assert plan_resume_dry_run(result.state).next_stage == "retention"
+    assert plan_resume_dry_run(result.state).next_stage == "story"
     latest = context.manifests.read_json(context.cache.pipeline_artifact("latest"))
-    assert latest["stage"] == "production_brief"
+    assert latest["stage"] == "plan_foundation"
     assert context.cache.plan_artifact("production-brief").exists()
     assert not context.cache.plan_artifact("timing-plan").exists()
     assert not context.cache.plan_artifact("render-plan").exists()
@@ -3375,11 +3294,11 @@ def test_v2_resume_until_stop_respects_max_steps(tmp_path: Path) -> None:
         max_steps=2,
     )
 
-    assert result.executed_stages == ("production_brief", "retention")
+    assert result.executed_stages == ("plan_foundation", "story")
     assert result.stop_reason == "max_steps"
-    assert result.dry_run.next_stage == "evidence_binder"
+    assert result.dry_run.next_stage == "plan_validation"
     latest = context.manifests.read_json(context.cache.pipeline_artifact("latest"))
-    assert latest["stage"] == "retention"
+    assert latest["stage"] == "story"
 
 
 def test_v2_resume_until_stop_finishes_when_complete(tmp_path: Path) -> None:
@@ -5540,7 +5459,7 @@ def test_v2_voiceover_stage_uses_voice_directed_chunk_text(tmp_path: Path) -> No
     assert "In nineteen forty-five, the village vanished.\n" not in transcript
 
 
-def test_v2_voiceover_stage_reuses_unchanged_chunks_and_regenerates_changed_chunk(
+def test_v2_voiceover_stage_reuses_existing_chunks_even_when_direction_changes(
     tmp_path: Path,
 ) -> None:
     class _CountingChunkProvider:
@@ -5569,7 +5488,7 @@ def test_v2_voiceover_stage_reuses_unchanged_chunks_and_regenerates_changed_chun
                 metadata={"placeholder": True},
             )
 
-    def _state(second_text: str) -> PipelineState:
+    def _state(second_direction: str) -> PipelineState:
         script = ScriptPlan(
             title="Chunk Reuse",
             segments=(
@@ -5582,8 +5501,8 @@ def test_v2_voiceover_stage_reuses_unchanged_chunks_and_regenerates_changed_chun
                 ScriptSegment(
                     segment_id="seg-002",
                     scene_id="scene-002",
-                    text=second_text,
-                    metadata={"tts_text": second_text},
+                    text="Second scene.",
+                    metadata={"tts_text": "Second scene."},
                 ),
             ),
         )
@@ -5601,8 +5520,8 @@ def test_v2_voiceover_stage_reuses_unchanged_chunks_and_regenerates_changed_chun
                     chunk_id="vo-002",
                     script_segment_ids=("seg-002",),
                     scene_ids=("scene-002",),
-                    spoken_text=second_text,
-                    tts_text=second_text,
+                    spoken_text="Second scene.",
+                    tts_text=second_direction,
                     pause_after_sec=0.0,
                 ),
             )
@@ -5613,16 +5532,16 @@ def test_v2_voiceover_stage_reuses_unchanged_chunks_and_regenerates_changed_chun
     provider = _CountingChunkProvider()
 
     first = VoiceoverStage(provider=provider).run(context, _state("Second scene."))
-    second = VoiceoverStage(provider=provider).run(context, _state("Second scene changed."))
+    second = VoiceoverStage(provider=provider).run(context, _state("[serious] Second scene."))
 
-    assert provider.calls == ["First scene.", "Second scene.", "Second scene changed."]
+    assert provider.calls == ["First scene.", "Second scene."]
     assert first.require_timing().voiceover.metadata["chunk_cache"] == {"reused": 0, "generated": 2}
     assert second.require_timing().voiceover.metadata["chunk_cache"] == {
-        "reused": 1,
-        "generated": 1,
+        "reused": 2,
+        "generated": 0,
     }
     assert second.require_timing().voiceover.metadata["chunks"][0]["cached"] is True
-    assert second.require_timing().voiceover.metadata["chunks"][1]["cached"] is False
+    assert second.require_timing().voiceover.metadata["chunks"][1]["cached"] is True
     assert (
         context.project.root
         / "cache"
@@ -5638,7 +5557,7 @@ def test_v2_voiceover_stage_reuses_unchanged_chunks_and_regenerates_changed_chun
         encoding="utf-8"
     )
     assert "First scene." in transcript
-    assert "Second scene changed." in transcript
+    assert "Second scene." in transcript
 
 
 def test_v2_voiceover_stage_offsets_chunk_alignments_to_global_timeline(tmp_path: Path) -> None:
@@ -9766,18 +9685,20 @@ def test_v2_depthflow_preset_registry_exposes_approved_safe_moves() -> None:
     assert names == (
         "subject_focus_push",
         "horizontal_parallax",
-        "vertical_parallax",
         "slow_reveal_push",
         "ambient_depth_drift",
-        "diagonal_parallax",
         "pressure_drift_push",
-        "breathing_depth_sway",
-        "orbital_parallax",
+        "micro_push_in",
+        "micro_pull_out",
+        "soft_depth_float",
     )
     assert guidance[0] == {
         "name": "subject_focus_push",
         "description": resolve_depthflow_preset("subject_focus_push").description,
         "render_mode": "depth_scene",
+        "supported_directions": ("centered",),
+        "supported_intensities": ("micro", "subtle"),
+        "expressive_allowed": False,
     }
     assert camera == {}
     assert resolve_depthflow_preset("subject_focus_push").render == {}
@@ -9791,37 +9712,30 @@ def test_v2_depthflow_preset_registry_exposes_approved_safe_moves() -> None:
     )
     subject = resolve_depthflow_preset("subject_focus_push")
     parallax = resolve_depthflow_preset("horizontal_parallax")
-    vertical = resolve_depthflow_preset("vertical_parallax")
     reveal = resolve_depthflow_preset("slow_reveal_push")
     drift = resolve_depthflow_preset("ambient_depth_drift")
-    diagonal = resolve_depthflow_preset("diagonal_parallax")
     pressure = resolve_depthflow_preset("pressure_drift_push")
-    sway = resolve_depthflow_preset("breathing_depth_sway")
-    orbital = resolve_depthflow_preset("orbital_parallax")
+    micro_push = resolve_depthflow_preset("micro_push_in")
+    micro_pull = resolve_depthflow_preset("micro_pull_out")
+    soft_float = resolve_depthflow_preset("soft_depth_float")
     assert subject.scene is None
     assert subject.scene_name == "subject_focus_push"
     assert parallax.scene is None
     assert parallax.scene_name == "horizontal_parallax"
-    assert vertical.scene is None
-    assert vertical.scene_name == "vertical_parallax"
     assert reveal.scene is None
     assert reveal.scene_name == "slow_reveal_push"
     assert drift.scene is None
     assert drift.scene_name == "ambient_depth_drift"
-    assert diagonal.scene is None
-    assert diagonal.scene_name == "diagonal_parallax"
     assert pressure.scene is None
     assert pressure.scene_name == "pressure_drift_push"
-    assert sway.scene is None
-    assert sway.scene_name == "breathing_depth_sway"
-    assert orbital.scene is None
-    assert orbital.scene_name == "orbital_parallax"
+    assert micro_push.scene_name == "micro_push_in"
+    assert micro_pull.scene_name == "micro_pull_out"
+    assert soft_float.scene_name == "soft_depth_float"
     renderer_source = Path("src/obify/motion/providers/depthflow/scene_renderer.py").read_text(
         encoding="utf-8"
     )
-    for name in names:
-        assert f'"{name}"' not in renderer_source
-    assert "def _move_t(" in renderer_source
+    assert "def _move_progress(" in renderer_source
+    assert "depthflow_move_progress" in renderer_source
     assert "_RENDER_DURATION_SEC = max(0.1, float(args.duration))" in renderer_source
     assert not Path("src/obify/motion/providers/depthflow/scene_ids.py").exists()
 
@@ -9836,13 +9750,12 @@ def test_v2_depthflow_preset_registry_rejects_removed_presets() -> None:
     assert depthflow_preset_names() == (
         "subject_focus_push",
         "horizontal_parallax",
-        "vertical_parallax",
         "slow_reveal_push",
         "ambient_depth_drift",
-        "diagonal_parallax",
         "pressure_drift_push",
-        "breathing_depth_sway",
-        "orbital_parallax",
+        "micro_push_in",
+        "micro_pull_out",
+        "soft_depth_float",
     )
     for removed in (
         "hold_still",
@@ -9851,6 +9764,10 @@ def test_v2_depthflow_preset_registry_rejects_removed_presets() -> None:
         "slow_pressure_push",
         "subtle_dolly_out",
         "micro_parallax_left",
+        "vertical_parallax",
+        "diagonal_parallax",
+        "breathing_depth_sway",
+        "orbital_parallax",
     ):
         with pytest.raises(DepthFlowPresetError, match="must be one of"):
             resolve_depthflow_preset(removed)
@@ -10012,7 +9929,7 @@ def test_v2_cli_motion_summaries_show_provider_engine(capsys: pytest.CaptureFixt
     commands_module._print_motion_render_command_summary(state)
 
     output = capsys.readouterr().out
-    assert "motion: provider=depthflow engine=local planned=1 skipped=0" in output
+    assert "motion: provider=depthflow engine=local planned=1 still=0 moving=1 skipped=0" in output
     assert (
         "motion render: provider=depthflow engine=local clips=1 reused=2 rendered=1 failed=0 quality=passed"
         in output
@@ -10944,19 +10861,19 @@ def test_v2_project_config_merges_channel_and_episode_prompt_overrides(tmp_path:
     (channel / "channel.yaml").write_text(
         "agents:\n"
         "  prompt_overrides:\n"
-        "    plan_director: Channel plan direction.\n"
+        "    producer: Channel plan direction.\n"
         "    scene_writer: Channel writing direction.\n",
         encoding="utf-8",
     )
     (episode / "obify.yaml").write_text(
-        "agents:\n  prompt_overrides:\n    plan_director: Episode plan direction.\n",
+        "agents:\n  prompt_overrides:\n    producer: Episode plan direction.\n",
         encoding="utf-8",
     )
 
     project = load_project_config(episode)
 
     assert project.effective_config["agents"]["prompt_overrides"] == {
-        "plan_director": "Episode plan direction.",
+        "producer": "Episode plan direction.",
         "scene_writer": "Channel writing direction.",
     }
 
@@ -11184,34 +11101,6 @@ def test_public_cli_acceptance_fixtures_creates_profile_projects(tmp_path: Path)
     assert "publish-ready: profile=publish expected=publish_ready" in result.output
     assert output_dir.joinpath("publish-ready", "cache", "plans", "approval-record.json").exists()
     assert output_dir.joinpath("publish-failing", "cache", "plans", "review-report.json").exists()
-
-
-def test_v2_review_stage_does_not_warn_for_resolved_visual_repair(tmp_path: Path) -> None:
-    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="ep-001")
-    state = PipelineState(
-        visual_quality=VisualQualityPlan(
-            decisions=(
-                VisualQualityDecision(
-                    asset_id="visual-001",
-                    status="retry",
-                    reason="Flowing water remains.",
-                    repair_prompt="Dry brook, no flowing water.",
-                ),
-                VisualQualityDecision(
-                    asset_id="visual-001--repair-01",
-                    status="approved",
-                    reason="Approved dry brook.",
-                    metadata={"root_request_id": "visual-001"},
-                ),
-            ),
-            metadata={"selected_asset_ids": {"visual-001": "visual-001--repair-01"}},
-        )
-    )
-
-    result = ReviewStage().run(context, state)
-
-    assert result.review is not None
-    assert not any(finding.artifact_id == "visual-001" for finding in result.review.findings)
 
 
 def test_v2_review_stage_reuses_cached_report_when_inputs_match(tmp_path: Path) -> None:
@@ -12625,7 +12514,10 @@ def test_v2_production_pipeline_preset_can_execute_render_jobs(tmp_path: Path) -
     assert result.render is not None
     assert result.render.jobs[0].status == "rendered"
     assert result.assembly is not None
-    assert result.assembly.segment_paths == ("cache/renders/scene-001.ffmpeg.mp4",)
+    assert result.assembly.segment_paths == (
+        "cache/renders/scene-001.ffmpeg.mp4",
+        "cache/renders/scene-002.ffmpeg.mp4",
+    )
     assert result.review is not None
     assert result.review.passed is True
     assert (context.project.root / result.assembly.segment_paths[0]).exists()
@@ -13015,7 +12907,9 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     assert "Multiplier while ducked" in channel_yaml
     assert "storytelling:" not in channel_yaml
     assert channel_config["agents"]["prompt_overrides"] == {
-        "plan_director": None,
+        "producer": None,
+        "story_editor": None,
+        "retention_director": None,
         "scene_writer": None,
         "publisher": None,
         "packaging_reviewer": None,
@@ -13026,24 +12920,20 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
         channel_config["visual_identity"]["art_direction"]["medium"]
         == "minimal stick-figure animation frames and simple whiteboard diagrams"
     )
-    preproduction = channel_config["quality"]["preproduction"]
-    assert preproduction["required"] == "auto"
-    assert preproduction["cost_forecast"] == {
+    production_gate = channel_config["quality"]["production_gate"]
+    assert production_gate["cost_forecast"] == {
         "enabled": True,
         "contingency_percent": 20,
         "warning_limit_usd": None,
-        "hard_limit_usd": None,
-        "require_complete_pricing_for_hard_limit": True,
         "pricing": {
             "voice": {"provider": "elevenlabs", "per_1000_characters_usd": None},
             "image": {"provider": "fal", "per_generation_usd": None},
             "motion": {"provider": "depthflow", "per_second_usd": 0.0},
             "music": {"provider": "elevenlabs", "per_minute_usd": None},
             "sfx": {"provider": "elevenlabs", "per_generation_usd": None},
-            "review": {"provider": "openai", "per_asset_usd": None},
         },
     }
-    assert channel_config["motion"]["enabled"] is True
+    assert channel_config["motion"]["enabled"] is False
     assert channel_config["motion"]["provider"] == "depthflow"
     assert "keep_provider_raw" not in channel_config["motion"]
     assert channel_config["motion"]["depthflow"]["exe"] is None
@@ -13065,6 +12955,11 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
         == "distorted hands, extra fingers, text, watermark"
     )
     assert channel_config["captions"]["enabled"] is True
+    assert channel_config["captions"]["burn_in"] is False
+    assert channel_config["generation"]["music"]["enabled"] is False
+    assert channel_config["generation"]["sfx"]["enabled"] is False
+    assert "visual" not in channel_config["quality"]
+    assert "continuity" not in channel_config["quality"]
     assert channel_config["captions"]["highlight"] == {
         "enabled": True,
         "color": "#FFBF5A",
@@ -13090,8 +12985,12 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
         "height": 720,
     }
     assert channel_config["publish"]["platform"] == "youtube"
-    assert channel_config["publish"]["packaging"] == {"mode": "automatic"}
-    assert channel_config["publish"]["title_style"]["max_length"] == 72
+    assert channel_config["publish"]["packaging"] == {
+        "mode": "automatic", "quality_policy": "warn"
+    }
+    assert channel_config["publish"]["title_style"]["preferred_length"] == 60
+    assert channel_config["publish"]["title_style"]["max_length"] == 100
+    assert channel_config["publish"]["title_style"]["max_emphasized_words"] == 1
     assert channel_config["publish"]["title_style"]["pattern"] == "curiosity_with_clear_subject"
     assert "you won't believe" in channel_config["publish"]["title_style"]["avoid"]
     assert channel_config["publish"]["thumbnail_style"]["overlay_words"] == "2-5"
@@ -13101,6 +13000,10 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     assert channel_config["publish"]["thumbnail_style"]["font"] == "bold condensed sans-serif"
     assert channel_config["publish"]["thumbnail_style"]["callout_device"] == "auto"
     assert channel_config["publish"]["thumbnail_style"]["callout_instruction"] is None
+    assert channel_config["publish"]["thumbnail_style"]["layout_diversity"] is True
+    assert channel_config["publish"]["thumbnail_style"]["graphic_device"] == "auto"
+    assert channel_config["publish"]["thumbnail_style"]["mobile_preview"] is True
+    assert channel_config["publish"]["thumbnail_style"]["safe_margin"] == 70
     assert channel_config["publish"]["description_template"]["include_chapters"] is True
     assert channel_config["publish"]["description_template"]["include_sources"] is True
     assert channel_config["publish"]["default_links"] == []
@@ -13118,7 +13021,9 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     assert episode_config["episode_id"] == "why-we-scroll"
     assert episode_config["source_file"] == "input.md"
     assert episode_config["agents"]["prompt_overrides"] == {
-        "plan_director": None,
+        "producer": None,
+        "story_editor": None,
+        "retention_director": None,
         "scene_writer": None,
         "publisher": None,
         "packaging_reviewer": None,
@@ -13137,15 +13042,16 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     assert channel_config["agents"]["roles"]["motion_director"] is True
     assert channel_config["agents"]["roles"]["publisher"] is True
     assert channel_config["agents"]["roles"]["opportunity_strategist"] is True
+    assert channel_config["agents"]["roles"]["producer"] is True
+    assert channel_config["agents"]["roles"]["story_editor"] is True
+    assert channel_config["agents"]["roles"]["retention_director"] is True
     assert channel_config["agents"]["timeout_sec"] == 1800.0
     assert channel_config["agents"]["prompt_cache"] is True
     assert channel_config["agents"]["motion_director"]["max_parallel_batches"] == 2
     role_models = channel_config["models"]["creative"]["roles"]
-    assert role_models["plan_director"]["model"] == "gpt-4.1"
-    assert role_models["plan_director"]["max_output_tokens"] == 12_288
     assert role_models["scene_writer"]["max_output_tokens"] == 12_288
     assert role_models["visual_director"]["max_output_tokens"] == 8_192
-    assert role_models["publisher"]["max_output_tokens"] == 4_096
+    assert role_models["publisher"]["max_output_tokens"] == 12_288
     assert "Let Intelligence Help Choose The Next Video" in channel_readme
     assert "obify next-video hidden-cost" in channel_readme
     assert "searches, videos, and channels were checked or reused" in channel_readme
@@ -13163,12 +13069,12 @@ def test_init_channel_scaffold_defaults_and_episode_minimal_overrides(tmp_path: 
     assert "Make The Video In Four Clear Steps" in channel_readme
     assert "obify publish videos/the-hidden-cost" not in channel_readme
     assert "upload-handoff.json" not in channel_readme
-    assert "New channels use DepthFlow by default" in channel_readme
+    assert "Motion is opt-in" in channel_readme
     assert "Make The Video In Four Clear Steps" in episode_readme
     assert "obify publish ." not in episode_readme
     assert "upload-handoff.json" not in episode_readme
     assert "Motion clip duration follows the voiceover timing" in episode_readme
-    assert "New channels use DepthFlow by default" in episode_readme
+    assert "Motion is opt-in" in episode_readme
 
 
 def test_v2_project_settings_expose_motion_config(tmp_path: Path) -> None:
@@ -13299,9 +13205,9 @@ def test_public_cli_render_runs_through_subtitles(
     result = CliRunner().invoke(public_cli, ["render", str(episode)])
 
     assert result.exit_code == 0, result.output
-    assert captured["context_stop_after"] == "subtitles"
-    assert captured["run_stop_after"] == "subtitles"
-    assert captured["run_start_after"] == "visual_repair"
+    assert captured["context_stop_after"] == "finalize"
+    assert captured["run_stop_after"] == "finalize"
+    assert captured["run_start_after"] == "assets"
     assert "final: dist/final.audio.captioned.mp4" in result.output
     assert "audio mix: mixed" in result.output
     assert "captions: burned_in" in result.output
@@ -13395,12 +13301,12 @@ def test_public_cli_runs_the_pipeline_without_a_v2_namespace(tmp_path: Path) -> 
             "--prompt",
             "A documentary opening.",
             "--stop-after",
-            "script",
+            "story",
         ],
     )
 
     assert result.exit_code == 0, result.output
-    assert "stopped after: script" in result.output
+    assert "stopped after: story" in result.output
 
 
 def test_v2_creator_review_actions_recommend_plain_next_steps(tmp_path: Path) -> None:
@@ -13443,7 +13349,6 @@ def test_v2_creator_review_actions_recommend_plain_next_steps(tmp_path: Path) ->
     assert by_id["approve"]["enabled"] is True
     assert by_id["request_revision"]["enabled"] is True
     assert by_id["remix_audio"]["enabled"] is True
-    assert by_id["repair_visuals"]["enabled"] is False
 
 
 def test_public_cli_review_actions_show_creator_commands(tmp_path: Path) -> None:
@@ -13507,7 +13412,6 @@ def test_public_cli_review_actions_show_creator_commands(tmp_path: Path) -> None
     assert "thumbnail: cache/assets/image/thumbnail-01.png (1 candidate(s))" in result.output
     assert "approve: ready" in result.output
     assert "request_revision: ready" in result.output
-    assert "repair_visuals: not now" in result.output
     assert "Watch the final video, then approve it or request revisions." in result.output
 
 
@@ -13565,47 +13469,6 @@ def test_public_cli_plan_omits_redundant_live_progress_banner(
     assert "mode: ffmpeg" not in result.output
     assert "done: planned" in result.output
     assert "script: 1 segment(s)" in result.output
-
-
-def test_public_cli_review_actions_enable_visual_repair_for_unresolved_visual_issue(
-    tmp_path: Path,
-) -> None:
-    episode = tmp_path / "episode-001"
-    summary_dir = episode / "cache" / "reviews"
-    summary_dir.mkdir(parents=True)
-    (summary_dir / "produce-summary.json").write_text(
-        json.dumps(
-            {
-                "kind": "obify.v2.produce_summary",
-                "status": "needs_revision",
-                "episode": "episode-001",
-                "final_output_path": "dist/final.mp4",
-                "review": {
-                    "status": "failed",
-                    "summary": "Review failed.",
-                    "warning_count": 0,
-                    "error_count": 1,
-                },
-                "auto_repair": {"visual_attempt_count": 1, "audio_mix_status": "mixed"},
-                "unresolved_issue_count": 1,
-                "unresolved_issues": [
-                    {
-                        "severity": "error",
-                        "category": "visual",
-                        "message": "Visual does not match narration.",
-                    }
-                ],
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    result = CliRunner().invoke(public_cli, ["review", "actions", str(episode)])
-
-    assert result.exit_code == 0, result.output
-    assert "approve: not now" in result.output
-    assert "repair_visuals: ready" in result.output
 
 
 def test_public_cli_review_approve_wraps_human_approval(
@@ -14687,6 +14550,7 @@ def test_public_cli_inspect_summarizes_provider_acceptance_status(tmp_path: Path
         context.cache.pipeline_artifact("latest"),
         {
             "stage": "review",
+            "stage_graph_version": 2,
             "state": {"scene_count": 1, "artifact_count": 4, "review": True},
         },
     )
@@ -14712,19 +14576,6 @@ def test_public_cli_inspect_summarizes_provider_acceptance_status(tmp_path: Path
             ],
             "requests": [],
             "metadata": {},
-        },
-    )
-    context.manifests.write_json(
-        context.cache.plan_artifact("visual-quality-plan"),
-        {
-            "decisions": [
-                {"asset_id": "visual-001", "status": "approved", "reason": "Looks good."}
-            ],
-            "metadata": {
-                "reviewer": "openai_vision",
-                "repair_attempt_count": 0,
-                "selected_asset_ids": {},
-            },
         },
     )
     context.manifests.write_json(
@@ -14829,14 +14680,13 @@ def test_public_cli_inspect_summarizes_provider_acceptance_status(tmp_path: Path
     assert result.exit_code == 0, result.output
     assert "provider assets: total=3 placeholders=0" in result.output
     assert (
-        "visual quality: decisions=1 statuses=approved=1 reviewer=openai_vision repairs=0 selected_repairs=0"
-        in result.output
-    )
-    assert (
         "motion: provider=fal engine=cloud clips=1 ready=1 failed=0 outputs=rendered=1 reused=2 new=1 render_failed=0"
         in result.output
     )
-    assert "motion quality: status=passed checked=1 failed=0 issues=-" in result.output
+    assert (
+        "motion quality: status=passed checked=1 failed=0 fallbacks=0 issues=-"
+        in result.output
+    )
     assert "audio mix: status=mixed inputs=3 kinds=music=1, sfx=1, voiceover=1" in result.output
     assert "review: passed - Review passed with 0 warning(s)." in result.output
     assert "upload package: ready - cache/plans/publish-package.json" in result.output
@@ -15273,7 +15123,6 @@ def test_public_cli_proof_video_writes_media_review_report(tmp_path: Path) -> No
     assert result.exit_code == 0, result.output
     assert "voiceover: voiceover" in result.output
     assert "visual media: real=1 placeholder=0" in result.output
-    assert "visual quality: present" in result.output
     assert "audio mix: mixed" in result.output
     assert "proof report: cache/reviews/proof-video.json" in result.output
     report = json.loads(
@@ -15343,13 +15192,13 @@ def test_public_cli_proof_assembly_dry_run_reuses_external_visual(tmp_path: Path
 
     assert result.exit_code == 0, result.output
     assert "proof assembly dry-run: ready_for_provider_render" in result.output
-    assert "visual media: real=1 placeholder=0 imported=1 cached=0" in result.output
-    assert "asset decisions: import=1 generate=0 cache=0 blocked=0" in result.output
+    assert "visual media: real=2 placeholder=0 imported=2 cached=0" in result.output
+    assert "asset decisions: import=2 generate=0 cache=0 blocked=0" in result.output
     report = json.loads(
         (episode / "cache" / "reviews" / "proof-assembly-dry-run.json").read_text(encoding="utf-8")
     )
     assert report["status"] == "ready_for_provider_render"
-    assert report["media"]["imported_visual_asset_count"] == 1
+    assert report["media"]["imported_visual_asset_count"] == 2
     assert report["source_paths"] == [source.as_posix()]
     assert report["blocking_issues"] == []
     assert report["expected_full_proof_blockers"]
@@ -15372,8 +15221,8 @@ def test_public_cli_proof_assembly_dry_run_blocks_without_external_visual(tmp_pa
         (episode / "cache" / "reviews" / "proof-assembly-dry-run.json").read_text(encoding="utf-8")
     )
     assert report["status"] == "blocked"
-    assert report["media"]["placeholder_visual_asset_count"] == 1
-    assert report["asset_decisions"]["generate_count"] == 1
+    assert report["media"]["placeholder_visual_asset_count"] == 2
+    assert report["asset_decisions"]["generate_count"] == 2
 
 
 def _proof_video_state(duration_sec: float) -> PipelineState:
@@ -15509,16 +15358,6 @@ def _proof_video_state(duration_sec: float) -> PipelineState:
                 "audio_mean_volume_db": -18.0,
                 "audio_max_volume_db": -1.2,
             },
-        ),
-        visual_quality=VisualQualityPlan(
-            decisions=(
-                VisualQualityDecision(
-                    asset_id="visual-001",
-                    status="approved",
-                    reason="Proof visual approved.",
-                ),
-            ),
-            metadata={"reviewer": "proof_fixture", "approved_count": 1},
         ),
         review=ReviewReport(passed=True, findings=(), summary="Review passed with 0 warning(s)."),
     )
@@ -15879,12 +15718,14 @@ def test_v2_character_reference_stage_regenerates_deleted_generated_references(
     assert profile == "elijah"
     generated_dir = context.project.root / "cache" / "assets" / "characters" / "elijah"
     regenerated = tuple(generated_dir.glob("reference-*.png"))
-    assert len(regenerated) == 1
+    assert len(regenerated) == 2
     assert existing.exists()
     assert referenced.artifacts["character_reference"]["generated_character_ids"] == ("elijah",)
     stored = context.settings["characters"]["generated"]["elijah"]
-    assert stored["status"] == "needs_review"
-    assert stored["approved"] is False
+    assert stored["status"] == "ready"
+    assert stored["approved"] is True
+    assert stored["version"] == 2
+    assert stored["references"][0]["attempt"] == 1
     assert regenerated[0].as_posix() in stored["reference_images"]
     assert existing.as_posix() not in stored["reference_images"]
 
@@ -16054,7 +15895,7 @@ def test_v2_character_planning_promotes_recurring_cast_before_reference_generati
     referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(
         context, planned
     )
-    reviewed = _approve_character_references(context, referenced)
+    reviewed = referenced
     guarded = ContinuityStage().run(context, reviewed)
 
     registry_payload = planned.artifacts["character_registry"]
@@ -16205,7 +16046,7 @@ def test_v2_character_planning_stage_projects_clip_appearances_to_visual_request
     referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(
         context, planned
     )
-    reviewed = _approve_character_references(context, referenced)
+    reviewed = referenced
     guarded = ContinuityStage().run(context, reviewed)
 
     planned_request = planned.assets.requests[0]  # type: ignore[union-attr]
@@ -16289,7 +16130,7 @@ def test_v2_continuity_stage_reapplies_existing_bindings_to_asset_requests(tmp_p
     assert request.metadata["reference_images"] == (reference.as_posix(),)
     assert request.metadata["continuity_lock"] == "high"
     assert request.metadata["character_reference_images"] == {"viewer": (reference.as_posix(),)}
-    assert "Character reference rule:" in (request.prompt or "")
+    assert "Character reference rule:" not in (request.prompt or "")
 
 
 def test_v2_continuity_keeps_primary_recurring_character_anchored_when_face_is_hidden(
@@ -16358,7 +16199,7 @@ def test_v2_continuity_keeps_primary_recurring_character_anchored_when_face_is_h
     first, second = guarded.assets.requests  # type: ignore[union-attr]
     assert first.metadata["reference_images"] == (reference.as_posix(),)
     assert first.metadata["reference_set_ids"] == ("taster-v1",)
-    assert "same face, hairline, hair texture" in (first.prompt or "")
+    assert "identity_anchor=preserve same face, hair, build" in (first.prompt or "")
     assert "identity_anchor=preserve same face, hair, build" in (first.prompt or "")
     assert second.metadata["reference_images"] == ()
     assert second.metadata["continuity_lock"] == "none"
@@ -16429,7 +16270,7 @@ def test_v2_character_pipeline_develops_clip_identity_before_binding(
     referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(
         context, planned
     )
-    reviewed = _approve_character_references(context, referenced)
+    reviewed = referenced
     guarded = ContinuityStage().run(context, reviewed)
 
     assert guarded.continuity is not None
@@ -16597,11 +16438,11 @@ def test_v2_character_reference_stage_generates_reference_before_continuity(tmp_
     )
 
     referenced = CharacterReferenceStage(provider=DeterministicImageProvider()).run(context, state)
-    reviewed = _approve_character_references(context, referenced)
+    reviewed = referenced
     guarded = ContinuityStage().run(context, reviewed)
 
     reference_dir = context.project.root / "cache" / "assets" / "characters" / "elijah"
-    assert len(tuple(reference_dir.glob("reference-*.png"))) == 1
+    assert len(tuple(reference_dir.glob("reference-*.png"))) == 3
     assert (context.project.root / "cache" / "plans" / "character-reference-plan.json").exists()
     assert guarded.continuity is not None
     assert guarded.continuity.bindings[0].character_ids == ("elijah",)
@@ -16609,7 +16450,7 @@ def test_v2_character_reference_stage_generates_reference_before_continuity(tmp_
     assert len(guarded.continuity.bindings[0].reference_images) == 1
     assert guarded.assets.requests[0].metadata["reference_images"]
     proof = guarded.artifacts["continuity_proof"]
-    assert proof["status"] == "blocked"
+    assert proof["status"] == "pending"
     assert proof["required"] is True
     assert proof["ready_reference_character_ids"] == ("elijah",)
     assert proof["requests"][0]["reference_count"] == 1
@@ -16707,7 +16548,7 @@ def test_v2_character_reference_stage_regenerates_when_visual_identity_changes(
                     "taster": {
                         "lock": "high",
                         "scope": "generated",
-                        "status": "needs_review",
+                        "status": "stale",
                         "source": "generated_reference",
                         "reference_count": 1,
                         "reference_images": (stale.as_posix(),),
@@ -16718,7 +16559,7 @@ def test_v2_character_reference_stage_regenerates_when_visual_identity_changes(
                                 "path": stale.as_posix(),
                                 "reference_type": "identity",
                                 "fingerprint": "old-fingerprint",
-                                "status": "needs_review",
+                                "status": "stale",
                             },
                         ),
                     }
@@ -16804,7 +16645,7 @@ def test_v2_continuity_binds_multiple_characters_and_reference_images(tmp_path: 
         "elijah": "elijah-v1",
         "widow": "widow-v1",
     }
-    assert guarded.artifacts["continuity_proof"]["status"] == "blocked"
+    assert guarded.artifacts["continuity_proof"]["status"] == "pending"
 
 
 def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model(
@@ -16842,24 +16683,14 @@ def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model
     assert guarded.continuity.metadata["ready_reference_character_ids"] == ("elijah",)
     assert guarded.artifacts["continuity_proof"]["high_lock_character_ids"] == ("elijah",)
     assert guarded.artifacts["continuity_proof"]["ready_reference_character_ids"] == ("elijah",)
-    assert guarded.artifacts["continuity_proof"]["status"] == "blocked"
+    assert guarded.artifacts["continuity_proof"]["status"] == "pending"
     bound_request = guarded.assets.requests[0]  # type: ignore[union-attr]
-    assert (bound_request.prompt or "").startswith("## Scene Prompt\nElijah by a dry brook")
-    assert "\n\n## Character Reference Rules\n" in (bound_request.prompt or "")
-    assert "Character reference rule:" in (bound_request.prompt or "")
-    assert "use attached character image(s) only to preserve identity" in (
-        bound_request.prompt or ""
-    )
-    assert "appearance contract controls wardrobe" in (bound_request.prompt or "")
-    assert "Never show, redraw, collage, panel, grid, or pin the reference image itself" in (
-        bound_request.prompt or ""
-    )
+    assert (bound_request.prompt or "").startswith("Elijah by a dry brook")
+    assert "Character Reference Rules" not in (bound_request.prompt or "")
+    assert "Character reference rule:" not in (bound_request.prompt or "")
+    assert "## Ordered Reference Manifest" in (bound_request.prompt or "")
     assert bound_request.metadata["character_reference_mode"] == "identity_only"
-    assert "preserve identity" in bound_request.metadata["character_reference_rule"]
-    assert (
-        "appearance contract controls wardrobe"
-        in bound_request.metadata["character_reference_rule"]
-    )
+    assert "character_reference_rule" not in bound_request.metadata
     client = _RecordingFalImageClient()
     asset = FalImageProvider(
         client=client,
@@ -16868,18 +16699,17 @@ def test_v2_continuity_stage_binds_ready_references_and_fal_uses_reference_model
     ).generate(bound_request, tmp_path / "generated.png")
 
     assert client.calls[0]["model"] == "openai/gpt-image-2/edit"
-    assert client.calls[0]["prompt"].startswith("## Scene Prompt\nElijah by a dry brook")
-    assert "Character reference rule:" in client.calls[0]["prompt"]
-    assert client.calls[0]["prompt"].count("Character reference rule:") == 1
+    assert client.calls[0]["prompt"].startswith("Elijah by a dry brook")
+    assert "Character reference rule:" not in client.calls[0]["prompt"]
     assert client.calls[0]["reference_images"] == (reference.as_posix(),)
     assert asset.metadata["reference_model_used"] is True
     assert asset.metadata["reference_set_ids"] == ("elijah-v1",)
     assert asset.metadata["continuity_lock"] == "high"
     assert asset.metadata["character_reference_mode"] == "identity_only"
-    assert asset.metadata["character_reference_rule_applied"] is True
+    assert "character_reference_rule_applied" not in asset.metadata
 
 
-def test_v2_fal_image_provider_normalizes_duplicate_character_reference_rules(
+def test_v2_fal_image_provider_removes_legacy_character_reference_rules(
     tmp_path: Path,
 ) -> None:
     client = _RecordingFalImageClient()
@@ -16901,12 +16731,11 @@ def test_v2_fal_image_provider_normalizes_duplicate_character_reference_rules(
     ).generate(request, tmp_path / "generated.png")
 
     prompt = client.calls[0]["prompt"]
-    assert prompt.startswith("## Scene Prompt\nViewer compares sender tokens and recipient basket.")
-    assert "\n\n## Character Reference Rules\n" in prompt
-    assert prompt.count("Character reference rule:") == 1
+    assert prompt.startswith("Viewer compares sender tokens and recipient basket.")
+    assert "Character Reference Rules" not in prompt
+    assert "Character reference rule:" not in prompt
     assert "wardrobe palette" not in prompt
-    assert "appearance contract controls wardrobe" in prompt
-    assert "Never show, redraw, collage, panel, grid, or pin the reference image itself" in prompt
+    assert "clothing color" not in prompt
 
 
 def test_v2_fal_image_provider_list_mode_routes_all_references_without_cap(
@@ -18074,6 +17903,11 @@ def test_v2_depthflow_motion_provider_routes_depth_scene_requests(tmp_path: Path
         duration_sec=3.5,
         params={
             "depthflow_scene": "subject_focus_push",
+            "preset_library_version": 2,
+            "intensity": "subtle",
+            "direction": "centered",
+            "confidence": 0.9,
+            "risk_flags": (),
             "render": {"width": 1280, "height": 720},
         },
     )
@@ -19059,51 +18893,6 @@ def test_v2_live_generation_providers_can_be_disabled_explicitly(tmp_path: Path)
         )
 
 
-def test_v2_generation_policy_uses_explicit_visual_quality_enabled_switch() -> None:
-    disabled = load_generation_policy(
-        {
-            "quality": {
-                "visual": {
-                    "enabled": False,
-                    "provider": "openai",
-                    "model": "gpt-4.1",
-                    "enforce": True,
-                }
-            }
-        }
-    )
-
-    assert disabled.visual_quality.enabled is False
-    assert disabled.visual_quality.provider == "openai"
-    assert disabled.visual_quality.model == "gpt-4.1"
-    assert disabled.visual_quality.enforce is True
-
-    implicit_enabled = load_generation_policy(
-        {"quality": {"visual": {"provider": "openai", "model": "gpt-4.1"}}}
-    )
-
-    assert implicit_enabled.visual_quality.enabled is True
-
-    with pytest.raises(GenerationPolicyError, match="quality.visual.enabled"):
-        load_generation_policy({"quality": {"visual": {"enabled": "yes"}}})
-
-
-def test_v2_generation_policy_rejects_enforced_disabled_continuity_quality() -> None:
-    with pytest.raises(GenerationPolicyError, match="quality.continuity.enforce"):
-        load_generation_policy(
-            {
-                "quality": {
-                    "continuity": {
-                        "enabled": False,
-                        "provider": "openai",
-                        "model": "gpt-4.1",
-                        "enforce": True,
-                    }
-                }
-            }
-        )
-
-
 def test_v2_project_settings_expose_raw_generation_for_asset_decisions(tmp_path: Path) -> None:
     from obify.app.cli import commands as commands_module
 
@@ -19258,7 +19047,7 @@ def test_v2_agent_registry_builds_configured_model_backed_roles() -> None:
                 "producer": {"model": "gpt-producer", "temperature": 0.1},
                 "visual_director": True,
                 "motion_director": True,
-                "timing_director": True,
+                "removed_role": True,
                 "publisher": True,
                 "unknown_role": True,
             },
@@ -19294,7 +19083,7 @@ def test_v2_agent_registry_builds_configured_model_backed_roles() -> None:
     assert motion.model == "gpt-default"
     assert publisher.model == "gpt-default"
     assert registry.get("story_editor") is None
-    assert registry.get("timing_director") is None
+    assert registry.get("removed_role") is None
 
 
 def test_v2_agent_registry_builds_anthropic_provider_roles() -> None:
@@ -19819,209 +19608,6 @@ def test_v2_elevenlabs_sfx_request_caps_provider_duration() -> None:
 
     assert endpoint == "/sound-generation"
     assert payload["duration_seconds"] == 30.0
-
-
-class _RetryVisualReviewer:
-    name = "test_visual_reviewer"
-
-    def review(self, request, asset) -> VisualQualityDecision:
-        return VisualQualityDecision(
-            asset_id=asset.asset_id,
-            status="retry",
-            reason="The brook is visibly flowing instead of dry.",
-            repair_prompt="Nearly dry streambed with only shallow puddles; no flowing water.",
-            hard_constraint_misses=("dry_brook",),
-        )
-
-
-def test_v2_visual_quality_stage_persists_retry_decision_and_can_enforce(tmp_path: Path) -> None:
-    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
-    state = PipelineState(
-        assets=AssetPlan(
-            requests=(AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook"),),
-            assets=(
-                AssetRef(
-                    asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"
-                ),
-            ),
-        )
-    )
-
-    reviewed = VisualQualityStage(reviewer=_RetryVisualReviewer()).run(context, state)
-
-    assert reviewed.visual_quality is not None
-    assert reviewed.visual_quality.decisions[0].status == "retry"
-    assert reviewed.visual_quality.decisions[0].hard_constraint_misses == ("dry_brook",)
-    assert reviewed.visual_quality.metadata["reviewer"] == "test_visual_reviewer"
-    with pytest.raises(VisualQualityError, match="visual-001"):
-        VisualQualityStage(reviewer=_RetryVisualReviewer(), enforce=True).run(context, state)
-
-
-def test_v2_visual_quality_enabled_false_skips_review_and_repair(tmp_path: Path) -> None:
-    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
-    state = PipelineState(
-        assets=AssetPlan(
-            requests=(AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook"),),
-            assets=(
-                AssetRef(
-                    asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"
-                ),
-            ),
-        )
-    )
-
-    reviewed = VisualQualityStage(reviewer=_RetryVisualReviewer(), enabled=False, enforce=True).run(
-        context, state
-    )
-    repaired = VisualRepairStage(
-        provider=DeterministicImageProvider(),
-        reviewer=_RetryVisualReviewer(),
-        enabled=False,
-        enforce=True,
-    ).run(context, reviewed)
-
-    assert reviewed.visual_quality is not None
-    assert reviewed.visual_quality.decisions == ()
-    assert reviewed.visual_quality.metadata["enabled"] is False
-    assert reviewed.visual_quality.metadata["reviewer"] == "disabled"
-    assert repaired.visual_quality is not None
-    assert repaired.visual_quality.metadata["repair_enabled"] is False
-    assert repaired.visual_quality.metadata["repair_attempt_count"] == 0
-
-
-class _ApproveVisualReviewer:
-    name = "approve_visual_reviewer"
-
-    def review(self, request, asset) -> VisualQualityDecision:
-        return VisualQualityDecision(
-            asset_id=asset.asset_id, status="approved", reason="Matches brief."
-        )
-
-
-def test_v2_visual_quality_cache_reuses_existing_review_when_reviewer_changes(
-    tmp_path: Path,
-) -> None:
-    context = PipelineContext(project_root=tmp_path / "episode-001", episode_id="episode-001")
-    state = PipelineState(
-        assets=AssetPlan(
-            requests=(AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook"),),
-            assets=(
-                AssetRef(
-                    asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"
-                ),
-            ),
-        )
-    )
-
-    PipelineOrchestrator([VisualQualityStage(reviewer=_RetryVisualReviewer())]).run(context, state)
-    reviewed = PipelineOrchestrator([VisualQualityStage(reviewer=_ApproveVisualReviewer())]).run(
-        context, state
-    )
-
-    assert reviewed.visual_quality is not None
-    assert reviewed.visual_quality.decisions[0].status == "retry"
-    assert reviewed.visual_quality.metadata["reviewer"] == "test_visual_reviewer"
-    assert reviewed.artifacts["visual_quality_stage_cache"]["status"] == "reused"
-    assert reviewed.artifacts["visual_quality_stage_cache"]["fingerprint_match"] is False
-
-
-class _RepairThenApproveReviewer:
-    name = "repair_then_approve"
-
-    def review(self, request, asset) -> VisualQualityDecision:
-        if "--repair-" in asset.asset_id:
-            return VisualQualityDecision(
-                asset_id=asset.asset_id, status="approved", reason="Repair matches brief."
-            )
-        return VisualQualityDecision(
-            asset_id=asset.asset_id,
-            status="retry",
-            reason="Too much flowing water.",
-            repair_prompt="Nearly dry streambed, only shallow puddles, no flowing water.",
-            hard_constraint_misses=("dry_brook",),
-        )
-
-
-class _FakeQualityReviewerAgent:
-    name = "fake_quality_reviewer"
-    role = "quality_reviewer"
-
-    def run(self, inputs: AgentInput) -> AgentResult:
-        assert inputs.context["asset_path"] == "cache/assets/image/visual-001.png"
-        return AgentResult(
-            intent={
-                "status": "retry",
-                "reason": "The image contains a flowing stream instead of a dry brook.",
-                "repair_prompt": "Nearly dry streambed with scattered puddles; no flowing water.",
-                "hard_constraint_misses": ("dry_brook",),
-            },
-            confidence=0.94,
-        )
-
-
-def test_v2_agent_visual_quality_reviewer_returns_structured_repair_decision() -> None:
-    reviewer = AgentVisualQualityReviewer(
-        AgentRegistry(agents={}).with_agent(_FakeQualityReviewerAgent())
-    )
-    decision = reviewer.review(
-        AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook"),
-        AssetRef(asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"),
-    )
-
-    assert decision.status == "retry"
-    assert decision.hard_constraint_misses == ("dry_brook",)
-    assert "no flowing water" in decision.repair_prompt
-
-
-def test_v2_agent_visual_quality_reviewer_rejects_invalid_decision() -> None:
-    class _InvalidQualityReviewerAgent:
-        name = "invalid_quality_reviewer"
-        role = "quality_reviewer"
-
-        def run(self, inputs: AgentInput) -> AgentResult:
-            return AgentResult(intent={"status": "approved"}, confidence=0.1)
-
-    reviewer = AgentVisualQualityReviewer(
-        AgentRegistry(agents={}).with_agent(_InvalidQualityReviewerAgent())
-    )
-    decision = reviewer.review(
-        AssetRequest(request_id="visual-001", kind="image", prompt="A dry brook"),
-        AssetRef(asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"),
-    )
-
-    assert decision.status == "needs_human_review"
-    assert "missing required key" in decision.reason
-
-
-class _FakeOpenAIVisionClient:
-    def review(self, *, model: str, prompt: str, image_path: Path) -> dict[str, object]:
-        assert model == "vision-model"
-        assert image_path.name == "visual-001.png"
-        assert "dry brook" in prompt
-        return {
-            "status": "retry",
-            "reason": "Water is visibly flowing.",
-            "repair_prompt": "Dry streambed, scattered puddles only, no flowing water.",
-            "hard_constraint_misses": ["dry_brook"],
-        }
-
-
-def test_v2_openai_vision_reviewer_maps_structured_decision(tmp_path: Path) -> None:
-    image = tmp_path / "cache" / "assets" / "image" / "visual-001.png"
-    image.parent.mkdir(parents=True)
-    image.write_bytes(b"not-a-real-image-for-mocked-client")
-    reviewer = OpenAIVisionQualityReviewer(
-        client=_FakeOpenAIVisionClient(), model="vision-model", project_root=tmp_path
-    )
-
-    decision = reviewer.review(
-        AssetRequest(request_id="visual-001", kind="image", prompt="Elijah at a dry brook"),
-        AssetRef(asset_id="visual-001", kind="image", path="cache/assets/image/visual-001.png"),
-    )
-
-    assert decision.status == "retry"
-    assert decision.hard_constraint_misses == ("dry_brook",)
-    assert "no flowing water" in decision.repair_prompt
 
 
 def test_timing_stage_applies_duplicate_scene_ids_by_script_segment() -> None:

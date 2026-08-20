@@ -19,9 +19,9 @@ from obify.pipeline.state import PipelineState
 from obify.quality.script_quality import build_script_quality_report
 
 
-class _SequenceAgent:
+class _CyclingAgent:
     role = "scene_writer"
-    name = "sequence_writer"
+    name = "cycling_writer"
 
     def __init__(self, results: list[AgentResult]):
         self.results = results
@@ -102,7 +102,7 @@ def test_instruction_bundle_numbers_override_and_omits_agent_runtime_config() ->
 
 
 def test_hybrid_wrapper_repairs_once_and_selects_improved_candidate() -> None:
-    primary = _SequenceAgent(
+    primary = _CyclingAgent(
         [_writer_result("The oldest food safety system saved humanity."), _writer_result("One person takes a bite. The group waits.")]
     )
     revise = AgentComplianceReport(
@@ -136,7 +136,7 @@ def test_hybrid_wrapper_repairs_once_and_selects_improved_candidate() -> None:
 
 
 def test_failed_compliance_repair_continues_with_instruction_risk() -> None:
-    primary = _SequenceAgent([_writer_result("The oldest system saved humanity.")])
+    primary = _CyclingAgent([_writer_result("The oldest system saved humanity.")])
     revise = AgentComplianceReport(
         status="revise",
         score=0.3,
@@ -186,7 +186,7 @@ def test_hybrid_review_failure_is_unscored_instead_of_perfect() -> None:
             raise ValueError("bad reviewer payload")
 
     agent = CompliantAgent(
-        primary=_SequenceAgent(
+        primary=_CyclingAgent(
             [_writer_result("One person takes a bite. The group waits.")]
         ),
         reviewer=_BrokenReviewer(),
@@ -202,7 +202,7 @@ def test_hybrid_review_failure_is_unscored_instead_of_perfect() -> None:
 
 
 def test_scene_writer_flags_planned_cold_open_when_it_is_appended() -> None:
-    primary = _SequenceAgent(
+    primary = _CyclingAgent(
         [
             AgentResult(
                 intent={
@@ -349,13 +349,13 @@ def test_compliance_modes_control_review_and_repair_cost() -> None:
     clean = _writer_result("One person takes a bite. The group waits.")
     risky = _writer_result("The oldest system saved humanity.")
 
-    off_primary = _SequenceAgent([risky])
+    off_primary = _CyclingAgent([risky])
     off = CompliantAgent(primary=off_primary, reviewer=_Reviewer([]), mode="off")
     off_result = off.run(AgentInput(role="scene_writer", task="Write.", context={"settings": {}}))
     assert len(off_primary.inputs) == 1
     assert "compliance_status" not in off_result.metadata
 
-    deterministic_primary = _SequenceAgent([clean])
+    deterministic_primary = _CyclingAgent([clean])
     deterministic_reviewer = _Reviewer([])
     deterministic = CompliantAgent(
         primary=deterministic_primary,
@@ -369,7 +369,7 @@ def test_compliance_modes_control_review_and_repair_cost() -> None:
     assert deterministic_reviewer.calls == 0
     assert deterministic_result.metadata["compliance_status"] == "instruction_compliant"
 
-    hybrid_primary = _SequenceAgent([clean])
+    hybrid_primary = _CyclingAgent([clean])
     hybrid_reviewer = _Reviewer([AgentComplianceReport(status="compliant", score=0.95)])
     hybrid = CompliantAgent(
         primary=hybrid_primary,

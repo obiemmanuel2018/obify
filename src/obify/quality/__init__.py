@@ -7,13 +7,10 @@ from typing import Any
 
 
 _EXPORTS = {
-    "AgentVisualQualityReviewer": "obify.quality.visual_review",
     "ApprovalDecision": "obify.quality.approval",
     "FinalPublishStatus": "obify.quality.approval",
     "PublishReadinessPolicy": "obify.quality.approval",
     "ReadinessProfileName": "obify.quality.approval",
-    "MetadataVisualQualityReviewer": "obify.quality.visual_review",
-    "VisualQualityReviewer": "obify.quality.visual_review",
     "build_final_publish_decision": "obify.quality.approval",
     "build_production_acceptance_matrix": "obify.quality.acceptance",
     "build_publish_gate": "obify.quality.approval",

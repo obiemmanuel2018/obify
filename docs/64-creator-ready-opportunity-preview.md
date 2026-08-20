@@ -39,7 +39,7 @@ views, CTR, retention, and expected performance remain explicit unknowns.
 
 - `market_researcher`, which owns evidence taxonomy and cannot make creative or
   performance claims;
-- `plan_director`, which owns production planning after explicit selection;
+- `producer`, `retention_director`, and `story_editor`, which build production planning after explicit selection;
 - `publisher`, which packages a finished episode for upload.
 
 The strategist returns exactly one preview per supplied opportunity. Each preview

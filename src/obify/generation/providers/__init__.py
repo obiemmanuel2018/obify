@@ -18,8 +18,6 @@ _EXPORTS = {
     "FalImageProvider": "obify.generation.providers.fal",
     "FalImageProviderError": "obify.generation.providers.fal",
     "FalSdkImageClient": "obify.generation.providers.fal",
-    "OpenAIResponsesVisionClient": "obify.generation.providers.openai_vision",
-    "OpenAIVisionQualityReviewer": "obify.generation.providers.openai_vision",
 }
 
 

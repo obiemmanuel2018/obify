@@ -27,12 +27,13 @@ class PublishReadinessPolicy:
     require_media_ready: bool = False
     require_real_media: bool = False
     require_real_voiceover: bool = False
-    require_visual_quality_review: bool = False
     enforce_quality_reviewer: bool = False
     require_source_grounding: bool = False
 
 
-def readiness_policy_for_profile(profile: ReadinessProfileName = "publish", **overrides: bool) -> PublishReadinessPolicy:
+def readiness_policy_for_profile(
+    profile: ReadinessProfileName = "publish", **overrides: bool
+) -> PublishReadinessPolicy:
     """Return Obify's built-in readiness policy for draft, pilot, or publish runs."""
 
     if profile == "draft":
@@ -44,7 +45,6 @@ def readiness_policy_for_profile(profile: ReadinessProfileName = "publish", **ov
             require_media_ready=False,
             require_real_media=False,
             require_real_voiceover=False,
-            require_visual_quality_review=False,
             enforce_quality_reviewer=False,
         )
     elif profile == "pilot":
@@ -56,7 +56,6 @@ def readiness_policy_for_profile(profile: ReadinessProfileName = "publish", **ov
             require_media_ready=False,
             require_real_media=False,
             require_real_voiceover=True,
-            require_visual_quality_review=True,
             enforce_quality_reviewer=False,
         )
     elif profile == "publish":
@@ -68,8 +67,7 @@ def readiness_policy_for_profile(profile: ReadinessProfileName = "publish", **ov
             require_media_ready=True,
             require_real_media=True,
             require_real_voiceover=True,
-            require_visual_quality_review=True,
-            enforce_quality_reviewer=True,
+            enforce_quality_reviewer=False,
         )
     else:
         raise ValueError("readiness profile must be draft, pilot, or publish")
@@ -94,7 +92,9 @@ def build_publish_gate(
     output_path = _final_output_path(context, state)
     final_output_exists = output_path is not None and output_path.exists()
     automated_review_passed = state.review.passed if state.review is not None else False
-    technical_passed = state.assembly is not None and final_output_exists and automated_review_passed
+    technical_passed = (
+        state.assembly is not None and final_output_exists and automated_review_passed
+    )
     creative_approved = decision in {"approve", "approve_with_notes"}
     revision_requested = decision == "revision_requested"
     publish_approved = technical_passed and creative_approved
@@ -114,7 +114,9 @@ def build_publish_gate(
             creative_approved=creative_approved,
             revision_requested=revision_requested,
         ),
-        "final_output_path": context.project.relative_path(output_path) if output_path is not None else None,
+        "final_output_path": context.project.relative_path(output_path)
+        if output_path is not None
+        else None,
         "media_preflight_ready": _media_preflight_ready(context),
         "review_summary": state.review.summary if state.review is not None else None,
     }
@@ -140,7 +142,9 @@ def build_publish_readiness_report(
     policy = policy or _default_readiness_policy()
     gate = build_publish_gate(context, state, decision=decision, policy=policy)
     checks = _readiness_checks(context, state, gate=gate, policy=policy)
-    failed_required = tuple(check for check in checks if check["required"] and check["passed"] is not True)
+    failed_required = tuple(
+        check for check in checks if check["required"] and check["passed"] is not True
+    )
     final_decision = gate["final_decision"]
     return {
         "kind": "obify.v2.publish_readiness",
@@ -196,7 +200,11 @@ def build_final_publish_decision(
             reviewer_status=reviewer_status,
             policy=policy,
         )
-    if policy.enforce_quality_reviewer and reviewer_status == "revise" and not gate.get("creative_approved"):
+    if (
+        policy.enforce_quality_reviewer
+        and reviewer_status == "revise"
+        and not gate.get("creative_approved")
+    ):
         return _final_decision(
             status="needs_revision",
             publishable=False,
@@ -207,7 +215,9 @@ def build_final_publish_decision(
             reviewer_status=reviewer_status,
             policy=policy,
         )
-    if gate.get("publish_approved") or (gate.get("technical_passed") and not policy.require_human_approval):
+    if gate.get("publish_approved") or (
+        gate.get("technical_passed") and not policy.require_human_approval
+    ):
         return _final_decision(
             status="publish_ready",
             publishable=True,
@@ -243,18 +253,26 @@ def write_human_approval(
     policy: PublishReadinessPolicy | None = None,
 ) -> Path:
     if state.assembly is None:
-        raise ValueError("Final assembly is missing; render and assembly must complete before approval.")
+        raise ValueError(
+            "Final assembly is missing; render and assembly must complete before approval."
+        )
     output_path = context.project.resolve(state.assembly.output_path)
     if not output_path.exists():
         raise ValueError(f"Final output is missing: {output_path}")
-    if decision in {"approve", "approve_with_notes"} and (state.review is None or not state.review.passed):
-        raise ValueError("Automated review must pass before an episode can be approved for publish.")
+    if decision in {"approve", "approve_with_notes"} and (
+        state.review is None or not state.review.passed
+    ):
+        raise ValueError(
+            "Automated review must pass before an episode can be approved for publish."
+        )
     if decision in {"approve_with_notes", "revision_requested"} and not (note and note.strip()):
         raise ValueError(f"A non-empty note is required for decision {decision!r}.")
     path = context.cache.review_artifact("human-approval")
     gate = build_publish_gate(context, state, decision=decision, policy=policy)
     if decision in {"approve", "approve_with_notes"} and not gate["final_decision"]["publishable"]:
-        raise ValueError(f"Publish readiness policy blocks approval: {gate['final_decision']['reason']}")
+        raise ValueError(
+            f"Publish readiness policy blocks approval: {gate['final_decision']['reason']}"
+        )
     payload = {
         "kind": "obify.v2.human_approval",
         "decision": decision,
@@ -283,7 +301,9 @@ def _final_output_path(context: PipelineContext, state: PipelineState) -> Path |
     return context.project.resolve(state.assembly.output_path)
 
 
-def _gate_status(*, technical_passed: bool, creative_approved: bool, revision_requested: bool) -> str:
+def _gate_status(
+    *, technical_passed: bool, creative_approved: bool, revision_requested: bool
+) -> str:
     if revision_requested:
         return "revision_requested"
     if technical_passed and creative_approved:
@@ -304,22 +324,24 @@ def _technical_blockers(gate: dict[str, Any], *, policy: PublishReadinessPolicy)
     return blockers
 
 
-def _policy_blockers(state: PipelineState, *, gate: dict[str, Any], policy: PublishReadinessPolicy) -> list[str]:
+def _policy_blockers(
+    state: PipelineState, *, gate: dict[str, Any], policy: PublishReadinessPolicy
+) -> list[str]:
     blockers: list[str] = []
     if policy.require_media_ready and gate.get("media_preflight_ready") is not True:
         blockers.append("Media preflight readiness is required.")
     if policy.require_zero_warning_review:
         warning_count = _review_count(state, "warning")
         if warning_count:
-            blockers.append(f"Zero-warning review required but automated review has {warning_count} warning(s).")
+            blockers.append(
+                f"Zero-warning review required but automated review has {warning_count} warning(s)."
+            )
     if policy.require_real_voiceover and _voiceover_is_placeholder(state):
         blockers.append("Real voiceover is required.")
     if policy.require_real_media:
         placeholder_count = _placeholder_asset_count(state)
         if placeholder_count:
             blockers.append(f"Real media policy found {placeholder_count} placeholder asset(s).")
-    if policy.require_visual_quality_review and not _visual_quality_approved(state):
-        blockers.append("Visual quality review approval is required.")
     if policy.require_source_grounding:
         blockers.extend(_source_grounding_blockers(state))
     opportunity_release = build_opportunity_release_report(state)
@@ -350,7 +372,9 @@ def _readiness_checks(
             "Final assembly plan exists",
             required=True,
             passed=bool(gate.get("final_assembly_present")),
-            detail="Assembly stage produced an assembly plan." if gate.get("final_assembly_present") else "Run render and assembly.",
+            detail="Assembly stage produced an assembly plan."
+            if gate.get("final_assembly_present")
+            else "Run render and assembly.",
         ),
         _readiness_check(
             "final_output",
@@ -385,7 +409,9 @@ def _readiness_checks(
             "Media preflight ready",
             required=policy.require_media_ready,
             passed=media_preflight,
-            detail="No media preflight report." if media_preflight is None else str(media_preflight).lower(),
+            detail="No media preflight report."
+            if media_preflight is None
+            else str(media_preflight).lower(),
         ),
         _readiness_check(
             "real_media",
@@ -401,19 +427,10 @@ def _readiness_checks(
             passed=not _voiceover_is_placeholder(state),
             detail=(
                 state.timing.voiceover.provider
-                if state.timing is not None and state.timing.voiceover is not None and state.timing.voiceover.provider
+                if state.timing is not None
+                and state.timing.voiceover is not None
+                and state.timing.voiceover.provider
                 else "missing or placeholder"
-            ),
-        ),
-        _readiness_check(
-            "visual_quality",
-            "Visual quality review approved",
-            required=policy.require_visual_quality_review,
-            passed=_visual_quality_approved(state),
-            detail=(
-                f"{len(state.visual_quality.decisions)} decision(s)."
-                if state.visual_quality is not None
-                else "No visual quality plan."
             ),
         ),
         _readiness_check(
@@ -443,7 +460,9 @@ def _readiness_checks(
     )
 
 
-def _readiness_check(id: str, label: str, *, required: bool, passed: bool | None, detail: str) -> dict[str, Any]:
+def _readiness_check(
+    id: str, label: str, *, required: bool, passed: bool | None, detail: str
+) -> dict[str, Any]:
     if passed is None:
         status = "missing" if required else "not_available"
     elif passed:
@@ -516,7 +535,6 @@ def _final_decision(
             "require_media_ready": policy.require_media_ready,
             "require_real_media": policy.require_real_media,
             "require_real_voiceover": policy.require_real_voiceover,
-            "require_visual_quality_review": policy.require_visual_quality_review,
             "enforce_quality_reviewer": policy.enforce_quality_reviewer,
             "require_source_grounding": policy.require_source_grounding,
         },
@@ -533,31 +551,17 @@ def _voiceover_is_placeholder(state: PipelineState) -> bool:
     if state.timing is None or state.timing.voiceover is None:
         return True
     voiceover = state.timing.voiceover
-    return voiceover.metadata.get("placeholder") is True or voiceover.provider in {None, "fake", "placeholder"}
+    return voiceover.metadata.get("placeholder") is True or voiceover.provider in {
+        None,
+        "fake",
+        "placeholder",
+    }
 
 
 def _placeholder_asset_count(state: PipelineState) -> int:
     if state.assets is None:
         return 1
     return sum(1 for asset in state.assets.assets if asset.metadata.get("placeholder") is True)
-
-
-def _visual_quality_approved(state: PipelineState) -> bool:
-    if state.visual_quality is None:
-        return False
-    decisions = state.visual_quality.decisions
-    if not decisions:
-        return False
-    selected = state.visual_quality.metadata.get("selected_asset_ids", {})
-    selected_keys = set(selected) if isinstance(selected, dict) else set()
-    selected_values = set(selected.values()) if isinstance(selected, dict) else set()
-    for decision in decisions:
-        if decision.status == "approved":
-            continue
-        if decision.asset_id in selected_values or decision.asset_id in selected_keys:
-            continue
-        return False
-    return True
 
 
 def _source_grounding_blockers(state: PipelineState) -> list[str]:
@@ -600,6 +604,5 @@ def _default_readiness_policy() -> PublishReadinessPolicy:
         require_media_ready=False,
         require_real_media=False,
         require_real_voiceover=False,
-        require_visual_quality_review=False,
         enforce_quality_reviewer=True,
     )

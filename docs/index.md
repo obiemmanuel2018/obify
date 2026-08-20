@@ -33,8 +33,8 @@ Obify has one supported architecture: the V2 production pipeline.
 - [Real-channel acceptance repairs](71-real-channel-acceptance-repairs.md)
 - [Publisher packaging repair and acceptance](72-publisher-packaging-repair-and-acceptance.md)
 - [Evidence handoff cleanup and prepare readiness](73-evidence-handoff-cleanup-and-prepare-readiness.md)
-- [Creator pre-production approval checkpoint](74-creator-pre-production-approval-checkpoint.md)
-- [Production cost forecasting and budget guardrails](75-production-cost-forecasting-and-budget-guardrails.md)
+- [Automatic production gate](74-automatic-production-gate.md)
+- [Production cost forecasting](75-production-cost-forecasting.md)
 - [Niche angle discovery and channel creation](76-niche-angle-discovery-and-channel-creation.md)
 - [Web discovery and Tavily organization](77-web-discovery-and-tavily-organization.md)
 - [Owner YouTube OAuth](78-owner-youtube-oauth.md)
@@ -46,6 +46,7 @@ Obify has one supported architecture: the V2 production pipeline.
 - [Production channel pilot runbook](36-production-channel-pilot-runbook.md)
 - [Real channel release candidate runbook](39-real-channel-release-candidate-runbook.md)
 - [Character continuity](40-character-continuity.md)
+- [Visual production](41-visual-production.md)
 
 The runbook covers the supported FFmpeg layout renderer, recovery, review, and
 explicit human approval. Character continuity covers recurring audience

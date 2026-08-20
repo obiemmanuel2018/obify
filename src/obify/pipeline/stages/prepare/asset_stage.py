@@ -98,6 +98,13 @@ class DeterministicImageProvider:
                 "provider": self.name,
                 "placeholder": True,
                 "source_request_id": request.request_id,
+                "reference_model_used": bool(request.metadata.get("reference_images")),
+                "reference_image_count": len(
+                    tuple(request.metadata.get("reference_images") or ())
+                ),
+                "required_reference_images_delivered": tuple(
+                    request.metadata.get("required_reference_images") or ()
+                ),
             },
         )
 
@@ -125,6 +132,13 @@ class PlaceholderVideoProvider:
                 "provider": self.name,
                 "placeholder": True,
                 "source_request_id": request.request_id,
+                "reference_model_used": bool(request.metadata.get("reference_images")),
+                "reference_image_count": len(
+                    tuple(request.metadata.get("reference_images") or ())
+                ),
+                "required_reference_images_delivered": tuple(
+                    request.metadata.get("required_reference_images") or ()
+                ),
             },
         )
 
@@ -276,6 +290,13 @@ class PlaceholderAssetProvider:
                 "provider": self.name,
                 "placeholder": True,
                 "source_request_id": request.request_id,
+                "reference_model_used": bool(request.metadata.get("reference_images")),
+                "reference_image_count": len(
+                    tuple(request.metadata.get("reference_images") or ())
+                ),
+                "required_reference_images_delivered": tuple(
+                    request.metadata.get("required_reference_images") or ()
+                ),
             },
         )
 
@@ -297,17 +318,14 @@ class AssetStage:
         unavailable_asset_count = 0
         output_aspect_stale_asset_count = 0
         output_same_aspect_reused_asset_count = 0
-        sequence_stale_request_ids: set[str] = set()
         for asset in state.assets.assets:
             request = requests_by_id.get(asset.asset_id)
             if not _asset_ref_available(context, asset):
                 unavailable_asset_count += 1
                 continue
-            if not _asset_sequence_fingerprint_matches(request, asset):
-                sequence_stale_request_ids.add(asset.asset_id)
-                unavailable_asset_count += 1
-                continue
-            inspected = _inspect_image_asset(context, request, asset, allow_stale_output_aspect=True)
+            inspected = _inspect_image_asset(
+                context, request, asset, allow_stale_output_aspect=True
+            )
             if inspected is None:
                 output_aspect_stale_asset_count += 1
                 continue
@@ -345,9 +363,6 @@ class AssetStage:
             },
         )
         for index, request in enumerate(state.assets.requests, start=1):
-            request = _bind_sequence_handoff(
-                context, request, available_assets_by_id=available_assets_by_id
-            )
             executed_requests.append(request)
             if request.request_id in existing_ids:
                 _emit_asset_request_event(
@@ -373,7 +388,9 @@ class AssetStage:
                     action="blocked",
                     provider=self.provider.name,
                     decision=decision,
-                    reason=str(request.metadata.get("asset_decision_reason") or "blocked_by_asset_decision"),
+                    reason=str(
+                        request.metadata.get("asset_decision_reason") or "blocked_by_asset_decision"
+                    ),
                 )
                 continue
             output_path = _output_path(context, request, provider=self.provider)
@@ -394,11 +411,18 @@ class AssetStage:
                 cached_asset = (
                     None
                     if imported_asset is not None
-                    or request.request_id in sequence_stale_request_ids
                     else _cached_asset(context, request, output_path, provider=self.provider)
                 )
-                action = "import" if imported_asset is not None else "cache" if cached_asset is not None else "generate"
-                asset = imported_asset or cached_asset or self.provider.generate(request, output_path)
+                action = (
+                    "import"
+                    if imported_asset is not None
+                    else "cache"
+                    if cached_asset is not None
+                    else "generate"
+                )
+                asset = (
+                    imported_asset or cached_asset or self.provider.generate(request, output_path)
+                )
                 asset = _inspect_image_asset(context, request, asset)
             except Exception as exc:
                 _emit_asset_request_event(
@@ -414,7 +438,9 @@ class AssetStage:
                     error=exc,
                 )
                 raise
-            relative_asset = _relative_asset(context, _asset_with_decision(asset, decision, request))
+            relative_asset = _relative_asset(
+                context, _asset_with_decision(asset, decision, request)
+            )
             generated_assets.append(relative_asset)
             available_assets_by_id[request.request_id] = relative_asset
             _emit_asset_request_event(
@@ -449,23 +475,41 @@ class AssetStage:
                 **state.assets.metadata,
                 "asset_generation_stage": self.name,
                 "generated_asset_count": len(generated_assets),
-                "placeholder_asset_count": _placeholder_asset_count((*existing_assets, *generated_assets)),
-                "imported_asset_count": _imported_asset_count((*existing_assets, *generated_assets)),
-                "real_media_asset_count": _real_media_asset_count((*existing_assets, *generated_assets)),
-                "reused_cached_asset_count": sum(1 for asset in generated_assets if asset.metadata.get("cached")),
+                "placeholder_asset_count": _placeholder_asset_count(
+                    (*existing_assets, *generated_assets)
+                ),
+                "imported_asset_count": _imported_asset_count(
+                    (*existing_assets, *generated_assets)
+                ),
+                "real_media_asset_count": _real_media_asset_count(
+                    (*existing_assets, *generated_assets)
+                ),
+                "reused_cached_asset_count": sum(
+                    1 for asset in generated_assets if asset.metadata.get("cached")
+                ),
                 "stale_asset_ref_count": stale_asset_count,
                 "unavailable_asset_ref_count": unavailable_asset_count,
                 "output_same_aspect_reused_asset_count": output_same_aspect_reused_asset_count,
                 "output_aspect_stale_asset_count": output_aspect_stale_asset_count,
-                "sequence_stale_asset_count": len(sequence_stale_request_ids),
                 "blocked_asset_request_count": sum(
-                    1 for request in state.assets.requests if request.metadata.get("asset_decision_kind") == "blocked"
+                    1
+                    for request in state.assets.requests
+                    if request.metadata.get("asset_decision_kind") == "blocked"
                 ),
                 "asset_provider": self.provider.name,
                 **_provider_metadata(self.provider),
             },
         )
         updated = updated.with_assets(plan)
+        if stale_asset_count or generated_assets:
+            updated = replace(
+                updated,
+                motion=None,
+                render=None,
+                assembly=None,
+                review=None,
+                approval=None,
+            )
         if updated.publish_package is not None:
             publish_package = publish_package_with_thumbnail_assets(
                 context, updated.publish_package, plan.assets
@@ -552,7 +596,8 @@ def _asset_request_metadata(
         "source_path": request.metadata.get("source_path"),
         "source_hint": request.metadata.get("source_hint"),
         "reference_image_count": len(_request_reference_images(request)),
-        "visible_characters": request.metadata.get("visible_characters") or request.metadata.get("character_ids"),
+        "visible_characters": request.metadata.get("visible_characters")
+        or request.metadata.get("character_ids"),
         "prompt_preview": _prompt_preview(request.prompt),
     }
     if output_path is not None:
@@ -708,6 +753,7 @@ def _is_output_same_aspect_reuse(
     actual_size = (asset.width, asset.height)
     return actual_size != expected_size and _same_aspect(actual_size, expected_size)
 
+
 def _expected_output_image_size(
     context: PipelineContext,
     request: AssetRequest | None,
@@ -739,10 +785,18 @@ def _requires_output_image_size(request: AssetRequest | None, asset: AssetRef) -
     return request.kind == "image"
 
 
-def _output_path(context: PipelineContext, request: AssetRequest, *, provider: AssetProvider) -> Path:
+def _output_path(
+    context: PipelineContext, request: AssetRequest, *, provider: AssetProvider
+) -> Path:
     source = _import_source_path(request)
-    if request.metadata.get("asset_decision_kind") == "import" and source is not None and _source_supported_for_kind(source, request.kind):
-        return context.cache.asset_artifact(request.kind, f"{request.request_id}{source.suffix.lower()}")
+    if (
+        request.metadata.get("asset_decision_kind") == "import"
+        and source is not None
+        and _source_supported_for_kind(source, request.kind)
+    ):
+        return context.cache.asset_artifact(
+            request.kind, f"{request.request_id}{source.suffix.lower()}"
+        )
     suffix = provider.output_suffix(request)
     return context.cache.asset_artifact(request.kind, f"{request.request_id}{suffix}")
 
@@ -757,7 +811,11 @@ def _import_asset(
     if request.metadata.get("asset_decision_kind") != "import":
         return None
     source = _import_source_path(request)
-    if source is None or not source.exists() or not _source_supported_for_kind(source, request.kind):
+    if (
+        source is None
+        or not source.exists()
+        or not _source_supported_for_kind(source, request.kind)
+    ):
         return None
     output_path.parent.mkdir(parents=True, exist_ok=True)
     copy2(source, output_path)
@@ -807,6 +865,7 @@ def _cached_asset(
     )
     return _inspect_image_asset(context, request, asset, allow_stale_output_aspect=True)
 
+
 def _cached_output_is_placeholder(output_path: Path, *, provider: AssetProvider) -> bool:
     provider_name = getattr(provider, "name", "")
     if provider_name in {"placeholder", "deterministic_png", "placeholder_video"}:
@@ -837,66 +896,9 @@ def _asset_ref_available(context: PipelineContext, asset: AssetRef) -> bool:
     return path.exists() and path.stat().st_size > 0
 
 
-def _asset_sequence_fingerprint_matches(
-    request: AssetRequest | None, asset: AssetRef
+def _asset_satisfies_request(
+    context: PipelineContext, request: AssetRequest | None, asset: AssetRef
 ) -> bool:
-    if request is None:
-        return True
-    expected = request.metadata.get("sequence_fingerprint")
-    if not expected:
-        return True
-    return asset.metadata.get("sequence_fingerprint") == expected
-
-
-def _bind_sequence_handoff(
-    context: PipelineContext,
-    request: AssetRequest,
-    *,
-    available_assets_by_id: dict[str, AssetRef],
-) -> AssetRequest:
-    predecessor_id = request.metadata.get("sequence_predecessor_request_id")
-    if not isinstance(predecessor_id, str) or not predecessor_id.strip():
-        return request
-    predecessor = available_assets_by_id.get(predecessor_id)
-    if predecessor is None:
-        return replace(
-            request,
-            metadata={
-                **request.metadata,
-                "sequence_handoff_delivered": False,
-                "sequence_handoff_fallback_reason": "predecessor_asset_unavailable",
-            },
-        )
-    path = context.project.resolve(predecessor.path).as_posix()
-    base_references = request.metadata.get("reference_images") or ()
-    if isinstance(base_references, str):
-        base_references = (base_references,)
-    references = tuple(dict.fromkeys((
-        *(str(item) for item in base_references if str(item).strip()),
-        path,
-    )))
-    manifest = request.metadata.get("reference_manifest") or ()
-    if isinstance(manifest, str):
-        manifest = (manifest,)
-    sequence_manifest = (
-        f"Reference image {len(references)} -> previous approved frame from "
-        f"{predecessor_id}, sequence continuity only"
-    )
-    return replace(
-        request,
-        metadata={
-            **request.metadata,
-            "reference_images": references,
-            "sequence_reference_images": (path,),
-            "sequence_handoff_path": path,
-            "sequence_handoff_delivered": True,
-            "sequence_handoff_fallback_reason": None,
-            "reference_manifest": (*tuple(manifest), sequence_manifest),
-        },
-    )
-
-
-def _asset_satisfies_request(context: PipelineContext, request: AssetRequest | None, asset: AssetRef) -> bool:
     if request is None:
         return True
     required = request.metadata.get("required_reference_images")
@@ -910,10 +912,12 @@ def _asset_satisfies_request(context: PipelineContext, request: AssetRequest | N
     if reference_count <= 0:
         return True
     metadata = asset.metadata or {}
-    asset_reference_count = _int_value(metadata.get("reference_image_count") or metadata.get("reference_count"))
+    asset_reference_count = _int_value(
+        metadata.get("reference_image_count") or metadata.get("reference_count")
+    )
     if asset_reference_count < reference_count:
         return False
-    return metadata.get("reference_model_used") is True or metadata.get("character_reference_rule_applied") is True
+    return metadata.get("reference_model_used") is True
 
 
 def _request_reference_images(request: AssetRequest) -> tuple[str, ...]:
@@ -938,7 +942,9 @@ def _decisions_by_request(state: PipelineState) -> dict[str, object]:
     return {decision.request_id: decision for decision in state.asset_decisions.decisions}
 
 
-def _asset_with_decision(asset: AssetRef, decision: object | None, request: AssetRequest) -> AssetRef:
+def _asset_with_decision(
+    asset: AssetRef, decision: object | None, request: AssetRequest
+) -> AssetRef:
     metadata = dict(asset.metadata)
     metadata.update(
         {
@@ -994,23 +1000,6 @@ def _request_metadata_for_asset(request: AssetRequest) -> dict[str, object]:
         "composition_hints",
         "visual_anchor",
         "motion_style",
-        "sequence_id",
-        "sequence_type",
-        "sequence_confidence",
-        "sequence_execution_strategy",
-        "sequence_order",
-        "sequence_predecessor_clip_id",
-        "sequence_predecessor_request_id",
-        "sequence_handoff_required",
-        "sequence_handoff_path",
-        "sequence_handoff_delivered",
-        "sequence_handoff_fallback_reason",
-        "sequence_reference_images",
-        "sequence_fingerprint",
-        "sequence_start_state",
-        "sequence_end_state",
-        "sequence_action_delta",
-        "sequence_anchors",
     )
     return {key: request.metadata[key] for key in preserved_keys if key in request.metadata}
 

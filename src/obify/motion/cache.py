@@ -10,7 +10,7 @@ from obify.domain.motion import MotionProviderRequest, MotionProviderResult
 from obify.pipeline.context import PipelineContext
 
 
-MOTION_CACHE_SCHEMA_VERSION = 5
+MOTION_CACHE_SCHEMA_VERSION = 6
 
 
 def motion_request_fingerprint(context: PipelineContext, request: MotionProviderRequest) -> str:
@@ -100,13 +100,6 @@ def _cache_relevant_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
         "scene_id",
         "clip_start_sec",
         "clip_end_sec",
-        "sequence_id",
-        "sequence_execution_strategy",
-        "sequence_predecessor_clip_id",
-        "sequence_fingerprint",
-        "sequence_motion_handoff_delivered",
-        "sequence_motion_handoff_source_clip_id",
-        "sequence_motion_handoff_path",
     }
     return {key: value for key, value in metadata.items() if key in allowed}
 

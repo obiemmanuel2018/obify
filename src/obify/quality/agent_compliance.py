@@ -28,15 +28,30 @@ def build_agent_compliance_report(state: PipelineState) -> dict[str, Any]:
     risks = tuple(
         item for item in unique if item.get("compliance_status") != "instruction_compliant"
     )
+    alignment_problems = tuple(
+        item
+        for item in unique
+        if any(
+            isinstance(violation, dict)
+            and str(violation.get("requirement_id") or "").startswith("BRIEF-")
+            for violation in item.get("compliance_violations", ())
+        )
+    )
     return {
         "kind": "obify.v2.agent_compliance",
         "status": "advisory" if risks else "compliant",
         "audited_call_count": len(unique),
         "instruction_compliant_count": len(unique) - len(risks),
         "accepted_with_instruction_risk_count": len(risks),
+        "brief_aligned_count": len(unique) - len(alignment_problems),
+        "brief_alignment_problem_count": len(alignment_problems),
+        "brief_repair_attempt_count": sum(
+            item.get("compliance_repair_attempted") is True for item in unique
+        ),
         "non_blocking": True,
         "entries": tuple(unique),
         "unresolved_risks": risks,
+        "unresolved_alignment_problems": alignment_problems,
     }
 
 
@@ -75,6 +90,9 @@ def _collect(value: Any, entries: list[dict[str, Any]], *, path: str) -> None:
                             "compliance_repair_attempted",
                             "compliance_selected_candidate",
                             "compliance_candidates",
+                            "creative_brief_fingerprint",
+                            "creative_brief_applied_directive_ids",
+                            "creative_brief_decision_summary",
                         )
                         if key in value
                     },

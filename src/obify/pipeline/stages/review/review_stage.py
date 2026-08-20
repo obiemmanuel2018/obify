@@ -12,6 +12,7 @@ from obify.agents import (
 )
 from obify.domain import ReviewFinding, ReviewReport
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.creative_brief import creative_brief_for_role
 from obify.pipeline.stage_activity import emit_file_written, emit_stage_activity
 from obify.pipeline.stage_cache import STAGE_INPUT_ATTRS, state_attrs_stage_cache_fingerprint
 from obify.pipeline.state import PipelineState
@@ -260,6 +261,7 @@ class ReviewStage:
         result = self.agents.run(
             AgentInput(
                 role="quality_reviewer",
+                creative_brief=creative_brief_for_role(context, state, "quality_reviewer"),
                 task="Review the whole Obify production for creative quality and publishability.",
                 context=reviewer_context,
                 constraints=(
@@ -304,7 +306,6 @@ def _findings(
     _check_asset_decisions(state, findings)
     _check_assets(state, findings)
     _check_continuity(state, findings)
-    _check_visual_quality(state, findings)
     _check_render_jobs(state, findings)
     _check_assembly(state, findings)
     return findings
@@ -360,7 +361,6 @@ def _quality_reviewer_context(
             "issue_count": source_grounding_report.get("issue_count"),
             "issues": source_grounding_report.get("issues"),
         },
-        "visual_quality": state.visual_quality.metadata if state.visual_quality else {},
         "render": {
             "job_count": len(state.render.jobs) if state.render else 0,
             "statuses": tuple(job.status for job in state.render.jobs) if state.render else (),
@@ -855,46 +855,6 @@ def _check_continuity(state: PipelineState, findings: list[ReviewFinding]) -> No
                     fix_hint="Run continuity before asset generation.",
                 )
             )
-
-
-def _check_visual_quality(state: PipelineState, findings: list[ReviewFinding]) -> None:
-    if state.visual_quality is None:
-        return
-    selected_roots = _selected_visual_quality_roots(state)
-    for decision in state.visual_quality.decisions:
-        if decision.status == "approved":
-            continue
-        root_id = str(
-            decision.metadata.get("root_request_id") or decision.asset_id.split("--repair-", 1)[0]
-        )
-        if root_id in selected_roots:
-            continue
-        enforced = state.visual_quality.metadata.get("enforced") is True
-        severity = "error" if enforced and decision.status in {"blocked", "retry"} else "warning"
-        findings.append(
-            ReviewFinding(
-                severity=severity,
-                category="visual",
-                artifact_id=decision.asset_id,
-                message=f"Visual quality {decision.status}: {decision.reason}",
-                fix_hint=decision.repair_prompt
-                or "Review the visual against its brief before publishing.",
-            )
-        )
-
-
-def _selected_visual_quality_roots(state: PipelineState) -> set[str]:
-    if state.visual_quality is None:
-        return set()
-    selected = state.visual_quality.metadata.get("selected_asset_ids", {})
-    if not isinstance(selected, dict):
-        return set()
-    approved_ids = {
-        decision.asset_id
-        for decision in state.visual_quality.decisions
-        if decision.status == "approved"
-    }
-    return {str(root_id) for root_id, asset_id in selected.items() if str(asset_id) in approved_ids}
 
 
 def _check_render_jobs(state: PipelineState, findings: list[ReviewFinding]) -> None:

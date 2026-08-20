@@ -19,13 +19,18 @@ from obify.domain import (
     EpisodeStrategyBrief,
     PublishChapter,
     PublishPackage,
+    ThumbnailArtDirection,
     ThumbnailConcept,
     UploadChecklistItem,
 )
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.creative_brief import creative_brief_for_role
 from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.state import PipelineState
-from obify.quality.thumbnails import write_thumbnail_contact_sheet
+from obify.quality.thumbnails import (
+    write_thumbnail_contact_sheet,
+    write_thumbnail_mobile_preview,
+)
 from obify.pipeline.strategy_handoff import (
     episode_strategy_from_state,
     episode_strategy_payload,
@@ -55,6 +60,14 @@ PACKAGING_PSYCHOLOGY_ANGLES = (
     "relief_promise",
     "mistake_correction",
     "unfinished_question",
+)
+THUMBNAIL_VISUAL_STRATEGIES = (
+    "reaction_evidence",
+    "contradiction",
+    "mechanism",
+    "object",
+    "transformation",
+    "unanswered_evidence",
 )
 GENERIC_THUMBNAIL_OVERLAYS = {
     "WHAT HAPPENED",
@@ -372,6 +385,8 @@ def write_publish_handoff(
     thumbnail_path = _copy_selected_thumbnail(context, package, upload_dir)
     contact_sheet_path = write_thumbnail_contact_sheet(context, package.thumbnail_candidates)
     variant_paths = _write_packaging_variants(context, package, upload_dir)
+    report_path = _write_packaging_report(context, package, upload_dir, variant_paths)
+    experiment_path = _write_packaging_experiment(context, package, upload_dir)
     thumbnail_relative = (
         context.project.relative_path(thumbnail_path) if thumbnail_path is not None else None
     )
@@ -381,6 +396,8 @@ def write_publish_handoff(
             **package.metadata,
             "thumbnail_contact_sheet_path": context.project.relative_path(contact_sheet_path) if contact_sheet_path is not None else None,
             "packaging_variant_paths": tuple(variant_paths),
+            "packaging_report_path": context.project.relative_path(report_path),
+            "packaging_experiment_path": context.project.relative_path(experiment_path),
         },
     )
     markdown_path = upload_dir / "publish.md"
@@ -397,6 +414,15 @@ def write_publish_handoff(
         ),
     )
     return markdown_path, upload_handoff_path, thumbnail_path
+def _mobile_preview_enabled(context: PipelineContext) -> bool:
+    publish = context.settings.get("publish")
+    publish = publish if isinstance(publish, dict) else {}
+    style = publish.get("thumbnail_style")
+    style = style if isinstance(style, dict) else {}
+    value = style.get("mobile_preview", True)
+    return value if isinstance(value, bool) else True
+
+
 
 
 def _write_packaging_variants(
@@ -419,6 +445,12 @@ def _write_packaging_variants(
         image_path = variant_dir / "thumbnail.png"
         shutil.copyfile(source, image_path)
         manifest_path = variant_dir / "package.json"
+        mobile_path = variant_dir / "mobile-preview.png"
+        mobile_preview = (
+            write_thumbnail_mobile_preview(source, mobile_path)
+            if _mobile_preview_enabled(context)
+            else None
+        )
         context.manifests.write_json(
             manifest_path,
             {
@@ -426,6 +458,9 @@ def _write_packaging_variants(
                 "selected": candidate.selected,
                 "status": candidate.status,
                 "title": candidate.title,
+                "mobile_preview_path": (
+                    context.project.relative_path(mobile_preview) if mobile_preview else None
+                ),
                 "thumbnail_path": context.project.relative_path(image_path),
                 "thumbnail": asdict(candidate.thumbnail),
                 "description_angle": candidate.viewer_promise,
@@ -441,6 +476,124 @@ def _write_packaging_variants(
         paths.append(context.project.relative_path(manifest_path))
     return tuple(paths)
 
+
+def _write_packaging_report(
+    context: PipelineContext,
+    package: PublishPackage,
+    upload_dir: Path,
+    variant_paths: tuple[str, ...],
+) -> Path:
+    selected = next(
+        (candidate for candidate in package.packaging_candidates if candidate.selected),
+        package.packaging_candidates[0] if package.packaging_candidates else None,
+    )
+    risk = str(package.metadata.get("packaging_ctr_risk") or "medium")
+    review_available = package.metadata.get("packaging_visual_review_completed") is True
+    recommendations = tuple(package.metadata.get("packaging_repair_recommendations") or ())
+    if not recommendations and selected is not None:
+        recommendations = selected.findings
+    if not recommendations and not review_available:
+        recommendations = ("Review all finalists at 320x180 before publishing.",)
+    path = upload_dir / "packaging-report.json"
+    context.manifests.write_json(
+        path,
+        {
+            "kind": "obify.v2.packaging_report",
+            "selected_candidate_id": selected.candidate_id if selected else None,
+            "selected_title": selected.title if selected else package.title,
+            "ctr_risk": risk,
+            "high_ctr_risk": risk == "high",
+            "visual_review_available": review_available,
+            "visual_review_status": package.metadata.get(
+                "packaging_visual_review_status", "unavailable"
+            ),
+            "quality_policy": package.metadata.get("packaging_quality_policy", "warn"),
+            "recommended_creator_action": (
+                "Repair the listed weaknesses before deployment."
+                if risk == "high"
+                else "Review mobile previews, then deploy one variable at a time."
+            ),
+            "repair_recommendations": recommendations,
+            "variant_paths": variant_paths,
+            "candidates": [asdict(candidate) for candidate in package.packaging_candidates],
+            "thumbnail_quality_report": package.metadata.get("thumbnail_quality_report"),
+        },
+    )
+    return path
+
+
+def _write_packaging_experiment(
+    context: PipelineContext, package: PublishPackage, upload_dir: Path
+) -> Path:
+    selected = next(
+        (candidate for candidate in package.packaging_candidates if candidate.selected),
+        package.packaging_candidates[0] if package.packaging_candidates else None,
+    )
+    alternates = tuple(
+        candidate
+        for candidate in package.packaging_candidates
+        if selected is not None and candidate.candidate_id != selected.candidate_id
+    )
+    title_variant = alternates[0] if alternates else None
+    thumbnail_variant = alternates[1] if len(alternates) > 1 else title_variant
+    path = upload_dir / "experiment-manifest.json"
+    context.manifests.write_json(
+        path,
+        {
+            "kind": "obify.v2.packaging_experiment",
+            "video_id": package.episode_id,
+            "category": "packaging",
+            "status": "planned",
+            "expected_direction": "increase",
+            "hypothesis": "A clearer complementary title-thumbnail pair will increase CTR.",
+            "deployment_status": "creator_controlled",
+            "primary_metric": "impressions_ctr",
+            "analytics_connected": False,
+            "baseline": {
+                "candidate_id": selected.candidate_id if selected else None,
+                "title": selected.title if selected else package.title,
+                "thumbnail_concept_id": (
+                    selected.thumbnail.concept_id if selected is not None else None
+                ),
+            },
+            "variants": (
+                {
+                    "variant_id": "title-only",
+                    "changed_variable": "title",
+                    "kind": "title",
+                    "value": title_variant.title if title_variant else "",
+                    "title": title_variant.title if title_variant else None,
+                    "thumbnail_concept_id": (
+                        selected.thumbnail.concept_id if selected is not None else None
+                    ),
+                    "ctr_hypothesis": (
+                        title_variant.click_question if title_variant else "No compatible variant"
+                    ),
+                    "deployed": False,
+                },
+                {
+                    "variant_id": "thumbnail-only",
+                    "changed_variable": "thumbnail",
+                    "title": selected.title if selected is not None else package.title,
+                    "kind": "thumbnail",
+                    "value": thumbnail_variant.thumbnail.concept_id if thumbnail_variant else "",
+                    "thumbnail_concept_id": (
+                        thumbnail_variant.thumbnail.concept_id
+                        if thumbnail_variant is not None
+                        else None
+                    ),
+                    "ctr_hypothesis": (
+                        thumbnail_variant.click_trigger
+                        if thumbnail_variant is not None
+                        else "No compatible variant"
+                    ),
+                    "deployed": False,
+                },
+            ),
+        },
+    )
+    return path
+
 def _publish_package_ready(
     package: PublishPackage, upload_thumbnail_path: str | None
 ) -> bool:
@@ -454,8 +607,6 @@ def _publish_package_ready(
         return False
     report = package.metadata.get("thumbnail_quality_report")
     if not isinstance(report, dict) or not report.get("candidates"):
-        return False
-    if package.metadata.get("packaging_visual_review_completed") is not True:
         return False
     if package.metadata.get("publisher_final_quality_ready") is False:
         return False
@@ -880,6 +1031,7 @@ def _publisher_agent_input(
         }
     return AgentInput(
         role="publisher",
+        creative_brief=creative_brief_for_role(context, state, "publisher"),
         task=task,
         context=agent_context,
         prior_intent=prior_intent or asdict(package),
@@ -888,6 +1040,9 @@ def _publisher_agent_input(
             "return exactly 12 complete packaging_candidates spanning human pressure, contradiction, hidden mechanism, dangerous object, transformation, and unanswered evidence",
             "treat the working title as one candidate rather than the default winner",
             "each packaging candidate must carry explicit claim support and an inseparable title-thumbnail relationship",
+            "each candidate must state title_message, thumbnail_message, click_question, personal_stakes, and complete art_direction",
+            "spread candidates across reaction plus evidence, contradiction, mechanism, object, transformation, and unanswered evidence layouts",
+            "front-load a concrete subject, outcome, number, or pressure in every title",
             "return viewer_promise, psychology_angle, click_trigger, title_thumbnail_pairing, ctr_risk, and ctr_risk_reason for audit metadata",
             "write public-facing copy for the viewer, not internal production notes",
             "act as a packaging psychologist: make the target viewer feel personally recognized without misleading them",
@@ -895,7 +1050,8 @@ def _publisher_agent_input(
             "lead with the viewer's lived tension, question, mistake, or surprise",
             "when episode_strategy is supplied, preserve its title direction, thumbnail relationship, click trigger, viewer promise, payoff, and truth constraints",
             "do not invent facts, sources, scenes, or visual moments",
-            "keep title under 100 characters unless the channel context strongly requires otherwise",
+            "prefer long-form titles at 60 characters or fewer",
+            "never exceed the YouTube title maximum of 100 characters",
             f"return exactly {thumbnail_concept_target} distinct thumbnail concepts for the configured thumbnail candidate count",
             "make thumbnail overlay text short enough to read on mobile",
             "pair each thumbnail overlay with the title; never return truncated overlay fragments",
@@ -1973,7 +2129,52 @@ def _apply_publisher_intent(
     )
 
 
+def _thumbnail_art_direction(
+    value: Any,
+    *,
+    visual_direction: str,
+    source_hint: str | None,
+    rationale: str | None,
+    index: int,
+) -> ThumbnailArtDirection:
+    raw = value if isinstance(value, Mapping) else {}
+    strategy = _clean_text(raw.get("visual_strategy") or "")
+    if strategy not in THUMBNAIL_VISUAL_STRATEGIES:
+        strategy = THUMBNAIL_VISUAL_STRATEGIES[(index - 1) % len(THUMBNAIL_VISUAL_STRATEGIES)]
+    zone = _clean_text(raw.get("text_safe_zone") or "left").lower()
+    if zone not in {"left", "right", "top", "bottom", "none"}:
+        zone = "left"
+    device = _clean_text(raw.get("graphic_device") or "auto").lower()
+    if device not in {
+        "auto", "none", "arrow", "circle", "underline", "highlight", "divider"
+    }:
+        device = "auto"
+    composition = _clean_text(raw.get("composition") or "")
+    if not composition:
+        composition = {
+            "reaction_evidence": "Expressive subject paired with one concrete proof object.",
+            "contradiction": "Split composition showing two visibly conflicting realities.",
+            "mechanism": "Clear subject with a simple cause-and-effect visual path.",
+            "object": "Dramatic close-up of one evidence-backed object.",
+            "transformation": "Before-and-after composition with an obvious state change.",
+            "unanswered_evidence": "One unexplained evidence object isolated as the focal point.",
+        }[strategy]
+    return ThumbnailArtDirection(
+        visual_strategy=strategy,
+        primary_subject=_clean_text(raw.get("primary_subject") or visual_direction),
+        emotional_read=_clean_text(
+            raw.get("emotional_read") or rationale or "Immediate curiosity and personal stakes."
+        ),
+        supporting_proof=_clean_optional(raw.get("supporting_proof")) or source_hint,
+        composition=composition,
+        text_safe_zone=zone,
+        graphic_device=device,
+        evidence_anchor=_clean_text(raw.get("evidence_anchor") or source_hint or rationale or ""),
+    )
+
+
 def _agent_thumbnail_concepts(
+
     value: Any,
     *,
     title: str,
@@ -1989,6 +2190,17 @@ def _agent_thumbnail_concepts(
     def add_concept(concept: ThumbnailConcept) -> None:
         if len(concepts) >= target_count:
             return
+        if concept.art_direction is None:
+            concept = replace(
+                concept,
+                art_direction=_thumbnail_art_direction(
+                    None,
+                    visual_direction=concept.visual_direction,
+                    source_hint=concept.source_hint,
+                    rationale=concept.rationale,
+                    index=len(concepts) + 1,
+                ),
+            )
         if _blocking_thumbnail_findings(_thumbnail_quality_findings((concept,), title=title)):
             return
         key = f"{_normalized_overlay(concept.overlay_text).casefold()}|{_clean_text(concept.visual_direction).casefold()}"
@@ -2018,6 +2230,13 @@ def _agent_thumbnail_concepts(
                     visual_direction=visual_direction,
                     source_hint=_clean_optional(item.get("source_hint")),
                     rationale=_clean_optional(item.get("rationale")),
+                    art_direction=_thumbnail_art_direction(
+                        item.get("art_direction"),
+                        visual_direction=visual_direction,
+                        source_hint=_clean_optional(item.get("source_hint")),
+                        rationale=_clean_optional(item.get("rationale")),
+                        index=index,
+                    ),
                 )
             )
 

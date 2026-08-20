@@ -12,6 +12,7 @@ from obify.agents import (
     AgentInput,
     CreativeAgent,
     agent_trace_metadata,
+    build_agent_creative_brief,
     validated_intent,
 )
 from obify.agents.runtime import DEFAULT_AGENT_TIMEOUT_SEC, run_agent_with_timeout
@@ -43,6 +44,7 @@ class NicheDiscoveryOptions:
     queries_per_angle: int = 2
     generated_at: str = ""
     agent_timeout_sec: float = DEFAULT_AGENT_TIMEOUT_SEC
+    role_direction: str | None = None
 
     def __post_init__(self) -> None:
         if not 3 <= self.candidate_count <= 8:
@@ -67,6 +69,7 @@ def generate_niche_angles(
         agent,
         AgentInput(
             role="niche_strategist",
+            creative_brief=_niche_creative_brief(brief, options.role_direction),
             task=(
                 "Generate distinct, sustainable YouTube channel angle hypotheses for the "
                 "creator brief. This is candidate generation, not market validation."
@@ -180,6 +183,7 @@ def review_niche_evidence(
         agent,
         AgentInput(
             role="niche_strategist",
+            creative_brief=_niche_creative_brief(draft.brief, None),
             task=(
                 "Review the exact supplied niche angles against their source-linked public "
                 "YouTube records. Recommend the strongest strategic channel concept only when "
@@ -445,3 +449,17 @@ def _run_id(
         separators=(",", ":"),
     )
     return "niche-run-" + hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
+
+
+def _niche_creative_brief(brief: NicheDiscoveryBrief, role_direction: str | None):
+    return build_agent_creative_brief(
+        role="niche_strategist",
+        channel={
+            "promise": brief.interest,
+            "target_audience": brief.audience,
+            "content_pillars": (brief.interest,),
+            "exclusions": brief.constraints,
+        },
+        channel_role_direction=role_direction,
+        provenance={"source": "niche_discovery_brief"},
+    )

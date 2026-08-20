@@ -22,7 +22,6 @@ REQUIRED_PROOF_PLAN_ARTIFACTS: tuple[str, ...] = (
     "continuity-plan.json",
     "asset-decision-plan.json",
     "asset-plan.json",
-    "visual-quality-plan.json",
     "render-plan.json",
     "assembly-plan.json",
     "review-report.json",
@@ -132,7 +131,6 @@ def evaluate_proof_video_gate(
     _append_review_findings(findings, state)
     _append_voiceover_timing_findings(findings, state)
     _append_visual_media_findings(findings, state)
-    _append_visual_quality_findings(findings, state)
     _append_audio_mix_findings(findings, state)
     source_grounding = _source_grounding_summary(state)
     _append_source_grounding_findings(findings, source_grounding)
@@ -162,7 +160,6 @@ def evaluate_proof_video_gate(
     error_count = sum(1 for finding in findings if finding.severity == "error")
     relative_final = context.project.relative_path(final_output_path) if final_output_path is not None else None
     media_summary = _media_summary(state)
-    visual_quality = _visual_quality_summary(state)
     audio_mix = _audio_mix_summary(state)
     voiceover = _voiceover_summary(state)
     return ProofVideoGateReport(
@@ -179,7 +176,6 @@ def evaluate_proof_video_gate(
             "approval_present": approval is not None,
             "voiceover": voiceover,
             "media": media_summary,
-            "visual_quality": visual_quality,
             "audio_mix": audio_mix,
             "source_grounding": source_grounding,
         },
@@ -286,38 +282,6 @@ def _append_visual_media_findings(findings: list[ProofGateFinding], state: Pipel
         )
 
 
-def _append_visual_quality_findings(findings: list[ProofGateFinding], state: PipelineState | None) -> None:
-    summary = _visual_quality_summary(state)
-    if not summary["present"]:
-        findings.append(
-            ProofGateFinding(
-                severity="error",
-                artifact="cache/plans/visual-quality-plan.json",
-                message="Proof visual quality review is missing.",
-                fix_hint="Run visual quality review before creator approval.",
-            )
-        )
-        return
-    if summary["decision_count"] <= 0:
-        findings.append(
-            ProofGateFinding(
-                severity="error",
-                artifact="cache/plans/visual-quality-plan.json",
-                message="Proof visual quality review has no decisions.",
-                fix_hint="Review generated/imported visuals before proof approval.",
-            )
-        )
-    if summary["unapproved_count"] > 0:
-        findings.append(
-            ProofGateFinding(
-                severity="error",
-                artifact="cache/plans/visual-quality-plan.json",
-                message=f"Proof has {summary['unapproved_count']} visual quality decision(s) not approved.",
-                fix_hint="Repair, replace, or approve the affected visuals before proof approval.",
-            )
-        )
-
-
 def _append_audio_mix_findings(findings: list[ProofGateFinding], state: PipelineState | None) -> None:
     summary = _audio_mix_summary(state)
     if summary["status"] != "mixed":
@@ -390,20 +354,6 @@ def _media_summary(state: PipelineState | None) -> dict[str, Any]:
         "cached_visual_asset_count": cached_count,
         "generated_visual_asset_count": generated_count,
         "real_visual_asset_count": len(visual_assets) - placeholder_count,
-    }
-
-
-def _visual_quality_summary(state: PipelineState | None) -> dict[str, Any]:
-    if state is None or state.visual_quality is None:
-        return {"present": False, "decision_count": 0, "approved_count": 0, "unapproved_count": 0}
-    decisions = state.visual_quality.decisions
-    approved_count = sum(1 for decision in decisions if decision.status == "approved")
-    return {
-        "present": True,
-        "decision_count": len(decisions),
-        "approved_count": approved_count,
-        "unapproved_count": len(decisions) - approved_count,
-        "reviewer": state.visual_quality.metadata.get("reviewer"),
     }
 
 

@@ -24,7 +24,11 @@ from obify.domain import (
     ScriptPlan,
     ScriptSegment,
 )
-from obify.pipeline.creative_brief import promise_alignment_metadata, promise_alignment_payload
+from obify.pipeline.creative_brief import (
+    creative_brief_for_role,
+    promise_alignment_metadata,
+    promise_alignment_payload,
+)
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 from obify.pipeline.strategy_handoff import (
@@ -74,7 +78,11 @@ class ScriptStage:
         )
         script = ScriptPlan(
             title=episode.title,
-            synopsis=editorial.premise if editorial is not None else episode.source_prompt,
+            synopsis=_audience_synopsis(
+                editorial.premise if editorial is not None else episode.source_prompt,
+                episode=episode,
+                segments=segments,
+            ),
             segments=segments,
             metadata={
                 "source": "editorial"
@@ -116,6 +124,7 @@ class ScriptStage:
             context,
             AgentInput(
                 role="scene_writer",
+                creative_brief=creative_brief_for_role(context, state, "scene_writer"),
                 task="Create a clean YouTube-first spoken script for one Obify episode.",
                 context={
                     "episode": episode,
@@ -214,6 +223,7 @@ class ScriptStage:
             context,
             AgentInput(
                 role="scene_writer",
+                creative_brief=creative_brief_for_role(context, state, "scene_writer"),
                 task="Revise the overlong script into a tighter source-grounded script that fits the target duration.",
                 context={
                     "episode": episode,
@@ -671,12 +681,10 @@ def _script_from_intent(
         )
     return ScriptPlan(
         title=_string_or_none(intent.get("title")) or episode.title,
-        synopsis=_string_or_none(intent.get("synopsis"))
-        or (state.editorial.premise if state.editorial else None)
-        or (
-            state.production_brief.premise
-            if state.production_brief is not None
-            else None
+        synopsis=_audience_synopsis(
+            intent.get("synopsis"),
+            episode=episode,
+            segments=segments,
         ),
         segments=segments,
         metadata={
@@ -736,7 +744,11 @@ def _with_script_retention_metadata(
         )
     segments: list[ScriptSegment] = []
     for index, segment in enumerate(script.segments):
-        retention_beat = retention_beats[min(index, len(retention_beats) - 1)]
+        beat_index = min(
+            index * len(retention_beats) // len(script.segments),
+            len(retention_beats) - 1,
+        )
+        retention_beat = retention_beats[beat_index]
         metadata = dict(segment.metadata)
         metadata.setdefault("retention_role", retention_beat.role)
         metadata.setdefault("viewer_question", retention_beat.viewer_question)
@@ -1103,6 +1115,35 @@ def _string_or_none(value: Any) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
+
+
+def _audience_synopsis(
+    value: object,
+    *,
+    episode: EpisodePlan,
+    segments: tuple[ScriptSegment, ...],
+) -> str:
+    candidate = _string_or_none(value)
+    if candidate and not _looks_like_production_prompt(candidate):
+        return candidate
+    narration = " ".join(segment.text.strip() for segment in segments[:2] if segment.text.strip())
+    if len(narration) > 420:
+        narration = narration[:420].rsplit(" ", 1)[0].rstrip(" ,;:-") + "."
+    return narration or episode.title
+
+
+def _looks_like_production_prompt(value: str) -> bool:
+    normalized = value.lstrip("\ufeff").lower()
+    return any(
+        marker in normalized
+        for marker in (
+            "# ",
+            "create a ",
+            "central question:",
+            "cold open:",
+            "visual direction:",
+        )
+    )
 
 
 def _float_or_none(value: Any) -> float | None:

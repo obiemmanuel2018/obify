@@ -92,9 +92,7 @@ def test_load_channel_memory_explains_yaml_colon_in_text_list(tmp_path: Path) ->
         {
             "schema_version": 1,
             "channel_promise": "Explain hidden household costs.",
-            "packaging_principles": [
-                {"Lead with a concrete money moment": "payday or rent"}
-            ],
+            "packaging_principles": [{"Lead with a concrete money moment": "payday or rent"}],
         },
     )
 
@@ -206,11 +204,14 @@ def test_channel_strategy_stage_accepts_episode_selection_override(tmp_path: Pat
 
 
 def test_production_pipeline_places_channel_strategy_before_creative_planning() -> None:
-    names = tuple(stage.name for stage in build_production_stages(ProductionPipelineOptions()))
+    stages = build_production_stages(ProductionPipelineOptions())
+    names = tuple(stage.name for stage in stages)
+    foundation = next(stage for stage in stages if stage.name == "plan_foundation")
+    internal_names = tuple(step.name for step in foundation.steps)
 
-    assert names.index("research") < names.index("channel_strategy")
-    assert names.index("channel_strategy") < names.index("planning_bundle")
-    assert names.index("channel_strategy") < names.index("production_brief")
+    assert names.index("plan_foundation") < names.index("story")
+    assert internal_names.index("channel_strategy") < internal_names.index("production_brief")
+    assert internal_names.index("production_brief") < internal_names.index("brief_research")
 
 
 def test_v2_project_settings_passes_intelligence_without_scaffold_requirement(

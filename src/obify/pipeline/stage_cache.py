@@ -12,10 +12,9 @@ from obify.pipeline.persistence import PipelineRehydrationError, load_state_from
 from obify.pipeline.state import PipelineState
 
 
-STAGE_CACHE_SCHEMA_VERSION = 1
+STAGE_CACHE_SCHEMA_VERSION = 2
 
 STAGE_OUTPUT_ATTRS: dict[str, tuple[str, ...]] = {
-    "planning_bundle": ("episode", "production_brief", "retention", "editorial"),
     "production_brief": ("production_brief",),
     "retention": ("retention",),
     "editorial": ("episode", "editorial"),
@@ -23,13 +22,10 @@ STAGE_OUTPUT_ATTRS: dict[str, tuple[str, ...]] = {
     "script_quality": ("script",),
     "voiceover_direction": ("script", "voiceover_chunks"),
     "character_planning": ("character_plan",),
-    "sequence_direction": ("sequence_plan",),
-    "visual_quality": ("visual_quality",),
     "review": ("review",),
 }
 
 STAGE_PRIMARY_ATTR: dict[str, str] = {
-    "planning_bundle": "editorial",
     "production_brief": "production_brief",
     "retention": "retention",
     "editorial": "editorial",
@@ -37,20 +33,16 @@ STAGE_PRIMARY_ATTR: dict[str, str] = {
     "script_quality": "script",
     "voiceover_direction": "voiceover_chunks",
     "character_planning": "character_plan",
-    "sequence_direction": "sequence_plan",
-    "visual_quality": "visual_quality",
     "review": "review",
 }
 
 STAGE_INPUT_ATTRS: dict[str, tuple[str, ...]] = {
-    "planning_bundle": ("research",),
     "production_brief": ("research",),
     "retention": ("episode", "production_brief", "research"),
     "editorial": ("production_brief", "research", "retention"),
     "script": ("episode", "production_brief", "research", "retention", "editorial"),
     "script_quality": ("script",),
     "voiceover_direction": ("script",),
-    "visual_quality": ("assets",),
     "review": (
         "episode",
         "production_brief",
@@ -61,10 +53,10 @@ STAGE_INPUT_ATTRS: dict[str, tuple[str, ...]] = {
         "timing",
         "voiceover_alignment",
         "clips",
+        "visual_plan",
         "asset_decisions",
         "assets",
         "continuity",
-        "visual_quality",
         "render",
         "assembly",
         "publish_package",
@@ -117,6 +109,7 @@ def state_attrs_stage_cache_fingerprint(
         "episode_id": context.episode_id,
         "settings": context.settings,
         "extra": extra or {},
+        "agent_creative_brief": _creative_brief_fingerprints(state),
         "inputs": {
             attr: getattr(state, attr) for attr in input_attrs if getattr(state, attr) is not None
         },
@@ -212,6 +205,7 @@ def asset_request_stage_cache_fingerprint(
         "agent_runtime": compliance_runtime_fingerprint(),
         "episode_id": context.episode_id,
         "settings": _asset_request_cache_settings(context.settings, stage_name),
+        "agent_creative_brief": _creative_brief_fingerprints(state),
         "inputs": {
             attr: getattr(state, attr) for attr in input_attrs if getattr(state, attr) is not None
         },
@@ -285,6 +279,18 @@ def _nested_setting(settings: dict[str, Any], path: tuple[str, ...]) -> Any:
             return None
         value = value.get(key)
     return value
+
+
+def _creative_brief_fingerprints(state: PipelineState) -> dict[str, str]:
+    artifact = state.artifacts.get("agent_creative_brief")
+    roles = artifact.get("roles") if isinstance(artifact, dict) else None
+    if not isinstance(roles, dict):
+        return {}
+    return {
+        str(role): str(value.get("fingerprint"))
+        for role, value in roles.items()
+        if isinstance(value, dict) and value.get("fingerprint")
+    }
 
 
 def cached_asset_requests_for_stage(
@@ -419,10 +425,6 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_voiceover_chunks(value)
     if attr == "character_plan":
         return state.with_character_plan(value)
-    if attr == "sequence_plan":
-        return state.with_sequence_plan(value)
-    if attr == "visual_quality":
-        return state.with_visual_quality(value)
     if attr == "review":
         return state.with_review(value)
     raise ValueError(f"Unsupported cached stage output attr {attr!r}.")

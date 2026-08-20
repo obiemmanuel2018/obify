@@ -8,21 +8,15 @@ AgentRole = Literal[
     "niche_strategist",
     "market_researcher",
     "opportunity_strategist",
-    "plan_director",
     "producer",
     "story_editor",
     "retention_director",
     "scene_writer",
     "voice_director",
-    "creative_director",
     "visual_director",
     "character_director",
-    "continuity_reviewer",
-    "sequence_director",
-    "sequence_reviewer",
     "motion_director",
     "sound_director",
-    "timing_director",
     "quality_reviewer",
     "publisher",
     "packaging_reviewer",
@@ -33,18 +27,13 @@ MODEL_BACKED_AGENT_ROLES: frozenset[AgentRole] = frozenset(
         "niche_strategist",
         "market_researcher",
         "opportunity_strategist",
-        "plan_director",
         "producer",
         "story_editor",
         "retention_director",
         "scene_writer",
         "voice_director",
-        "creative_director",
         "visual_director",
         "character_director",
-        "continuity_reviewer",
-        "sequence_director",
-        "sequence_reviewer",
         "motion_director",
         "sound_director",
         "quality_reviewer",
@@ -54,6 +43,35 @@ MODEL_BACKED_AGENT_ROLES: frozenset[AgentRole] = frozenset(
 )
 AgentMessageLevel = Literal["info", "warning", "error"]
 AgentMediaKind = Literal["image"]
+
+
+@dataclass(frozen=True)
+class AgentCreativeDirective:
+    """One traceable creative requirement supplied to a model-backed role."""
+
+    directive_id: str
+    source: str
+    text: str
+    required: bool = True
+
+
+@dataclass(frozen=True)
+class AgentCreativeBrief:
+    """Bounded, role-specific creative direction for one agent call."""
+
+    schema_version: int
+    role: AgentRole
+    channel: dict[str, Any] = field(default_factory=dict)
+    episode: dict[str, Any] = field(default_factory=dict)
+    strategy: dict[str, Any] = field(default_factory=dict)
+    lessons: dict[str, Any] = field(default_factory=dict)
+    directives: tuple[AgentCreativeDirective, ...] = ()
+    provenance: dict[str, Any] = field(default_factory=dict)
+    fingerprint: str = ""
+
+    @property
+    def required_directive_ids(self) -> tuple[str, ...]:
+        return tuple(item.directive_id for item in self.directives if item.required)
 
 
 @dataclass(frozen=True)
@@ -77,6 +95,7 @@ class AgentInput:
     constraints: tuple[str, ...] = ()
     prior_intent: dict[str, Any] = field(default_factory=dict)
     media: tuple[AgentMedia, ...] = ()
+    creative_brief: AgentCreativeBrief | None = None
 
 
 @dataclass(frozen=True)

@@ -27,8 +27,6 @@ from obify.domain import (
     ScriptSegment,
     TimingCue,
     TimingPlan,
-    VisualQualityDecision,
-    VisualQualityPlan,
     VoiceoverPlan,
 )
 from obify.pipeline.context import PipelineContext
@@ -103,7 +101,6 @@ def _fixture_state(*, name: str, profile: str) -> PipelineState:
     publish_ready = name == "publish-ready"
     known_failing = name == "publish-failing"
     approval = profile in {"pilot", "publish"} and not known_failing
-    visual_quality = profile in {"pilot", "publish"} and not known_failing
     review_findings: tuple[ReviewFinding, ...] = (
         (ReviewFinding(severity="warning", message="Fixture intentionally keeps a warning."),)
         if known_failing
@@ -205,14 +202,6 @@ def _fixture_state(*, name: str, profile: str) -> PipelineState:
             ),
         ),
         continuity=ContinuityPlan(metadata={"fixture": True}),
-        visual_quality=(
-            VisualQualityPlan(
-                decisions=(VisualQualityDecision(asset_id="visual-001", status="approved", reason="Fixture visual approved."),),
-                metadata={"reviewer": "fixture", "selected_asset_ids": {}},
-            )
-            if visual_quality
-            else None
-        ),
         render=RenderPlan(
             jobs=(
                 RenderJob(

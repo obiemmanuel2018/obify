@@ -8,6 +8,7 @@ from typing import Any
 from obify.domain import SceneBeat, ScenePlan, ScriptSegment
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
+from obify.storage import ChannelRef
 
 
 @dataclass(frozen=True)
@@ -264,7 +265,8 @@ def _media_candidates(project_root: Path) -> tuple[dict[str, Any], ...]:
 
 
 def _channel_root_for_project(project_root: Path) -> Path | None:
-    return project_root.parent.parent if project_root.parent.name == "videos" else None
+    channel = ChannelRef.from_episode_root(project_root)
+    return channel.root if channel is not None else None
 
 
 def _media_kind_from_path(path: Path) -> str | None:

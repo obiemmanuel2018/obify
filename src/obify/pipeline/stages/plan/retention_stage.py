@@ -15,6 +15,7 @@ from obify.agents import (
 from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec, run_agent_with_timeout
 from obify.domain import EpisodePlan, RetentionPlan, RetentionSceneBeat
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.creative_brief import creative_brief_for_role
 from obify.pipeline.stage_cache import STAGE_INPUT_ATTRS, state_attrs_stage_cache_fingerprint
 from obify.pipeline.state import PipelineState
 from obify.pipeline.strategy_handoff import (
@@ -78,6 +79,7 @@ class RetentionStage:
             return None, None
         agent_input = AgentInput(
             role="retention_director",
+            creative_brief=creative_brief_for_role(context, state, "retention_director"),
             task="Design the audience-retention spine for one Obify episode before editorial and script writing.",
             context={
                 "episode": episode,
@@ -176,9 +178,8 @@ def _deterministic_retention_plan(
     diagnostic: dict[str, Any] | None = None,
 ) -> RetentionPlan:
     title = episode.title
-    premise = _focus_text(context, state, episode) or title
     core_question = f"What is really happening beneath {title}?"
-    opening_hook = _direct_hook(premise)
+    opening_hook = _direct_hook(title)
     viewer_implication = "Use 'you' when the story touches the viewer's habits, then widen to 'we' for shared reflection."
     reveal_ladder = (
         "Start with a concrete image the viewer can immediately picture.",

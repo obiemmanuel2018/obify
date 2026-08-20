@@ -5,6 +5,13 @@ from typing import Any
 
 
 @dataclass(frozen=True)
+class VoiceoverProcessingPolicy:
+    """Creator-selected processing applied after TTS and before timeline planning."""
+
+    speed_multiplier: float = 1.0
+
+
+@dataclass(frozen=True)
 class VoiceoverChunk:
     """A directed narration unit prepared for TTS generation."""
 

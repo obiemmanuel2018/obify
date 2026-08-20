@@ -11,15 +11,19 @@ from typing import Any, Callable
 
 from obify.agents import AgentContractError, AgentInput, AgentMedia, AgentRegistry, validated_intent
 from obify.domain import AssetRef, Clip
-from obify.domain.motion import MotionClip, MotionPlan, MotionProviderRequest
+from obify.domain.motion import MotionClip, MotionDecision, MotionPlan, MotionProviderRequest
 from obify.motion import (
     MotionProviderCapabilities,
     motion_provider_capabilities_from_config,
     validate_motion_director_intent,
 )
 from obify.motion.validation import MotionDirectionValidationError
-from obify.motion.providers.depthflow.presets import resolve_depthflow_preset
+from obify.motion.providers.depthflow.presets import (
+    DEPTHFLOW_PRESET_LIBRARY_VERSION,
+    validate_depthflow_controls,
+)
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.creative_brief import creative_brief_for_role
 from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.state import PipelineState
 
@@ -36,16 +40,30 @@ class MotionStage:
     name: str = "motion"
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
-        if state.motion is not None and state.motion.clips:
-            emit_stage_activity(
-                context,
-                stage=self.name,
-                action="reusing existing motion plan",
-                subject=f"{len(state.motion.clips)} clip(s)",
-                detail=f"provider={state.motion.provider}",
-                prefix="Motion Director",
-            )
-            return state
+        if state.motion is not None and (state.motion.clips or state.motion.decisions):
+            if (
+                state.motion.provider == "depthflow"
+                and state.motion.metadata.get("preset_library_version")
+                != DEPTHFLOW_PRESET_LIBRARY_VERSION
+            ):
+                emit_stage_activity(
+                    context,
+                    stage=self.name,
+                    action="invalidating legacy motion plan",
+                    subject="DepthFlow preset library changed",
+                    detail=f"version={DEPTHFLOW_PRESET_LIBRARY_VERSION}",
+                    prefix="Motion Director",
+                )
+            else:
+                emit_stage_activity(
+                    context,
+                    stage=self.name,
+                    action="reusing existing motion plan",
+                    subject=f"{len(state.motion.clips)} clip(s)",
+                    detail=f"provider={state.motion.provider}",
+                    prefix="Motion Director",
+                )
+                return state
         capabilities = motion_provider_capabilities_from_config(context.settings)
         if capabilities is None:
             emit_stage_activity(
@@ -111,12 +129,14 @@ class MotionStage:
         )
         directions = _motion_directions(
             context,
+            state,
             self.agents,
             image_clips=image_clips,
             assets_by_clip=assets_by_clip,
             capabilities=capabilities,
         )
 
+        decisions: list[MotionDecision] = []
         motion_clips: list[MotionClip] = []
         requests: list[MotionProviderRequest] = []
         for index, clip in enumerate(image_clips, start=1):
@@ -129,6 +149,11 @@ class MotionStage:
                 asset=asset,
                 capabilities=capabilities,
             )
+            if capabilities.provider_id == "depthflow":
+                decision = _depthflow_motion_decision(direction, clip_id=clip.clip_id)
+                decisions.append(decision)
+                if decision.treatment == "still":
+                    continue
             output_path = context.project.relative_path(
                 context.project.cache_path("motion", "clips", f"{clip.clip_id}.motion.mp4")
             )
@@ -163,9 +188,13 @@ class MotionStage:
                         direction_source=direction.get("_source", "agent"),
                         reason=direction.get("reason") or direction.get("camera_behavior"),
                         preset=params.get("preset"),
+                        treatment=direction.get("treatment"),
+                        intensity=direction.get("intensity"),
+                        direction=direction.get("direction"),
+                        risk_flags=direction.get("risk_flags"),
+                        confidence=direction.get("confidence"),
                         output_spec=output_spec,
                     ),
-                    **_sequence_motion_metadata(asset, capabilities),
                 },
             )
             motion_clips.append(motion_clip)
@@ -184,7 +213,6 @@ class MotionStage:
                         "clip_start_sec": motion_clip.start_sec,
                         "clip_end_sec": motion_clip.end_sec,
                         "output_spec": output_spec,
-                        **_sequence_motion_metadata(asset, capabilities),
                     },
                 )
             )
@@ -201,12 +229,26 @@ class MotionStage:
         return state.with_motion(
             MotionPlan(
                 provider=capabilities.provider_id,
+                decisions=tuple(decisions),
                 clips=tuple(motion_clips),
                 requests=tuple(requests),
                 metadata={
                     "stage": self.name,
                     "enabled": True,
                     "provider": capabilities.provider_id,
+                    "preset_library_version": (
+                        DEPTHFLOW_PRESET_LIBRARY_VERSION
+                        if capabilities.provider_id == "depthflow"
+                        else None
+                    ),
+                    "decision_count": len(decisions),
+                    "still_count": sum(
+                        1 for decision in decisions if decision.treatment == "still"
+                    ),
+                    "depthflow_count": sum(
+                        1 for decision in decisions if decision.treatment == "depthflow"
+                    ),
+                    "intensity_distribution": _intensity_distribution(decisions),
                     "request_count": len(requests),
                     "clip_count": len(motion_clips),
                     "skipped_clip_count": len(skipped),
@@ -216,39 +258,6 @@ class MotionStage:
                 },
             )
         )
-
-
-def _sequence_motion_metadata(
-    asset: AssetRef, capabilities: MotionProviderCapabilities
-) -> dict[str, Any]:
-    strategy = asset.metadata.get("sequence_execution_strategy")
-    if strategy == "video_chain" and not capabilities.supports_action_generation:
-        strategy = "still_chain"
-    keys = (
-        "sequence_id",
-        "sequence_type",
-        "sequence_order",
-        "sequence_predecessor_clip_id",
-        "sequence_predecessor_request_id",
-        "sequence_fingerprint",
-        "sequence_action_delta",
-    )
-    payload = {
-        key: asset.metadata[key]
-        for key in keys
-        if key in asset.metadata
-    }
-    if strategy:
-        payload["sequence_execution_strategy"] = strategy
-    payload["sequence_provider_capabilities"] = {
-        "supports_first_frame": capabilities.supports_first_frame,
-        "supports_last_frame": capabilities.supports_last_frame,
-        "supports_video_extension": capabilities.supports_video_extension,
-        "supports_reference_images": capabilities.supports_reference_images,
-        "supports_action_generation": capabilities.supports_action_generation,
-        "supports_final_frame_extraction": capabilities.supports_final_frame_extraction,
-    }
-    return payload
 
 
 def _assets_by_clip(assets: tuple[AssetRef, ...]) -> dict[str, tuple[AssetRef, ...]]:
@@ -281,6 +290,7 @@ def _skip_payload(clip: Clip, assets_by_clip: dict[str, tuple[AssetRef, ...]]) -
 
 def _motion_directions(
     context: PipelineContext,
+    state: PipelineState,
     agents: AgentRegistry | None,
     *,
     image_clips: tuple[Clip, ...],
@@ -342,6 +352,7 @@ def _motion_directions(
                 _run_motion_direction_batch(
                     context,
                     agents,
+                    state=state,
                     batch=batch,
                     batch_index=batch_index,
                     batch_count=len(batches),
@@ -353,6 +364,7 @@ def _motion_directions(
         _run_parallel_motion_direction_batches(
             context,
             agents,
+            state=state,
             batches=batches,
             max_workers=max_workers,
             assets_by_clip=assets_by_clip,
@@ -368,6 +380,7 @@ def _run_parallel_motion_direction_batches(
     context: PipelineContext,
     agents: AgentRegistry,
     *,
+    state: PipelineState | None = None,
     batches: tuple[tuple[Clip, ...], ...],
     max_workers: int,
     assets_by_clip: dict[str, tuple[AssetRef, ...]],
@@ -394,6 +407,7 @@ def _run_parallel_motion_direction_batches(
                 _run_motion_direction_batch,
                 context,
                 agents,
+                state=state,
                 batch=batch,
                 batch_index=result_index + 1,
                 batch_count=batch_count,
@@ -446,6 +460,7 @@ def _run_motion_direction_batch(
     context: PipelineContext,
     agents: AgentRegistry,
     *,
+    state: PipelineState | None = None,
     batch: tuple[Clip, ...],
     batch_index: int,
     batch_count: int,
@@ -455,6 +470,9 @@ def _run_motion_direction_batch(
     result = agents.run(
         AgentInput(
             role="motion_director",
+            creative_brief=creative_brief_for_role(
+                context, state or PipelineState(), "motion_director"
+            ),
             task="Create provider-aware motion direction for voice-timed visual clips.",
             context={
                 "provider": capabilities.provider_id,
@@ -574,16 +592,24 @@ def _stale_cached_motion_direction(
 ) -> dict[str, Any] | None:
     if capabilities.provider_id != "depthflow":
         return None
+    if data.get("preset_library_version") != DEPTHFLOW_PRESET_LIBRARY_VERSION:
+        return None
     if data.get("provider") != capabilities.provider_id:
         return None
     direction = data.get("direction")
     if not isinstance(direction, dict) or direction.get("clip_id") != clip.clip_id:
         return None
-    preset = direction.get("preset")
-    if not isinstance(preset, str) or not preset.strip():
-        return None
     try:
-        resolve_depthflow_preset(preset)
+        if direction.get("treatment") == "depthflow":
+            validate_depthflow_controls(
+                direction.get("preset"),
+                intensity=direction.get("intensity"),
+                direction=direction.get("direction"),
+                confidence=float(direction.get("confidence", 0.0)),
+                risk_flags=tuple(direction.get("risk_flags", ())),
+            )
+        elif direction.get("treatment") != "still":
+            return None
     except ValueError:
         return None
     return {
@@ -607,6 +633,11 @@ def _write_cached_motion_direction(
             "kind": "obify.v2.motion_director_clip_cache",
             "clip_id": clip.clip_id,
             "provider": capabilities.provider_id,
+            "preset_library_version": (
+                DEPTHFLOW_PRESET_LIBRARY_VERSION
+                if capabilities.provider_id == "depthflow"
+                else None
+            ),
             "fingerprint": _motion_direction_cache_fingerprint(
                 context,
                 clip,
@@ -680,7 +711,17 @@ def _motion_direction_cache_payload(
         or direction.get("motion_intent"),
     }
     if capabilities.provider_id == "depthflow":
-        payload["preset"] = direction.get("preset")
+        payload.update(
+            treatment=direction.get("treatment"),
+            risk_flags=direction.get("risk_flags", ()),
+            confidence=direction.get("confidence", 0.0),
+        )
+        if direction.get("treatment") == "depthflow":
+            payload.update(
+                preset=direction.get("preset"),
+                intensity=direction.get("intensity"),
+                direction=direction.get("direction"),
+            )
     elif capabilities.provider_id == "fal":
         payload["prompt"] = direction.get("prompt")
         if direction.get("negative_prompt"):
@@ -761,8 +802,15 @@ def _provider_guidance(capabilities: MotionProviderCapabilities) -> dict[str, An
             guidance.pop(key, None)
         guidance["preset_selection"] = {
             "mode": "validated_depthflow_presets",
-            "agent_task": "choose the best validated preset by name from preset_options",
-            "current_contract": "Return one exact value from allowed_preset_names in each DepthFlow clip direction.",
+            "library_version": DEPTHFLOW_PRESET_LIBRARY_VERSION,
+            "agent_task": (
+                "choose still when motion does not add meaning; otherwise choose compatible validated "
+                "preset, intensity, and direction controls"
+            ),
+            "current_contract": (
+                "Return treatment, risk_flags, confidence, and reason for every clip. DepthFlow "
+                "treatments also require preset, intensity, and direction."
+            ),
         }
         guidance["allowed_preset_names"] = depthflow_preset_names()
         guidance["preset_options"] = depthflow_preset_guidance()
@@ -793,11 +841,39 @@ def _deterministic_direction(
         "reason": clip.motion_style or "subtle documentary motion",
     }
     if capabilities.provider_id == "depthflow":
-        return {**direction, "preset": "subject_focus_push"}
+        return {
+            **direction,
+            "treatment": "still",
+            "risk_flags": (),
+            "confidence": 0.0,
+            "reason": "No validated AI direction was available, so preserve the source still.",
+        }
     return {
         **direction,
         "prompt": ", ".join(part for part in prompt_parts if part),
         "negative_prompt": _negative_prompt(context, capabilities),
+    }
+
+
+def _depthflow_motion_decision(direction: dict[str, Any], *, clip_id: str) -> MotionDecision:
+    treatment = str(direction.get("treatment") or "still")
+    return MotionDecision(
+        clip_id=clip_id,
+        treatment="depthflow" if treatment == "depthflow" else "still",
+        reason=str(direction.get("reason") or "Preserve the source still."),
+        preset=str(direction["preset"]) if treatment == "depthflow" else None,
+        intensity=direction.get("intensity") if treatment == "depthflow" else None,
+        direction=direction.get("direction") if treatment == "depthflow" else None,
+        risk_flags=tuple(str(value) for value in direction.get("risk_flags", ())),
+        confidence=float(direction.get("confidence", 0.0)),
+        source=str(direction.get("_source") or "motion_director"),
+    )
+
+
+def _intensity_distribution(decisions: list[MotionDecision]) -> dict[str, int]:
+    return {
+        intensity: sum(1 for decision in decisions if decision.intensity == intensity)
+        for intensity in ("micro", "subtle", "expressive")
     }
 
 
@@ -832,35 +908,7 @@ def _motion_params(
         )
     if capabilities.provider_id != "depthflow":
         _apply_output_dimensions(params, output_spec=output_spec, asset=asset)
-    _apply_sequence_motion_prompt(params, capabilities=capabilities, asset=asset)
     return {key: value for key, value in params.items() if value not in (None, "", ())}
-
-
-def _apply_sequence_motion_prompt(
-    params: dict[str, Any],
-    *,
-    capabilities: MotionProviderCapabilities,
-    asset: AssetRef | None,
-) -> None:
-    if not capabilities.supports_prompts or asset is None:
-        return
-    if asset.metadata.get("sequence_execution_strategy") != "video_chain":
-        return
-    action_delta = str(asset.metadata.get("sequence_action_delta") or "").strip()
-    if not action_delta or not capabilities.supports_action_generation:
-        return
-    start_state = asset.metadata.get("sequence_start_state")
-    end_state = asset.metadata.get("sequence_end_state")
-    prompt = str(params.get("prompt") or "").strip()
-    sequence_prompt = "\n\n".join((
-        "## Sequential Action Continuity",
-        "Animate this as the next segment of the same physical event.",
-        f"Action delta: {action_delta}",
-        f"Start state: {json.dumps(start_state, sort_keys=True, default=str)}" if start_state else "",
-        f"End state: {json.dumps(end_state, sort_keys=True, default=str)}" if end_state else "",
-        "Preserve identity, wardrobe, props, object ownership, lighting, geography, eyelines, and screen direction.",
-    )).strip()
-    params["prompt"] = "\n\n".join(part for part in (prompt, sequence_prompt) if part)
 
 
 def _depthflow_motion_params(
@@ -879,10 +927,25 @@ def _depthflow_motion_params(
         preset_name = (
             configured
             if isinstance(configured, str) and configured.strip()
-            else "subject_focus_push"
+            else "soft_depth_float"
         )
-    preset = resolve_depthflow_preset(preset_name)
+    intensity = str(direction.get("intensity") or "micro")
+    motion_direction = str(direction.get("direction") or "centered")
+    confidence = float(direction.get("confidence", 0.0))
+    risk_flags = tuple(str(value) for value in direction.get("risk_flags", ()))
+    preset = validate_depthflow_controls(
+        preset_name,
+        intensity=intensity,
+        direction=motion_direction,
+        confidence=confidence,
+        risk_flags=risk_flags,
+    )
     params["preset"] = preset.name
+    params["preset_library_version"] = DEPTHFLOW_PRESET_LIBRARY_VERSION
+    params["intensity"] = intensity
+    params["direction"] = motion_direction
+    params["confidence"] = confidence
+    params["risk_flags"] = risk_flags
     if preset.camera:
         params["camera"] = dict(preset.camera)
     params["preset_description"] = preset.description

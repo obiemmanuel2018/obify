@@ -22,7 +22,7 @@ ffmpeg:
   temp_dir: null
 
 providers:
-  # Used by OpenAI-backed agents and visual review.
+  # Used by OpenAI-backed creative agents. Semantic visual review is not configured.
   openai:
     api_key: null
 
@@ -70,3 +70,26 @@ youtube:
     max_pages_per_query: 1
     # Optional path to an explicit approval file for approved analytics access.
     approval_path: null
+
+# Copy these channel-level CTR defaults into channel.yaml when customizing packaging.
+# They are shown here as comments because settings.yaml stores machine/provider settings.
+# publish:
+#   packaging:
+#     mode: automatic
+#     quality_policy: warn
+#   title_style:
+#     preferred_length: 60
+#     max_length: 100
+#     max_emphasized_words: 1
+#   thumbnail:
+#     candidate_count: 3
+#     selected_candidate: auto
+#     width: 1280
+#     height: 720
+#   thumbnail_style:
+#     layout_diversity: true
+#     graphic_device: auto
+#     mobile_preview: true
+#     safe_margin: 70
+#     text_position: left
+#     callout_device: auto

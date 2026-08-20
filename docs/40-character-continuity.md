@@ -1,133 +1,49 @@
 # Character Continuity
 
-Obify treats continuity as a reviewed production contract, not as proof that a file exists.
+Character continuity is a deterministic production-anchor and identity-binding contract. It is separate from semantic image review.
 
-The prepare pipeline is:
-
-```text
-Visual Direction
-→ Character Development
-→ Character Reference Generation
-→ Reference QA and Repair
-→ Continuity Binding
-→ Asset Generation
-→ Shot Continuity QA and Repair
-→ General Visual Quality
-→ Motion and Render
-→ Final Continuity Proof
-```
-
-## Cast contract
-
-Every newly planned visual uses a typed per-clip `cast`:
-
-```yaml
-cast:
-  - entity_id: taster
-    entity_type: named_identity
-    prominence: primary
-    face_visibility: hidden
-    continuity_mode: off
-    look_id: taster-cave-v1
-    moment_id: first-root-test
-  - entity_id: foraging_group
-    entity_type: anonymous_ensemble
-    prominence: background
-    face_visibility: partial
-    continuity_mode: off
-```
-
-Legacy `visible_character_ids` are migrated to preferred appearances. New Visual Director output must use `cast`.
-
-Entity types are `named_identity`, `recurring_role`, `anonymous_ensemble`, and
-`generic_extra`. Collective concepts such as groups, crowds, audiences, villagers, and
-workers become ensembles unless configuration explicitly says otherwise. Repetition never
-promotes an ensemble into a named person.
-
-## Identity, looks, and moments
-
-A named identity has immutable face/body facts in `identity_spec`. Mutable wardrobe, hair,
-accessories, dirt, injuries, and props live in versioned looks. A `look_id` remains stable
-inside its `moment_id`; a change requires an explicit story transition.
-
-Obify currently creates one fingerprinted identity candidate per continuity-managed
-character:
-
-- Identity: one readable canonical face portrait.
-
-`look_id` and `moment_id` are still recorded as planning metadata, but Obify does
-not generate or bind separate look reference images. This keeps the continuity
-system simple and avoids mismatched identity/look assets. Same-moment visual flow
-is handled by sequence continuity and previous-frame handoff, not by character
-look sheets.
-
-Anonymous ensembles receive population profiles, never a shared identity sheet. Their prompts
-require visibly varied facial geometry, ages, hair, and builds, and prohibit named-character
-face leakage.
-
-## Reference lifecycle
+The default prepare flow is:
 
 ```text
-needs_reference → generated candidate → needs_review → ready
+visual → character_continuity → assets
 ```
 
-The continuity reviewer receives the actual image plus its identity/look specification and
-approved comparison identities. It checks identity accuracy, angle consistency, silhouette,
-readable face detail, malformed sheets, scene leakage, and cross-character uniqueness.
+The visual plan decides which identities, looks, recurring/story-critical locations, and hero/evidence props each shot needs. `character_continuity` creates missing anchors, technically validates them, and binds them to visual requests before ordinary shot generation.
 
-A failed candidate gets one continuity-specific regeneration by default. Failed candidates
-remain under the character's `attempts` directory. Only reviewed candidates become active.
+## Balanced anchor packs
 
-Generated references are fingerprinted from their normalized specification, prompt contract,
-visual preset, provider/model arguments, and character version:
+- A recurring or high-lock primary character receives a portrait, three-quarter view, and full-body reference.
+- A one-off managed character receives a portrait and three-quarter view.
+- Every active `look_id` receives one wardrobe/look reference derived from the character's base portrait.
+- Recurring or story-critical locations receive a canonical establishing reference.
+- Recurring, hero, or evidence props receive a canonical object reference.
+- Anonymous extras and crowds remain prompt-controlled and receive no identity anchor.
 
-```text
-cache/assets/characters/<character_id>/reference-<fingerprint>.png
-```
+Character references are generated sequentially. The portrait is created first; additional views and looks use that portrait as a required identity reference.
 
-Legacy automatically generated references are retained for audit but marked stale and
-regenerated. Manual references are retained but must pass visual QA.
+## Technical readiness
 
-## Binding and provider capacity
+A generated anchor becomes `ready` when the provider succeeds, the file exists and is non-empty, it decodes as JPEG/PNG/WebP, it meets the minimum dimensions, and its fingerprint, revision, provider, model when available, and provenance are persisted.
 
-- Clear required face: bind the identity reference.
-- Partial preferred face: bind when capacity permits.
-- Hidden face, rear view, silhouette, or hands-only: bind no face reference.
-- Same moment: bind identity and the previous approved frame when capacity permits.
-- Anonymous ensemble: bind diversity instructions, no identity image.
-- Generic extra: bind no identity image.
+There is no semantic candidate approval. The first technically valid result becomes canonical.
 
-Prompts contain an ordered reference manifest, and assets persist both intended and delivered
-mappings. Required references may never be silently dropped. If required named identities
-exceed provider capacity, Obify blocks with a precise reframe/split diagnostic.
+## Ordered shot binding
 
-## Shot QA and proof
+For each shot, Obify binds references in this order:
 
-After generation, the reviewer receives the generated image, canonical identity and look
-references, previous same-moment frame, cast visibility/prominence, ensemble policy, and the
-delivered-reference manifest. It checks presence, identity, look, state, visibility, duplicate
-faces, reference leakage, and unexpected identities.
+1. one identity reference per managed visible character;
+2. each active look reference;
+3. the required location anchor;
+4. required hero/evidence prop anchors.
 
-A failed shot gets one repair by default and is reviewed again. Exhausted repair, missing media,
-unavailable vision review, missing required delivery, or any unverified required identity blocks
-production.
+Providers must report `required_reference_images_delivered`. A required reference may not be silently dropped. If a shot needs more references than the provider supports, prepare stops with an instruction to split or reframe the shot.
 
-The final `continuity-proof.json` includes classification, identity completeness, fingerprints,
-reference QA, selected/delivered/dropped references, shot decisions, ensemble diversity, repairs,
-and blocking findings. `ready` means every required reference and generated shot passed actual
-image inspection.
+## Binding-only proof
 
-## Configuration
+`continuity-proof.json` uses `verification_mode: binding_only`. It is ready only when every managed character/look and required location/prop anchor is valid, every shot card has a matching request, every required anchor was delivered for generated shots, and every generated shot file passes technical media checks.
 
-```yaml
-quality:
-  continuity:
-    enabled: true
-    enforce: true
-    provider: openai
-    model: <vision-capable-model>
-    reference_repair_attempts: 1
-    shot_repair_attempts: 1
-    generated_reference_migration: invalidate
-    ensemble_policy: population_profile
-```
+## Delete to regenerate
+
+Deleting or corrupting one anchor marks it stale, increments that anchor's revision, generates a technically valid replacement, rebinds dependent requests, invalidates only dependent shot assets, and clears downstream motion, render, assembly, review, and approval state. Other valid views and anchors are reused.
+
+Deleting a generated shot similarly causes asset regeneration and downstream invalidation.

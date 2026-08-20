@@ -7,6 +7,7 @@ from typing import Callable
 from obify.agents import CreativeAgent
 from obify.agents.runtime import DEFAULT_AGENT_TIMEOUT_SEC
 from obify.app.owner_analytics import OwnerAutoSyncResult, auto_sync_owner_analytics
+from obify.app.projects import agent_prompt_override
 from obify.app.settings import Settings
 from obify.domain import NextVideoQueue
 from obify.domain.market_evidence import MarketEvidenceMap
@@ -259,6 +260,9 @@ class NextVideoOrchestrator:
                     agent_fallback="warn",
                     agent_batch_size=options.market_agent_batch_size,
                     agent_max_attempts=options.market_agent_max_attempts,
+                    role_direction=agent_prompt_override(
+                        self.channel_config, "market_researcher"
+                    ),
                     batch_progress=lambda current, total: self._emit(
                         "analysis", f"Analyzing evidence batch {current}/{total}"
                     ),
@@ -321,6 +325,9 @@ class NextVideoOrchestrator:
             agent=self.opportunity_strategist,
             options=options,
             generated_at=generated_at,
+            role_direction=agent_prompt_override(
+                self.channel_config, "opportunity_strategist"
+            ),
         )
         target_count = min(options.limit, len(eligible))
         opportunity_by_id = {
@@ -419,6 +426,7 @@ def _ensure_creator_previews(
     agent: CreativeAgent,
     options: NextVideoOptions,
     generated_at: str,
+    role_direction: str | None = None,
 ):
     candidates = eligible_opportunity_preview_candidates(queue)
     target_ids = tuple(item.opportunity_id for item in candidates[: options.limit])
@@ -457,6 +465,7 @@ def _ensure_creator_previews(
                 generated_at=generated_at,
                 agent_timeout_sec=options.agent_timeout_sec,
                 agent_fallback=options.agent_fallback,
+                role_direction=role_direction,
             ),
         )
         generated_sets.append(generated)

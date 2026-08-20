@@ -13,7 +13,6 @@ def build_agent_latency_report(context: PipelineContext, state: PipelineState) -
     seen_call_ids: set[str] = set()
     seen_objects: set[int] = set()
     sources = (
-        ("planning_bundle", state.artifacts.get("planning_bundle")),
         ("production_brief", state.production_brief),
         ("retention", state.retention),
         ("editorial", state.editorial),

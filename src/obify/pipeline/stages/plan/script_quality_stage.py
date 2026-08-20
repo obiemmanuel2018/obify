@@ -14,6 +14,7 @@ from obify.agents import (
 from obify.agents.runtime import agent_timeout_sec, run_agent_with_timeout
 from obify.domain import ScriptPlan, ScriptSegment
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.creative_brief import creative_brief_for_role
 from obify.pipeline.state import PipelineState
 from obify.quality.script_quality import build_script_quality_report, script_quality_improved
 from obify.research.briefing import research_briefing
@@ -100,6 +101,7 @@ class ScriptQualityStage:
                 self.agents.get("scene_writer"),  # type: ignore[arg-type]
                 AgentInput(
                     role="scene_writer",
+                    creative_brief=creative_brief_for_role(context, state, "scene_writer"),
                     task="Repair only the identified script segments and return their replacements in the requested order.",
                     context={
                         "episode": state.episode,

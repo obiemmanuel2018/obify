@@ -11,6 +11,7 @@ from obify.agents import (
     AgentInput,
     CreativeAgent,
     agent_trace_metadata,
+    build_agent_creative_brief,
     validated_intent,
 )
 from obify.agents.runtime import run_agent_with_timeout
@@ -39,6 +40,7 @@ class OpportunityPreviewOptions:
     generated_at: str = ""
     agent_timeout_sec: float = 300.0
     agent_fallback: str = "block"
+    role_direction: str | None = None
 
 
 def build_opportunity_previews(
@@ -118,6 +120,9 @@ def build_opportunity_previews(
                 agent,
                 AgentInput(
                     role="opportunity_strategist",
+                    creative_brief=_opportunity_creative_brief(
+                        memory, options.role_direction
+                    ),
                     task=(
                         "Create side-by-side pre-selection creative previews for every supplied "
                         "shortlisted opportunity. Do not choose a winner."
@@ -267,6 +272,27 @@ def _agent_context(
         "approved_market_metrics": None,
         "creator_selection_required": True,
     }
+
+
+def _opportunity_creative_brief(memory: ChannelMemory, role_direction: str | None = None):
+    strategy = memory.strategy
+    return build_agent_creative_brief(
+        role="opportunity_strategist",
+        channel={
+            "channel_id": strategy.channel_id,
+            "promise": strategy.channel_promise,
+            "target_audience": strategy.target_audience,
+            "content_pillars": strategy.content_pillars,
+            "exclusions": strategy.exclusions,
+            "voice_principles": strategy.voice_principles,
+            "evidence_principles": strategy.evidence_principles,
+            "visual_principles": strategy.visual_principles,
+            "packaging_principles": strategy.packaging_principles,
+            "retention_principles": strategy.retention_principles,
+        },
+        channel_role_direction=role_direction,
+        provenance={"source": "channel_memory", "memory_version": memory.memory_version},
+    )
 
 
 def _validated_agent_previews(

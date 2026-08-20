@@ -10,6 +10,7 @@ from typing import Any
 import yaml
 
 from obify.agents.base import MODEL_BACKED_AGENT_ROLES
+from obify.storage import ChannelRef
 
 
 @dataclass(frozen=True)
@@ -43,8 +44,19 @@ def load_project_config(video_dir: Path) -> ProjectConfig:
     )
 
 
+def agent_prompt_override(config: dict[str, Any], role: str) -> str | None:
+    """Return one role override from a channel or episode configuration mapping."""
+
+    v2 = config.get("v2") if isinstance(config.get("v2"), dict) else {}
+    agents = v2.get("agents") if isinstance(v2.get("agents"), dict) else config.get("agents")
+    overrides = agents.get("prompt_overrides") if isinstance(agents, dict) else None
+    value = overrides.get(role) if isinstance(overrides, dict) else None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
 def _channel_dir_for_video(video_dir: Path) -> Path | None:
-    return video_dir.parent.parent if video_dir.parent.name == "videos" else None
+    channel = ChannelRef.from_episode_root(video_dir)
+    return channel.root if channel is not None else None
 
 
 def _read_yaml_mapping(path: Path) -> dict[str, Any]:

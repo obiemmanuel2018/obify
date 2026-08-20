@@ -29,19 +29,7 @@ from obify.domain.continuity import (
     CharacterReferenceSet,
     ContinuityBinding,
     ContinuityPlan,
-    ContinuityQualityDecision,
-    ContinuityQualityPlan,
     EnsembleProfile,
-)
-from obify.domain.sequence import (
-    ContinuityStateSnapshot,
-    FrameHandoff,
-    Sequence,
-    SequenceAnchor,
-    SequencePlan,
-    SequenceQualityDecision,
-    SequenceQualityPlan,
-    SequenceShot,
 )
 from obify.domain.decisions import AssetDecision, AssetDecisionPlan
 from obify.domain.editorial import EditorialBeat, EditorialPlan
@@ -103,6 +91,7 @@ from obify.domain.market_validation import (
     MarketValidationReport,
 )
 from obify.domain.motion import (
+    MotionDecision,
     MotionClip,
     MotionPlan,
     MotionProviderRequest,
@@ -115,8 +104,12 @@ from obify.domain.publish import (
     PackagingCandidate,
     PublishChapter,
     PublishPackage,
+    ThumbnailArtDirection,
     ThumbnailCandidate,
     ThumbnailConcept,
+    ThumbnailGraphicDevice,
+    ThumbnailTextSafeZone,
+    ThumbnailVisualStrategy,
     UploadChecklistItem,
 )
 from obify.domain.recommendations import NextVideoQueue, OpportunityScorecard
@@ -145,8 +138,19 @@ from obify.domain.review import ReviewFinding, ReviewReport
 from obify.domain.scene import SceneBeat, ScenePlan
 from obify.domain.script import ScriptPlan, ScriptSegment
 from obify.domain.timing import TimingCue, TimingPlan, VoiceoverPlan
-from obify.domain.voiceover import VoiceoverChunk, VoiceoverChunkPlan
-from obify.domain.visual_quality import VisualQualityDecision, VisualQualityPlan
+from obify.domain.voiceover import (
+    VoiceoverChunk,
+    VoiceoverChunkPlan,
+    VoiceoverProcessingPolicy,
+)
+from obify.domain.visual import (
+    EpisodeVisualBible,
+    ProductionAnchor,
+    ProductionAnchorPlan,
+    SceneVisualPlan,
+    ShotCard,
+    VisualPlan,
+)
 from obify.domain.youtube_intelligence import (
     EpisodePostmortem,
     EvidenceRecord,
@@ -178,9 +182,6 @@ __all__ = [
     "ChannelStrategy",
     "ContinuityBinding",
     "ContinuityPlan",
-    "ContinuityQualityDecision",
-    "ContinuityQualityPlan",
-    "ContinuityStateSnapshot",
     "CreativeExperiment",
     "CreativeVariant",
     "ExperimentCollection",
@@ -218,11 +219,11 @@ __all__ = [
     "EditorialPlan",
     "EpisodePlan",
     "EnsembleProfile",
-    "FrameHandoff",
     "EpisodePostmortem",
     "EvidenceRecord",
     "EpisodeStrategyBrief",
     "MotionClip",
+    "MotionDecision",
     "MotionPlan",
     "MotionProviderRequest",
     "MotionProviderResult",
@@ -246,6 +247,10 @@ __all__ = [
     "ProductionBrief",
     "PublishChapter",
     "PublishPackage",
+    "ThumbnailArtDirection",
+    "ThumbnailGraphicDevice",
+    "ThumbnailTextSafeZone",
+    "ThumbnailVisualStrategy",
     "ThumbnailCandidate",
     "ResearchClaim",
     "ResearchContractStatus",
@@ -264,12 +269,6 @@ __all__ = [
     "ReviewReport",
     "SceneBeat",
     "ScenePlan",
-    "Sequence",
-    "SequenceAnchor",
-    "SequencePlan",
-    "SequenceQualityDecision",
-    "SequenceQualityPlan",
-    "SequenceShot",
     "ScriptPlan",
     "ScriptSegment",
     "StrategyProvenance",
@@ -294,8 +293,13 @@ __all__ = [
     "VoiceoverAlignmentSegment",
     "VoiceoverChunk",
     "VoiceoverChunkPlan",
+    "VoiceoverProcessingPolicy",
     "VoiceoverPlan",
-    "VisualQualityDecision",
-    "VisualQualityPlan",
     "VideoPerformanceSnapshot",
+    "EpisodeVisualBible",
+    "ProductionAnchor",
+    "ProductionAnchorPlan",
+    "SceneVisualPlan",
+    "ShotCard",
+    "VisualPlan",
 ]

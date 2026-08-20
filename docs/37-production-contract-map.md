@@ -1,50 +1,24 @@
 # Production Contract Map
 
-This map supports the current FFmpeg-layout production architecture.
+The V2 pipeline exposes 11 creator-visible milestones while retaining independently persisted typed contracts for recovery and inspection.
 
-Each creative-engine feature must attach to one of these contracts.
+| Milestone | Primary contracts and artifacts | Gate or invariant |
+| --- | --- | --- |
+| `plan_foundation` | `ProductionBrief`, `ResearchDossier`, `research-not-required.json` | Research need is explicit; collected claims retain provenance |
+| `story` | `RetentionPlan`, `EditorialPlan`, `ScriptPlan`, `ScenePlan` | Script and source-grounding repair are bounded internal operations |
+| `plan_validation` | evidence binder, plan-quality report, `PublishPackage`, cost forecast | Factual evidence, packaging, and opportunity checks remain enforced; cost is forecast |
+| plan_validation internal production gate | readiness, evidence, packaging, and production-cost forecasting | Automation continues when deterministic readiness checks pass; cost is reported |
+| `voiceover` | `VoiceoverChunkPlan`, voiceover asset, `VoiceoverAlignment` | Narration media and provider timing must exist |
+| `timing` | `TimingPlan`, `ClipPlan` | Voice, scenes, and clip boundaries agree |
+| `visual` | `VisualPlan`, `EpisodeVisualBible`, `SceneVisualPlan`, one `ShotCard` per clip, visual `AssetRequest` records, `visual-plan.json`, `visual-plan.md` | Clip timing/coverage, framing variety, progression, evidence, generation mode, anchor IDs, and provider capacity are valid |
+| `character_continuity` | `CharacterPlan`, balanced identity packs, look/location/prop `ProductionAnchorPlan`, `ContinuityPlan` | Every required anchor is technically valid and bound in provider order without silent delivery loss |
+| `assets` | `AssetDecisionPlan`, `AssetPlan`, continuity-delivery proof | Cost/provenance decisions, provider delivery, and media integrity are recorded |
+| `render` | optional `MotionPlan`, `RenderPlan` | Motion is internal and conditional; render failures remain blocking |
+| `finalize` | `AssemblyPlan`, mixed/muxed audio, subtitle sidecars | Final MP4 includes voiceover; caption burn-in is optional |
+| `review` | `ReviewReport`, creator handoff | Deterministic publishability checks precede final creator approval |
 
-| Contract | Domain model | Current owner | Operational gate |
-| --- | --- | --- | --- |
-| ProductionBrief | `obify.domain.ProductionBrief` | Production brief stage | Gate 2 |
-| ResearchDossier | `obify.domain.ResearchDossier` | Manual import, research stage provider boundary, production brief fallback | Gate 2 |
-| ScriptPlan | `obify.domain.ScriptPlan` | Script stage | Gate 3 |
-| VoiceoverAlignment | `obify.domain.VoiceoverAlignment` | Alignment stage, pending | Gate 4 |
-| ClipPlan | `obify.domain.ClipPlan` | Clip planning stage, pending | Gate 5 |
-| CharacterPlan | `obify.domain.ContinuityPlan` and character registry | Continuity stage | Gate 6 |
-| AssetDecisionPlan | `obify.domain.AssetDecisionPlan` | Asset decision stage, pending | Gate 7 |
-| LayoutPlan | `obify.domain.LayoutPlan` | Layout stage | Gate 8 |
-| RenderPlan | `obify.domain.RenderPlan` | Render stage | Gate 8 |
-| ReviewReport | `obify.domain.ReviewReport` | Review stage | Gate 9 |
-| ApprovalRecord | `obify.domain.ApprovalRecord` | Approval command/stage, pending | Gate 9 |
+## Contract policy
 
-## Existing Coverage
+Only graph-version-2 milestone snapshots and current typed contracts are supported. Removed stages, reviewer artifacts, and stage aliases are not part of rehydration or execution.
 
-Already implemented before Gate 1:
-
-```text
-ScriptPlan
-TimingPlan
-AssetPlan
-ContinuityPlan
-LayoutPlan
-RenderPlan
-ReviewReport
-```
-
-Added during Gate 1:
-
-```text
-ProductionBrief
-ResearchDossier
-VoiceoverAlignment
-ClipPlan
-AssetDecisionPlan
-ApprovalRecord
-```
-
-## Rule
-
-Any new implementation must identify which contract it creates, consumes, or
-validates. If it does not touch one of these contracts, it is outside the current
-creative-engine milestone.
+Any new implementation must identify the typed contract it creates, consumes, validates, or invalidates. Top-level stages are added only when the creator needs a new durable command or approval boundary.

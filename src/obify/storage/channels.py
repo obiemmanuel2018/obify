@@ -17,13 +17,15 @@ class ChannelRef:
 
     @classmethod
     def from_episode_root(cls, episode_root: Path) -> ChannelRef | None:
-        """Resolve the supported ``channel/videos/episode`` layout."""
+        """Resolve ``channel/videos/[category/...]/episode`` layouts."""
 
         episode_root = Path(episode_root)
-        if episode_root.parent.name.casefold() != "videos":
-            return None
-        channel_root = episode_root.parent.parent
-        return cls(root=channel_root, channel_id=channel_root.name)
+        for ancestor in episode_root.parents:
+            if ancestor.name.casefold() != "videos":
+                continue
+            channel_root = ancestor.parent
+            return cls(root=channel_root, channel_id=channel_root.name)
+        return None
 
     @property
     def strategy_dir(self) -> Path:

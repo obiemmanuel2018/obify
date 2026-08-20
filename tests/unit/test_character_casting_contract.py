@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 import yaml
 from click.testing import CliRunner
 
@@ -21,7 +20,6 @@ from obify.domain import (
 )
 from obify.pipeline import PipelineContext, PipelineState
 from obify.pipeline.stages import CharacterPlanningStage, VisualStage
-from obify.pipeline.stages.prepare.visual_stage import VisualStageError
 
 
 def _clip_state(*clips: Clip) -> PipelineState:

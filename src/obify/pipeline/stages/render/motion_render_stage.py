@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 import shutil
-import subprocess
 from typing import Protocol
 
 from obify.domain.motion import MotionClip, MotionPlan, MotionProviderRequest, MotionProviderResult, MotionSegment
@@ -73,13 +72,37 @@ class MotionRenderStage:
         rendered_count = 0
         failed_count = 0
         for request in state.motion.requests:
-            request = _bind_motion_sequence_source(
-                context,
-                request,
-                results_by_clip=results_by_clip,
-            )
             executed_requests.append(request)
             current_index = reused_count + rendered_count + failed_count + 1
+            if request.metadata.get("quality_fallback") == "source_still":
+                failed_count += 1
+                existing = results_by_clip.get(request.clip_id)
+                result = existing or MotionProviderResult(
+                    request_id=request.request_id,
+                    clip_id=request.clip_id,
+                    provider=request.provider,
+                    output_path=request.output_path,
+                    status="failed",
+                    duration_sec=request.duration_sec,
+                    metadata={
+                        "quality_fallback": "source_still",
+                        "quality_fallback_reason": request.metadata.get(
+                            "quality_fallback_reason"
+                        ),
+                    },
+                )
+                new_results.append(result)
+                results_by_clip[request.clip_id] = result
+                emit_stage_activity(
+                    context,
+                    stage=self.name,
+                    action="preserving still fallback",
+                    subject=request.clip_id,
+                    progress=f"{current_index}/{len(state.motion.requests)}",
+                    detail="previous motion quality failure",
+                    prefix="Motion Render",
+                )
+                continue
             request_fingerprint = motion_request_fingerprint(context, request)
             reusable = reusable_motion_result(
                 context,
@@ -167,81 +190,6 @@ class MotionRenderStage:
             failed_count=failed_count,
         )
         return updated.with_motion(motion)
-
-
-def _bind_motion_sequence_source(
-    context: PipelineContext,
-    request: MotionProviderRequest,
-    *,
-    results_by_clip: dict[str, MotionProviderResult],
-) -> MotionProviderRequest:
-    if request.metadata.get("sequence_execution_strategy") != "video_chain":
-        return request
-    predecessor_clip_id = request.metadata.get("sequence_predecessor_clip_id")
-    if not isinstance(predecessor_clip_id, str) or not predecessor_clip_id.strip():
-        return request
-    predecessor = results_by_clip.get(predecessor_clip_id)
-    if predecessor is None or predecessor.status != "rendered":
-        return replace(
-            request,
-            metadata={
-                **request.metadata,
-                "sequence_motion_handoff_delivered": False,
-                "sequence_motion_handoff_fallback_reason": "predecessor_motion_unavailable",
-            },
-        )
-    source_video = context.project.resolve(predecessor.output_path)
-    output = context.project.cache_path(
-        "motion", "sequence-frames", f"{predecessor_clip_id}.final.png"
-    )
-    if not _extract_final_frame(source_video, output):
-        return replace(
-            request,
-            metadata={
-                **request.metadata,
-                "sequence_motion_handoff_delivered": False,
-                "sequence_motion_handoff_fallback_reason": "final_frame_extraction_failed",
-            },
-        )
-    return replace(
-        request,
-        source_path=context.project.relative_path(output),
-        metadata={
-            **request.metadata,
-            "sequence_motion_handoff_delivered": True,
-            "sequence_motion_handoff_source_clip_id": predecessor_clip_id,
-            "sequence_motion_handoff_path": context.project.relative_path(output),
-            "sequence_motion_handoff_fallback_reason": None,
-        },
-    )
-
-
-def _extract_final_frame(source: Path, output: Path) -> bool:
-    if not source.exists() or source.stat().st_size <= 0:
-        return False
-    output.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        result = subprocess.run(
-            [
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-sseof",
-                "-0.08",
-                "-i",
-                str(source),
-                "-frames:v",
-                "1",
-                "-y",
-                str(output),
-            ],
-            capture_output=True,
-            timeout=60,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0 and output.exists() and output.stat().st_size > 0
 
 
 def _motion_enabled(settings: dict) -> bool:

@@ -118,9 +118,9 @@ def test_direct_openai_call_uses_responses_structured_output(
         max_output_tokens=4096,
         max_retries=1,
     ).run(
-        role="plan_director",
+        role="producer",
         model="gpt-4.1-mini",
-        prompt="Build the planning bundle.",
+        prompt="Build the production brief.",
         instructions="Return the requested schema.",
         temperature=0.2,
         output_schema={"type": "object"},
@@ -138,14 +138,14 @@ def test_direct_openai_call_uses_responses_structured_output(
         {
             "model": "gpt-4.1-mini",
             "instructions": "Return the requested schema.",
-            "input": "Build the planning bundle.",
+            "input": "Build the production brief.",
             "max_output_tokens": 4096,
             "store": False,
             "temperature": 0.2,
             "text": {
                 "format": {
                     "type": "json_schema",
-                    "name": "obify_plan_director",
+                    "name": "obify_producer",
                     "schema": {"type": "object"},
                     "strict": False,
                 }

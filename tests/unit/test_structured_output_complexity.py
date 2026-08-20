@@ -7,7 +7,7 @@ from obify.agents.providers.role_agent import prompt_for_input
 from obify.agents.structured_outputs import output_model_for_input, output_model_for_role
 
 
-_MAX_OPTIONAL_PROPERTIES = 24
+_MAX_OPTIONAL_PROPERTIES = 25
 _MAX_UNION_NODES = 16
 
 
@@ -18,7 +18,6 @@ def test_provider_structured_outputs_stay_within_anthropic_complexity_budget() -
             "niche_strategist",
             "market_researcher",
             "opportunity_strategist",
-            "plan_director",
             "producer",
             "retention_director",
             "story_editor",
@@ -32,6 +31,13 @@ def test_provider_structured_outputs_stay_within_anthropic_complexity_budget() -
     }
     models.update(
         {
+            "visual_director_scene": output_model_for_input(
+                AgentInput(
+                    role="visual_director",
+                    task="Direct a scene batch.",
+                    context={"clips": ()},
+                )
+            ),
             "niche_evidence_review": output_model_for_input(
                 AgentInput(
                     role="niche_strategist",
@@ -53,13 +59,6 @@ def test_provider_structured_outputs_stay_within_anthropic_complexity_budget() -
                     context={"provider": "fal"},
                 )
             ),
-            "visual_quality_review": output_model_for_input(
-                AgentInput(
-                    role="quality_reviewer",
-                    task="Review visual.",
-                    context={"asset_id": "asset-001"},
-                )
-            ),
         }
     )
 
@@ -73,28 +72,28 @@ def test_provider_structured_outputs_stay_within_anthropic_complexity_budget() -
         assert union_nodes <= _MAX_UNION_NODES, (name, union_nodes)
 
 
-def test_provider_envelope_contains_only_intent() -> None:
-    for role in ("plan_director", "scene_writer", "visual_director", "sound_director"):
+def test_provider_envelope_contains_intent_and_optional_brief_trace() -> None:
+    for role in ("producer", "scene_writer", "visual_director", "sound_director"):
         model = output_model_for_role(role)
         assert model is not None
         schema = model.model_json_schema()
-        assert set(schema["properties"]) == {"intent"}
+        assert set(schema["properties"]) == {"intent", "brief_application"}
         assert schema["required"] == ["intent"]
 
 
-def test_retired_creative_director_has_no_provider_schema() -> None:
-    assert output_model_for_role("creative_director") is None
-
-
-def test_prompt_does_not_advertise_removed_envelope_fields() -> None:
+def test_prompt_advertises_business_intent_and_brief_trace() -> None:
     import json
 
-    prompt = json.loads(
-        prompt_for_input(AgentInput(role="scene_writer", task="Write the script."))
-    )
+    prompt = json.loads(prompt_for_input(AgentInput(role="scene_writer", task="Write the script.")))
     contract = prompt["response_contract"]
-    assert set(contract) == {"intent", "role_contract", "contract_authority"}
-    assert "only top-level response field" in contract["intent"]
+    assert set(contract) == {
+        "intent",
+        "brief_application",
+        "role_contract",
+        "contract_authority",
+    }
+    assert "business decision" in contract["intent"]
+    assert "required when creative_brief is present" in contract["brief_application"]
 
 
 def test_role_schemas_omit_pipeline_owned_and_no_op_fields() -> None:

@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
-from pathlib import Path
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, is_dataclass
+from datetime import date, datetime, time as datetime_time
+from decimal import Decimal
+from enum import Enum
 from functools import lru_cache
+from math import isfinite
+from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -60,6 +65,12 @@ class ModelRoleAgent:
             "instructions_chars": len(instructions),
             "request_chars": len(prompt) + len(instructions),
             "output_schema_chars": _serialized_size(output_schema),
+            "creative_brief_fingerprint": (
+                inputs.creative_brief.fingerprint if inputs.creative_brief else None
+            ),
+            "creative_brief_directive_count": (
+                len(inputs.creative_brief.directives) if inputs.creative_brief else 0
+            ),
         }
         provider_started = time.perf_counter()
         try:
@@ -141,6 +152,12 @@ def instructions_for_role(role: AgentRole) -> str:
         "Produce creative intent for the deterministic pipeline. "
         "When the provider gives you an output schema, treat that schema as the authority for shape and exact enum values. "
         "Use the role guidance for judgment, boundaries, and creative decisions.\n\n"
+        "Authority order:\n"
+        "1. Safety, evidence, output schema, and role ownership boundaries.\n"
+        "2. The selected episode strategy in the creative brief.\n"
+        "3. Episode input and episode-level role direction in the creative brief.\n"
+        "4. Channel strategy and channel-level role direction in the creative brief.\n"
+        "5. Creative heuristics in role guidance, which are defaults only when the brief is silent.\n\n"
         "Operating contract:\n"
         "- Before responding, silently identify the decision this role owns, the downstream stage that consumes it, "
         "and the specific fields the schema requires.\n"
@@ -162,8 +179,19 @@ def instructions_for_role(role: AgentRole) -> str:
 
 def instructions_for_input(inputs: AgentInput) -> str:
     instructions = instructions_for_role(inputs.role)
+    if inputs.creative_brief is not None:
+        instructions = (
+            f"{instructions}\n\n"
+            "The creative_brief object at the start of the user payload is authoritative creative "
+            "direction. Apply every required directive and return a brief_application trace with "
+            "the exact fingerprint, every applied directive ID, and a short decision summary."
+        )
     override = _prompt_override_for_input(inputs)
     if not override:
+        return instructions
+    if inputs.creative_brief is not None and any(
+        directive.text.strip() == override for directive in inputs.creative_brief.directives
+    ):
         return instructions
     return (
         f"{instructions}\n\n"
@@ -195,20 +223,26 @@ def _role_prompt_text(role: AgentRole) -> str:
 
 
 def prompt_for_input(inputs: AgentInput) -> str:
+    brief_payload = asdict(inputs.creative_brief) if inputs.creative_brief else None
     payload = {
         "role": inputs.role,
         "task": inputs.task,
+        "creative_brief": brief_payload,
         "context": _compact_prompt_context(inputs.context),
         "constraints": inputs.constraints,
         "prior_intent": inputs.prior_intent,
         "media": tuple(_media_payload(item) for item in inputs.media),
         "response_contract": {
-            "intent": "schema-shaped decision payload; this is the only top-level response field",
+            "intent": "schema-shaped business decision payload",
+            "brief_application": (
+                "required when creative_brief is present: exact brief_fingerprint, all applied "
+                "directive IDs, and a short decision_summary"
+            ),
             "role_contract": _input_contract(inputs),
             "contract_authority": "native provider structured-output schema; role_contract is guidance",
         },
     }
-    return json.dumps(payload, ensure_ascii=False, default=_json_default)
+    return json.dumps(_prompt_jsonable(payload), ensure_ascii=False)
 
 
 _CREATIVE_SETTING_KEYS = (
@@ -235,13 +269,53 @@ _CREATIVE_SETTING_KEYS = (
 def _compact_prompt_context(context: dict[str, Any]) -> dict[str, Any]:
     settings = context.get("settings")
     if not isinstance(settings, dict):
-        return context
+        return _dedupe_long_source(context)
     compact_settings = {
         key: settings[key]
         for key in _CREATIVE_SETTING_KEYS
         if key in settings and settings[key] not in (None, "", (), {}, [])
     }
-    return {**context, "settings": compact_settings}
+    return _dedupe_long_source({**context, "settings": compact_settings})
+
+
+def _dedupe_long_source(context: dict[str, Any]) -> dict[str, Any]:
+    """Keep exact long episode source text only once in the working context."""
+
+    compacted = dict(context)
+    locations: list[tuple[str, str, str]] = []
+    for key in ("prompt", "source_prompt"):
+        value = compacted.get(key)
+        if isinstance(value, str) and len(value) > 1_200:
+            locations.append(("context", key, value))
+    episode = compacted.get("episode")
+    episode_payload: dict[str, Any] | None = None
+    if is_dataclass(episode) and not isinstance(episode, type):
+        episode_payload = asdict(episode)
+    elif isinstance(episode, dict):
+        episode_payload = dict(episode)
+    if episode_payload is not None:
+        value = episode_payload.get("source_prompt")
+        if isinstance(value, str) and len(value) > 1_200:
+            locations.append(("episode", "source_prompt", value))
+    settings = compacted.get("settings")
+    if isinstance(settings, dict):
+        for key in ("prompt", "source_prompt"):
+            value = settings.get(key)
+            if isinstance(value, str) and len(value) > 1_200:
+                locations.append(("settings", key, value))
+    seen: set[str] = set()
+    for owner, key, value in locations:
+        if value not in seen:
+            seen.add(value)
+            continue
+        if owner == "context":
+            compacted.pop(key, None)
+        elif owner == "episode" and episode_payload is not None:
+            episode_payload.pop(key, None)
+            compacted["episode"] = episode_payload
+        elif owner == "settings" and isinstance(settings, dict):
+            settings.pop(key, None)
+    return compacted
 
 
 def _media_payload(media: AgentMedia) -> dict[str, Any]:
@@ -294,15 +368,6 @@ def _input_contract(inputs: AgentInput) -> dict[str, Any]:
                 ),
                 "provider_boundary": "Provider is source-owned context; do not return it.",
             }
-    if inputs.role == "quality_reviewer" and inputs.context.get("asset_id"):
-        return {
-            "required_intent_fields": ("status", "reason"),
-            "status": {
-                "type": "string",
-                "enum": ("approved", "retry", "blocked", "needs_human_review"),
-            },
-            "optional_fields": ("repair_prompt", "hard_constraint_misses"),
-        }
     return _role_contract(inputs.role)
 
 
@@ -354,17 +419,6 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "analysis_boundary": (
                 "Return an editorial taxonomy only. Do not calculate scores, ratios, rankings, "
                 "momentum, engagement, demand, or competitor performance."
-            ),
-        }
-    if role == "plan_director":
-        return {
-            "required_intent_fields": ("production_brief", "retention", "editorial"),
-            "production_brief": _role_contract("producer"),
-            "retention": _role_contract("retention_director"),
-            "editorial": _role_contract("story_editor"),
-            "quality_bar": (
-                "Act as the senior plan director. Return a compact but excellent production brief, retention spine, "
-                "and editorial beat plan in one response so downstream Scene Writer can produce the final script."
             ),
         }
     if role == "producer":
@@ -498,8 +552,10 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "required_intent_fields": ("clip_directions",),
             "provider_rule": "The selected provider is source-owned context; return only its supported fields.",
             "clip_directions": (
-                "non-empty array using the selected provider shape. Depthflow items are "
-                "{clip_id, preset, reason}. Fal items are "
+                "non-empty array using the selected provider shape. Depthflow still items are "
+                "{clip_id, treatment=still, reason, risk_flags, confidence}; Depthflow moving "
+                "items are {clip_id, treatment=depthflow, preset, intensity, direction, reason, "
+                "risk_flags, confidence}. Fal items are "
                 "{clip_id, prompt, negative_prompt, options, reason}."
             ),
             "provider_guidance_rule": (
@@ -507,9 +563,10 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "Do not rely on hard-coded provider assumptions in the role prompt."
             ),
             "depthflow_camera_rule": (
-                "For depthflow, inspect attached image media and choose preset using only validated names from "
-                "context.provider_guidance.allowed_preset_names. Copy one allowed preset string exactly; do not invent "
-                "aliases. Do not return camera, provider_params, action_constraints, continuity_notes, or motion_intent."
+                "For depthflow, inspect attached image media and prefer treatment=still whenever motion could "
+                "damage trust or adds no meaning. Otherwise choose compatible preset, intensity, and direction "
+                "values from context.provider_guidance.preset_options. Expressive motion requires confidence >= "
+                "0.85 and no risk_flags. Do not invent aliases or raw camera values."
             ),
             "fal_prompt_rule": (
                 "For fal, return prompt, optional negative_prompt, optional options, and a short reason. "
@@ -529,8 +586,6 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "sfx_moments": "array of {prompt, scene_id, time_hint, anchor_text, duration_sec, mood}",
             "rule": "voiceover clarity is always highest priority; use silence when sound would distract.",
         }
-    if role == "creative_director":
-        return {"required_intent_fields": ("visual_strategy", "reason")}
     if role == "quality_reviewer":
         return {
             "required_intent_fields": ("status", "reason"),
@@ -556,9 +611,16 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "required_intent_fields": ("title", "description", "thumbnail_concepts"),
             "alternate_titles": "array of paste-ready YouTube titles",
             "thumbnail_concepts": (
-                "non-empty array of {overlay_text, visual_direction, source_hint, rationale}; "
+                "non-empty array of {overlay_text, visual_direction, source_hint, rationale, "
+                "art_direction}; art_direction contains visual_strategy, primary_subject, "
+                "emotional_read, supporting_proof, composition, text_safe_zone, graphic_device, "
+                "and evidence_anchor; "
                 "return exactly context.thumbnail_concept_target distinct concepts when supplied, otherwise 3; "
                 "overlay_text should usually be 1 to 4 complete words"
+            ),
+            "packaging_candidates": (
+                "exactly 12 complete pairs with title_message, thumbnail_message, click_question, "
+                "personal_stakes, claim_support, title_thumbnail_relationship, and art_direction"
             ),
             "optional_fields": (
                 "hashtags",
@@ -621,6 +683,17 @@ def agent_result_from_response(
         else ()
     )
     metadata = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
+    brief_application = raw.get("brief_application")
+    if isinstance(brief_application, dict):
+        metadata = {
+            **metadata,
+            "creative_brief_application": brief_application,
+            "creative_brief_fingerprint": brief_application.get("brief_fingerprint"),
+            "creative_brief_applied_directive_ids": brief_application.get(
+                "applied_directive_ids"
+            ),
+            "creative_brief_decision_summary": brief_application.get("decision_summary"),
+        }
     return AgentResult(
         intent=intent,
         notes=notes,
@@ -649,7 +722,7 @@ def parse_json_response(value: object, *, provider: str) -> dict[str, Any]:
 
 
 def _looks_like_direct_intent(raw: dict[str, Any]) -> bool:
-    reserved = {"notes", "messages", "confidence", "metadata"}
+    reserved = {"notes", "messages", "confidence", "metadata", "brief_application"}
     return bool(set(raw) - reserved)
 
 
@@ -666,6 +739,56 @@ def _message_from_raw(raw: dict[str, Any]) -> AgentMessage:
 
 def _json_default(value: Any) -> str:
     return str(value)
+
+
+def _prompt_jsonable(value: Any, *, path: str = "$") -> Any:
+    """Convert supported prompt data to JSON without hiding objects behind ``str``."""
+
+    if value is None or isinstance(value, (str, int, bool)):
+        return value
+    if isinstance(value, float):
+        if not isfinite(value):
+            raise ModelProviderError(f"Prompt data at {path} contains a non-finite number")
+        return value
+    if isinstance(value, Enum):
+        return _prompt_jsonable(value.value, path=path)
+    if isinstance(value, Path):
+        return value.as_posix()
+    if isinstance(value, (datetime, date, datetime_time)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
+    if hasattr(value, "model_dump"):
+        return _prompt_jsonable(value.model_dump(mode="json"), path=path)
+    if is_dataclass(value) and not isinstance(value, type):
+        return _prompt_jsonable(asdict(value), path=path)
+    if isinstance(value, Mapping):
+        converted: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, (str, int, float, bool, Enum)):
+                raise ModelProviderError(
+                    f"Prompt data at {path} has unsupported mapping key {type(key).__name__}"
+                )
+            key_text = str(key.value if isinstance(key, Enum) else key)
+            converted[key_text] = _prompt_jsonable(item, path=f"{path}.{key_text}")
+        return converted
+    if isinstance(value, (set, frozenset)):
+        converted = [
+            _prompt_jsonable(item, path=f"{path}[{index}]")
+            for index, item in enumerate(value)
+        ]
+        return sorted(
+            converted,
+            key=lambda item: json.dumps(item, sort_keys=True, ensure_ascii=False),
+        )
+    if isinstance(value, (list, tuple)):
+        return [
+            _prompt_jsonable(item, path=f"{path}[{index}]")
+            for index, item in enumerate(value)
+        ]
+    raise ModelProviderError(
+        f"Prompt data at {path} cannot be represented safely as JSON: {type(value).__name__}"
+    )
 
 
 def _serialized_size(value: object) -> int:

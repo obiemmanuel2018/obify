@@ -14,6 +14,7 @@ from obify.agents import (
 )
 from obify.domain import AssetPlan, AssetRequest, ScenePlan
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.creative_brief import creative_brief_for_role
 from obify.pipeline.stage_cache import (
     asset_request_stage_cache_fingerprint,
     cached_asset_requests_for_stage,
@@ -177,6 +178,7 @@ class SoundStage:
         episode = state.require_episode()
         agent_input = AgentInput(
             role="sound_director",
+            creative_brief=creative_brief_for_role(context, state, "sound_director"),
             task="Create a complete, voiceover-first sound design plan for the timed episode.",
             context={
                 "episode_id": context.episode_id,

@@ -8,6 +8,7 @@ from typing import Any
 from obify.agents import AgentContractError, AgentInput, AgentRegistry, validated_intent
 from obify.domain import Clip, ClipPlan, ScenePlan, ScriptSegment, TimingCue
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.creative_brief import creative_brief_for_role
 from obify.pipeline.state import PipelineState
 
 
@@ -45,7 +46,12 @@ class ClipPlanningStage:
                     scene=scene,
                     segment=segment,
                     agent_result=_agent_clip_intent(
-                        self.agents, cue=cue, scene=scene, segment=segment
+                        context,
+                        state,
+                        self.agents,
+                        cue=cue,
+                        scene=scene,
+                        segment=segment,
                     ),
                     max_clip_duration_sec=density["max_clip_duration_sec"],
                     min_clip_duration_sec=density["min_clip_duration_sec"],
@@ -178,6 +184,8 @@ def _clips_from_cue(
 
 
 def _agent_clip_intent(
+    context: PipelineContext,
+    state: PipelineState,
     agents: AgentRegistry | None,
     *,
     cue: TimingCue,
@@ -189,6 +197,7 @@ def _agent_clip_intent(
     result = agents.run(
         AgentInput(
             role="visual_director",
+            creative_brief=creative_brief_for_role(context, state, "visual_director"),
             task="Create timed clip-level visual direction from voiceover timing.",
             context={
                 "scene_id": cue.scene_id,

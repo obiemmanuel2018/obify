@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import hashlib
 import json
-import re
 from pathlib import Path
 from typing import Any
 
@@ -15,12 +14,21 @@ from obify.domain import (
     CharacterRegistry,
 )
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.stage_activity import emit_stage_activity
 from obify.pipeline.stages.prepare.asset_stage import AssetProvider, PlaceholderAssetProvider
 from obify.pipeline.state import PipelineState
+from obify.quality.reference_validation import (
+    CharacterReferenceValidationError,
+    character_reference_image_is_valid,
+    next_character_reference_attempt,
+    validate_character_reference_image,
+)
 
 
 DEFAULT_REFERENCE_STYLES = (
     "single clean face identity reference portrait",
+    "single clean three-quarter identity reference portrait",
+    "single clean full-body wardrobe and silhouette reference",
 )
 
 
@@ -45,16 +53,7 @@ class CharacterReferenceStage:
                 "character_reference", {"generated_count": 0, "character_ids": ()}
             )
 
-        continuity_policy = getattr(
-            context.settings.get("generation_policy"), "continuity_quality", None
-        )
-        invalidate_legacy = (
-            getattr(continuity_policy, "generated_reference_migration", "invalidate")
-            == "invalidate"
-        )
-        active_configured, lifecycle = _active_reference_registry(
-            configured, invalidate_legacy=invalidate_legacy
-        )
+        active_configured, lifecycle = _active_reference_registry(configured)
         profiles_by_id = {profile.character_id: profile for profile in active_configured.characters}
         generated: list[CharacterProfile] = []
         for character_id in referenced_ids:
@@ -69,9 +68,7 @@ class CharacterReferenceStage:
                 )
             ):
                 continue
-            generated.append(
-                _generate_reference(context, profile, provider=self.provider)
-            )
+            generated.append(_generate_reference(context, profile, provider=self.provider))
 
         if generated:
             updated_profiles = {
@@ -86,6 +83,19 @@ class CharacterReferenceStage:
             updated = active_configured
 
         _write_plan(context, updated, generated=tuple(generated))
+        if generated:
+            assets = replace(state.assets, assets=()) if state.assets is not None else None
+            state = replace(
+                state,
+                asset_decisions=None,
+                assets=assets,
+                continuity=None,
+                motion=None,
+                render=None,
+                assembly=None,
+                review=None,
+                approval=None,
+            )
         return state.with_artifact(
             "character_reference",
             {
@@ -139,11 +149,9 @@ def _metadata_character_ids(metadata: dict[str, Any]) -> tuple[str, ...]:
 
 def _active_reference_registry(
     registry: CharacterRegistry,
-    *,
-    invalidate_legacy: bool = True,
 ) -> tuple[CharacterRegistry, dict[str, object]]:
     profiles = tuple(
-        _active_reference_profile(profile, invalidate_legacy=invalidate_legacy)
+        _active_reference_profile(profile)
         for profile in registry.characters
     )
     missing_counts = {
@@ -162,46 +170,38 @@ def _active_reference_profile(
 ) -> CharacterProfile:
     if profile.source != "generated_reference" or profile.status == "rejected":
         return profile
-    fingerprinted = bool(profile.references) and all(
-        reference.fingerprint for reference in profile.references
-    )
-    legacy_nested = any(_is_legacy_versioned_reference(path) for path in profile.reference_images)
-    if invalidate_legacy and (not fingerprinted or legacy_nested):
+    if profile.references:
+        active_references = tuple(
+            reference
+            for reference in profile.references
+            if character_reference_image_is_valid(Path(reference.path))
+        )
+        if len(active_references) == len(profile.references):
+            return profile
+        active_ids = {reference.reference_id for reference in active_references}
         return replace(
             profile,
             status="stale",
-            reference_images=(),
+            reference_images=tuple(reference.path for reference in active_references),
             references=tuple(
-                replace(reference, status="stale") for reference in profile.references
+                reference
+                if reference.reference_id in active_ids
+                else replace(reference, status="stale")
+                for reference in profile.references
             ),
             approved=False,
         )
-    active = tuple(path for path in profile.reference_images if Path(path).is_file())
+    active = tuple(
+        path for path in profile.reference_images if character_reference_image_is_valid(Path(path))
+    )
     if active == profile.reference_images:
         return profile
-    status = "needs_reference" if profile.lock in {"high", "soft"} else "draft"
-    return CharacterProfile(
-        character_id=profile.character_id,
-        scope=profile.scope,
-        lock=profile.lock,
-        status=status,
-        aliases=profile.aliases,
-        reference_images=active,
-        reference_set_id=profile.reference_set_id,
-        description=profile.description,
-        traits=profile.traits,
-        wardrobe=profile.wardrobe,
-        age=profile.age,
-        setting=profile.setting,
+    return replace(
+        profile,
+        status="stale",
+        reference_images=(),
         approved=False,
-        source=profile.source,
-        version=profile.version,
-        reference_count=profile.reference_count,
-        reference_styles=profile.reference_styles,
-        entity_type=profile.entity_type,
-        identity_spec=profile.identity_spec,
-        references=profile.references,
-        profile_fingerprint=profile.profile_fingerprint,
+        version=profile.version + 1,
     )
 
 
@@ -211,92 +211,162 @@ def _generate_reference(
     *,
     provider: AssetProvider,
 ) -> CharacterProfile:
-    target_count = 1
-    reference_index = 1
-    prompt = _reference_prompt(
-        profile,
-        reference_index=reference_index,
-        visual_identity=context.settings.get("visual_identity"),
-    )
-    fingerprint = _reference_fingerprint(
-        context, profile, reference_index=reference_index, prompt=prompt, provider=provider
-    )
-    if profile.source == "generated_reference":
-        legacy_identity_paths = tuple(
-            item.path
-            for item in profile.references
-            if item.reference_type == "identity" and item.fingerprint == fingerprint
+    reference_count = max(2, min(profile.reference_count or 2, len(DEFAULT_REFERENCE_STYLES)))
+    reference_paths: list[str] = []
+    typed_references: list[CharacterReference] = []
+    attempt = next_character_reference_attempt(profile)
+
+    for reference_index in range(1, reference_count + 1):
+        style = _reference_style(profile, reference_index)
+        prompt = _reference_prompt(
+            profile,
+            reference_index=reference_index,
+            visual_identity=context.settings.get("visual_identity"),
         )
-    else:
-        typed_identity_paths = tuple(
-            item.path for item in profile.references if item.reference_type == "identity"
-        )
-        legacy_identity_paths = typed_identity_paths or profile.reference_images
-    reusable_references = [
-        path
-        for path in legacy_identity_paths
-        if Path(path).is_file() and not _is_legacy_versioned_reference(path)
-    ]
-    if reusable_references:
-        reference_paths = [reusable_references[0]]
-    else:
-        request = AssetRequest(
-            request_id=f"character-reference-{profile.character_id}",
-            kind="image",
-            prompt=prompt,
-            required=True,
-            metadata={
-                "stage": "character_reference",
-                "character_ids": (profile.character_id,),
-                "continuity_lock": profile.lock,
-                "reference_generation": True,
-                "reference_index": reference_index,
-                "reference_style": _reference_style(profile, reference_index),
-                "reference_fingerprint": fingerprint,
-            },
-        )
-        suffix = provider.output_suffix(request)
-        output_path = context.cache.asset_artifact(
-            "characters",
-            f"{profile.character_id}/reference-{fingerprint[:12]}{suffix}",
-        )
-        if output_path.exists() and output_path.stat().st_size > 0:
-            reference_path = output_path
-        else:
-            asset = provider.generate(request, output_path)
-            reference_path = Path(asset.path)
-            if not reference_path.is_absolute():
-                reference_path = context.project.root / reference_path
-        reference_paths = [reference_path.as_posix()]
-    identity_references = tuple(
-        CharacterReference(
-            reference_id=f"{profile.character_id}-identity-{index:02d}",
-            character_id=profile.character_id,
-            path=path,
-            reference_type="identity",
-            fingerprint=_reference_fingerprint(
-                context,
-                profile,
-                reference_index=index,
-                prompt=_reference_prompt(
-                    profile,
-                    reference_index=index,
-                    visual_identity=context.settings.get("visual_identity"),
-                ),
-                provider=provider,
+        existing_reference = next(
+            (
+                item
+                for item in profile.references
+                if item.reference_type == "identity"
+                and (
+                    item.reference_id
+                    == f"{profile.character_id}-identity-{reference_index:02d}"
+                    or item.metadata.get("reference_style") == style
+                )
             ),
-            status="needs_review",
-            provider=getattr(provider, "name", None),
-            attempt=1,
+            None,
         )
-        for index, path in enumerate(reference_paths, start=1)
-    )
-    typed_references = identity_references
+        reusable = (
+            existing_reference.path
+            if existing_reference is not None
+            and character_reference_image_is_valid(Path(existing_reference.path))
+            else None
+        )
+        if reusable is None and not profile.references:
+            legacy = profile.reference_images
+            if reference_index <= len(legacy):
+                candidate = Path(legacy[reference_index - 1])
+                reusable = (
+                    candidate.as_posix()
+                    if character_reference_image_is_valid(candidate)
+                    else None
+                )
+        revision = (
+            existing_reference.attempt + 1
+            if existing_reference is not None
+            else attempt
+        )
+        fingerprint = _reference_fingerprint(
+            context,
+            profile,
+            reference_index=reference_index,
+            prompt=prompt,
+            provider=provider,
+            generation_revision=revision,
+        )
+
+        if reusable is not None:
+            reference_path = Path(reusable)
+            emit_stage_activity(
+                context,
+                stage="character_reference",
+                action="reusing character reference",
+                subject=f"{profile.character_id} reference {reference_index}/{reference_count}",
+                prefix="Character Reference",
+            )
+        else:
+            base_references = tuple(reference_paths[:1])
+            request = AssetRequest(
+                request_id=f"character-reference-{profile.character_id}-{reference_index:02d}",
+                kind="image",
+                prompt=prompt,
+                required=True,
+                metadata={
+                    "stage": "character_reference",
+                    "character_ids": (profile.character_id,),
+                    "continuity_lock": profile.lock,
+                    "reference_generation": True,
+                    "reference_index": reference_index,
+                    "generation_revision": revision,
+                    "reference_style": _reference_style(profile, reference_index),
+                    "reference_fingerprint": fingerprint,
+                    "reference_images": base_references,
+                    "required_reference_images": base_references,
+                    "character_reference_images": (
+                        {profile.character_id: base_references} if base_references else {}
+                    ),
+                },
+            )
+            suffix = provider.output_suffix(request)
+            output_path = context.cache.asset_artifact(
+                "characters",
+                f"{profile.character_id}/reference-{reference_index:02d}-r{revision}-{fingerprint[:12]}{suffix}",
+            )
+            cached_path = (
+                output_path
+                if character_reference_image_is_valid(output_path)
+                else _existing_reference_candidate(
+                    output_path.parent,
+                    reference_index=reference_index,
+                    suffix=suffix,
+                )
+            )
+            if cached_path is not None:
+                reference_path = cached_path
+                emit_stage_activity(
+                    context,
+                    stage="character_reference",
+                    action="reusing character reference",
+                    subject=f"{profile.character_id} reference {reference_index}/{reference_count}",
+                    prefix="Character Reference",
+                )
+            else:
+                emit_stage_activity(
+                    context,
+                    stage="character_reference",
+                    action="generating character reference",
+                    subject=f"{profile.character_id} reference {reference_index}/{reference_count}",
+                    prefix="Character Reference",
+                )
+                asset = provider.generate(request, output_path)
+                delivered = tuple(
+                    asset.metadata.get("required_reference_images_delivered") or ()
+                )
+                if base_references and delivered != base_references:
+                    raise CharacterReferenceValidationError(
+                        f"{request.request_id}: provider did not report delivery of every "
+                        "required base-identity reference"
+                    )
+                reference_path = Path(asset.path)
+                if not reference_path.is_absolute():
+                    reference_path = context.project.root / reference_path
+        validate_character_reference_image(reference_path)
+        resolved = reference_path.as_posix()
+        reference_paths.append(resolved)
+        typed_references.append(
+            (
+                replace(existing_reference, status="ready")
+                if existing_reference is not None and reusable is not None
+                else CharacterReference(
+                    reference_id=f"{profile.character_id}-identity-{reference_index:02d}",
+                    character_id=profile.character_id,
+                    path=resolved,
+                    reference_type="identity",
+                    fingerprint=fingerprint,
+                    status="ready",
+                    provider=getattr(provider, "name", None),
+                    model=getattr(provider, "model", None),
+                    attempt=revision,
+                    metadata={"reference_style": style},
+                )
+            )
+        )
+
     return CharacterProfile(
         character_id=profile.character_id,
         scope=profile.scope,
         lock=profile.lock,
-        status="needs_review",
+        status="ready",
         aliases=profile.aliases,
         reference_images=tuple(reference_paths),
         reference_set_id=profile.reference_set_id or f"{profile.character_id}-generated-reference",
@@ -305,17 +375,36 @@ def _generate_reference(
         wardrobe=profile.wardrobe,
         age=profile.age,
         setting=profile.setting,
-        approved=False,
+        approved=True,
         source="generated_reference",
         version=profile.version,
-        reference_count=1,
-        reference_styles=(DEFAULT_REFERENCE_STYLES[0],),
+        reference_count=reference_count,
+        reference_styles=tuple(
+            _reference_style(profile, index) for index in range(1, reference_count + 1)
+        ),
         entity_type=profile.entity_type,
         identity_spec=profile.identity_spec,
-        references=typed_references,
+        references=tuple(typed_references),
         profile_fingerprint=profile.profile_fingerprint,
     )
 
+
+def _existing_reference_candidate(
+    directory: Path,
+    *,
+    reference_index: int,
+    suffix: str,
+) -> Path | None:
+    """Return the newest valid paid output for this stable reference slot."""
+    candidates = sorted(
+        directory.glob(f"reference-{reference_index:02d}-r*{suffix}"),
+        key=lambda path: path.stat().st_mtime_ns,
+        reverse=True,
+    )
+    return next(
+        (path for path in candidates if character_reference_image_is_valid(path)),
+        None,
+    )
 
 def _has_required_reference_candidates(
     profile: CharacterProfile,
@@ -324,26 +413,17 @@ def _has_required_reference_candidates(
     provider: AssetProvider,
 ) -> bool:
     if profile.source == "generated_reference":
-        prompt = _reference_prompt(
-            profile,
-            reference_index=1,
-            visual_identity=context.settings.get("visual_identity"),
-        )
-        expected_fingerprint = _reference_fingerprint(
-            context,
-            profile,
-            reference_index=1,
-            prompt=prompt,
-            provider=provider,
+        required_count = max(
+            2, min(profile.reference_count or 2, len(DEFAULT_REFERENCE_STYLES))
         )
         identities = tuple(
             item
             for item in profile.references
             if item.reference_type == "identity"
-            and item.fingerprint == expected_fingerprint
-            and Path(item.path).is_file()
+            and item.status == "ready"
+            and character_reference_image_is_valid(Path(item.path))
         )
-        return bool(identities)
+        return len(identities) >= required_count
     if profile.references:
         identities = tuple(
             item
@@ -351,7 +431,10 @@ def _has_required_reference_candidates(
             if item.reference_type == "identity" and Path(item.path).is_file()
         )
         return bool(identities)
-    return any(Path(path).is_file() and not _is_legacy_versioned_reference(path) for path in profile.reference_images)
+    return any(
+        Path(path).is_file()
+        for path in profile.reference_images
+    )
 
 
 def _indexed_reference_paths(paths: tuple[str, ...]) -> dict[int, str]:
@@ -462,13 +545,15 @@ def _reference_fingerprint(
     reference_index: int,
     prompt: str,
     provider: AssetProvider,
+    generation_revision: int = 1,
 ) -> str:
     payload = {
-        "schema": "character-reference-v3-single-identity",
+        "schema": "character-reference-v4-balanced-identity-pack",
         "character_id": profile.character_id,
         "profile_fingerprint": profile.profile_fingerprint,
         "version": profile.version,
         "reference_index": reference_index,
+        "generation_revision": generation_revision,
         "style": _reference_style(profile, reference_index),
         "prompt": prompt,
         "visual_identity": context.settings.get("visual_identity"),
@@ -507,15 +592,10 @@ def _reference_style_instruction(style: str) -> str:
 
 
 def _reference_style(profile: CharacterProfile, reference_index: int) -> str:
-    return DEFAULT_REFERENCE_STYLES[0]
-
-
-def _is_legacy_versioned_reference(path: str) -> bool:
-    return re.search(
-        r"[/\\]cache[/\\]assets[/\\]characters[/\\][^/\\]+[/\\]v\d+[/\\]",
-        path,
-    ) is not None
-
+    configured = profile.reference_styles
+    if reference_index <= len(configured):
+        return configured[reference_index - 1]
+    return DEFAULT_REFERENCE_STYLES[min(reference_index - 1, len(DEFAULT_REFERENCE_STYLES) - 1)]
 
 def _store_registry_in_settings(context: PipelineContext, registry: CharacterRegistry) -> None:
     context.settings["characters"] = character_registry_to_config(registry)["characters"]

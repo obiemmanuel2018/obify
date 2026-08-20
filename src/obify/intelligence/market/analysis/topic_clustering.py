@@ -13,6 +13,7 @@ from obify.agents import (
     AgentInput,
     CreativeAgent,
     agent_trace_metadata,
+    build_agent_creative_brief,
     validated_intent,
 )
 from obify.agents.runtime import run_agent_with_timeout
@@ -88,6 +89,7 @@ class TopicClusteringOptions:
     batch_progress: Callable[[int, int], None] | None = None
     batch_cache: MarketEvidenceBatchCache | None = None
     batch_reuse_progress: Callable[[int, int], None] | None = None
+    role_direction: str | None = None
 
 
 def build_market_evidence_map(
@@ -185,6 +187,7 @@ def build_market_evidence_map(
                 batch_cache=options.batch_cache,
                 batch_reuse_progress=options.batch_reuse_progress,
                 batch_progress=options.batch_progress,
+                role_direction=options.role_direction,
             )
             if len(new_clusters) > 1 and agent_trace.get("status") == "accepted":
                 try:
@@ -195,6 +198,7 @@ def build_market_evidence_map(
                             profile=profile,
                             agent=agent,
                             timeout_sec=options.agent_timeout_sec,
+                            role_direction=options.role_direction,
                         )
                     )
                     agent_trace = {
@@ -324,6 +328,7 @@ def _agent_clusters(
     batch_progress: Callable[[int, int], None] | None,
     batch_cache: MarketEvidenceBatchCache | None,
     batch_reuse_progress: Callable[[int, int], None] | None,
+    role_direction: str | None,
 ) -> tuple[tuple[TopicCluster, ...], tuple[str, ...], dict[str, Any]]:
     if agent.role != "market_researcher":
         raise TopicClusteringError(f"expected market_researcher agent, got {agent.role}")
@@ -333,7 +338,11 @@ def _agent_clusters(
     traces: list[dict[str, Any]] = []
     for batch_number, batch in enumerate(batches, start=1):
         fingerprint, agent_identity = _agent_batch_fingerprint(
-            batch, scan_id=scan_id, profile=profile, agent=agent
+            batch,
+            scan_id=scan_id,
+            profile=profile,
+            agent=agent,
+            role_direction=role_direction,
         )
         checkpoint = batch_cache.load(fingerprint) if batch_cache is not None else None
         record_ids = tuple(item.record_id for item in batch)
@@ -362,6 +371,7 @@ def _agent_clusters(
                     agent=agent,
                     timeout_sec=timeout_sec,
                     max_attempts=max_attempts,
+                    role_direction=role_direction,
                 )
             except (AgentContractError, TopicClusteringError, TimeoutError, RuntimeError) as exc:
                 if fallback_policy == "block":
@@ -404,6 +414,7 @@ def _agent_batch_fingerprint(
     scan_id: str,
     profile: MarketProfile,
     agent: CreativeAgent,
+    role_direction: str | None,
 ) -> tuple[str, dict[str, Any]]:
     temperature = getattr(agent, "temperature", None)
     agent_identity: dict[str, Any] = {
@@ -418,12 +429,16 @@ def _agent_batch_fingerprint(
             else None
         ),
     }
+    creative_brief_fingerprint = _market_creative_brief(
+        profile, role_direction
+    ).fingerprint
     material = json.dumps(
         {
             "scan_id": scan_id,
             "analysis_version": BATCH_ANALYSIS_VERSION,
             "profile": asdict(profile),
             "agent": agent_identity,
+            "creative_brief_fingerprint": creative_brief_fingerprint,
             "records": tuple(_agent_record(item) for item in items),
         },
         sort_keys=True,
@@ -440,6 +455,7 @@ def _agent_cluster_batch_with_retries(
     agent: CreativeAgent,
     timeout_sec: float,
     max_attempts: int,
+    role_direction: str | None,
 ) -> tuple[tuple[TopicCluster, ...], tuple[str, ...], dict[str, Any]]:
     for attempt in range(1, max_attempts + 1):
         try:
@@ -448,6 +464,7 @@ def _agent_cluster_batch_with_retries(
                 profile=profile,
                 agent=agent,
                 timeout_sec=timeout_sec,
+                role_direction=role_direction,
             )
             return clusters, unclustered, {**trace, "batch_attempts": attempt}
         except (AgentContractError, TopicClusteringError, TimeoutError, RuntimeError):
@@ -462,6 +479,7 @@ def _agent_cluster_batch(
     profile: MarketProfile,
     agent: CreativeAgent,
     timeout_sec: float,
+    role_direction: str | None,
 ) -> tuple[tuple[TopicCluster, ...], tuple[str, ...], dict[str, Any]]:
     context = {
         "market_profile": {
@@ -483,6 +501,7 @@ def _agent_cluster_batch(
         agent,
         AgentInput(
             role="market_researcher",
+            creative_brief=_market_creative_brief(profile, role_direction),
             task="Organize current public YouTube records into source-linked editorial topics.",
             context=context,
             constraints=constraints,
@@ -499,6 +518,7 @@ def _reconcile_agent_clusters(
     profile: MarketProfile,
     agent: CreativeAgent,
     timeout_sec: float,
+    role_direction: str | None,
 ) -> tuple[tuple[TopicCluster, ...], tuple[str, ...], dict[str, Any]]:
     """Merge semantically equivalent clusters after all cached batches complete."""
 
@@ -506,6 +526,7 @@ def _reconcile_agent_clusters(
         agent,
         AgentInput(
             role="market_researcher",
+            creative_brief=_market_creative_brief(profile, role_direction),
             task=(
                 "Reconcile the supplied batch-level topic clusters into one coherent market "
                 "taxonomy. Merge equivalent topics while preserving exact record membership."
@@ -976,3 +997,19 @@ def _timestamp(value: str) -> str:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _market_creative_brief(profile: MarketProfile, role_direction: str | None = None):
+    return build_agent_creative_brief(
+        role="market_researcher",
+        channel={
+            "channel_id": profile.channel_id,
+            "promise": profile.niche,
+            "target_audience": profile.audience,
+            "content_pillars": profile.seed_topics,
+            "exclusions": profile.exclusions,
+            "evidence_principles": profile.objectives,
+        },
+        channel_role_direction=role_direction,
+        provenance={"source": "market_profile"},
+    )

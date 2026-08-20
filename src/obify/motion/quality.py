@@ -36,6 +36,8 @@ class MotionQualityPolicy:
     max_black_frame_ratio: float = 0.92
     min_motion_mean_abs_diff: float = 0.08
     min_motion_changed_pixel_ratio: float = 0.05
+    max_motion_mean_abs_diff: float = 38.0
+    max_adjacent_mean_abs_diff: float = 16.0
 
 
 def inspect_motion_output(
@@ -100,6 +102,17 @@ def inspect_motion_output(
             or motion_change["changed_pixel_ratio"] < policy.min_motion_changed_pixel_ratio
         ):
             issues.append("low_motion_change")
+        if motion_change["mean_abs_diff"] > policy.max_motion_mean_abs_diff:
+            issues.append("excessive_motion_change")
+    adjacent_change = _adjacent_frame_change_metrics(
+        path,
+        duration_sec=duration,
+        ffmpeg_exe=ffmpeg_exe,
+    )
+    if adjacent_change is not None:
+        metadata["adjacent_frame_change"] = adjacent_change
+        if adjacent_change["max_mean_abs_diff"] > policy.max_adjacent_mean_abs_diff:
+            issues.append("motion_jump")
     return MotionOutputInspection(
         status="failed" if issues else "passed",
         path=path,
@@ -236,6 +249,34 @@ def _motion_change_metrics(path: Path, *, duration_sec: float | None, ffmpeg_exe
     }
 
 
+def _adjacent_frame_change_metrics(
+    path: Path,
+    *,
+    duration_sec: float | None,
+    ffmpeg_exe: str,
+) -> dict[str, float] | None:
+    if duration_sec is None or duration_sec <= 0.2:
+        return None
+    last_timestamp = max(0.0, duration_sec - 0.08)
+    sample_times = tuple(last_timestamp * index / 6 for index in range(7))
+    frames = tuple(
+        _read_sample_frame(path, timestamp_sec=timestamp, ffmpeg_exe=ffmpeg_exe)
+        for timestamp in sample_times
+    )
+    if any(frame is None for frame in frames):
+        return None
+    differences = tuple(
+        _frame_difference(left, right)["mean_abs_diff"]
+        for left, right in zip(frames, frames[1:])
+    )
+    if not differences:
+        return None
+    return {
+        "max_mean_abs_diff": round(max(differences), 4),
+        "mean_abs_diff": round(sum(differences) / len(differences), 4),
+    }
+
+
 def _read_sample_frame(path: Path, *, timestamp_sec: float, ffmpeg_exe: str) -> bytes | None:
     try:
         result = subprocess.run(
@@ -305,6 +346,10 @@ def _provider_report_summary(report: dict[str, Any]) -> dict[str, Any]:
         "raw_output_path",
         "raw_output_kept",
         "output_path",
+        "preset_library_version",
+        "preset",
+        "intensity",
+        "direction",
     ):
         value = report.get(key)
         if isinstance(value, (str, int, float, bool)) or value is None:

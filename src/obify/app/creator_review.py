@@ -40,7 +40,6 @@ def build_creator_review_actions(episode: Path, summary: dict[str, Any] | None =
     categories = {str(issue.get("category") or "") for issue in issues}
     episode_arg = _quote_cli_path(episode)
     audio_mix_status = str(auto_repair.get("audio_mix_status") or "unknown")
-    needs_visual = "visual" in categories
     needs_audio = "audio" in categories or audio_mix_status in {"failed", "skipped", "unknown"}
     needs_rerender = bool(categories.intersection({"render", "timing"})) or status in {
         "incomplete",
@@ -64,15 +63,6 @@ def build_creator_review_actions(episode: Path, summary: dict[str, Any] | None =
             "Use this when the draft is technically complete but needs creative changes."
             if has_final
             else "Revision requests are available after a creator-review draft exists.",
-        ),
-        _action(
-            "repair_visuals",
-            "Retry visual repair",
-            needs_visual,
-            f"obify produce {episode_arg} --repair-attempts 3",
-            "Unresolved visual findings were found."
-            if needs_visual
-            else "No unresolved visual issue was found in the latest summary.",
         ),
         _action(
             "remix_audio",
@@ -130,7 +120,6 @@ def _next_action(status: str, enabled_actions: tuple[dict[str, Any], ...]) -> st
     preferred_order = (
         "approve",
         "request_revision",
-        "repair_visuals",
         "remix_audio",
         "rerender",
         "produce",

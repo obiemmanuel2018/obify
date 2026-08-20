@@ -36,9 +36,12 @@ class MotionQualityStage:
             ffmpeg_exe=self.ffmpeg_exe,
             ffprobe_exe=self.ffprobe_exe,
         )
+        motion = state.motion
+        if motion.provider == "depthflow" and report.failed_clip_ids:
+            motion, report = _with_depthflow_still_fallback(motion, report)
         context.manifests.write_json(context.cache.plan_artifact("motion-quality"), _report_payload(report))
-        updated = state.with_motion(replace(state.motion, quality=report))
-        if self.enforce and report.status == "failed":
+        updated = state.with_motion(replace(motion, quality=report))
+        if self.enforce and report.status == "failed" and motion.provider != "depthflow":
             failed = ", ".join(report.failed_clip_ids)
             raise MotionQualityStageError(f"motion quality failed for: {failed}")
         return updated
@@ -115,7 +118,95 @@ def _build_motion_quality_report(
             "max_black_frame_ratio": policy.max_black_frame_ratio,
             "min_motion_mean_abs_diff": policy.min_motion_mean_abs_diff,
             "min_motion_changed_pixel_ratio": policy.min_motion_changed_pixel_ratio,
+            "max_motion_mean_abs_diff": policy.max_motion_mean_abs_diff,
+            "max_adjacent_mean_abs_diff": policy.max_adjacent_mean_abs_diff,
         },
+    )
+
+
+def _with_depthflow_still_fallback(
+    motion: MotionPlan,
+    report: MotionQualityReport,
+) -> tuple[MotionPlan, MotionQualityReport]:
+    failed = set(report.failed_clip_ids)
+    fallback_reason = "DepthFlow quality failed; render from the original still."
+    clips = tuple(
+        replace(
+            clip,
+            status="failed",
+            metadata={
+                **clip.metadata,
+                "quality_fallback": "source_still",
+                "quality_fallback_reason": fallback_reason,
+            },
+        )
+        if clip.clip_id in failed
+        else clip
+        for clip in motion.clips
+    )
+    requests = tuple(
+        replace(
+            request,
+            metadata={
+                **request.metadata,
+                "quality_fallback": "source_still",
+                "quality_fallback_reason": fallback_reason,
+            },
+        )
+        if request.clip_id in failed
+        else request
+        for request in motion.requests
+    )
+    results = tuple(
+        replace(
+            result,
+            status="failed",
+            metadata={
+                **result.metadata,
+                "quality_fallback": "source_still",
+                "quality_fallback_reason": fallback_reason,
+            },
+        )
+        if result.clip_id in failed
+        else result
+        for result in motion.results
+    )
+    findings = tuple(
+        {
+            **finding,
+            **(
+                {
+                    "fallback": "source_still",
+                    "fallback_reason": fallback_reason,
+                }
+                if finding.get("clip_id") in failed
+                else {}
+            ),
+        }
+        for finding in report.findings
+    )
+    updated_report = replace(
+        report,
+        findings=findings,
+        metadata={
+            **report.metadata,
+            "fallback_count": len(failed),
+            "fallback_clip_ids": tuple(sorted(failed)),
+        },
+    )
+    return (
+        replace(
+            motion,
+            clips=clips,
+            requests=requests,
+            results=results,
+            metadata={
+                **motion.metadata,
+                "quality_fallback_count": len(failed),
+                "quality_fallback_clip_ids": tuple(sorted(failed)),
+            },
+        ),
+        updated_report,
     )
 
 

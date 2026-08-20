@@ -13,6 +13,11 @@ from typing import Any, Protocol
 from obify.domain.motion import MotionProviderRequest, MotionProviderResult
 from obify.motion.duration import FFmpegMotionDurationAdapter, MotionDurationAdapter
 from obify.motion.providers.base import MotionProviderError
+from obify.motion.providers.depthflow.presets import (
+    DEPTHFLOW_PRESET_LIBRARY_VERSION,
+    DepthFlowPresetError,
+    validate_depthflow_controls,
+)
 from obify.motion.registry import DEPTHFLOW_MOTION_CAPABILITIES
 
 
@@ -102,6 +107,20 @@ class DepthFlowMotionProvider:
         depth_path = _resolve_depth_path(self.root, request.params.get("depth_path"))
         scene_name = _scene_name(request.params)
         if scene_name:
+            try:
+                if request.params.get("preset_library_version") != DEPTHFLOW_PRESET_LIBRARY_VERSION:
+                    raise DepthFlowPresetError(
+                        "DepthFlow request uses a stale or missing preset library version"
+                    )
+                validate_depthflow_controls(
+                    scene_name,
+                    intensity=request.params.get("intensity"),
+                    direction=request.params.get("direction"),
+                    confidence=_float_or_none(request.params.get("confidence")),
+                    risk_flags=tuple(request.params.get("risk_flags", ())),
+                )
+            except DepthFlowPresetError as exc:
+                raise DepthFlowMotionProviderError(str(exc)) from exc
             scene_executable = _scene_python_executable(self.scene_executable)
             if not _executable_available(scene_executable):
                 raise DepthFlowMotionProviderError(
@@ -294,7 +313,15 @@ def build_depthflow_scene_command(
         scene_name,
         "--duration",
         f"{target_duration:.3f}",
+        "--intensity",
+        str(request.params.get("intensity") or "micro"),
+        "--direction",
+        str(request.params.get("direction") or "centered"),
+        "--confidence",
+        str(request.params.get("confidence") or 0.0),
     ]
+    for risk_flag in request.params.get("risk_flags", ()):
+        command.extend(["--risk-flag", str(risk_flag)])
     if depth_path is not None:
         command.extend(["--depth", depth_path.as_posix()])
     _append_int(command, "--width", render.get("width"))
@@ -515,6 +542,10 @@ def _write_provider_report(
         "provider_output_path": provider_output_path.as_posix(),
         "output_path": output_path.as_posix(),
         "duration_sec": target_duration,
+        "preset_library_version": request.params.get("preset_library_version"),
+        "preset": request.params.get("preset"),
+        "intensity": request.params.get("intensity"),
+        "direction": request.params.get("direction"),
         "params": _safe_params(request.params),
         "command": command,
         "duration_fit": duration_fit_payload,

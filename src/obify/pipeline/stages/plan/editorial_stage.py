@@ -14,6 +14,7 @@ from obify.agents import (
 )
 from obify.domain import EditorialBeat, EditorialPlan, EpisodePlan, RetentionPlan
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.creative_brief import creative_brief_for_role
 from obify.pipeline.state import PipelineState
 from obify.research.briefing import normalize_source_notes, research_briefing
 from obify.research.evidence import evidence_packet_for_role
@@ -72,6 +73,7 @@ class EditorialStage:
         result = self.agents.run(
             AgentInput(
                 role="story_editor",
+                creative_brief=creative_brief_for_role(context, state, "story_editor"),
                 task="Create the editorial structure for one Obify episode before scripting.",
                 context={
                     "episode": episode,
@@ -157,12 +159,27 @@ def _beats_from_text(text: str) -> tuple[EditorialBeat, ...]:
     paragraphs = [paragraph.strip() for paragraph in text.splitlines() if paragraph.strip()]
     if not paragraphs:
         paragraphs = ["Untitled episode."]
+    if len(paragraphs) == 1:
+        premise = paragraphs[0]
+        paragraphs = [
+            premise,
+            f"Resolve the question and land its consequence: {premise}",
+        ]
     total = len(paragraphs)
     return tuple(
         EditorialBeat(
             beat_id=f"editorial-{index:03d}",
             summary=paragraph,
-            purpose="intro" if index == 1 else "outro" if index == total and total > 1 else "body",
+            purpose="intro" if index == 1 else "outro" if index == total else "body",
+            metadata={
+                "visual_anchor": (
+                    f"A concrete opening image that establishes {paragraph}"
+                    if index == 1
+                    else f"A concrete payoff image that resolves {paragraph}"
+                    if index == total
+                    else f"A concrete explanatory image for {paragraph}"
+                )
+            },
         )
         for index, paragraph in enumerate(paragraphs, start=1)
     )

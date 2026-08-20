@@ -19,6 +19,7 @@ from obify.domain import (
     EnsembleProfile,
 )
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.creative_brief import creative_brief_for_role
 from obify.pipeline.state import PipelineState
 
 
@@ -29,9 +30,7 @@ class CharacterPlanningStage:
     name: str = "character_planning"
     agents: AgentRegistry | None = None
 
-    def cache_fingerprint(
-        self, context: PipelineContext, state: PipelineState
-    ) -> None:
+    def cache_fingerprint(self, context: PipelineContext, state: PipelineState) -> None:
         """Use physical character-plan presence as the cache key."""
         del context, state
         return None
@@ -78,7 +77,7 @@ class CharacterPlanningStage:
         registry = _planned_registry(state, configured)
         registry = _complete_identity_specs(registry)
         registry = _character_directed_registry(
-            context, registry, configured=configured, agents=self.agents
+            context, state, registry, configured=configured, agents=self.agents
         )
         _validate_identity_registry(registry)
         appearances = _character_appearances(state)
@@ -91,8 +90,7 @@ class CharacterPlanningStage:
             metadata={
                 "character_count": len(registry.characters),
                 "ensemble_count": sum(
-                    profile.entity_type == "anonymous_ensemble"
-                    for profile in registry.characters
+                    profile.entity_type == "anonymous_ensemble" for profile in registry.characters
                 ),
             },
         )
@@ -228,15 +226,16 @@ def _planned_registry(
     detected = tuple(
         _detected_profile(character_id, data)
         for character_id, data in sorted(_character_occurrences(state).items())
-        if character_id not in configured_ids
-        and _is_canonical_detection(character_id, data)
+        if character_id not in configured_ids and _is_canonical_detection(character_id, data)
     )
     return CharacterRegistry(characters=(*configured.characters, *detected))
 
 
 def _is_canonical_detection(character_id: str, data: dict[str, Any]) -> bool:
     entity_type = str(data.get("entity_type") or _default_entity_type(character_id))
-    if entity_type in {"anonymous_ensemble", "generic_extra"}:
+    if entity_type == "anonymous_ensemble":
+        return True
+    if entity_type == "generic_extra":
         return False
     continuity_mode = data.get("continuity_mode")
     if continuity_mode == "off":
@@ -443,8 +442,16 @@ def _detected_profile(character_id: str, data: dict[str, Any]) -> CharacterProfi
         setting=data["setting"],
         approved=False,
         source="detected",
-        reference_count=1,
-        reference_styles=(),
+        reference_count=3 if count > 1 or scene_count > 1 else 2,
+        reference_styles=(
+            "single clean face identity reference portrait",
+            "single clean three-quarter identity reference portrait",
+            *(
+                ("single clean full-body wardrobe and silhouette reference",)
+                if count > 1 or scene_count > 1
+                else ()
+            ),
+        ),
         entity_type=entity_type,  # type: ignore[arg-type]
         identity_spec=identity_spec,
         profile_fingerprint=_profile_fingerprint(character_id, entity_type, identity_spec),
@@ -472,9 +479,7 @@ def _character_appearances(state: PipelineState) -> tuple[CharacterAppearance, .
                         entity_type=str(
                             cast_member.get("entity_type") or _default_entity_type(character_id)
                         ),  # type: ignore[arg-type]
-                        continuity_mode=str(
-                            cast_member.get("continuity_mode") or "preferred"
-                        ),  # type: ignore[arg-type]
+                        continuity_mode=str(cast_member.get("continuity_mode") or "preferred"),  # type: ignore[arg-type]
                         look_id=_string_or_none(cast_member.get("look_id")),
                         moment_id=_string_or_none(cast_member.get("moment_id")),
                         state_tags=_string_tuple(cast_member.get("state_tags")),
@@ -653,8 +658,18 @@ def _identity_spec(character_id: str, data: dict[str, Any]) -> CharacterIdentity
         else _string_or_none(data.get("age")) or "adult"
     )
     face_shapes = ("long angular face", "broad square face", "oval face", "round face")
-    noses = ("narrow straight nose", "broad low bridge", "slightly crooked nose", "short rounded nose")
-    hair = ("coarse dark hair", "wavy dark hair", "close-cropped textured hair", "thick tied-back hair")
+    noses = (
+        "narrow straight nose",
+        "broad low bridge",
+        "slightly crooked nose",
+        "short rounded nose",
+    )
+    hair = (
+        "coarse dark hair",
+        "wavy dark hair",
+        "close-cropped textured hair",
+        "thick tied-back hair",
+    )
     markers = (
         "small scar through the left eyebrow",
         "subtle cheek dimple",
@@ -798,6 +813,7 @@ def _store_registry_in_settings(context: PipelineContext, registry: CharacterReg
 
 def _character_directed_registry(
     context: PipelineContext,
+    state: PipelineState,
     registry: CharacterRegistry,
     *,
     configured: CharacterRegistry,
@@ -810,6 +826,7 @@ def _character_directed_registry(
     result = agent.run(
         AgentInput(
             role="character_director",
+            creative_brief=creative_brief_for_role(context, state, "character_director"),
             task="Build distinct canonical character identities and classify ensembles.",
             context={
                 "profiles": tuple(
@@ -833,9 +850,7 @@ def _character_directed_registry(
             ),
         )
     )
-    intent = validated_intent(
-        result, role="character_director", required_keys=("profiles",)
-    )
+    intent = validated_intent(result, role="character_director", required_keys=("profiles",))
     raw_profiles = intent.get("profiles")
     if not isinstance(raw_profiles, (list, tuple)):
         return registry
@@ -858,11 +873,14 @@ def _character_directed_registry(
             entity_type = "anonymous_ensemble"
         identity_raw = raw.get("identity_spec")
         identity_spec = (
-            _identity_spec(profile.character_id, {
-                "entity_type": entity_type,
-                "identity_spec": identity_raw,
-                "age": profile.age,
-            })
+            _identity_spec(
+                profile.character_id,
+                {
+                    "entity_type": entity_type,
+                    "identity_spec": identity_raw,
+                    "age": profile.age,
+                },
+            )
             if entity_type not in {"anonymous_ensemble", "generic_extra"}
             else None
         )
@@ -880,14 +898,10 @@ def _character_directed_registry(
                 ),
                 identity_spec=identity_spec,
                 wardrobe=(
-                    str(raw.get("wardrobe")).strip()
-                    if raw.get("wardrobe")
-                    else profile.wardrobe
+                    str(raw.get("wardrobe")).strip() if raw.get("wardrobe") else profile.wardrobe
                 ),
                 setting=(
-                    str(raw.get("setting")).strip()
-                    if raw.get("setting")
-                    else profile.setting
+                    str(raw.get("setting")).strip() if raw.get("setting") else profile.setting
                 ),
                 profile_fingerprint=_profile_fingerprint(
                     profile.character_id, entity_type, identity_spec
@@ -911,8 +925,7 @@ def _validate_identity_registry(registry: CharacterRegistry) -> None:
     )
     if incomplete:
         raise ValueError(
-            "Recurring character identity specification is incomplete: "
-            + ", ".join(incomplete)
+            "Recurring character identity specification is incomplete: " + ", ".join(incomplete)
         )
     descriptions: dict[str, str] = {}
     duplicates: list[str] = []

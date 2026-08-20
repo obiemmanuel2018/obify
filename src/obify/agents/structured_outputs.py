@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from obify.agents.base import AgentInput, AgentRole
-from obify.motion.providers.depthflow.presets import DepthFlowPresetName
+from obify.motion.providers.depthflow.presets import (
+    DepthFlowDirection,
+    DepthFlowIntensity,
+    DepthFlowPresetName,
+    DepthFlowRiskFlag,
+)
 
 
 class AgentMessageOutput(BaseModel):
@@ -17,10 +22,22 @@ class AgentMessageOutput(BaseModel):
     code: str | None = None
 
 
-class AgentOutputBase(BaseModel):
-    """Provider-facing envelope containing only business intent."""
+class BriefApplicationOutput(BaseModel):
+    """Provider trace showing which creative directives affected the result."""
 
     model_config = ConfigDict(extra="forbid")
+
+    brief_fingerprint: str
+    applied_directive_ids: list[str]
+    decision_summary: str
+
+
+class AgentOutputBase(BaseModel):
+    """Provider-facing envelope containing business intent and an audit trace."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    brief_application: BriefApplicationOutput | None = None
 
 
 class ProducerIntentOutput(BaseModel):
@@ -169,18 +186,12 @@ class VisualDirectorIntentOutput(BaseModel):
     clip_directions: list[VisualDirectorClipDirectionOutput] = Field(default_factory=list)
 
 
-class CreativeDirectorIntentOutput(BaseModel):
+class VisualDirectorSceneIntentOutput(BaseModel):
+    """Minimal intent envelope used when directing a complete scene batch."""
+
     model_config = ConfigDict(extra="forbid")
 
-    visual_strategy: str
-    reason: str
-    preferred_tags: list[str] = Field(default_factory=list)
-    renderer_preference: str | None = None
-    pacing_style: str | None = None
-    motion_language: str | None = None
-    image_direction: str | None = None
-    production_language: str | None = None
-    warnings: list[str] = Field(default_factory=list)
+    clip_directions: list[VisualDirectorClipDirectionOutput] = Field(min_length=1)
 
 
 class MotionDirectorClipDirectionOutput(BaseModel):
@@ -200,12 +211,33 @@ class MotionDirectorIntentOutput(BaseModel):
     clip_directions: list[MotionDirectorClipDirectionOutput] = Field(min_length=1)
 
 
-class DepthFlowMotionDirectorClipOutput(BaseModel):
+class DepthFlowStillMotionDirectorClipOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     clip_id: str
+    treatment: Literal["still"]
+    reason: str
+    risk_flags: list[DepthFlowRiskFlag] = Field(default_factory=list)
+    confidence: float = Field(ge=0, le=1)
+
+
+class DepthFlowRenderedMotionDirectorClipOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clip_id: str
+    treatment: Literal["depthflow"]
     reason: str
     preset: DepthFlowPresetName
+    intensity: DepthFlowIntensity
+    direction: DepthFlowDirection
+    risk_flags: list[DepthFlowRiskFlag] = Field(default_factory=list)
+    confidence: float = Field(ge=0, le=1)
+
+
+DepthFlowMotionDirectorClipOutput = Annotated[
+    DepthFlowStillMotionDirectorClipOutput | DepthFlowRenderedMotionDirectorClipOutput,
+    Field(discriminator="treatment"),
+]
 
 
 class DepthFlowMotionDirectorIntentOutput(BaseModel):
@@ -255,15 +287,6 @@ class QualityReviewerIntentOutput(BaseModel):
     findings: list[QualityReviewerFindingOutput] = Field(default_factory=list)
 
 
-class VisualQualityReviewerIntentOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    status: Literal["approved", "retry", "blocked", "needs_human_review"]
-    reason: str
-    repair_prompt: str | None = None
-    hard_constraint_misses: list[str] = Field(default_factory=list)
-
-
 class CharacterDirectorIdentityOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -284,9 +307,7 @@ class CharacterDirectorProfileOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     character_id: str
-    entity_type: Literal[
-        "named_identity", "recurring_role", "anonymous_ensemble", "generic_extra"
-    ]
+    entity_type: Literal["named_identity", "recurring_role", "anonymous_ensemble", "generic_extra"]
     description: str
     identity_spec: CharacterDirectorIdentityOutput | None = None
     wardrobe: str | None = None
@@ -299,114 +320,26 @@ class CharacterDirectorIntentOutput(BaseModel):
     profiles: list[CharacterDirectorProfileOutput]
 
 
-class ContinuityCharacterCheckOutput(BaseModel):
+class PublisherThumbnailArtDirectionOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    character_id: str
-    expected: bool = True
-    present: bool
-    identity_match: bool | None = None
-    look_match: bool | None = None
-    state_match: bool | None = None
-    face_visibility_match: bool | None = None
-    duplicate_face_detected: bool = False
-    reference_leakage_detected: bool = False
-    unexpected_identity: bool = False
-    confidence: float = Field(ge=0, le=1)
-
-
-class ContinuityReviewerIntentOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    status: Literal["approved", "retry", "blocked", "needs_human_review"]
-    reason: str
-    repair_prompt: str | None = None
-    character_checks: list[ContinuityCharacterCheckOutput] = Field(default_factory=list)
-    same_identity_across_angles: bool | None = None
-    distinct_from_other_characters: bool | None = None
-    ensemble_diversity_ok: bool | None = None
-    malformed_reference: bool = False
-
-
-class SequenceAnchorOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    anchor_id: str
-    kind: Literal[
-        "character", "look", "condition", "prop", "environment", "lighting",
-        "geography", "vehicle"
+    visual_strategy: Literal[
+        "reaction_evidence",
+        "contradiction",
+        "mechanism",
+        "object",
+        "transformation",
+        "unanswered_evidence",
     ]
-    description: str
-    invariants: list[str] = Field(default_factory=list)
-
-
-class SequenceStateOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    characters: dict[str, str] = Field(default_factory=dict)
-    wardrobe: dict[str, str] = Field(default_factory=dict)
-    physical_condition: dict[str, str] = Field(default_factory=dict)
-    props: dict[str, str] = Field(default_factory=dict)
-    environment: dict[str, str] = Field(default_factory=dict)
-    lighting: str | None = None
-    geography: str | None = None
-
-
-class SequenceShotOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    clip_id: str
-    predecessor_clip_id: str | None = None
-    action_start: str | None = None
-    action_end: str | None = None
-    action_delta: str | None = None
-    location: str | None = None
-    time_context: str | None = None
-    camera_orientation: str | None = None
-    screen_direction: str | None = None
-    eyeline: str | None = None
-    start_state: SequenceStateOutput = Field(default_factory=SequenceStateOutput)
-    end_state: SequenceStateOutput = Field(default_factory=SequenceStateOutput)
-
-
-class SequenceDirectionOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    sequence_id: str
-    sequence_type: Literal[
-        "continuous_action", "same_moment", "location_continuity",
-        "editorial_progression", "montage", "independent"
-    ]
-    execution_strategy: Literal["still_chain", "video_chain", "independent"]
-    confidence: float = Field(ge=0, le=1)
-    anchors: list[SequenceAnchorOutput] = Field(default_factory=list)
-    shots: list[SequenceShotOutput] = Field(min_length=2)
-
-
-class SequenceDirectorIntentOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    sequences: list[SequenceDirectionOutput] = Field(default_factory=list)
-
-
-class SequenceReviewerIntentOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    status: Literal["approved", "retry", "degraded"]
-    reason: str
-    confidence: float = Field(ge=0, le=1)
-    repair_prompt: str | None = None
-    bridge_prompt: str | None = None
-    identity_match: bool | None = None
-    look_match: bool | None = None
-    state_match: bool | None = None
-    environment_match: bool | None = None
-    action_causality_ok: bool | None = None
-    screen_direction_ok: bool | None = None
-    geography_ok: bool | None = None
-    object_state_ok: bool | None = None
-    ensemble_diversity_ok: bool | None = None
-    identity_leakage_detected: bool = False
+    primary_subject: str
+    emotional_read: str
+    supporting_proof: str | None = None
+    composition: str = ""
+    text_safe_zone: Literal["left", "right", "top", "bottom", "none"] = "left"
+    graphic_device: Literal[
+        "auto", "none", "arrow", "circle", "underline", "highlight", "divider"
+    ] = "auto"
+    evidence_anchor: str = ""
 
 
 class PublisherThumbnailConceptOutput(BaseModel):
@@ -416,6 +349,7 @@ class PublisherThumbnailConceptOutput(BaseModel):
     visual_direction: str
     source_hint: str | None = None
     rationale: str | None = None
+    art_direction: PublisherThumbnailArtDirectionOutput | None = None
 
 
 class PublisherPackagingCandidateOutput(BaseModel):
@@ -426,11 +360,23 @@ class PublisherPackagingCandidateOutput(BaseModel):
     overlay_text: str = ""
     visual_direction: str
     source_hint: str | None = None
+    title_message: str
+    thumbnail_message: str
+    click_question: str = ""
+    personal_stakes: str = ""
+    art_direction: PublisherThumbnailArtDirectionOutput | None = None
     viewer_promise: str
     click_trigger: str
     claim_support: str
     title_thumbnail_relationship: str
-    angle: Literal["human_pressure", "contradiction", "hidden_mechanism", "dangerous_object", "transformation", "unanswered_evidence"]
+    angle: Literal[
+        "human_pressure",
+        "contradiction",
+        "hidden_mechanism",
+        "dangerous_object",
+        "transformation",
+        "unanswered_evidence",
+    ]
 
 
 class PublisherIntentOutput(BaseModel):
@@ -439,7 +385,9 @@ class PublisherIntentOutput(BaseModel):
     title: str
     description: str
     thumbnail_concepts: list[PublisherThumbnailConceptOutput] = Field(min_length=1)
-    packaging_candidates: list[PublisherPackagingCandidateOutput] = Field(default_factory=list, max_length=12)
+    packaging_candidates: list[PublisherPackagingCandidateOutput] = Field(
+        default_factory=list, max_length=12
+    )
     alternate_titles: list[str] = Field(default_factory=list)
     hashtags: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
@@ -472,6 +420,8 @@ class PackagingCandidateScoreOutput(BaseModel):
     specificity_stakes: float = Field(ge=0, le=1)
     novelty: float = Field(ge=0, le=1)
     channel_fit: float = Field(ge=0, le=1)
+    visual_strength: float = Field(default=0.5, ge=0, le=1)
+    mobile_readability: float = Field(default=0.5, ge=0, le=1)
     findings: list[str] = Field(default_factory=list)
 
 
@@ -640,28 +590,6 @@ class ProducerAgentOutput(AgentOutputBase):
     intent: ProducerIntentOutput
 
 
-class PlanDirectorIntentOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    production_brief: ProducerIntentOutput
-    retention: RetentionDirectorIntentOutput
-    editorial: StoryEditorIntentOutput
-
-
-class PlanDirectorAgentOutput(AgentOutputBase):
-    intent: PlanDirectorIntentOutput
-
-    @model_validator(mode="before")
-    @classmethod
-    def _wrap_top_level_bundle(cls, value: Any) -> Any:
-        if not isinstance(value, dict) or "intent" in value:
-            return value
-        bundle_keys = ("production_brief", "retention", "editorial")
-        if not all(key in value for key in bundle_keys):
-            return value
-        return {"intent": {key: value[key] for key in bundle_keys}}
-
-
 class StoryEditorAgentOutput(AgentOutputBase):
     intent: StoryEditorIntentOutput
 
@@ -678,12 +606,12 @@ class VoiceDirectorAgentOutput(AgentOutputBase):
     intent: VoiceDirectorIntentOutput
 
 
-class CreativeDirectorAgentOutput(AgentOutputBase):
-    intent: CreativeDirectorIntentOutput
-
-
 class VisualDirectorAgentOutput(AgentOutputBase):
     intent: VisualDirectorIntentOutput
+
+
+class VisualDirectorSceneAgentOutput(AgentOutputBase):
+    intent: VisualDirectorSceneIntentOutput
 
 
 class MotionDirectorAgentOutput(AgentOutputBase):
@@ -704,10 +632,6 @@ class SoundDirectorAgentOutput(AgentOutputBase):
 
 class QualityReviewerAgentOutput(AgentOutputBase):
     intent: QualityReviewerIntentOutput
-
-
-class VisualQualityReviewerAgentOutput(AgentOutputBase):
-    intent: VisualQualityReviewerIntentOutput
 
 
 class PublisherAgentOutput(AgentOutputBase):
@@ -742,18 +666,6 @@ class CharacterDirectorAgentOutput(AgentOutputBase):
     intent: CharacterDirectorIntentOutput
 
 
-class ContinuityReviewerAgentOutput(AgentOutputBase):
-    intent: ContinuityReviewerIntentOutput
-
-
-class SequenceDirectorAgentOutput(AgentOutputBase):
-    intent: SequenceDirectorIntentOutput
-
-
-class SequenceReviewerAgentOutput(AgentOutputBase):
-    intent: SequenceReviewerIntentOutput
-
-
 def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
     """Return the native provider structured-output model for an Obify agent role."""
 
@@ -763,8 +675,6 @@ def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
         return MarketResearcherAgentOutput
     if role == "opportunity_strategist":
         return OpportunityStrategistAgentOutput
-    if role == "plan_director":
-        return PlanDirectorAgentOutput
     if role == "producer":
         return ProducerAgentOutput
     if role == "story_editor":
@@ -775,18 +685,10 @@ def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
         return SceneWriterAgentOutput
     if role == "voice_director":
         return VoiceDirectorAgentOutput
-    if role == "creative_director":
-        return None
     if role == "visual_director":
         return VisualDirectorAgentOutput
     if role == "character_director":
         return CharacterDirectorAgentOutput
-    if role == "continuity_reviewer":
-        return ContinuityReviewerAgentOutput
-    if role == "sequence_director":
-        return SequenceDirectorAgentOutput
-    if role == "sequence_reviewer":
-        return SequenceReviewerAgentOutput
     if role == "motion_director":
         return MotionDirectorAgentOutput
     if role == "sound_director":
@@ -805,14 +707,14 @@ def output_model_for_input(inputs: AgentInput) -> type[BaseModel] | None:
 
     if inputs.role == "niche_strategist" and inputs.context.get("stage") == "evidence_review":
         return NicheEvidenceReviewAgentOutput
+    if inputs.role == "visual_director" and isinstance(inputs.context.get("clips"), tuple):
+        return VisualDirectorSceneAgentOutput
     if inputs.role == "motion_director":
         provider = str(inputs.context.get("provider") or "").strip().lower()
         if provider == "depthflow":
             return DepthFlowMotionDirectorAgentOutput
         if provider == "fal":
             return FalMotionDirectorAgentOutput
-    if inputs.role == "quality_reviewer" and inputs.context.get("asset_id"):
-        return VisualQualityReviewerAgentOutput
     return output_model_for_role(inputs.role)
 
 

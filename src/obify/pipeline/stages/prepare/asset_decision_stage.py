@@ -10,6 +10,7 @@ from obify.domain import AssetDecision, AssetDecisionPlan, AssetPlan, AssetReque
 from obify.pipeline.context import PipelineContext
 from obify.pipeline.state import PipelineState
 from obify.quality.thumbnails import thumbnail_asset_requests
+from obify.storage import ChannelRef
 
 
 class AssetDecisionError(ValueError):
@@ -362,7 +363,7 @@ def _asset_satisfies_reference_requirements(request: AssetRequest, asset: Any) -
     asset_reference_count = _int_value(metadata.get("reference_image_count") or metadata.get("reference_count"))
     if asset_reference_count < reference_count:
         return False
-    return metadata.get("reference_model_used") is True or metadata.get("character_reference_rule_applied") is True
+    return metadata.get("reference_model_used") is True
 
 
 def _request_reference_images(request: AssetRequest) -> tuple[str, ...]:
@@ -714,7 +715,8 @@ def _media_library_sidecar_metadata(path: Path) -> dict[str, Any]:
 
 
 def _channel_root_for_project(project_root: Path) -> Path | None:
-    return project_root.parent.parent if project_root.parent.name == "videos" else None
+    channel = ChannelRef.from_episode_root(project_root)
+    return channel.root if channel is not None else None
 
 
 def _media_kind_from_path(path: Path) -> str | None:

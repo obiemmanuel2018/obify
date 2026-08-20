@@ -14,6 +14,7 @@ from obify.domain import (
     CharacterReference,
     CharacterRegistry,
 )
+from obify.storage import ChannelRef
 
 
 class CharacterRegistryError(ValueError):
@@ -25,7 +26,6 @@ CHARACTER_SCOPES = {"channel", "episode", "generated", "generic"}
 CHARACTER_STATUSES = {
     "draft",
     "needs_reference",
-    "needs_review",
     "ready",
     "rejected",
     "stale",
@@ -475,7 +475,8 @@ def _relative_or_absolute(project_root: Path, value: str) -> str:
 
 
 def _channel_root_for_project(project_root: Path) -> Path | None:
-    return project_root.parent.parent if project_root.parent.name == "videos" else None
+    channel = ChannelRef.from_episode_root(project_root)
+    return channel.root if channel is not None else None
 
 
 def _root_for_scope(scope: str, episode_root: Path, channel_root: Path | None) -> Path:

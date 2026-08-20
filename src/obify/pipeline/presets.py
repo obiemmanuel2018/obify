@@ -5,9 +5,12 @@ from typing import Any, Literal
 
 from obify.agents import AgentRegistry
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.graph import PRODUCTION_STAGE_SPECS
+from obify.pipeline.milestone import MilestoneStage
 from obify.pipeline.orchestrator import PipelineOrchestrator
 from obify.pipeline.progress import ProgressReporter
 from obify.pipeline.stages import (
+    AgentCreativeBriefStage,
     AssemblyStage,
     AudioMixStage,
     AssetDecisionStage,
@@ -20,10 +23,6 @@ from obify.pipeline.stages import (
     ClipPlanningStage,
     PlaceholderAssetProvider,
     ContinuityStage,
-    ContinuityQualityStage,
-    SequencePlanningStage,
-    SequenceQualityStage,
-    SequenceMotionQualityStage,
     DepthMapStage,
     EditorialStage,
     EvidenceBinderStage,
@@ -32,15 +31,16 @@ from obify.pipeline.stages import (
     MotionRenderStage,
     MotionStage,
     PlanQualityStage,
-    PreProductionApprovalStage,
-    PreProductionCheckpointStage,
-    PlanningBundleStage,
+    ProductionGateEnforcementStage,
+    ProductionAnchorStage,
+    ProductionGateStage,
     ProductionBriefStage,
-    ResearchStage,
     RetentionStage,
     RenderStage,
     ReviewStage,
     SceneStage,
+    SceneVisualPlanningStage,
+    ShotCardPlanningStage,
     ScriptStage,
     ScriptQualityStage,
     SourceGroundingRepairStage,
@@ -48,25 +48,18 @@ from obify.pipeline.stages import (
     SubtitleStage,
     TimingStage,
     UploadPackageStage,
-    VisualStage,
-    VisualQualityStage,
-    VisualRepairStage,
+    VisualBibleStage,
+    VisualRequestStage,
     VoiceoverProvider,
     VoiceoverDirectionStage,
     VoiceoverStage,
 )
 from obify.research import ResearchProvider
-from obify.quality.visual_review import AgentVisualQualityReviewer, MetadataVisualQualityReviewer, VisualQualityReviewer
-from obify.quality.continuity_review import (
-    AgentContinuityReviewer,
-    ContinuityReviewer,
-    UnavailableContinuityReviewer,
-)
-from obify.quality.sequence_review import (
-    AgentSequenceReviewer,
-    UnavailableSequenceReviewer,
-)
 from obify.pipeline.state import PipelineState
+from obify.pipeline.stages.support_stage import (
+    ContinuityDeliveryProofStage,
+    ResearchDispositionStage,
+)
 from obify.renderers.v2 import V2Renderer
 from obify.renderers.ffmpeg import FFmpegV2Renderer
 
@@ -98,18 +91,54 @@ class ProductionPipelineOptions:
     motion_providers: dict[str, MotionProvider] | None = None
     agents: AgentRegistry | None = None
     use_default_ffmpeg_renderer: bool = True
-    require_visual_quality_review: bool = False
-    enforce_quality_reviewer: bool = False
     readiness_policy: Any | None = None
-    visual_quality_enabled: bool = True
-    visual_repair_max_attempts: int = 1
-    visual_quality_reviewer: VisualQualityReviewer | None = None
-    continuity_reviewer: ContinuityReviewer | None = None
-    continuity_quality_enabled: bool = True
-    enforce_continuity_quality: bool = True
-    continuity_repair_max_attempts: int = 1
     progress: ProgressReporter | None = None
     progress_label: str = "run"
+
+
+@dataclass(frozen=True)
+class _ConditionalSoundStage:
+    stage: SoundStage
+    name: str = "sound"
+
+    def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        generation = context.settings.get("generation")
+        generation = generation if isinstance(generation, dict) else {}
+        music = generation.get("music") if isinstance(generation.get("music"), dict) else {}
+        sfx = generation.get("sfx") if isinstance(generation.get("sfx"), dict) else {}
+        if music.get("enabled") is not True and sfx.get("enabled") is not True:
+            return state
+        return self.stage.run(context, state)
+
+
+@dataclass(frozen=True)
+class _ConditionalMotionStage:
+    stage: Any
+
+    @property
+    def name(self) -> str:
+        return self.stage.name
+
+    def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        motion = context.settings.get("motion")
+        motion = motion if isinstance(motion, dict) else {}
+        if motion.get("enabled") is not True:
+            return state
+        return self.stage.run(context, state)
+
+
+@dataclass(frozen=True)
+class _ConfiguredSubtitleStage:
+    ffmpeg_exe: str = "ffmpeg"
+    name: str = "subtitles"
+
+    def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        captions = context.settings.get("captions")
+        captions = captions if isinstance(captions, dict) else {}
+        return SubtitleStage(
+            ffmpeg_exe=self.ffmpeg_exe,
+            burn_in=captions.get("burn_in") is True,
+        ).run(context, state)
 
 
 def build_production_orchestrator(
@@ -132,110 +161,99 @@ def build_production_stages(
 
     options = options or ProductionPipelineOptions()
     asset_provider = options.asset_provider or PlaceholderAssetProvider()
-    visual_quality_reviewer = options.visual_quality_reviewer or (
-        AgentVisualQualityReviewer(options.agents)
-        if options.agents is not None and options.agents.get("quality_reviewer") is not None
-        else MetadataVisualQualityReviewer()
-    )
-    continuity_reviewer = options.continuity_reviewer or (
-        AgentContinuityReviewer(options.agents)
-        if options.agents is not None
-        and options.agents.get("continuity_reviewer") is not None
-        else UnavailableContinuityReviewer()
-    )
-    sequence_reviewer = (
-        AgentSequenceReviewer(options.agents)
-        if options.agents is not None
-        and options.agents.get("sequence_reviewer") is not None
-        else UnavailableSequenceReviewer()
-    )
     renderers = _renderers_for_options(options)
     policy = _policy_for_options(options, renderers)
     readiness = options.readiness_policy
-    stages = [
-        ResearchStage(provider=options.research_provider),
-        ChannelStrategyStage(),
-        PlanningBundleStage(agents=options.agents),
-        ProductionBriefStage(agents=options.agents),
-        BriefResearchStage(provider=options.research_provider),
-        RetentionStage(agents=options.agents),
-        EditorialStage(agents=options.agents),
-        ScriptStage(agents=options.agents),
-        ScriptQualityStage(agents=options.agents),
-        SceneStage(),
-        SourceGroundingRepairStage(),
-        EvidenceBinderStage(),
-        PlanQualityStage(),
-        UploadPackageStage(agents=options.agents),
-        PreProductionCheckpointStage(),
-        PreProductionApprovalStage(),
-        VoiceoverDirectionStage(agents=options.agents),
-        VoiceoverStage(provider=options.voiceover_provider) if options.voiceover_provider is not None else VoiceoverStage(),
-        TimingStage(),
-        ClipPlanningStage(agents=options.agents),
-        VisualStage(agents=options.agents),
-        CharacterPlanningStage(agents=options.agents),
-        SequencePlanningStage(agents=options.agents),
-        CharacterReferenceStage(provider=asset_provider),
-        ContinuityStage(),
-        SoundStage(agents=options.agents),
-        AssetDecisionStage(),
-        AssetStage(provider=asset_provider, packaging_agents=options.agents),
-        ContinuityQualityStage(
-            provider=asset_provider,
-            reviewer=continuity_reviewer,
-            enabled=options.continuity_quality_enabled,
-            enforce=options.enforce_continuity_quality,
-            max_repair_attempts=options.continuity_repair_max_attempts,
+    steps_by_milestone = {
+        "plan_foundation": (
+            ChannelStrategyStage(),
+            AgentCreativeBriefStage(),
+            ProductionBriefStage(agents=options.agents),
+            BriefResearchStage(provider=options.research_provider),
+            ResearchDispositionStage(),
         ),
-        SequenceQualityStage(
-            provider=asset_provider,
-            reviewer=sequence_reviewer,
+        "story": (
+            RetentionStage(agents=options.agents),
+            EditorialStage(agents=options.agents),
+            ScriptStage(agents=options.agents),
+            ScriptQualityStage(agents=options.agents),
+            SceneStage(),
+            SourceGroundingRepairStage(),
         ),
-        VisualQualityStage(reviewer=visual_quality_reviewer, enabled=options.visual_quality_enabled),
-        VisualRepairStage(
-            provider=asset_provider,
-            reviewer=visual_quality_reviewer,
-            enabled=options.visual_quality_enabled,
-            max_attempts=options.visual_repair_max_attempts,
-            enforce=options.require_visual_quality_review
-            or (readiness.require_visual_quality_review if readiness is not None else False),
+        "plan_validation": (
+            EvidenceBinderStage(),
+            PlanQualityStage(),
+            UploadPackageStage(agents=options.agents),
+            ProductionGateStage(),
+            ProductionGateEnforcementStage(),
         ),
-        MotionStage(agents=options.agents),
-        DepthMapStage(
-            execute=options.execute_render,
+        "voiceover": (
+            VoiceoverDirectionStage(agents=options.agents),
+            VoiceoverStage(provider=options.voiceover_provider)
+            if options.voiceover_provider is not None
+            else VoiceoverStage(),
         ),
-        MotionRenderStage(
-            providers=options.motion_providers,
-            execute=options.execute_render,
+        "timing": (TimingStage(), ClipPlanningStage(agents=options.agents)),
+        "visual": (
+            VisualBibleStage(agents=options.agents),
+            SceneVisualPlanningStage(),
+            ShotCardPlanningStage(agents=options.agents),
+            VisualRequestStage(),
         ),
-        SequenceMotionQualityStage(reviewer=sequence_reviewer),
-        MotionQualityStage(
-            enabled=options.execute_render,
-            enforce=options.execute_render,
+        "character_continuity": (
+            CharacterPlanningStage(agents=options.agents),
+            CharacterReferenceStage(provider=asset_provider),
+            ProductionAnchorStage(provider=asset_provider),
+            ContinuityStage(),
         ),
-        RenderStage(
-            renderers=renderers,
-            available_renderers=policy.available_renderers,
-            unavailable_renderer_policy=policy.unavailable_renderer_policy,
-            execute=options.execute_render,
+        "assets": (
+            _ConditionalSoundStage(SoundStage(agents=options.agents)),
+            AssetDecisionStage(),
+            AssetStage(provider=asset_provider, packaging_agents=options.agents),
+            ContinuityDeliveryProofStage(),
         ),
-        AssemblyStage(
-            require_rendered=options.require_rendered_assembly
-            or (readiness.require_rendered_assembly if readiness is not None else False)
+        "render": (
+            _ConditionalMotionStage(MotionStage(agents=options.agents)),
+            _ConditionalMotionStage(DepthMapStage(execute=options.execute_render)),
+            _ConditionalMotionStage(
+                MotionRenderStage(
+                    providers=options.motion_providers,
+                    execute=options.execute_render,
+                )
+            ),
+            _ConditionalMotionStage(
+                MotionQualityStage(
+                    enabled=options.execute_render,
+                    enforce=options.execute_render,
+                )
+            ),
+            RenderStage(
+                renderers=renderers,
+                available_renderers=policy.available_renderers,
+                unavailable_renderer_policy=policy.unavailable_renderer_policy,
+                execute=options.execute_render,
+            ),
         ),
-        AudioMixStage(),
-        SubtitleStage(),
-    ]
-    if options.include_review:
-        stages.append(
-            ReviewStage(
-                agents=options.agents,
-                enforce_quality_reviewer=options.enforce_quality_reviewer
-                or (readiness.enforce_quality_reviewer if readiness is not None else False),
-            )
+        "finalize": (
+            AssemblyStage(
+                require_rendered=options.require_rendered_assembly
+                or (readiness.require_rendered_assembly if readiness is not None else False)
+            ),
+            AudioMixStage(),
+            _ConfiguredSubtitleStage(),
+        ),
+        "review": (ReviewStage(agents=options.agents),),
+    }
+    resumable_substeps = {"voiceover"}
+    return tuple(
+        MilestoneStage(
+            spec.name,
+            steps_by_milestone[spec.name],
+            reuse_substep_cache=spec.name in resumable_substeps,
         )
-    return tuple(stages)
+        for spec in PRODUCTION_STAGE_SPECS
+        if options.include_review or spec.name != "review"
+    )
 
 
 def production_stage_by_name(

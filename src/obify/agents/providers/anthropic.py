@@ -140,6 +140,11 @@ class AnthropicMessagesClient:
             self._request_slots.release()
         elapsed_sec = time.perf_counter() - started
         try:
+            if getattr(response, "stop_reason", None) == "max_tokens":
+                raise AnthropicMessagesError(
+                    f"Anthropic truncated the {role} response at its {max_output_tokens}-token "
+                    f"output limit. Increase the {role} max_output_tokens setting and retry."
+                )
             output = _response_json(response)
             output = _validated_response(output, output_model)
         except Exception as exc:
@@ -153,6 +158,7 @@ class AnthropicMessagesClient:
             error.metadata = {
                 **_response_metadata(response, elapsed_sec, queue_wait_sec),
                 **durable_metadata,
+                "requested_max_output_tokens": max_output_tokens,
                 "provider_error_type": error.__class__.__name__,
                 "provider_is_error": True,
             }
@@ -322,8 +328,12 @@ class AnthropicMessagesClient:
 
 
 def _anthropic_schema(schema: dict[str, Any], *, role: AgentRole | None = None) -> dict[str, Any]:
+    if role == "visual_director" and _is_visual_director_scene_schema(schema):
+        return _visual_director_scene_anthropic_schema()
     if role == "scene_writer" and _is_scene_writer_schema(schema):
         return _scene_writer_anthropic_schema()
+    if role == "publisher" and _is_publisher_schema(schema):
+        return _publisher_anthropic_schema()
     try:
         from anthropic import transform_schema
     except ImportError:
@@ -340,8 +350,110 @@ def _is_scene_writer_schema(schema: dict[str, Any]) -> bool:
     return isinstance(defs, dict) and "SceneWriterIntentOutput" in defs
 
 
+def _is_publisher_schema(schema: dict[str, Any]) -> bool:
+    defs = schema.get("$defs")
+    return isinstance(defs, dict) and "PublisherIntentOutput" in defs
+
+
+def _is_visual_director_scene_schema(schema: dict[str, Any]) -> bool:
+    defs = schema.get("$defs")
+    return isinstance(defs, dict) and "VisualDirectorSceneIntentOutput" in defs
+
+
+def _visual_director_scene_anthropic_schema() -> dict[str, Any]:
+    """Flatten the scene contract to avoid Anthropic's schema-complexity rejection."""
+
+    string = {"type": "string"}
+    string_array = {"type": "array", "items": string}
+    cast_member = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "entity_id": string,
+            "entity_type": {
+                "type": "string",
+                "enum": [
+                    "named_identity",
+                    "recurring_role",
+                    "anonymous_ensemble",
+                    "generic_extra",
+                ],
+            },
+            "prominence": {
+                "type": "string",
+                "enum": ["primary", "secondary", "background"],
+            },
+            "face_visibility": {
+                "type": "string",
+                "enum": ["clear", "partial", "hidden", "none", "unknown"],
+            },
+            "continuity_mode": {
+                "type": "string",
+                "enum": ["required", "preferred", "off"],
+            },
+            "look_id": string,
+            "moment_id": string,
+            "state_tags": string_array,
+            "held_props": string_array,
+        },
+        "required": [
+            "entity_id",
+            "entity_type",
+            "prominence",
+            "face_visibility",
+            "continuity_mode",
+            "look_id",
+            "moment_id",
+            "state_tags",
+            "held_props",
+        ],
+    }
+    clip_direction = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "clip_id": string,
+            "prompt": string,
+            "visible_character_ids": string_array,
+            "cast": {"type": "array", "items": cast_member},
+            "asset_action": {
+                "type": "string",
+                "enum": ["reuse_existing", "import", "generate"],
+            },
+            "source_path": string,
+        },
+        "required": [
+            "clip_id",
+            "prompt",
+            "visible_character_ids",
+            "cast",
+            "asset_action",
+            "source_path",
+        ],
+    }
+    intent = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "clip_directions": {
+                "type": "array",
+                "items": clip_direction,
+                "minItems": 1,
+            }
+        },
+        "required": ["clip_directions"],
+    }
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {"intent": intent},
+        "required": ["intent"],
+    }
+
+
 def _scene_writer_anthropic_schema() -> dict[str, Any]:
     string_array = {"type": "array", "items": {"type": "string"}}
+
     segment = {
         "type": "object",
         "additionalProperties": False,
@@ -362,6 +474,175 @@ def _scene_writer_anthropic_schema() -> dict[str, Any]:
             "segments": {"type": "array", "items": segment, "minItems": 1},
         },
         "required": ["segments"],
+    }
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {"intent": intent},
+        "required": ["intent"],
+    }
+
+
+def _publisher_anthropic_schema() -> dict[str, Any]:
+    string = {"type": "string"}
+    string_array = {"type": "array", "items": string}
+    art_direction = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "visual_strategy": {
+                "type": "string",
+                "enum": [
+                    "reaction_evidence",
+                    "contradiction",
+                    "mechanism",
+                    "object",
+                    "transformation",
+                    "unanswered_evidence",
+                ],
+            },
+            "primary_subject": string,
+            "emotional_read": string,
+            "supporting_proof": string,
+            "composition": string,
+            "text_safe_zone": {
+                "type": "string",
+                "enum": ["left", "right", "top", "bottom", "none"],
+            },
+            "graphic_device": {
+                "type": "string",
+                "enum": [
+                    "auto",
+                    "none",
+                    "arrow",
+                    "circle",
+                    "underline",
+                    "highlight",
+                    "divider",
+                ],
+            },
+            "evidence_anchor": string,
+        },
+        "required": [
+            "visual_strategy",
+            "primary_subject",
+            "emotional_read",
+            "composition",
+            "text_safe_zone",
+            "graphic_device",
+            "evidence_anchor",
+        ],
+    }
+    thumbnail_concept = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "overlay_text": string,
+            "visual_direction": string,
+            "source_hint": string,
+            "rationale": string,
+            "art_direction": art_direction,
+        },
+        "required": ["overlay_text", "visual_direction", "rationale", "art_direction"],
+    }
+    packaging_candidate = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "candidate_id": string,
+            "title": string,
+            "overlay_text": string,
+            "visual_direction": string,
+            "source_hint": string,
+            "title_message": string,
+            "thumbnail_message": string,
+            "click_question": string,
+            "personal_stakes": string,
+            "art_direction": art_direction,
+            "viewer_promise": string,
+            "click_trigger": string,
+            "claim_support": string,
+            "title_thumbnail_relationship": string,
+            "angle": {
+                "type": "string",
+                "enum": [
+                    "human_pressure",
+                    "contradiction",
+                    "hidden_mechanism",
+                    "dangerous_object",
+                    "transformation",
+                    "unanswered_evidence",
+                ],
+            },
+        },
+        "required": [
+            "candidate_id",
+            "title",
+            "overlay_text",
+            "visual_direction",
+            "title_message",
+            "thumbnail_message",
+            "click_question",
+            "personal_stakes",
+            "art_direction",
+            "viewer_promise",
+            "click_trigger",
+            "claim_support",
+            "title_thumbnail_relationship",
+            "angle",
+        ],
+    }
+    intent = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "title": string,
+            "description": string,
+            "thumbnail_concepts": {
+                "type": "array",
+                "items": thumbnail_concept,
+                "minItems": 1,
+            },
+            "packaging_candidates": {
+                "type": "array",
+                "items": packaging_candidate,
+            },
+            "alternate_titles": string_array,
+            "hashtags": string_array,
+            "tags": string_array,
+            "pinned_comment": string,
+            "viewer_promise": string,
+            "psychology_angle": {
+                "type": "string",
+                "enum": [
+                    "identity_tension",
+                    "contradiction",
+                    "hidden_mechanism",
+                    "relief_promise",
+                    "mistake_correction",
+                    "unfinished_question",
+                ],
+            },
+            "click_trigger": string,
+            "title_thumbnail_pairing": string,
+            "ctr_risk": {"type": "string", "enum": ["low", "medium", "high"]},
+            "ctr_risk_reason": string,
+        },
+        "required": [
+            "title",
+            "description",
+            "thumbnail_concepts",
+            "packaging_candidates",
+            "alternate_titles",
+            "hashtags",
+            "tags",
+            "viewer_promise",
+            "psychology_angle",
+            "click_trigger",
+            "title_thumbnail_pairing",
+            "ctr_risk",
+            "ctr_risk_reason",
+        ],
     }
     return {
         "type": "object",

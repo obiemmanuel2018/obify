@@ -1,7 +1,41 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
+
+
+ThumbnailVisualStrategy = Literal[
+    "reaction_evidence",
+    "contradiction",
+    "mechanism",
+    "object",
+    "transformation",
+    "unanswered_evidence",
+]
+ThumbnailGraphicDevice = Literal[
+    "auto",
+    "none",
+    "arrow",
+    "circle",
+    "underline",
+    "highlight",
+    "divider",
+]
+ThumbnailTextSafeZone = Literal["left", "right", "top", "bottom", "none"]
+
+
+@dataclass(frozen=True)
+class ThumbnailArtDirection:
+    """Inspectable visual design contract for one YouTube thumbnail."""
+
+    visual_strategy: ThumbnailVisualStrategy
+    primary_subject: str
+    emotional_read: str
+    supporting_proof: str | None = None
+    composition: str = ""
+    text_safe_zone: ThumbnailTextSafeZone = "left"
+    graphic_device: ThumbnailGraphicDevice = "auto"
+    evidence_anchor: str = ""
 
 
 @dataclass(frozen=True)
@@ -21,6 +55,7 @@ class ThumbnailConcept:
     visual_direction: str
     source_hint: str | None = None
     rationale: str | None = None
+    art_direction: ThumbnailArtDirection | None = None
 
 
 @dataclass(frozen=True)
@@ -46,6 +81,10 @@ class PackagingCandidate:
     click_trigger: str = ""
     claim_support: str = ""
     title_thumbnail_relationship: str = ""
+    title_message: str = ""
+    thumbnail_message: str = ""
+    click_question: str = ""
+    personal_stakes: str = ""
     angle: str | None = None
     score: float | None = None
     score_breakdown: dict[str, float] = field(default_factory=dict)

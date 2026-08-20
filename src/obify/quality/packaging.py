@@ -5,8 +5,9 @@ from dataclasses import asdict, replace
 from typing import Any
 
 from obify.agents import AgentInput, AgentMedia, AgentRegistry, validated_intent
-from obify.domain import PackagingCandidate, PublishPackage, ThumbnailConcept
+from obify.domain import PackagingCandidate, PublishPackage, ThumbnailArtDirection, ThumbnailConcept
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.creative_brief import creative_brief_for_role
 from obify.pipeline.state import PipelineState
 
 PACKAGING_IDEA_COUNT = 12
@@ -30,6 +31,31 @@ ANGLE_SEQUENCE = (
     "transformation",
     "unanswered_evidence",
 )
+TITLE_PREFERRED_CHARS = 60
+TITLE_HARD_MAX_CHARS = 100
+TITLE_MAX_EMPHASIZED_WORDS = 1
+THUMBNAIL_VISUAL_STRATEGIES = {
+    "reaction_evidence", "contradiction", "mechanism", "object",
+    "transformation", "unanswered_evidence",
+}
+ANGLE_TO_VISUAL_STRATEGY = {
+    "human_pressure": "reaction_evidence",
+    "contradiction": "contradiction",
+    "hidden_mechanism": "mechanism",
+    "dangerous_object": "object",
+    "transformation": "transformation",
+    "unanswered_evidence": "unanswered_evidence",
+}
+GENERIC_TITLE_PHRASES = {
+    "you won't believe",
+    "watch this",
+    "shocking truth",
+    "what happened next",
+}
+POWER_WORDS = {
+    "deadly", "essential", "exposed", "hidden", "proven", "secret", "shocking", "ultimate",
+}
+
 
 
 def build_packaging_candidates(
@@ -43,8 +69,9 @@ def build_packaging_candidates(
 
     has_model_pool = bool(package.metadata.get("publisher_packaging_candidates"))
     candidates = _candidate_pool(package)
-    review = _review_candidates(context, package, candidates, agents=agents)
-    ranked = _apply_review(candidates, review)
+    title_settings = _title_quality_settings(context.settings)
+    review = _review_candidates(context, package, candidates, agents=agents, title_settings=title_settings)
+    ranked = _apply_review(candidates, review, title_settings=title_settings)
     finalists = _diverse_finalists(ranked, count=_configured_finalist_count(context.settings))
     if not finalists:
         finalists = tuple(ranked[:1])
@@ -84,6 +111,9 @@ def build_packaging_candidates(
         "packaging_finalist_count": len(projected),
         "packaging_selected_candidate_id": selected.candidate_id,
         "packaging_selection_status": selected.status,
+        "packaging_ctr_risk": "low" if (selected.score or 0.0) >= threshold else "high",
+        "packaging_quality_policy": _packaging_quality_policy(context.settings),
+        "packaging_title_policy": title_settings,
         "packaging_selection_score": selected.score,
         "packaging_selection_reason": review.get("selection_reason"),
         "packaging_overall_risk": review.get("overall_risk"),
@@ -117,9 +147,28 @@ def review_rendered_packaging(
 ) -> PublishPackage:
     """Use the independent reviewer on the actual finalist images when available."""
 
+    report = package.metadata.get("thumbnail_quality_report")
+    selected_score = (
+        float(report.get("selected_score") or 0.0)
+        if isinstance(report, dict) else 0.0
+    )
     reviewer = agents.get("packaging_reviewer") if agents is not None else None
     if reviewer is None or not package.thumbnail_candidates:
-        return package
+        reason = (
+            "No multimodal packaging reviewer is configured."
+            if reviewer is None
+            else "No rendered thumbnail finalists were available to review."
+        )
+        return replace(
+            package,
+            metadata={
+                **package.metadata,
+                "packaging_visual_review_completed": False,
+                "packaging_visual_review_status": "unavailable",
+                "packaging_ctr_risk": "high" if package.metadata.get("thumbnail_placeholder") or selected_score < 0.72 else "medium",
+                "packaging_repair_recommendations": (reason,),
+            },
+        )
     media = tuple(
         AgentMedia(
             kind="image",
@@ -130,11 +179,27 @@ def review_rendered_packaging(
         if context.project.resolve(thumbnail.path).exists()
     )
     if not media:
-        return package
+        return replace(
+            package,
+            metadata={
+                **package.metadata,
+                "packaging_visual_review_completed": False,
+                "packaging_visual_review_status": "unavailable",
+                "packaging_ctr_risk": "high" if selected_score < 0.72 else "medium",
+                "packaging_repair_recommendations": (
+                    "Rendered finalist files were unavailable for visual review.",
+                ),
+            },
+        )
     try:
         result = reviewer.run(
             AgentInput(
                 role="packaging_reviewer",
+                creative_brief=creative_brief_for_role(
+                    context,
+                    PipelineState(publish_package=package),
+                    "packaging_reviewer",
+                ),
                 task=(
                     "Inspect the actual rendered thumbnail finalists with their paired titles. "
                     "Select the strongest truthful cold-impression package."
@@ -148,7 +213,9 @@ def review_rendered_packaging(
                 media=media,
                 constraints=(
                     "inspect every attached image rather than only its prompt",
-                    "check focal clarity, mobile readability, crop, clutter, period accuracy, and misleading imagery",
+                    "check one-second comprehension, curiosity gap, and focal hierarchy",
+                    "check title-thumbnail complement, text readability, and mobile crop safety",
+                    "check visual clutter, channel fit, period accuracy, and misleading imagery",
                     "truth and safety are hard eligibility gates",
                     "return one selected_candidate_id from the supplied candidates",
                 ),
@@ -165,6 +232,11 @@ def review_rendered_packaging(
             metadata={
                 **package.metadata,
                 "packaging_visual_review_completed": False,
+                "packaging_visual_review_status": "unavailable",
+                "packaging_ctr_risk": "medium",
+                "packaging_repair_recommendations": (
+                    "Review finalist thumbnails manually at 320x180 before publishing.",
+                ),
                 "packaging_visual_review_error": str(exc),
             },
         )
@@ -217,6 +289,8 @@ def review_rendered_packaging(
             "thumbnail_quality_report": report,
             "packaging_visual_review_completed": True,
             "packaging_visual_agent_review": intent,
+            "packaging_visual_review_status": "completed",
+            "packaging_ctr_risk": str(intent.get("overall_risk") or "medium"),
         },
     )
     return finalize_rendered_packaging(updated, report)
@@ -263,6 +337,11 @@ def finalize_rendered_packaging(
         for item in package.packaging_candidates
     )
     selected = next(item for item in packaging if item.selected)
+    selected_score = float(report.get("selected_score") or 0.0)
+    selected_findings = tuple(
+        score_by_id.get(selected.thumbnail.concept_id, {}).get("findings", ())
+    )
+    high_risk = bool(package.metadata.get("thumbnail_placeholder")) or selected_score < 0.72
     metadata = {
         **package.metadata,
         "packaging_selected_candidate_id": selected.candidate_id,
@@ -271,6 +350,10 @@ def finalize_rendered_packaging(
         "packaging_visual_score": score_by_id.get(selected.thumbnail.concept_id, {}).get(
             "score"
         ),
+        "packaging_ctr_risk": "high" if high_risk else str(
+            package.metadata.get("packaging_ctr_risk") or "medium"
+        ),
+        "packaging_repair_recommendations": selected_findings if high_risk else (),
     }
     return replace(
         package,
@@ -306,6 +389,47 @@ def _candidate_pool(package: PublishPackage) -> tuple[PackagingCandidate, ...]:
     return _complete_candidate_pool(package, candidates)
 
 
+def _candidate_art_direction(
+    value: Any,
+    *,
+    angle: str | None,
+    visual_direction: str,
+    source_hint: str | None,
+    claim_support: str,
+) -> ThumbnailArtDirection:
+    raw = value if isinstance(value, dict) else {}
+    strategy = _public_text(raw.get("visual_strategy"))
+    if strategy not in THUMBNAIL_VISUAL_STRATEGIES:
+        strategy = ANGLE_TO_VISUAL_STRATEGY.get(angle or "", "unanswered_evidence")
+    zone = _public_text(raw.get("text_safe_zone")).lower() or "left"
+    if zone not in {"left", "right", "top", "bottom", "none"}:
+        zone = "left"
+    device = _public_text(raw.get("graphic_device")).lower() or "auto"
+    if device not in {
+        "auto", "none", "arrow", "circle", "underline", "highlight", "divider"
+    }:
+        device = "auto"
+    compositions = {
+        "reaction_evidence": "Expressive subject paired with one concrete proof object.",
+        "contradiction": "Split composition showing two visibly conflicting realities.",
+        "mechanism": "Simple cause-and-effect path connecting subject and proof.",
+        "object": "Dramatic evidence-backed object close-up with strong scale contrast.",
+        "transformation": "Before-and-after composition with an obvious state change.",
+        "unanswered_evidence": "Unexplained evidence isolated as the focal point.",
+    }
+    return ThumbnailArtDirection(
+        visual_strategy=strategy,
+        primary_subject=_public_text(raw.get("primary_subject")) or visual_direction,
+        emotional_read=_public_text(raw.get("emotional_read"))
+        or "Immediate curiosity and personal stakes.",
+        supporting_proof=_optional_text(raw.get("supporting_proof")) or source_hint,
+        composition=_public_text(raw.get("composition")) or compositions[strategy],
+        text_safe_zone=zone,
+        graphic_device=device,
+        evidence_anchor=_public_text(raw.get("evidence_anchor")) or claim_support or source_hint or "",
+    )
+
+
 def _candidate_from_mapping(value: Any, *, index: int) -> PackagingCandidate | None:
     if not isinstance(value, dict):
         return None
@@ -317,6 +441,9 @@ def _candidate_from_mapping(value: Any, *, index: int) -> PackagingCandidate | N
     overlay = _overlay(value.get("overlay_text"))
     if _generic_overlay(overlay):
         overlay = ""
+    angle = _optional_text(value.get("angle"))
+    source_hint = _optional_text(value.get("source_hint"))
+    claim_support = _public_text(value.get("claim_support"))
     return PackagingCandidate(
         candidate_id=candidate_id,
         title=title,
@@ -324,14 +451,27 @@ def _candidate_from_mapping(value: Any, *, index: int) -> PackagingCandidate | N
             concept_id=f"{candidate_id}-thumbnail",
             overlay_text=overlay,
             visual_direction=visual,
-            source_hint=_optional_text(value.get("source_hint")),
+            source_hint=source_hint,
             rationale=_optional_text(value.get("title_thumbnail_relationship")),
+            art_direction=_candidate_art_direction(
+                value.get("art_direction"),
+                angle=angle,
+                visual_direction=visual,
+                source_hint=source_hint,
+                claim_support=claim_support,
+            ),
         ),
         viewer_promise=_public_text(value.get("viewer_promise")),
         click_trigger=_public_text(value.get("click_trigger")),
-        claim_support=_public_text(value.get("claim_support")),
+        claim_support=claim_support,
         title_thumbnail_relationship=_public_text(value.get("title_thumbnail_relationship")),
-        angle=_optional_text(value.get("angle")),
+        angle=angle,
+        title_message=_public_text(value.get("title_message")) or title,
+        thumbnail_message=_public_text(value.get("thumbnail_message")) or visual,
+        click_question=_public_text(value.get("click_question"))
+        or _public_text(value.get("click_trigger")),
+        personal_stakes=_public_text(value.get("personal_stakes"))
+        or _public_text(value.get("viewer_promise")),
     )
 
 
@@ -371,6 +511,7 @@ def _complete_candidate_pool(
 ) -> tuple[PackagingCandidate, ...]:
     result: list[PackagingCandidate] = []
     seen: set[str] = set()
+    seen_concepts: set[str] = set()
     for item in values:
         title = _public_text(item.title)
         if not title:
@@ -378,10 +519,17 @@ def _complete_candidate_pool(
         key = title.casefold()
         if key in seen:
             continue
+        concept_key = (
+            f"{_overlay(item.thumbnail.overlay_text).casefold()}|"
+            f"{_public_text(item.thumbnail.visual_direction).casefold()}"
+        )
+        if concept_key in seen_concepts:
+            continue
+        seen_concepts.add(concept_key)
         seen.add(key)
-        result.append(replace(item, title=title))
+        result.append(_ensure_art_direction(replace(item, title=title)))
         if len(result) >= PACKAGING_IDEA_COUNT:
-            return tuple(result)
+            return _apply_layout_diversity(tuple(result))
     subject = _subject_phrase(package.title)
     templates = (
         f"The Risk Behind {subject}",
@@ -437,10 +585,53 @@ def _complete_candidate_pool(
                 angle=ANGLE_SEQUENCE[(index - 1) % len(ANGLE_SEQUENCE)],
             )
         )
+
         seen.add(key)
         if len(result) >= PACKAGING_IDEA_COUNT:
             break
-    return tuple(result)
+    return _apply_layout_diversity(
+        tuple(_ensure_art_direction(item) for item in result)
+    )
+
+
+def _apply_layout_diversity(
+    values: tuple[PackagingCandidate, ...],
+) -> tuple[PackagingCandidate, ...]:
+    strategies = {
+        item.thumbnail.art_direction.visual_strategy
+        for item in values
+        if item.thumbnail.art_direction is not None
+    }
+    if len(strategies) == len(THUMBNAIL_VISUAL_STRATEGIES):
+        return values
+    repaired: list[PackagingCandidate] = []
+    for index, item in enumerate(values):
+        art = item.thumbnail.art_direction
+        if art is None:
+            repaired.append(item)
+            continue
+        strategy = ANGLE_TO_VISUAL_STRATEGY[ANGLE_SEQUENCE[index % len(ANGLE_SEQUENCE)]]
+        repaired.append(replace(item, thumbnail=replace(item.thumbnail, art_direction=replace(art, visual_strategy=strategy))))
+    return tuple(repaired)
+
+def _ensure_art_direction(item: PackagingCandidate) -> PackagingCandidate:
+    concept = item.thumbnail
+    if concept.art_direction is not None:
+        return item
+    return replace(
+        item,
+        thumbnail=replace(
+            concept,
+            art_direction=_candidate_art_direction(
+                None,
+                angle=item.angle,
+                visual_direction=concept.visual_direction,
+                source_hint=concept.source_hint,
+                claim_support=item.claim_support,
+            ),
+        ),
+    )
+
 
 
 def _review_candidates(
@@ -448,10 +639,13 @@ def _review_candidates(
     package: PublishPackage,
     candidates: tuple[PackagingCandidate, ...],
     *,
+    title_settings: dict[str, int],
     agents: AgentRegistry | None,
 ) -> dict[str, Any]:
     deterministic = {
-        "rankings": tuple(_deterministic_score(item, candidates) for item in candidates),
+        "rankings": tuple(
+            _deterministic_score(item, candidates, title_settings=title_settings) for item in candidates
+        ),
         "finalist_ids": (),
         "selected_candidate_id": None,
         "selection_reason": "Deterministic evidence-bound packaging review.",
@@ -465,6 +659,11 @@ def _review_candidates(
         result = reviewer.run(
             AgentInput(
                 role="packaging_reviewer",
+                creative_brief=creative_brief_for_role(
+                    context,
+                    PipelineState(publish_package=package),
+                    "packaging_reviewer",
+                ),
                 task=(
                     "Independently rank these complete title-thumbnail packages. "
                     "Return three diverse finalists; do not use Publisher CTR claims."
@@ -479,10 +678,13 @@ def _review_candidates(
                     ),
                 },
                 constraints=(
-                    "score cold-impression clarity and curiosity at 35 percent",
-                    "score title-thumbnail complement at 25 percent",
-                    "score specificity and stakes at 20 percent",
-                    "score novelty at 10 percent",
+                    "score cold-impression clarity and curiosity at 25 percent",
+                    "score title-thumbnail complement at 20 percent",
+                    "score specificity and stakes at 15 percent",
+                    "score thumbnail visual strength at 15 percent",
+                    "prefer titles at or below 60 characters and reject titles above 100",
+                    "score mobile readability at 10 percent",
+                    "score novelty at 5 percent",
                     "score channel fit at 10 percent",
                     "truth and safety are hard eligibility gates",
                     "return at most three diverse finalist ids",
@@ -500,7 +702,8 @@ def _review_candidates(
 
 
 def _apply_review(
-    candidates: tuple[PackagingCandidate, ...], review: dict[str, Any]
+    candidates: tuple[PackagingCandidate, ...], review: dict[str, Any], *,
+    title_settings: dict[str, int],
 ) -> tuple[PackagingCandidate, ...]:
     by_id = {
         item.get("candidate_id"): item
@@ -511,22 +714,26 @@ def _apply_review(
     for item in candidates:
         external = by_id.get(item.candidate_id)
         if external is None:
-            external = _deterministic_score(item, candidates)
+            external = _deterministic_score(item, candidates, title_settings=title_settings)
         breakdown = {
             "clarity_curiosity": _score_value(external.get("clarity_curiosity")),
             "title_thumbnail_complement": _score_value(
                 external.get("title_thumbnail_complement")
             ),
+            "visual_strength": _score_value(external.get("visual_strength")),
+            "mobile_readability": _score_value(external.get("mobile_readability")),
             "specificity_stakes": _score_value(external.get("specificity_stakes")),
             "novelty": _score_value(external.get("novelty")),
             "channel_fit": _score_value(external.get("channel_fit")),
         }
         eligible = bool(external.get("eligible", True))
         score = (
-            breakdown["clarity_curiosity"] * 0.35
-            + breakdown["title_thumbnail_complement"] * 0.25
-            + breakdown["specificity_stakes"] * 0.20
-            + breakdown["novelty"] * 0.10
+            breakdown["clarity_curiosity"] * 0.25
+            + breakdown["title_thumbnail_complement"] * 0.20
+            + breakdown["specificity_stakes"] * 0.15
+            + breakdown["visual_strength"] * 0.15
+            + breakdown["mobile_readability"] * 0.10
+            + breakdown["novelty"] * 0.05
             + breakdown["channel_fit"] * 0.10
         )
         findings = tuple(str(value) for value in external.get("findings", ()) if str(value))
@@ -553,13 +760,48 @@ def _apply_review(
 
 
 def _deterministic_score(
-    item: PackagingCandidate, all_candidates: tuple[PackagingCandidate, ...]
+    item: PackagingCandidate,
+    all_candidates: tuple[PackagingCandidate, ...],
+    *,
+    title_settings: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     overlay = _overlay(item.thumbnail.overlay_text)
+    policy = title_settings or {
+        "preferred_length": TITLE_PREFERRED_CHARS,
+        "hard_maximum": TITLE_HARD_MAX_CHARS,
+        "max_emphasized_words": TITLE_MAX_EMPHASIZED_WORDS,
+    }
     title_words = _meaningful_words(item.title)
     overlay_words = _meaningful_words(overlay)
     findings: list[str] = []
     eligible = True
+    if len(item.title) > policy["hard_maximum"]:
+        eligible = False
+        findings.append(f"title exceeds the {policy['hard_maximum']}-character maximum")
+    elif len(item.title) > policy["preferred_length"]:
+        findings.append(f"title exceeds the {policy['preferred_length']}-character mobile target")
+    lowered_title = item.title.casefold()
+    if any(phrase in lowered_title for phrase in GENERIC_TITLE_PHRASES):
+        eligible = False
+        findings.append("title relies on a generic curiosity phrase")
+    title_numbers = re.findall(r"\d+(?:[.,]\d+)?", item.title)
+    support_text = " ".join((item.title_message, item.claim_support))
+    unsupported_numbers = [number for number in title_numbers if number not in support_text]
+    if unsupported_numbers:
+        findings.append("title number is not explicitly supported by the package evidence")
+    emphasized = [word for word in item.title.split() if len(word) > 1 and word.isupper()]
+    if len(emphasized) > policy["max_emphasized_words"]:
+        findings.append("title uses too many fully capitalized words")
+    if len(_meaningful_words(item.title) & POWER_WORDS) > 2:
+        findings.append("title stacks generic curiosity language")
+    anchors = _meaningful_words(
+        " ".join((item.title_message, item.click_trigger, item.claim_support))
+    )
+    front_loaded = not anchors or bool(
+        _meaningful_words(" ".join(item.title.split()[:5])) & anchors
+    )
+    if not front_loaded:
+        findings.append("title does not front-load the subject or outcome")
     if any(marker in item.title for marker in MOJIBAKE_MARKERS):
         eligible = False
         findings.append("malformed title encoding")
@@ -576,8 +818,34 @@ def _deterministic_score(
     clarity = min(1.0, 0.45 + min(len(title_words), 8) * 0.06)
     if "?" in item.title:
         clarity += 0.06
-    specificity = min(1.0, 0.45 + (0.18 if item.click_trigger else 0.0) + (0.18 if item.claim_support else 0.0))
+    specificity = min(
+        1.0,
+        0.35
+        + (0.15 if item.click_trigger else 0.0)
+        + (0.15 if item.click_question else 0.0)
+        + (0.15 if item.personal_stakes else 0.0)
+        + (0.15 if item.claim_support else 0.0),
+    )
+    art = item.thumbnail.art_direction
+    visual_strength = 0.35 if art is None else min(
+        1.0,
+        0.45 + 0.1 * sum(
+            bool(value)
+            for value in (art.primary_subject, art.emotional_read, art.composition, art.evidence_anchor)
+        ),
+    )
+    mobile = max(0.2, 1.0 - max(0, len(item.title) - policy["preferred_length"]) / 80)
+    if unsupported_numbers:
+        clarity -= 0.12
+    if len(overlay.split()) > 4:
+        mobile -= 0.25
     novelty = _novelty(item, all_candidates)
+    if len(item.title) > policy["preferred_length"]:
+        clarity -= 0.18
+    if not front_loaded:
+        clarity -= 0.12
+    if len(emphasized) > policy["max_emphasized_words"]:
+        clarity -= 0.08
     channel_fit = 0.8 if item.viewer_promise and item.thumbnail.visual_direction else 0.55
     if _generic_overlay(overlay):
         clarity -= 0.25
@@ -585,6 +853,8 @@ def _deterministic_score(
     return {
         "candidate_id": item.candidate_id,
         "eligible": eligible,
+        "visual_strength": _score_value(visual_strength),
+        "mobile_readability": _score_value(mobile),
         "clarity_curiosity": _score_value(clarity),
         "title_thumbnail_complement": _score_value(complement),
         "specificity_stakes": _score_value(specificity),
@@ -659,6 +929,37 @@ def _packaging_mode(settings: dict[str, Any]) -> str:
     return str(packaging.get("mode") or "automatic")
 
 
+
+def _packaging_quality_policy(settings: dict[str, Any]) -> str:
+    raw_publish = settings.get("publish")
+    publish = raw_publish if isinstance(raw_publish, dict) else {}
+    raw_packaging = publish.get("packaging")
+    packaging = raw_packaging if isinstance(raw_packaging, dict) else {}
+    return str(packaging.get("quality_policy") or "warn")
+
+
+def _title_quality_settings(settings: dict[str, Any]) -> dict[str, int]:
+    raw_publish = settings.get("publish")
+    publish = raw_publish if isinstance(raw_publish, dict) else {}
+    raw_style = publish.get("title_style")
+    style = raw_style if isinstance(raw_style, dict) else {}
+
+    def integer(name: str, default: int, minimum: int, maximum: int) -> int:
+        try:
+            return max(minimum, min(maximum, int(style.get(name, default))))
+        except (TypeError, ValueError):
+            return default
+
+    preferred = integer("preferred_length", TITLE_PREFERRED_CHARS, 20, 100)
+    hard = integer("max_length", TITLE_HARD_MAX_CHARS, preferred, 100)
+    return {
+        "preferred_length": min(preferred, hard),
+        "hard_maximum": hard,
+        "max_emphasized_words": integer(
+            "max_emphasized_words", TITLE_MAX_EMPHASIZED_WORDS, 0, 4
+        ),
+    }
+
 def _generic_overlay(value: str) -> bool:
     return value.upper().rstrip("?!., ") in GENERIC_OVERLAYS
 
@@ -716,4 +1017,3 @@ def _score_value(value: Any) -> float:
         return round(max(0.0, min(1.0, float(value))), 3)
     except (TypeError, ValueError):
         return 0.0
-

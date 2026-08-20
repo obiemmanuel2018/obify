@@ -11,7 +11,7 @@ import click
 
 from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec
 from obify.app.cli.root import cli, project_settings
-from obify.app.projects import load_project_config
+from obify.app.projects import agent_prompt_override, load_project_config
 from obify.intelligence.market import (
     MarketComplianceError,
     MarketProfileError,
@@ -153,6 +153,7 @@ def discover_market_map_cmd(
                 agent_timeout_sec=agent_timeout_sec(config),
                 agent_fallback=fallback,
                 batch_cache=MarketEvidenceBatchCache(channel, catalog.scan_id),
+                role_direction=agent_prompt_override(config, "market_researcher"),
             ),
         )
         evidence_map_path = write_market_evidence_map(channel, evidence_map)

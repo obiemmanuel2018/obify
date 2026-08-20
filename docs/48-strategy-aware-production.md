@@ -16,10 +16,16 @@ obify plan <episode-path>
 `episode_strategy_brief` artifact. Every later consumer reads that same artifact
 or the typed plans derived from it.
 
+Immediately afterward, `AgentCreativeBriefStage` resolves the selected strategy
+with channel memory, episode input, accepted lessons, and role overrides. It writes
+`cache/plans/agent-creative-brief.json`; every model-backed agent receives its own
+relevant projection and the same source provenance.
+
 ## Authority Rules
 
 The producer and other creative agents may enrich missing strategy fields. They
-cannot silently replace non-empty requirements from an explicit selection.
+cannot silently replace non-empty requirements from an explicit selection. Fixed
+safety, evidence, schema, and role boundaries remain above all creative direction.
 
 The selected strategy is authoritative for:
 
@@ -69,11 +75,15 @@ evidence, contradiction, confidence, and explainability checks.
 
 ## Cache Safety
 
-Planning-bundle, production-brief, and retention fingerprints include the
+Production-brief, retention, editorial, and story fingerprints include the
 selected strategy payload. Visual fingerprints include the strategy-aware
 production brief, and review fingerprints include the publish package. Changing
 the selected opportunity therefore invalidates stale creative and visual cache
 entries instead of silently reusing the previous video's direction.
+
+The stage-cache schema also includes the role creative-brief fingerprints. Channel
+memory, episode input, selected strategy, accepted lessons, and prompt-override
+changes therefore invalidate affected production and intelligence work.
 
 ## No-Strategy Fallback
 
@@ -81,7 +91,8 @@ When no opportunity is explicitly selected:
 
 - the strategy adapter returns existing production and retention objects unchanged
 - agents receive an empty `episode_strategy` mapping
-- deterministic production follows the previous settings and prompt behavior
+- agents still receive channel memory and episode input through the creative brief
+- when channel memory is absent, title, input, audience, tone, visual identity, and constraints form the safe fallback brief
 - no strategy trace checks are added
 
 This preserves existing channels and standalone episode workflows. YouTube API

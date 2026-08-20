@@ -1,182 +1,41 @@
 # Provider Acceptance Runbook
 
-This runbook is for proving that Obify can use live generation providers and
-reach a publish-ready output. It is separate from normal creator workflow.
+Use provider acceptance to verify that configured image, voice, motion, music, and SFX providers satisfy Obify's current technical contracts without weakening cost or approval gates.
 
-Use the isolated `provider-acceptance` channel only. Do not run these fixtures
-inside a production channel.
+## Safe order
 
-## Fixtures
+1. Run `obify plan <episode>` and inspect readiness and estimated cost.
+2. Confirm the automatic production gate passes and review the advisory cost forecast.
+3. Run `obify prepare <episode>` with an approved spending limit.
+4. Run `obify render <episode>`.
+5. Run `obify review <episode>` and complete creator review.
 
-```text
-episode-001  Baseline connectivity proof.
-episode-002  Adversarial visual-repair stress test.
-episode-003  Longer clean publish-ready fixture.
-episode-004  Short clean publish-ready fixture.
-```
+Do not use live paid providers in unit tests. Acceptance runs require explicit current-task approval and real credentials outside the repository.
 
-`episode-004` is the preferred quick acceptance proof. It should exercise live
-image, voiceover, music, SFX, visual review, FFmpeg render, audio mix, automated
-review, and human approval.
-
-`episode-002` is intentionally hostile. It imports a known bad flowing-brook
-image and asks Obify to repair it into a strict dry-streambed image. It is
-useful for repair-policy calibration, but it should not be treated as the clean
-publish-ready fixture.
-
-## Channel Policy
-
-The acceptance channel should enable:
-
-```yaml
-generation:
-  image:
-    enabled: true
-    provider: fal
-    model: openai/gpt-image-2
-    reference_model: openai/gpt-image-2/edit
-    reference_argument: image_urls
-    reference_mode: list
-    arguments:
-      image_size:
-        width: 1536
-        height: 1024
-      output_format: png
-      num_images: 1
-      num_inference_steps: 4
-  voice:
-    enabled: true
-    provider: elevenlabs
-    voice_id: your_elevenlabs_voice_id
-    model: eleven_v3
-  music:
-    provider: elevenlabs
-    enabled: true
-  sfx:
-    provider: elevenlabs
-    enabled: true
-quality:
-  visual:
-    enabled: true
-    provider: openai
-    model: gpt-4.1-mini
-    enforce: true
-    max_repair_attempts: 1
-```
-
-Credentials live in `~/.config/obify/settings.yaml`. Obify does not load
-provider keys from `.env`.
-
-## Clean Acceptance
-
-Run the short fixture directly:
+## What to inspect
 
 ```powershell
-obify run C:\Users\Emmanuel Obi\Desktop\Automation\content\channels\provider-acceptance\videos\episode-004 --execute-render --require-rendered-assembly
+obify inspect <episode>
 ```
 
-Or run the bundled acceptance check:
+Confirm:
 
-```powershell
-obify acceptance clean C:\Users\Emmanuel Obi\Desktop\Automation\content\channels\provider-acceptance --approve --note "Clean publish-ready provider acceptance."
-```
+- generated files exist, are non-empty, and decode correctly;
+- images meet dimensions, format, and usable aspect requirements;
+- provider and model provenance are recorded;
+- canonical character references are technically valid and bound to every relevant request;
+- providers received every required character reference;
+- voiceover alignment and timing are complete;
+- optional motion and enhanced audio are checked only when enabled;
+- render, assembly, and deterministic review artifacts are complete;
+- the final creator decision is recorded before publishing.
 
-The bundled command runs `episode-004`, requires a zero-warning automated
-review, prints the acceptance summary, and records approval only when the gate
-is clean.
+## Failure handling
 
-Expected result:
+Provider failures must remain observable and resumable. Correct credentials, settings, cost forecast, malformed media, or provider delivery problems, then rerun the current milestone. Completed provider work should be reused when its fingerprint and output remain valid.
 
-```text
-review: passed - Review passed with 0 warning(s).
-assembly: dist/final.audio.mp4
-```
+Deleting a generated character reference creates a fresh revision and invalidates dependent outputs. Deleting a generated visual causes regeneration and downstream render invalidation.
 
-Use inspect for the one-screen acceptance summary:
+## Pass criteria
 
-```powershell
-obify inspect C:\Users\Emmanuel Obi\Desktop\Automation\content\channels\provider-acceptance\videos\episode-004
-```
-
-Important lines:
-
-```text
-provider assets: total=3 placeholders=0 ...
-visual quality: decisions=1 statuses=approved=1 ...
-audio mix: status=mixed inputs=3 kinds=music=1, sfx=1, voiceover=1 ...
-review: passed - Review passed with 0 warning(s).
-publish gate: status=publish_approved technical=true creative=true publishable=true
-```
-
-Verify the generated reports:
-
-```powershell
-Get-Content C:\Users\Emmanuel Obi\Desktop\Automation\content\channels\provider-acceptance\videos\episode-004\cache\plans\review-report.json
-Get-Content C:\Users\Emmanuel Obi\Desktop\Automation\content\channels\provider-acceptance\videos\episode-004\cache\reviews\audio-mix.json
-Get-Content C:\Users\Emmanuel Obi\Desktop\Automation\content\channels\provider-acceptance\videos\episode-004\cache\plans\visual-quality-plan.json
-```
-
-The review report should have no findings. The audio mix report should include
-voiceover, music, and SFX. The visual-quality plan should approve the generated
-visual.
-
-After watching the final MP4, record human approval:
-
-```powershell
-obify approve C:\Users\Emmanuel Obi\Desktop\Automation\content\channels\provider-acceptance\videos\episode-004 --decision approve_with_notes --note "Clean publish-ready provider acceptance."
-```
-
-Expected gate:
-
-```text
-publish gate: status=publish_approved technical=true creative=true publishable=true
-```
-
-## Provider Failures
-
-Provider calls can fail for reasons outside Obify: timeouts, temporary service
-errors, rate limits, or model-specific misses. Treat these as provider
-boundaries, not pipeline regressions.
-
-Current expected behavior:
-
-```text
-run failed by provider: ...
-```
-
-Retry the same episode after the provider recovers. If the same provider
-failure repeats, inspect the latest pipeline stage and provider artifact before
-changing Obify code.
-
-## Visual Repair Failures
-
-If `episode-002` blocks on visual quality, that does not mean the clean
-production path is broken. It means the configured image model could not satisfy
-the strict repair fixture within the current attempt budget.
-
-Useful checks:
-
-```powershell
-Get-Content C:\Users\Emmanuel Obi\Desktop\Automation\content\channels\provider-acceptance\videos\episode-002\cache\plans\visual-quality-plan.json
-```
-
-Use `episode-002` for repair calibration decisions such as prompt hardening,
-attempt budget changes, or model escalation rules. Use `episode-004` for the
-clean publish-ready acceptance proof.
-
-## Pass Criteria
-
-A clean acceptance pass requires:
-
-```text
-final output exists
-automated review passed
-review warning count is 0
-visual quality is approved
-audio mix status is mixed
-audio mix includes voiceover, music, and SFX
-human approval records publish_approved
-```
-
-Anything less is either a provider boundary, a fixture-specific stress failure,
-or a real pipeline issue that should be investigated from the persisted plans.
+Acceptance passes when technical provider delivery, continuity binding, timing, render integrity, cost forecasting, evidence gates, and creator approval all satisfy the current production profile.

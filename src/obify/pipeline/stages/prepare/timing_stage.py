@@ -23,9 +23,13 @@ class TimingStage:
         if timing.cues:
             return _apply_timing_to_scenes(state, timing)
 
-        alignment_cues = _cues_from_alignment(state.voiceover_alignment, duration_sec=timing.duration_sec)
+        alignment_cues = _cues_from_alignment(
+            state.voiceover_alignment, duration_sec=timing.duration_sec
+        )
         if state.voiceover_alignment is not None and not alignment_cues and script.segments:
-            raise TimingAlignmentError("voiceover alignment exists but cannot be mapped to script scenes")
+            raise TimingAlignmentError(
+                "voiceover alignment exists but cannot be mapped to script scenes"
+            )
         cues = alignment_cues or _allocate_cues(script.segments, timing.duration_sec)
         _validate_cues(cues, duration_sec=timing.duration_sec)
         allocation = "voiceover_alignment" if alignment_cues else "estimated-proportional"
@@ -36,10 +40,26 @@ class TimingStage:
             voiceover=timing.voiceover,
             metadata={**timing.metadata, "stage": self.name, "allocation": allocation},
         )
+        if state.timing != reconciled:
+            state = replace(
+                state,
+                clips=None,
+                asset_decisions=None,
+                assets=None,
+                character_plan=None,
+                continuity=None,
+                motion=None,
+                render=None,
+                assembly=None,
+                review=None,
+                approval=None,
+            )
         return _apply_timing_to_scenes(state.with_timing(reconciled), reconciled)
 
 
-def _cues_from_alignment(alignment: VoiceoverAlignment | None, *, duration_sec: float) -> tuple[TimingCue, ...]:
+def _cues_from_alignment(
+    alignment: VoiceoverAlignment | None, *, duration_sec: float
+) -> tuple[TimingCue, ...]:
     if alignment is None or not alignment.segments:
         return ()
     cues: list[TimingCue] = []
@@ -92,7 +112,9 @@ def _validate_cues(cues: tuple[TimingCue, ...], *, duration_sec: float) -> None:
         )
 
 
-def _allocate_cues(segments: tuple[ScriptSegment, ...], duration_sec: float) -> tuple[TimingCue, ...]:
+def _allocate_cues(
+    segments: tuple[ScriptSegment, ...], duration_sec: float
+) -> tuple[TimingCue, ...]:
     if not segments:
         return ()
 
@@ -130,14 +152,12 @@ def _apply_timing_to_scenes(state: PipelineState, timing: TimingPlan) -> Pipelin
     if not state.scenes:
         return state
 
-    cue_by_segment = {
-        cue.script_segment_id: cue
-        for cue in timing.cues
-        if cue.script_segment_id
-    }
+    cue_by_segment = {cue.script_segment_id: cue for cue in timing.cues if cue.script_segment_id}
     cue_by_scene = {cue.scene_id: cue for cue in timing.cues}
     scenes = tuple(
-        _apply_scene_timing(scene, _cue_for_scene(scene, cue_by_segment=cue_by_segment, cue_by_scene=cue_by_scene))
+        _apply_scene_timing(
+            scene, _cue_for_scene(scene, cue_by_segment=cue_by_segment, cue_by_scene=cue_by_scene)
+        )
         for scene in state.scenes
     )
     return state.with_scenes(scenes)

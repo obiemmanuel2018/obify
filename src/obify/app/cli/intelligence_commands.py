@@ -14,7 +14,7 @@ import yaml
 
 from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec
 from obify.app.cli.root import cli, project_settings
-from obify.app.projects import load_project_config
+from obify.app.projects import agent_prompt_override, load_project_config
 from obify.app.settings import default_settings_path
 from obify.intelligence import (
     EXPERIMENT_CATEGORIES,
@@ -1188,6 +1188,7 @@ def strategy_preview_cmd(
                 generated_at=generated_at or "",
                 agent_timeout_sec=agent_timeout_sec(config),
                 agent_fallback=agent_fallback or agent_fallback_policy(config),
+                role_direction=agent_prompt_override(config, "opportunity_strategist"),
             ),
         )
     )

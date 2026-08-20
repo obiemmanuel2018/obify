@@ -1,46 +1,24 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable
+
 
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.graph import (
+    PRODUCTION_STAGE_ORDER,
+    production_stage_spec,
+    stage_is_complete,
+)
 from obify.pipeline.persistence import PipelineStatePersistence
 from obify.pipeline.state import PipelineState
 
 
-STANDARD_PRODUCTION_STAGE_ORDER: tuple[str, ...] = (
-    "production_brief",
-    "retention",
-    "editorial",
-    "script",
-    "script_quality",
-    "scene",
-    "evidence_binder",
-    "upload_package",
-    "preproduction_checkpoint",
-    "preproduction_approval",
-    "voiceover_direction",
-    "voiceover",
-    "timing",
-    "clip_planning",
-    "visual",
-    "character_reference",
-    "continuity",
-    "sound",
-    "asset_decisions",
-    "assets",
-    "visual_quality",
-    "visual_repair",
-    "render",
-    "assembly",
-    "audio_mix",
-    "subtitles",
-    "review",
-)
+STANDARD_PRODUCTION_STAGE_ORDER: tuple[str, ...] = PRODUCTION_STAGE_ORDER
 
 RESUME_STAGE_OPTION_FLAGS: dict[str, tuple[str, ...]] = {
-    "render": ("--execute-render",),
-    "assembly": ("--require-rendered-assembly",),
+    name: production_stage_spec(name).option_flags
+    for name in STANDARD_PRODUCTION_STAGE_ORDER
+    if production_stage_spec(name).option_flags
 }
 
 
@@ -129,15 +107,21 @@ def execute_resume_next_stage(
 
     dry_run = plan_resume_dry_run(state)
     if dry_run.next_stage is None:
-        return PipelineResumeStepResult(stage_name=None, state=state, dry_run=dry_run, executed=False)
+        return PipelineResumeStepResult(
+            stage_name=None, state=state, dry_run=dry_run, executed=False
+        )
 
     stage = stages_by_name.get(dry_run.next_stage)
     if stage is None or not hasattr(stage, "run"):
         raise ValueError(f"No executable v2 stage registered for {dry_run.next_stage!r}.")
 
     updated = stage.run(context, state)  # type: ignore[attr-defined]
-    PipelineStatePersistence(enabled=persist_state).persist(context, updated, stage_name=dry_run.next_stage)
-    return PipelineResumeStepResult(stage_name=dry_run.next_stage, state=updated, dry_run=dry_run, executed=True)
+    PipelineStatePersistence(enabled=persist_state).persist(
+        context, updated, stage_name=dry_run.next_stage
+    )
+    return PipelineResumeStepResult(
+        stage_name=dry_run.next_stage, state=updated, dry_run=dry_run, executed=True
+    )
 
 
 def execute_resume_until_stop(
@@ -207,38 +191,7 @@ def execute_resume_until_stop(
 
 
 def _stage_is_complete(state: PipelineState, stage_name: str) -> bool:
-    checks: dict[str, Callable[[PipelineState], bool]] = {
-        "production_brief": lambda item: item.production_brief is not None,
-        "retention": lambda item: item.retention is not None,
-        "editorial": lambda item: item.episode is not None and item.editorial is not None,
-        "script": lambda item: item.script is not None,
-        "script_quality": _script_quality_is_complete,
-        "scene": lambda item: bool(item.scenes),
-        "evidence_binder": _evidence_binder_is_complete,
-        "upload_package": lambda item: item.publish_package is not None,
-        "preproduction_checkpoint": lambda item: "preproduction_checkpoint" in item.artifacts,
-        "preproduction_approval": _preproduction_approval_is_complete,
-        "voiceover_direction": lambda item: item.voiceover_chunks is not None,
-        "voiceover": lambda item: item.timing is not None and item.timing.voiceover is not None,
-        "timing": lambda item: item.timing is not None and bool(item.timing.cues),
-        "clip_planning": lambda item: item.clips is not None and bool(item.clips.clips),
-        "visual": _has_visual_requests,
-        "character_reference": lambda item: "character_reference" in item.artifacts,
-        "continuity": lambda item: item.continuity is not None,
-        "sound": _has_sound_requests,
-        "asset_decisions": _has_asset_decisions,
-        "assets": _has_resolved_assets,
-        "visual_quality": lambda item: item.visual_quality is not None,
-        "visual_repair": lambda item: _visual_repair_is_complete(item),
-        "render": lambda item: item.render is not None and bool(item.render.jobs),
-        "assembly": lambda item: item.assembly is not None,
-        "audio_mix": lambda item: item.assembly is not None and "audio_mix_status" in item.assembly.metadata,
-        "subtitles": lambda item: item.assembly is not None and "subtitle_status" in item.assembly.metadata,
-        "review": lambda item: item.review is not None,
-    }
-    if stage_name not in checks:
-        raise ValueError(f"Unsupported v2 resume stage {stage_name!r}.")
-    return checks[stage_name](state)
+    return stage_is_complete(state, stage_name)
 
 
 def _has_visual_requests(state: PipelineState) -> bool:
@@ -265,20 +218,6 @@ def _evidence_binder_is_complete(state: PipelineState) -> bool:
     return state.voiceover_chunks is not None or state.timing is not None
 
 
-def _preproduction_approval_is_complete(state: PipelineState) -> bool:
-    checkpoint = state.artifacts.get("preproduction_checkpoint")
-    if not isinstance(checkpoint, dict):
-        return False
-    if checkpoint.get("approval_required") is not True:
-        return True
-    decision = state.artifacts.get("preproduction_approval")
-    return (
-        isinstance(decision, dict)
-        and decision.get("decision") == "approved"
-        and decision.get("approved") is True
-        and decision.get("checkpoint_fingerprint") == checkpoint.get("fingerprint")
-    )
-
 
 def _has_sound_requests(state: PipelineState) -> bool:
     return state.assets is not None and any(
@@ -300,9 +239,3 @@ def _has_resolved_assets(state: PipelineState) -> bool:
     requested_ids = {request.request_id for request in state.assets.requests}
     resolved_ids = {asset.asset_id for asset in state.assets.assets}
     return requested_ids.issubset(resolved_ids)
-
-
-def _visual_repair_is_complete(state: PipelineState) -> bool:
-    if state.visual_quality is None:
-        return False
-    return "repair_attempt_count" in state.visual_quality.metadata

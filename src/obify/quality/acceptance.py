@@ -16,7 +16,11 @@ from obify.quality.continuity_proof import build_continuity_proof_report
 DEFAULT_ACCEPTANCE_PROFILES: tuple[ReadinessProfileName, ...] = ("draft", "pilot", "publish")
 DEFAULT_ACCEPTANCE_PRODUCTION_MODES: tuple[str, ...] = ("ffmpeg",)
 AcceptanceReleaseLevel = Literal["draft", "pilot", "publish"]
-DEFAULT_ACCEPTANCE_RELEASE_LEVELS: tuple[AcceptanceReleaseLevel, ...] = ("draft", "pilot", "publish")
+DEFAULT_ACCEPTANCE_RELEASE_LEVELS: tuple[AcceptanceReleaseLevel, ...] = (
+    "draft",
+    "pilot",
+    "publish",
+)
 
 
 def build_production_acceptance_matrix(
@@ -77,14 +81,18 @@ def evaluate_acceptance_release_bar(
         if isinstance(case, dict)
     }
     required_cases = tuple(
-        _release_case_summary(case_by_id.get(case_id), case_id=case_id) for case_id in required_case_ids
+        _release_case_summary(case_by_id.get(case_id), case_id=case_id)
+        for case_id in required_case_ids
     )
     failed_required_cases = tuple(case for case in required_cases if case["status"] != "passed")
     optional_cases = tuple(
-        _release_case_summary(case, case_id=_case_id(case.get("profile", ""), case.get("production_mode", "")))
+        _release_case_summary(
+            case, case_id=_case_id(case.get("profile", ""), case.get("production_mode", ""))
+        )
         for case in matrix.get("cases", ())
         if isinstance(case, dict)
-        and _case_id(case.get("profile", ""), case.get("production_mode", "")) not in required_case_ids
+        and _case_id(case.get("profile", ""), case.get("production_mode", ""))
+        not in required_case_ids
     )
     status = "passed" if not failed_required_cases else "failed"
     return {
@@ -93,7 +101,9 @@ def evaluate_acceptance_release_bar(
         "status": status,
         "ready": status == "passed",
         "required_case_count": len(required_cases),
-        "passed_required_case_count": sum(1 for case in required_cases if case["status"] == "passed"),
+        "passed_required_case_count": sum(
+            1 for case in required_cases if case["status"] == "passed"
+        ),
         "failed_required_case_count": len(failed_required_cases),
         "required_cases": required_cases,
         "failed_required_cases": failed_required_cases,
@@ -117,7 +127,9 @@ def _release_required_case_ids(
         "publish": ("draft", "pilot", "publish"),
     }
     production_modes = ["ffmpeg"]
-    return tuple(_case_id(profile, mode) for profile in profile_order[target] for mode in production_modes)
+    return tuple(
+        _case_id(profile, mode) for profile in profile_order[target] for mode in production_modes
+    )
 
 
 def _release_case_summary(case: dict[str, Any] | None, *, case_id: str) -> dict[str, Any]:
@@ -157,7 +169,9 @@ def _release_case_summary(case: dict[str, Any] | None, *, case_id: str) -> dict[
     }
 
 
-def _release_summary(target: AcceptanceReleaseLevel, failed_required_cases: tuple[dict[str, Any], ...]) -> str:
+def _release_summary(
+    target: AcceptanceReleaseLevel, failed_required_cases: tuple[dict[str, Any], ...]
+) -> str:
     if not failed_required_cases:
         return f"{target}-ready release bar passed."
     first = failed_required_cases[0]
@@ -191,7 +205,9 @@ def _acceptance_case(
         readiness_policy=readiness_policy,
     )
     stages = production_stage_by_name(options)
-    render_stage = stages["render"]
+    render_stage = _milestone_step(stages, "render", "render")
+    assembly_stage = _milestone_step(stages, "finalize", "assembly")
+    review_stage = _milestone_step(stages, "review", "review")
     readiness = build_publish_readiness_report(
         context,
         state,
@@ -200,28 +216,24 @@ def _acceptance_case(
     )
     checks = (
         _renderer_check(production_mode, render_stage.available_renderers),
-        _continuity_proof_check(state),
-        _stage_flag_check(
-            "visual_quality_enforced",
-            "Visual repair stage follows readiness policy",
-            expected=readiness_policy.require_visual_quality_review,
-            actual=stages["visual_repair"].enforce,
-        ),
+        _continuity_proof_check(context, state),
         _stage_flag_check(
             "rendered_assembly_enforced",
             "Assembly stage follows readiness policy",
             expected=readiness_policy.require_rendered_assembly,
-            actual=stages["assembly"].require_rendered,
+            actual=assembly_stage.require_rendered,
         ),
         _stage_flag_check(
             "quality_reviewer_enforced",
             "Review stage follows readiness policy",
             expected=readiness_policy.enforce_quality_reviewer,
-            actual=stages["review"].enforce_quality_reviewer,
+            actual=review_stage.enforce_quality_reviewer,
         ),
         _readiness_report_check(readiness),
     )
-    failed_checks = tuple(check for check in checks if check["required"] and check["passed"] is not True)
+    failed_checks = tuple(
+        check for check in checks if check["required"] and check["passed"] is not True
+    )
     return {
         "profile": profile,
         "production_mode": production_mode,
@@ -234,6 +246,15 @@ def _acceptance_case(
         "available_renderers": tuple(render_stage.available_renderers),
         "unavailable_renderer_policy": render_stage.unavailable_renderer_policy,
     }
+
+
+def _milestone_step(stages: dict[str, object], milestone: str, step_name: str) -> Any:
+    stage = stages[milestone]
+    steps = getattr(stage, "steps", ())
+    for step in steps:
+        if getattr(step, "name", None) == step_name:
+            return step
+    raise ValueError(f"Milestone {milestone!r} has no internal step {step_name!r}.")
 
 
 def _renderer_check(production_mode: str, available_renderers: tuple[str, ...]) -> dict[str, Any]:
@@ -249,8 +270,8 @@ def _renderer_check(production_mode: str, available_renderers: tuple[str, ...]) 
     }
 
 
-def _continuity_proof_check(state: PipelineState) -> dict[str, Any]:
-    proof = build_continuity_proof_report(state)
+def _continuity_proof_check(context: PipelineContext, state: PipelineState) -> dict[str, Any]:
+    proof = build_continuity_proof_report(state, project_root=context.project.root)
     passed = proof.get("ready") is True
     return {
         "id": "character_continuity",

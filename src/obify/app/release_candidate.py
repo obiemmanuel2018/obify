@@ -92,7 +92,7 @@ def build_release_candidate_runbook(
         "stop_conditions": (
             "Stop if provider generation fails or required credentials/media are missing.",
             "Stop if review has errors or warnings under the selected readiness profile.",
-            "Stop if visual quality or media preflight is not ready.",
+            "Stop if technical media preflight is not ready.",
             "Stop if proof video duration, final output, or review artifacts fail validation.",
             "Stop if the creator requests any revision during manual review.",
             "Stop if the release bar status is failed.",
@@ -310,7 +310,6 @@ def _candidate_readiness(config: dict[str, Any], v2_config: dict[str, Any]) -> d
         "require_media_ready": policy.require_media_ready,
         "require_real_media": policy.require_real_media,
         "require_real_voiceover": policy.require_real_voiceover,
-        "require_visual_quality_review": policy.require_visual_quality_review,
         "enforce_quality_reviewer": policy.enforce_quality_reviewer,
     }
 
@@ -346,12 +345,6 @@ def _candidate_generation(config: dict[str, Any]) -> dict[str, Any]:
         },
         "music": {"provider": policy.music.provider, "enabled": policy.music.enabled},
         "sfx": {"provider": policy.sfx.provider, "enabled": policy.sfx.enabled},
-        "visual_quality": {
-            "enabled": policy.visual_quality.enabled,
-            "provider": policy.visual_quality.provider,
-            "model": policy.visual_quality.model,
-            "enforce": policy.visual_quality.enforce,
-        },
     }
 
 

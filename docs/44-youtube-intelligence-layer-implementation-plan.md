@@ -242,18 +242,13 @@ overall =
 ## Pipeline Integration
 
 ```text
-ResearchStage
-ChannelStrategyStage
-PlanningBundleStage
-ProductionBriefStage
-BriefResearchStage
-RetentionStage
-EditorialStage
-ScriptStage
+plan_foundation
+story
+plan_validation
 ...
-UploadPackageStage
+plan_validation
 ...
-ReviewStage
+review
 ```
 
 `ChannelStrategyStage` resolves the channel root, loads validated memory, accepts
@@ -576,13 +571,13 @@ gate remains ready at 1.0. See
 approved opportunity, evidence status, script, packaging, known planning spend,
 and limitations into a fingerprinted creator decision. Intelligence-selected
 episodes now require explicit approval before voice or visual production. See
-74-creator-pre-production-approval-checkpoint.md.
+74-automatic-production-gate.md.
 
 **Production Cost Forecasting and Budget Guardrails** is complete. It derives
 provider-aware production quantities from the plan, applies only matching
 creator-configured rates, exposes expected and upper totals, and enforces
 warning and hard limits before production. See
-75-production-cost-forecasting-and-budget-guardrails.md.
+75-production-cost-forecasting.md.
 
 Next, build **Runtime Spend Authorization and Reconciliation**. It will turn
 the approved forecast into a live budget envelope, reserve estimated spend

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import MISSING, dataclass, fields, is_dataclass
+from dataclasses import MISSING, dataclass, fields, is_dataclass, replace
 from pathlib import Path
 from types import UnionType
 from typing import Any, get_args, get_origin, get_type_hints
@@ -18,9 +18,6 @@ from obify.domain import (
     ClipPlan,
     ContinuityBinding,
     ContinuityPlan,
-    ContinuityQualityPlan,
-    SequencePlan,
-    SequenceQualityPlan,
     EditorialPlan,
     EpisodePlan,
     EpisodeStrategyBrief,
@@ -39,10 +36,14 @@ from obify.domain import (
     TimingPlan,
     VoiceoverAlignment,
     VoiceoverChunkPlan,
-    VisualQualityPlan,
+    VisualPlan,
 )
 from obify.pipeline.context import PipelineContext
+from obify.pipeline.graph import (
+    PIPELINE_STAGE_GRAPH_VERSION,
+)
 from obify.pipeline.state import PipelineState
+from obify.motion.providers.depthflow.presets import DEPTHFLOW_PRESET_LIBRARY_VERSION
 from obify.storage import ArtifactRef
 
 
@@ -57,16 +58,12 @@ PLAN_ATTRS: tuple[tuple[str, str], ...] = (
     ("timing", "timing-plan"),
     ("voiceover_alignment", "voiceover-alignment"),
     ("clips", "clip-plan"),
+    ("visual_plan", "visual-plan"),
     ("asset_decisions", "asset-decision-plan"),
     ("assets", "asset-plan"),
     ("character_plan", "character-plan"),
     ("continuity", "continuity-plan"),
-    ("character_reference_quality", "character-reference-quality-plan"),
-    ("continuity_quality", "continuity-quality-plan"),
-    ("sequence_plan", "sequence-plan"),
-    ("sequence_quality", "sequence-quality-plan"),
     ("motion", "motion-plan"),
-    ("visual_quality", "visual-quality-plan"),
     ("render", "render-plan"),
     ("assembly", "assembly-plan"),
     ("review", "review-report"),
@@ -94,20 +91,12 @@ PLAN_LOADERS: tuple[tuple[str, str, type[Any]], ...] = (
     ("timing", "timing-plan", TimingPlan),
     ("voiceover_alignment", "voiceover-alignment", VoiceoverAlignment),
     ("clips", "clip-plan", ClipPlan),
+    ("visual_plan", "visual-plan", VisualPlan),
     ("asset_decisions", "asset-decision-plan", AssetDecisionPlan),
     ("assets", "asset-plan", AssetPlan),
     ("character_plan", "character-plan", CharacterPlan),
     ("continuity", "continuity-plan", ContinuityPlan),
-    (
-        "character_reference_quality",
-        "character-reference-quality-plan",
-        ContinuityQualityPlan,
-    ),
-    ("continuity_quality", "continuity-quality-plan", ContinuityQualityPlan),
-    ("sequence_plan", "sequence-plan", SequencePlan),
-    ("sequence_quality", "sequence-quality-plan", SequenceQualityPlan),
     ("motion", "motion-plan", MotionPlan),
-    ("visual_quality", "visual-quality-plan", VisualQualityPlan),
     ("render", "render-plan", RenderPlan),
     ("assembly", "assembly-plan", AssemblyPlan),
     ("review", "review-report", ReviewReport),
@@ -151,6 +140,7 @@ class PipelineResumeSnapshot:
     completed_stages: tuple[str, ...]
     available_plans: tuple[str, ...]
     state_index: dict[str, Any]
+    stage_graph_version: int = PIPELINE_STAGE_GRAPH_VERSION
 
     @property
     def resumable(self) -> bool:
@@ -166,6 +156,14 @@ def load_resume_snapshot(context: PipelineContext) -> PipelineResumeSnapshot:
     latest_path = context.cache.pipeline_artifact("latest")
     latest = _read_json(latest_path) if latest_path.exists() else {}
     latest_stage = latest.get("stage") if isinstance(latest.get("stage"), str) else None
+    graph_version = (
+        latest.get("stage_graph_version") if latest else PIPELINE_STAGE_GRAPH_VERSION
+    )
+    if graph_version != PIPELINE_STAGE_GRAPH_VERSION:
+        raise PipelineRehydrationError(
+            f"Unsupported pipeline graph version {graph_version!r}; expected "
+            f"{PIPELINE_STAGE_GRAPH_VERSION}."
+        )
     state_index = latest.get("state") if isinstance(latest.get("state"), dict) else {}
     return PipelineResumeSnapshot(
         project_root=context.project.root,
@@ -173,6 +171,7 @@ def load_resume_snapshot(context: PipelineContext) -> PipelineResumeSnapshot:
         completed_stages=_completed_stage_names(context),
         available_plans=_available_plan_names(context),
         state_index=state_index,
+        stage_graph_version=graph_version,
     )
 
 
@@ -198,14 +197,10 @@ def load_state_from_plans(context: PipelineContext) -> PipelineState:
     if artifacts_path.exists():
         artifact_payload = _read_json(artifacts_path)
         raw_artifacts = (
-            artifact_payload.get("artifacts")
-            if isinstance(artifact_payload, dict)
-            else None
+            artifact_payload.get("artifacts") if isinstance(artifact_payload, dict) else None
         )
         if not isinstance(raw_artifacts, dict):
-            raise PipelineRehydrationError(
-                f"{artifacts_path} must contain an artifacts mapping."
-            )
+            raise PipelineRehydrationError(f"{artifacts_path} must contain an artifacts mapping.")
         for name, value in raw_artifacts.items():
             model = ARTIFACT_LOADERS.get(str(name))
             if model is not None and isinstance(value, dict):
@@ -223,25 +218,59 @@ def load_state_from_plans(context: PipelineContext) -> PipelineState:
             {
                 "path": context.project.relative_path(character_reference_path),
                 "generated_count": int(character_reference.get("generated_count") or 0),
-                "generated_character_ids": tuple(character_reference.get("generated_character_ids") or ()),
+                "generated_character_ids": tuple(
+                    character_reference.get("generated_character_ids") or ()
+                ),
             },
         )
+    state = _invalidate_legacy_depthflow_state(context, state)
     return _rehydrate_artifact_registry(context, state)
 
 
-def _write_stage_snapshot(context: PipelineContext, state: PipelineState, *, stage_name: str) -> None:
+def _invalidate_legacy_depthflow_state(
+    context: PipelineContext, state: PipelineState
+) -> PipelineState:
+    motion_settings = (
+        context.settings.get("motion") if isinstance(context.settings.get("motion"), dict) else {}
+    )
+    provider = str(motion_settings.get("provider") or "depthflow").strip().lower()
+    if motion_settings.get("enabled") is not True or provider != "depthflow":
+        return state
+    if state.motion is None or (
+        state.motion.metadata.get("preset_library_version") == DEPTHFLOW_PRESET_LIBRARY_VERSION
+    ):
+        return state
+    return replace(
+        state,
+        motion=None,
+        render=None,
+        assembly=None,
+        review=None,
+        approval=None,
+        publish_package=None,
+    )
+
+
+def _write_stage_snapshot(
+    context: PipelineContext, state: PipelineState, *, stage_name: str
+) -> None:
     context.manifests.write_json(
         context.cache.pipeline_artifact(stage_name),
         {
             "stage": stage_name,
+            "stage_graph_version": PIPELINE_STAGE_GRAPH_VERSION,
             "state": _state_index(state),
         },
     )
 
 
-def _write_plan_snapshots(context: PipelineContext, state: PipelineState, *, prune_missing: bool = True) -> None:
+def _write_plan_snapshots(
+    context: PipelineContext, state: PipelineState, *, prune_missing: bool = True
+) -> None:
     if state.scenes:
-        context.manifests.write_json(context.cache.plan_artifact("scene-plan"), {"scenes": state.scenes})
+        context.manifests.write_json(
+            context.cache.plan_artifact("scene-plan"), {"scenes": state.scenes}
+        )
     for attr, artifact_name in PLAN_ATTRS:
         value = getattr(state, attr)
         path = context.cache.plan_artifact(artifact_name)
@@ -272,7 +301,6 @@ def _write_plan_snapshots(context: PipelineContext, state: PipelineState, *, pru
                 if research_sources.exists():
                     research_sources.unlink()
 
-
     artifacts_path = context.cache.plan_artifact(PERSISTED_ARTIFACTS_PLAN)
     if state.artifacts:
         context.manifests.write_json(
@@ -283,11 +311,14 @@ def _write_plan_snapshots(context: PipelineContext, state: PipelineState, *, pru
         artifacts_path.unlink()
 
 
-def _write_pipeline_state(context: PipelineContext, state: PipelineState, *, stage_name: str) -> None:
+def _write_pipeline_state(
+    context: PipelineContext, state: PipelineState, *, stage_name: str
+) -> None:
     context.manifests.write_json(
         context.cache.pipeline_artifact("latest"),
         {
             "stage": stage_name,
+            "stage_graph_version": PIPELINE_STAGE_GRAPH_VERSION,
             "state": _state_index(state),
         },
     )
@@ -517,7 +548,11 @@ def _short_scene_title(value: Any) -> str:
         return ""
     text = re.sub(r"\[[^\]]+\]", " ", text)
     text = re.sub(r"\bclaim-\d+\b", " ", text)
-    sentences = [item.strip(" .?!:;,-") for item in re.split(r"(?<=[.!?])\s+|[.;:]", text) if item.strip(" .?!:;,-")]
+    sentences = [
+        item.strip(" .?!:;,-")
+        for item in re.split(r"(?<=[.!?])\s+|[.;:]", text)
+        if item.strip(" .?!:;,-")
+    ]
     for sentence in sentences:
         words = sentence.split()
         if len(words) < 4:
@@ -566,7 +601,9 @@ def _inline_value(value: Any) -> str:
         return ", ".join(_clean_export_text(item) for item in value if str(item).strip())
     if isinstance(value, dict):
         return ", ".join(
-            f"{key}={_clean_export_text(item)}" for key, item in value.items() if item not in (None, "", (), [])
+            f"{key}={_clean_export_text(item)}"
+            for key, item in value.items()
+            if item not in (None, "", (), [])
         )
     return _clean_export_text(value)
 
@@ -624,13 +661,8 @@ def _state_index(state: PipelineState) -> dict[str, Any]:
         "assets": state.assets is not None,
         "character_plan": state.character_plan is not None,
         "continuity": state.continuity is not None,
-        "character_reference_quality": state.character_reference_quality is not None,
-        "continuity_quality": state.continuity_quality is not None,
-        "sequence_plan": state.sequence_plan is not None,
-        "sequence_quality": state.sequence_quality is not None,
         "motion": state.motion is not None,
         "motion_clip_count": len(state.motion.clips) if state.motion is not None else 0,
-        "visual_quality": state.visual_quality is not None,
         "render": state.render is not None,
         "assembly": state.assembly is not None,
         "review": state.review is not None,
@@ -649,7 +681,8 @@ def _completed_stage_names(context: PipelineContext) -> tuple[str, ...]:
     for path in sorted(pipeline_dir.glob("*/state.json")):
         if path.parent.name == "latest":
             continue
-        stage_names.append(path.parent.name)
+        if path.parent.name not in stage_names:
+            stage_names.append(path.parent.name)
     return tuple(stage_names)
 
 
@@ -659,9 +692,7 @@ def _available_plan_names(context: PipelineContext) -> tuple[str, ...]:
         return ()
     internal_names = {f"{PERSISTED_ARTIFACTS_PLAN}.json"}
     return tuple(
-        path.name
-        for path in sorted(plans_dir.glob("*.json"))
-        if path.name not in internal_names
+        path.name for path in sorted(plans_dir.glob("*.json")) if path.name not in internal_names
     )
 
 
@@ -690,6 +721,8 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_voiceover_alignment(value)
     if attr == "clips":
         return state.with_clips(value)
+    if attr == "visual_plan":
+        return state.with_visual_plan(value)
     if attr == "asset_decisions":
         return state.with_asset_decisions(value)
     if attr == "assets":
@@ -698,18 +731,8 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_character_plan(value)
     if attr == "continuity":
         return state.with_continuity(value)
-    if attr == "character_reference_quality":
-        return state.with_character_reference_quality(value)
-    if attr == "continuity_quality":
-        return state.with_continuity_quality(value)
-    if attr == "sequence_plan":
-        return state.with_sequence_plan(value)
-    if attr == "sequence_quality":
-        return state.with_sequence_quality(value)
     if attr == "motion":
         return state.with_motion(value)
-    if attr == "visual_quality":
-        return state.with_visual_quality(value)
     if attr == "render":
         return state.with_render(value)
     if attr == "assembly":
@@ -836,7 +859,9 @@ def _dataclass_from_dict(model: type[Any], data: Any) -> Any:
     type_hints = get_type_hints(model)
     unknown = sorted(set(data) - set(field_map))
     if unknown:
-        raise PipelineRehydrationError(f"{model.__name__} contains unknown field(s): {', '.join(unknown)}.")
+        raise PipelineRehydrationError(
+            f"{model.__name__} contains unknown field(s): {', '.join(unknown)}."
+        )
     values: dict[str, Any] = {}
     for name, field in field_map.items():
         if name not in data:

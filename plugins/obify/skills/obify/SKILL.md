@@ -100,6 +100,13 @@ When the user explicitly says to "just use this story as-is," respect that instr
 
 Use the agent's reasoning for story development, creative choices, critique, and user-facing recommendations. Use Obify MCP tools for the canonical production script.
 
+For model-backed production, treat `cache/plans/agent-creative-brief.json` as the
+inspectable resolved creative authority. It combines channel identity, episode
+input, selected strategy, accepted lessons, and role overrides. Safety, evidence,
+schemas, and role boundaries remain fixed above it. When reviewing results, check
+`obify inspect` for the brief fingerprint, applied directive IDs, repair status,
+and unresolved alignment problems before recommending paid generation or render.
+
 - The agent may draft loglines, beat outlines, story rewrites, and proposed scene direction in conversation.
 - Once the story direction is approved, write or preserve `story.md` with `write_story`.
 - Generate `script.md` through `develop_script`, using the resolved `story.md` path as the `story` argument.
@@ -149,6 +156,17 @@ Use Obify's workflow to reduce risk before spending money or rendering:
 - If readiness checks disagree with creative preference, explain the conflict and recommend the production-safe path.
 - If the user asks for "best quality", still present cost and readiness before paid generation.
 
+## V2 Pipeline Milestones
+
+The supported creator commands use one 11-milestone graph:
+
+```text
+plan_foundation → story → plan_validation
+→ voiceover → timing → visual
+→ character_continuity → assets → render → finalize → review
+```
+
+Treat internal repair and provider operations as milestone activity, not separate user-facing stages. The `visual` milestone must produce an episode bible, scene plans, and exactly one timed shot card per clip. `character_continuity` must materialize and bind balanced character/look/location/hero-prop anchors before ordinary shot generation. Motion, music, SFX, and caption burn-in are opt-in. When DepthFlow is enabled, preserve one `still` or safety-bounded version 2 motion decision per eligible image; a failed motion-quality check falls back to the source still. Semantic image reviewers are not part of production. Deterministic technical media validation, evidence, advisory cost forecasting, render integrity, and final creator approval remain mandatory.
 ## Standard Workflow
 
 1. Authoring from nothing:
@@ -184,11 +202,12 @@ Use Obify's workflow to reduce risk before spending money or rendering:
    - Do not call `sync_characters(project)` as the normal path after `develop_script` if a developer-generated `characters.yaml` already exists.
    - Call `sync_characters(project)` only as a fallback or repair action when `character_status` shows the character registry is missing, stale, incomplete, or the script was hand-authored/legacy.
    - If using `sync_characters(project)` as fallback, explain that it derives character prompts from `script.md` and may be less specific than the script developer's top-level character designs.
-   - If character references are blocked, explain which characters need references.
-   - Before live character reference generation, ask for user approval.
+   - If character references are blocked, explain which characters need references or failed technical validation.
+   - Before paid character reference generation, show readiness and estimated cost, then ask for spend approval.
    - After approval, call `generate_character_references(project, confirm_paid_generation=true)`.
-   - Call `list_character_references(project)` and ask the user which candidate to approve if needed.
-   - Call `approve_character_reference(project, character_id)` only after the user chooses or clearly approves a candidate.
+   - Technically valid generated references become canonical automatically; do not add a model-review or candidate-approval step.
+   - Use `list_character_references(project)` to report canonical paths and provenance. Treat `approve_character_reference` as a legacy/manual-reference compatibility tool only.
+   - If a generated canonical reference is deleted, expect Obify to increment its revision, generate a fresh reference, rebind requests, and invalidate dependent outputs.
 
 6. Generation readiness and spend:
    - Call `generation_readiness(project)`.
@@ -208,6 +227,29 @@ Use Obify's workflow to reduce risk before spending money or rendering:
    - Call `production_status(project)`.
    - If blocked, follow `next_command` or the failed check details.
    - Call `production_report(project)` when the user wants a persisted readiness report or when final status is ready.
+
+## CTR Packaging and Publishing Handoff
+
+For long-form YouTube packaging, preserve the normal Obify pipeline. The packaging
+stage creates 12 evidence-bound title-thumbnail pairs, ranks three finalists, and
+exports creator-controlled test materials. Do not create a parallel publishing
+flow.
+
+- Prefer titles at or below 60 characters; 100 characters is the hard maximum.
+- Treat the title and thumbnail as complementary messages with one unresolved
+  click question, not repeated copy.
+- Require explicit thumbnail art direction: strategy, subject, emotional read,
+  proof object, composition, text-safe zone, graphic device, and evidence anchor.
+- Inspect 320x180 mobile previews when available.
+- Treat missing visual review, weak finalists, and placeholder artwork as CTR
+  warnings. Report the risk and repair advice without automatically buying another
+  generation.
+- Use dist/upload/packaging-report.json for the selected package and findings.
+- Use dist/upload/variants/ for the three finalist packages and mobile previews.
+- Use dist/upload/experiment-manifest.json for the offline title-only and
+  thumbnail-only test plan.
+- Never upload, publish, swap a live title or thumbnail, or pull analytics without
+  the creator-controlled action that authorizes it.
 
 ## Paid Generation Policy
 

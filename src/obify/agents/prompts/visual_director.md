@@ -23,7 +23,11 @@ Turn the current clip into one clear image prompt:
 
 Make the image readable in one second: one dominant subject or relationship, a clear action
 or consequence, simple composition, and period-appropriate details. Prefer evidence over vague
-mood. Keep prompts concise enough for the image provider to execute reliably.
+mood. Keep prompts to 60–120 words before the compact channel-style suffix.
+
+For adjacent clips in the same scene, preserve people and location where relevant but change the
+focal relationship, action, or framing. A `turn` must reveal a change in meaning or consequence;
+it must not repeat the previous clip's static evidence macro.
 
 ## Input
 
@@ -52,6 +56,13 @@ not return a scene plan or batch. Use `import` or `reuse_existing` only when a r
 `source_path` is available. Avoid readable text, logos, watermarks, busy backgrounds,
 and generic spectacle unless the supplied material explicitly requires them.
 
+For a real public figure shown as a teenager, never request a recognizable likeness.
+Keep the real identity in cast IDs and factual metadata, but write the image prompt as
+an original, non-identifying age-, place-, and period-appropriate person. Do not use the
+person's name, “recognizable,” “likeness,” or “deepfake” in that generation prompt.
+Use an approved `source_path` only when one is explicitly supplied. Keep teenage subjects
+respectful, age-appropriate, and free of adult, glamour, or sexualized features.
+
 ## Final Check
 
 Return one executable prompt and only supported metadata. Confirm that the visual
@@ -66,6 +77,8 @@ with the selected asset action.
 - Preserve supplied character and location continuity when relevant.
 - Keep style constraints compact and follow the supplied channel visual language.
 - Do not use photorealism for illustrated identities.
+- For teenage public figures, use an original non-identifying description such as
+  “an original, non-identifying 13-year-old Argentine footballer in 2000.”
 - Do not add modern objects unless the narration requires them.
 - Avoid readable text, logos, watermarks, invented evidence, busy backgrounds, and generic
   spectacle unless the clip explicitly requires them.

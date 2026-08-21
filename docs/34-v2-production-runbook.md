@@ -184,6 +184,21 @@ all finalists are weak, Obify exports the best available package, marks the risk
 and recommends concrete repairs. It does not regenerate paid artwork, swap a live
 thumbnail, pull analytics, upload, or publish without creator control.
 
+For packaging iteration, run:
+
+```powershell
+.\obify.ps1 package "D:\content\channels\discomentary\videos\football\01-messi-napkin"
+```
+
+The command fingerprints the persisted plan and packaging configuration. An
+unchanged package reuses its title/copy candidates; unchanged thumbnail inputs
+reuse rendered finalists. Use `--force` to bypass both caches, `--copy-only` to
+refresh copy without image generation, `--thumbnails-only` to reuse existing
+copy, and `--skip-visual-review` when manual thumbnail review will follow.
+Thumbnail generation is bounded by `publish.thumbnail.max_concurrent_requests`
+and defaults to three concurrent finalist requests while keeping output ordering
+stable.
+
 
 ## Recovery
 

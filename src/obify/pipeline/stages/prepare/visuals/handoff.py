@@ -64,7 +64,7 @@ def build_direct_visual_handoff(context: PipelineContext, state: PipelineState) 
     for index, clip in enumerate(state.clips.clips, start=1):
         request = requests[clip.clip_id]
         metadata = request.metadata
-        action = str(metadata.get("visual_director_asset_action") or "generate")
+        action = str(metadata.get("asset_action") or "generate")
         if action not in {"generate", "import", "reuse_existing"}:
             action = "generate"
         scene = scenes.get(clip.scene_id)

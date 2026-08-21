@@ -181,7 +181,7 @@ def test_selected_strategy_flows_through_deterministic_production(
 
     assert state.assets is not None
     assert state.assets.metadata["strategy_opportunity_id"] == strategy.opportunity_id
-    assert state.assets.requests[0].metadata["promise_alignment"]["payoff"] == strategy.payoff
+    assert state.assets.metadata["promise_alignment"]["payoff"] == strategy.payoff
 
     package = build_publish_package_model(context, state)
     state = state.with_publish_package(package)

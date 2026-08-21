@@ -6,6 +6,20 @@ Obify has one minimal character prepare stage:
 visual requests → character profiles → reference requests → shot attachment → assets
 ```
 
+Visual direction is persisted before asset generation in inspectable per-clip files:
+
+```text
+cache/plans/visuals/
+├── manifest.json
+└── requests/<clip-id>.json
+```
+
+Each request file contains one timed clip's narration-led prompt, cast, compact visual decision,
+and cache fingerprint. Timing, word-level alignment, and voiceover provenance remain in
+`clip-plan.json`. Delete one request file, then rerun `obify prepare <episode>` to direct only
+that clip again. Do not edit `asset-plan.json` to regenerate a visual direction; it is the
+downstream asset handoff.
+
 Only visible named characters are managed. Generic extras and anonymous groups remain
 prompt-only and do not receive identity references.
 

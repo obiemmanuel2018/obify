@@ -5,6 +5,7 @@ import math
 import subprocess
 import struct
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -12,6 +13,7 @@ from typing import Any, Protocol
 from obify.domain import AssetRef, AssetRequest, PublishPackage, ThumbnailCandidate, ThumbnailConcept, UploadChecklistItem
 from obify.pipeline.contracts.context import PipelineContext
 from obify.quality.packaging import finalize_rendered_packaging, packaging_candidate_for_concept
+from obify.quality.packaging_cache import thumbnail_fingerprint
 
 
 DEFAULT_THUMBNAIL_WIDTH = 1280
@@ -66,6 +68,7 @@ class ThumbnailSettings:
     width: int = DEFAULT_THUMBNAIL_WIDTH
     height: int = DEFAULT_THUMBNAIL_HEIGHT
     quality: str | None = None
+    max_concurrent_requests: int = 3
 
     @property
     def aspect_ratio(self) -> str:
@@ -100,12 +103,16 @@ def resolve_thumbnail_settings(settings: dict[str, Any]) -> ThumbnailSettings:
         width = DEFAULT_THUMBNAIL_WIDTH
         height = DEFAULT_THUMBNAIL_HEIGHT
     quality = _thumbnail_quality(thumbnail.get("quality"))
+    max_concurrent_requests = _bounded_int(
+        thumbnail.get("max_concurrent_requests"), default=3, minimum=1, maximum=5
+    )
     return ThumbnailSettings(
         candidate_count=candidate_count,
         selected_candidate=selected_candidate,
         width=width,
         height=height,
         quality=quality,
+        max_concurrent_requests=max_concurrent_requests,
     )
 
 
@@ -119,64 +126,42 @@ def generate_thumbnail_candidates(
 
     settings = resolve_thumbnail_settings(context.settings)
     concepts = package.thumbnail_concepts or ()
-    candidates: list[ThumbnailCandidate] = []
-    prompt_records: list[dict[str, Any]] = []
-    for index in range(1, settings.candidate_count + 1):
-        concept = concepts[(index - 1) % len(concepts)] if concepts else _fallback_concept(package, index)
-        candidate_id = f"thumbnail-{index:02d}"
-        if provider is not None:
-            request = _thumbnail_asset_request(package, concept, candidate_id=candidate_id, settings=settings)
-            suffix = provider.output_suffix(request) or ".png"
-            output_path = context.cache.asset_artifact("image", f"{candidate_id}{suffix}")
-            asset = provider.generate(request, output_path)
-            if not output_path.exists():
-                raise RuntimeError(f"{candidate_id}: thumbnail provider {provider.name!r} did not write {output_path}")
-            composited_path = context.cache.asset_artifact("image", f"{candidate_id}-final.png")
-            _composite_thumbnail(
-                output_path, composited_path, package=package, concept=concept, settings=settings
+    concepts_by_index = {
+        index: concepts[(index - 1) % len(concepts)] if concepts else _fallback_concept(package, index)
+        for index in range(1, settings.candidate_count + 1)
+    }
+    if provider is not None:
+        with ThreadPoolExecutor(max_workers=min(settings.max_concurrent_requests, settings.candidate_count)) as executor:
+            generated = tuple(
+                executor.map(
+                    lambda index: _generate_thumbnail_candidate(
+                        context, package, concepts_by_index[index], index=index, settings=settings, provider=provider
+                    ),
+                    concepts_by_index,
+                )
             )
-            output_path = composited_path
-            prompt_records.append(
-                {
-                    "candidate_id": candidate_id,
-                    "concept_id": concept.concept_id,
-                    "provider": provider.name,
-                    "prompt": request.prompt,
-                    "asset_id": asset.asset_id,
-                }
+    else:
+        generated = tuple(
+            _generate_thumbnail_candidate(
+                context, package, concepts_by_index[index], index=index, settings=settings, provider=None
             )
-        else:
-            output_path = context.cache.asset_artifact("image", f"{candidate_id}.png")
-            _write_thumbnail_png(
-                output_path,
-                concept=concept,
-                title=package.title,
-                index=index,
-                width=settings.width,
-                height=settings.height,
-            )
-            prompt_records.append(
-                {
-                    "candidate_id": candidate_id,
-                    "concept_id": concept.concept_id,
-                    "provider": "deterministic_thumbnail",
-                    "prompt": _thumbnail_prompt(package, concept, settings=settings),
-                }
-            )
-        candidates.append(
-            ThumbnailCandidate(
-                candidate_id=candidate_id,
-                path=context.project.relative_path(output_path),
-                width=settings.width,
-                height=settings.height,
-                selected=index == settings.selected_candidate,
-                concept_id=concept.concept_id,
-            )
+            for index in concepts_by_index
         )
+    candidates = [item[0] for item in generated]
+    prompt_records = [item[1] for item in generated]
+    generation_errors = tuple(item[2] for item in generated if item[2] is not None)
+    if generation_errors and _thumbnail_quality_policy(context.settings) == "block":
+        details = "; ".join(
+            f"{item['candidate_id']}: {item['error']}" for item in generation_errors
+        )
+        raise RuntimeError(f"Thumbnail generation failed under block policy: {details}")
 
     scoring_package = replace(
         package,
-        metadata={**package.metadata, "thumbnail_placeholder": provider is None},
+        metadata={
+            **package.metadata,
+            "thumbnail_placeholder": provider is None or bool(generation_errors),
+        },
     )
     quality_report = build_thumbnail_quality_report(scoring_package, tuple(candidates), settings=settings)
     selected_index = _automatic_selection_index(settings, quality_report, candidates)
@@ -198,13 +183,20 @@ def generate_thumbnail_candidates(
             "width": settings.width,
             "height": settings.height,
             "aspect_ratio": settings.aspect_ratio,
+            "max_concurrent_requests": settings.max_concurrent_requests,
         },
         "thumbnail_generation_provider": provider.name if provider is not None else "deterministic_thumbnail",
         "thumbnail_prompts": tuple(prompt_records),
-        "thumbnail_placeholder": provider is None,
+        "thumbnail_placeholder": provider is None or bool(generation_errors),
+        "thumbnail_generation_errors": generation_errors,
         "thumbnail_quality_report": quality_report,
         "thumbnail_recommended_candidate": quality_report.get("recommended_candidate_id"),
         "thumbnail_selection_status": quality_report.get("selection_status"),
+        "thumbnail_fingerprint": thumbnail_fingerprint(
+            context,
+            package,
+            provider_name=provider.name if provider is not None else "deterministic_thumbnail",
+        ),
     }
     checklist = tuple(item for item in package.upload_checklist if item.item not in {"Thumbnail candidates generated", "Rendered thumbnail selected"})
     updated = replace(
@@ -219,6 +211,71 @@ def generate_thumbnail_candidates(
         metadata=metadata,
     )
     return finalize_rendered_packaging(updated, quality_report)
+
+
+def _generate_thumbnail_candidate(
+    context: PipelineContext,
+    package: PublishPackage,
+    concept: ThumbnailConcept,
+    *,
+    index: int,
+    settings: ThumbnailSettings,
+    provider: ThumbnailImageProvider | None,
+) -> tuple[ThumbnailCandidate, dict[str, Any], dict[str, str] | None]:
+    candidate_id = f"thumbnail-{index:02d}"
+    error: dict[str, str] | None = None
+    try:
+        if provider is not None:
+            request = _thumbnail_asset_request(package, concept, candidate_id=candidate_id, settings=settings)
+            suffix = provider.output_suffix(request) or ".png"
+            output_path = context.cache.asset_artifact("image", f"{candidate_id}{suffix}")
+            asset = provider.generate(request, output_path)
+            if not output_path.exists():
+                raise RuntimeError(
+                    f"{candidate_id}: thumbnail provider {provider.name!r} did not write {output_path}"
+                )
+            composited_path = context.cache.asset_artifact("image", f"{candidate_id}-final.png")
+            _composite_thumbnail(output_path, composited_path, package=package, concept=concept, settings=settings)
+            output_path = composited_path
+            prompt_record = {
+                "candidate_id": candidate_id,
+                "concept_id": concept.concept_id,
+                "provider": provider.name,
+                "prompt": request.prompt,
+                "asset_id": asset.asset_id,
+            }
+        else:
+            output_path = context.cache.asset_artifact("image", f"{candidate_id}.png")
+            _write_thumbnail_png(output_path, concept=concept, title=package.title, index=index, width=settings.width, height=settings.height)
+            prompt_record = {
+                "candidate_id": candidate_id,
+                "concept_id": concept.concept_id,
+                "provider": "deterministic_thumbnail",
+                "prompt": _thumbnail_prompt(package, concept, settings=settings),
+            }
+    except Exception as exc:
+        error = {"candidate_id": candidate_id, "error": str(exc)}
+        output_path = context.cache.asset_artifact("image", f"{candidate_id}.png")
+        _write_thumbnail_png(output_path, concept=concept, title=package.title, index=index, width=settings.width, height=settings.height)
+        prompt_record = {
+            "candidate_id": candidate_id,
+            "concept_id": concept.concept_id,
+            "provider": "deterministic_thumbnail",
+            "prompt": _thumbnail_prompt(package, concept, settings=settings),
+            "error": str(exc),
+        }
+    return (
+        ThumbnailCandidate(
+            candidate_id=candidate_id,
+            path=context.project.relative_path(output_path),
+            width=settings.width,
+            height=settings.height,
+            selected=index == settings.selected_candidate,
+            concept_id=concept.concept_id,
+        ),
+        prompt_record,
+        error,
+    )
 
 
 def thumbnail_asset_requests(
@@ -588,6 +645,7 @@ def _thumbnail_prompt(
     paired_candidate = packaging_candidate_for_concept(package, concept.concept_id)
     paired_title = paired_candidate.title if paired_candidate is not None else package.title
     thumbnail_style = _thumbnail_style(package)
+    thumbnail_guide = _thumbnail_guide(package)
     lines = [
         "Create a high-retention YouTube thumbnail image as artwork in the exact established episode visual style and channel visual world.",
         f"Canvas: {settings.width}x{settings.height}, {settings.aspect_ratio} aspect ratio.",
@@ -602,9 +660,10 @@ def _thumbnail_prompt(
         f"Claim support: {paired_candidate.claim_support if paired_candidate else ''}.",
         f"Controlled layout family: {layout}.",
         (
-            "Generate image artwork only. Do not render words, letters, numbers, captions, logos, "
-            "watermarks, UI, signs, or random typography; Obify adds exact overlay text afterward. "
-            "Do not include extra readable text anywhere in the artwork."
+            "Render the exact thumbnail words in the artwork, using the supplied overlay copy verbatim: "
+            f"{concept.overlay_text or 'no overlay copy'}. Use large, bold, highly legible lettering "
+            "with correct spelling and place it in the text-safe zone. Do not add any other words, "
+            "letters, numbers, captions, logos, watermarks, UI, signs, or random typography."
         ),
         (
             "Composition must follow the controlled layout family: reaction plus evidence, split-screen "
@@ -613,8 +672,8 @@ def _thumbnail_prompt(
             "The idea must read instantly at mobile size."
         ),
         (
-            "Reserve a clean high-contrast text-safe area opposite the subject when the concept uses "
-            "overlay copy. Keep faces, hands, evidence objects, and important edges away from crops."
+            "Place the supplied overlay copy in a clean high-contrast text-safe area opposite the subject. "
+            "Keep faces, hands, evidence objects, and important edges away from crops."
         ),
         (
             "Match the episode's subject, period, material culture, palette, and rendering style. "
@@ -628,6 +687,12 @@ def _thumbnail_prompt(
     ]
     if thumbnail_style:
         lines.append(f"Channel thumbnail style: {thumbnail_style}.")
+    if thumbnail_guide:
+        lines.append(
+            "Episode thumbnail guide: follow this creator direction for every variation while "
+            "preserving the candidate-specific subject, composition, and title pairing: "
+            f"{thumbnail_guide}"
+        )
     if source_context.reference_images:
         lines.append(
             "Use supplied reference images as binding style, character, palette, and setting references; "
@@ -642,7 +707,7 @@ def _thumbnail_prompt(
             f"Primary subject: {art.primary_subject}. Emotional read: {art.emotional_read}.",
             f"Supporting proof object: {art.supporting_proof or 'none'}.",
             f"Composition instruction: {art.composition}.",
-            f"Text-safe zone: {art.text_safe_zone}. Graphic device: {art.graphic_device}.",
+        f"Text-safe zone: {art.text_safe_zone}. Graphic device: {art.graphic_device}; render it as part of the artwork.",
             f"Truthful evidence anchor: {art.evidence_anchor}.",
         ))
     if concept.source_hint:
@@ -745,6 +810,15 @@ def _thumbnail_style(package: PublishPackage) -> str:
             parts.append(f"avoid {avoid_text}")
     return "; ".join(parts)
 
+
+def _thumbnail_guide(package: PublishPackage) -> str:
+    """Return the episode-specific image direction carried by publish metadata."""
+
+    template = package.metadata.get("publish_template")
+    if not isinstance(template, dict):
+        return ""
+    return _clean_text(template.get("thumbnail_guide") or "")
+
 def _thumbnail_callout_instruction(package: PublishPackage) -> str:
     template = package.metadata.get("publish_template")
     style = template.get("thumbnail_style") if isinstance(template, dict) else None
@@ -754,8 +828,8 @@ def _thumbnail_callout_instruction(package: PublishPackage) -> str:
         instruction = _thumbnail_callout_instruction_text(style)
         if instruction:
             return (
-                f"Callout device: {instruction}. Reserve composition for this later callout. "
-                "Do not draw it in the artwork; Obify adds the exact graphic afterward."
+                f"Callout device: {instruction}. Render the callout in the artwork, pointing from the text "
+                "toward the main character or evidence subject."
             )
     if device == "none":
         return (
@@ -764,12 +838,12 @@ def _thumbnail_callout_instruction(package: PublishPackage) -> str:
         )
     if device == "auto":
         return (
-            "Callout device: auto. Reserve a clean path between the text-safe zone and the evidence subject. "
-            "Do not draw callout graphics; Obify selects and adds one afterward."
+            "Callout device: auto. Render a bold arrow from the text toward the main character or evidence "
+            "subject when it strengthens the click idea; otherwise use one clear graphic callout."
         )
     return (
-        f"Reserve composition for one {device} callout that clarifies the evidence. "
-        "Do not draw it in the artwork; Obify adds the exact graphic afterward."
+        f"Render one bold {device} callout from the text toward the main character or evidence subject "
+        "so it clarifies the evidence without covering the face or supplied words."
     )
 
 
@@ -986,60 +1060,18 @@ def _composite_thumbnail(
     settings: ThumbnailSettings,
     package: PublishPackage,
 ) -> bool:
-    """Normalize image artwork and add exact overlay copy outside the image model."""
+    """Normalize model-rendered thumbnail artwork without adding text or graphics."""
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if not _looks_like_image(source_path):
         shutil.copyfile(source_path, output_path)
         return False
-    overlay = _clean_text(concept.overlay_text)
     filters = [
         (
             f"scale={settings.width}:{settings.height}:force_original_aspect_ratio=increase,"
             f"crop={settings.width}:{settings.height}"
         )
     ]
-    style = _thumbnail_style_mapping(package)
-    margin = _bounded_int(style.get("safe_margin"), default=70, minimum=24, maximum=180)
-    position = _style_text(style.get("text_position"), default=(
-        concept.art_direction.text_safe_zone if concept.art_direction else "left"
-    )).lower()
-    x, y, text_side = _text_xy(position, margin=margin)
-    font = _style_text(style.get("font"), default="Arial").replace("'", "")
-    font_size = _bounded_int(style.get("font_size"), default=76, minimum=42, maximum=110)
-    wrap_width = _bounded_int(style.get("max_chars_per_line"), default=14, minimum=7, maximum=24)
-    font_color = _ffmpeg_color(style.get("text_color"), "0xFFF8E7")
-    stroke_color = _ffmpeg_color(style.get("stroke_color"), "0x171717")
-    backplate = _ffmpeg_color(style.get("backplate_color"), "0x111111")
-    accent = _ffmpeg_color(style.get("accent_color"), "0xFFD400")
-    device = (
-        concept.art_direction.graphic_device if concept.art_direction else "auto"
-    )
-    device = _thumbnail_callout_device(style) if device == "auto" else device
-    graphic_path = _write_graphic_overlay(
-        output_path.with_name(f"{output_path.stem}-graphics.png"),
-        device=device,
-        width=settings.width,
-        height=settings.height,
-        accent=accent,
-        text_side=text_side,
-        margin=margin,
-    )
-    if overlay:
-        overlay = _wrapped_overlay(overlay, width=wrap_width)
-        escaped = (
-            overlay.replace("\\", "\\\\")
-            .replace("'", "\\'")
-            .replace(":", "\\:")
-            .replace("%", "\\%")
-        )
-        filters.append(
-            "drawtext="
-            f"text='{escaped}':expansion=none:font='{font}':fontsize={font_size}:"
-            f"fontcolor={font_color}:borderw=4:bordercolor={stroke_color}:"
-            f"box=1:boxcolor={backplate}@0.60:boxborderw=24:"
-            f"x={x}:y={y}"
-        )
     command = [
         "ffmpeg",
         "-hide_banner",
@@ -1049,19 +1081,7 @@ def _composite_thumbnail(
         "-i",
         str(source_path),
     ]
-    if graphic_path is not None:
-        command.extend(
-            [
-                "-i",
-                str(graphic_path),
-                "-filter_complex",
-                f"[0:v]{','.join(filters)}[base];[base][1:v]overlay=0:0:format=auto[out]",
-                "-map",
-                "[out]",
-            ]
-        )
-    else:
-        command.extend(["-vf", ",".join(filters)])
+    command.extend(["-vf", ",".join(filters)])
     command.extend([
         "-frames:v",
         "1",
@@ -1170,30 +1190,6 @@ def _write_thumbnail_png(
     canvas.fill_rect(width * 2 // 3, height // 5, width // 5, height // 3, palette["accent"])
     canvas.fill_rect(width * 2 // 3 + width // 40, height // 5 + height // 24, width // 5, height // 3, palette["shadow"])
 
-    overlay = concept.overlay_text or title
-    _draw_wrapped_text(
-        canvas,
-        overlay,
-        x=width // 9,
-        y=height // 4,
-        max_width=width * 13 // 24,
-        max_lines=3,
-        color=(255, 255, 255),
-        shadow=(0, 0, 0),
-    )
-    subtitle = concept.visual_direction or title
-    _draw_wrapped_text(
-        canvas,
-        subtitle,
-        x=width // 9,
-        y=height * 3 // 4,
-        max_width=width * 13 // 24,
-        max_lines=2,
-        color=palette["muted"],
-        shadow=None,
-        max_scale=6,
-    )
-    _draw_label(canvas, f"{index:02d}", width=width, height=height, color=palette["background"], background=palette["accent"])
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(_encode_png(width, height, bytes(canvas.pixels)))
 
@@ -1221,95 +1217,6 @@ class _Canvas:
         for yy in range(y0, y1):
             start = (yy * self.width + x0) * 3
             self.pixels[start : start + len(row)] = row
-
-
-def _draw_wrapped_text(
-    canvas: _Canvas,
-    text: str,
-    *,
-    x: int,
-    y: int,
-    max_width: int,
-    max_lines: int,
-    color: tuple[int, int, int],
-    shadow: tuple[int, int, int] | None,
-    max_scale: int = 22,
-) -> None:
-    lines = _wrap_text(text, max_chars=18, max_lines=max_lines)
-    if not lines:
-        return
-    longest = max(len(line) for line in lines)
-    scale = max(3, min(max_scale, max_width // max(1, longest * 6)))
-    line_height = scale * 9
-    for offset, line in enumerate(lines):
-        yy = y + offset * line_height
-        if shadow is not None:
-            _draw_text(canvas, line, x + scale, yy + scale, scale=scale, color=shadow)
-        _draw_text(canvas, line, x, yy, scale=scale, color=color)
-
-
-def _draw_label(
-    canvas: _Canvas,
-    text: str,
-    *,
-    width: int,
-    height: int,
-    color: tuple[int, int, int],
-    background: tuple[int, int, int],
-) -> None:
-    label_width = max(84, width // 12)
-    label_height = max(54, height // 12)
-    x = width - label_width - width // 30
-    y = height - label_height - height // 24
-    canvas.fill_rect(x, y, label_width, label_height, background)
-    _draw_text(canvas, text, x + label_width // 5, y + label_height // 4, scale=max(5, height // 100), color=color)
-
-
-def _draw_text(
-    canvas: _Canvas,
-    text: str,
-    x: int,
-    y: int,
-    *,
-    scale: int,
-    color: tuple[int, int, int],
-) -> None:
-    cursor = x
-    for char in text.upper():
-        if char == " ":
-            cursor += scale * 4
-            continue
-        pattern = _FONT.get(char, _FONT.get("?"))
-        if pattern is not None:
-            for row_index, row in enumerate(pattern):
-                for col_index, enabled in enumerate(row):
-                    if enabled == "1":
-                        canvas.fill_rect(
-                            cursor + col_index * scale,
-                            y + row_index * scale,
-                            scale,
-                            scale,
-                            color,
-                        )
-        cursor += scale * 6
-
-
-def _wrap_text(text: str, *, max_chars: int, max_lines: int) -> tuple[str, ...]:
-    words = [word.strip() for word in str(text or "").replace("\n", " ").split() if word.strip()]
-    lines: list[str] = []
-    current = ""
-    for word in words:
-        candidate = f"{current} {word}".strip()
-        if len(candidate) <= max_chars or not current:
-            current = candidate[:max_chars]
-            continue
-        lines.append(current)
-        current = word[:max_chars]
-        if len(lines) >= max_lines:
-            break
-    if current and len(lines) < max_lines:
-        lines.append(current)
-    return tuple(lines[:max_lines])
 
 
 def _encode_png(width: int, height: int, rgb: bytes) -> bytes:
@@ -1409,6 +1316,13 @@ def _thumbnail_quality(value: Any) -> str | None:
         return None
     normalized = value.strip().lower()
     return normalized if normalized in {"low", "medium", "high"} else None
+
+
+def _thumbnail_quality_policy(settings: dict[str, Any]) -> str:
+    publish = settings.get("publish") if isinstance(settings.get("publish"), dict) else {}
+    packaging = publish.get("packaging") if isinstance(publish.get("packaging"), dict) else {}
+    policy = str(packaging.get("quality_policy") or "warn").strip().lower()
+    return policy if policy in {"warn", "block"} else "warn"
 
 
 def _thumbnail_generation_arguments(settings: ThumbnailSettings) -> dict[str, Any]:

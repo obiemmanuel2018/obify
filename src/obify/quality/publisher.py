@@ -918,7 +918,7 @@ def _agent_enhanced_package(
             pass_name="initial",
             findings=intent_findings,
         )
-        if intent_findings:
+        if intent_findings and _blocking_publisher_repair_findings(intent_findings):
             repaired = _repair_publisher_intent(
                 context,
                 state,
@@ -3128,6 +3128,7 @@ def _publish_template_metadata(publish_config: dict[str, Any]) -> dict[str, Any]
     description_template = _description_template(publish_config)
     pinned_comment_style = publish_config.get("pinned_comment_style")
     thumbnail_style = publish_config.get("thumbnail_style")
+    thumbnail = publish_config.get("thumbnail")
     return {
         "title_max_length": title_style.get("max_length"),
         "title_pattern": title_style.get("pattern"),
@@ -3139,6 +3140,11 @@ def _publish_template_metadata(publish_config: dict[str, Any]) -> dict[str, Any]
         "pinned_comment_template_used": isinstance(pinned_comment_style, dict)
         and bool(_clean_text(pinned_comment_style.get("template") or "")),
         "thumbnail_style": thumbnail_style if isinstance(thumbnail_style, dict) else {},
+        "thumbnail_guide": (
+            _clean_text(thumbnail.get("guide"))
+            if isinstance(thumbnail, dict) and thumbnail.get("guide")
+            else ""
+        ),
     }
 
 

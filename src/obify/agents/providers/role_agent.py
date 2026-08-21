@@ -35,6 +35,8 @@ class ModelClient(Protocol):
         output_model: type[Any] | None = None,
         output_schema: dict[str, Any] | None = None,
         media: tuple[AgentMedia, ...] = (),
+        cacheable_prompt: str | None = None,
+        dynamic_prompt: str | None = None,
     ) -> object:
         """Return the provider response as an Obify-style JSON object."""
 
@@ -56,6 +58,7 @@ class ModelRoleAgent:
         started = time.perf_counter()
         call_id = str(uuid4())
         prompt = prompt_for_input(inputs)
+        prompt_sections = prompt_sections_for_input(inputs)
         instructions = instructions_for_input(inputs)
         output_model = output_model_for_input(inputs)
         output_schema = output_schema_for_input(inputs)
@@ -64,6 +67,8 @@ class ModelRoleAgent:
             "prompt_chars": len(prompt),
             "instructions_chars": len(instructions),
             "request_chars": len(prompt) + len(instructions),
+            "cacheable_prompt_chars": len(prompt_sections.cacheable_prefix),
+            "dynamic_prompt_chars": len(prompt_sections.dynamic_suffix),
             "output_schema_chars": _serialized_size(output_schema),
             "creative_brief_fingerprint": (
                 inputs.creative_brief.fingerprint if inputs.creative_brief else None
@@ -83,6 +88,8 @@ class ModelRoleAgent:
                 output_model=output_model,
                 output_schema=output_schema,
                 media=inputs.media,
+                cacheable_prompt=prompt_sections.cacheable_prefix,
+                dynamic_prompt=prompt_sections.dynamic_suffix,
             )
         except Exception as exc:
             _attach_error_metadata(
@@ -242,6 +249,43 @@ def prompt_for_input(inputs: AgentInput) -> str:
         },
     }
     return json.dumps(_prompt_jsonable(payload), ensure_ascii=False)
+
+
+@dataclass(frozen=True)
+class PromptSections:
+    """Stable and per-call prompt content for provider-native prompt caching."""
+
+    cacheable_prefix: str
+    dynamic_suffix: str
+
+
+def prompt_sections_for_input(inputs: AgentInput) -> PromptSections:
+    """Split an agent request without changing its role contract or supplied data."""
+    brief_payload = asdict(inputs.creative_brief) if inputs.creative_brief else None
+    cacheable = {
+        "role": inputs.role,
+        "task": inputs.task,
+        "creative_brief": brief_payload,
+        "constraints": inputs.constraints,
+        "response_contract": {
+            "intent": "schema-shaped business decision payload",
+            "brief_application": (
+                "required when creative_brief is present: exact brief_fingerprint, all applied "
+                "directive IDs, and a short decision_summary"
+            ),
+            "role_contract": _input_contract(inputs),
+            "contract_authority": "native provider structured-output schema; role_contract is guidance",
+        },
+    }
+    dynamic = {
+        "context": _compact_prompt_context(inputs.context),
+        "prior_intent": inputs.prior_intent,
+        "media": tuple(_media_payload(item) for item in inputs.media),
+    }
+    return PromptSections(
+        cacheable_prefix=json.dumps(_prompt_jsonable(cacheable), ensure_ascii=False),
+        dynamic_suffix=json.dumps(_prompt_jsonable(dynamic), ensure_ascii=False),
+    )
 
 
 _CREATIVE_SETTING_KEYS = (

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any
 
-from obify.domain import Clip
+from obify.domain import AssetRequest, Clip
 
 _ENTITY_TYPES = {
     "named_identity",
@@ -120,12 +121,14 @@ def _resolve_visible_character_ids(
     character_catalog: tuple[dict[str, Any], ...],
     texts: tuple[object, ...],
 ) -> tuple[str, ...]:
-    if agent_intent is not None and _cast_members(agent_intent.get("cast")):
-        return tuple(item["entity_id"] for item in _cast_members(agent_intent.get("cast")))
+    if agent_intent is not None:
+        agent_cast = _cast_members(agent_intent.get("cast"), character_catalog=character_catalog)
+        if agent_cast:
+            return tuple(item["entity_id"] for item in agent_cast)
     if agent_intent is not None and "visible_character_ids" in agent_intent:
-        return _explicit_character_ids(agent_intent.get("visible_character_ids"))
+        return _canonical_character_ids(agent_intent.get("visible_character_ids"), character_catalog)
     if explicit is not None:
-        return _explicit_character_ids(explicit)
+        return _canonical_character_ids(explicit, character_catalog)
 
     catalog_by_id = {item["character_id"]: item for item in character_catalog}
     visible: list[str] = []
@@ -148,7 +151,7 @@ def _resolve_visible_character_ids(
         aliases = _string_tuple(profile.get("aliases")) if profile is not None else ()
         if any(_text_mentions_character(text, character_id, aliases) for text in texts):
             visible.append(character_id)
-    return tuple(dict.fromkeys(visible))
+    return tuple(dict.fromkeys(_canonical_character_id(character_id, character_catalog) for character_id in visible))
 
 
 def _resolve_cast(
@@ -159,10 +162,10 @@ def _resolve_cast(
     character_catalog: tuple[dict[str, Any], ...] = (),
 ) -> tuple[dict[str, Any], ...]:
     if agent_intent is not None:
-        cast = _cast_members(agent_intent.get("cast"))
+        cast = _cast_members(agent_intent.get("cast"), character_catalog=character_catalog)
         if cast:
             return cast
-    cast = _cast_members(explicit)
+    cast = _cast_members(explicit, character_catalog=character_catalog)
     if cast:
         return cast
     catalog_by_id = {item["character_id"]: item for item in character_catalog}
@@ -175,7 +178,34 @@ def _resolve_cast(
     )
 
 
-def _cast_members(raw: object) -> tuple[dict[str, Any], ...]:
+def relink_request_characters(
+    request: AssetRequest,
+    character_catalog: tuple[dict[str, Any], ...],
+) -> AssetRequest:
+    """Apply catalog aliases to an existing visual decision without re-directing it."""
+    character_ids = _canonical_character_ids(request.character_ids, character_catalog)
+    cast = _resolve_cast(
+        agent_intent=None,
+        explicit=request.metadata.get("cast"),
+        character_ids=character_ids,
+        character_catalog=character_catalog,
+    )
+    if cast:
+        character_ids = tuple(dict.fromkeys(item["entity_id"] for item in cast))
+    return replace(
+        request,
+        character_ids=character_ids,
+        reference_images=(),
+        depends_on_request_ids=(),
+        metadata={**request.metadata, "cast": cast},
+    )
+
+
+def _cast_members(
+    raw: object,
+    *,
+    character_catalog: tuple[dict[str, Any], ...] = (),
+) -> tuple[dict[str, Any], ...]:
     if not isinstance(raw, (list, tuple)):
         return ()
     members: list[dict[str, Any]] = []
@@ -185,8 +215,13 @@ def _cast_members(raw: object) -> tuple[dict[str, Any], ...]:
         entity_id = _string_or_none(value.get("entity_id") or value.get("character_id"))
         if entity_id is None:
             continue
+        entity_id = _allowed_character_id(entity_id, character_catalog)
+        if entity_id is None:
+            continue
         entity_type = _normalized_entity_type(value.get("entity_type"))
-        if entity_type is None:
+        if not _is_configured_character(entity_id, character_catalog):
+            entity_type = _default_entity_type(entity_id)
+        elif entity_type is None:
             entity_type = _default_entity_type(entity_id)
         member = {"entity_id": entity_id, "entity_type": entity_type}
         description = _string_or_none(value.get("visual_description") or value.get("description"))
@@ -196,7 +231,55 @@ def _cast_members(raw: object) -> tuple[dict[str, Any], ...]:
         if name:
             member["name"] = name
         members.append(member)
-    return tuple(members)
+    return tuple({member["entity_id"]: member for member in members}.values())
+
+
+def _canonical_character_ids(
+    raw: object,
+    character_catalog: tuple[dict[str, Any], ...],
+) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(
+            resolved
+            for character_id in _explicit_character_ids(raw)
+            if (resolved := _allowed_character_id(character_id, character_catalog)) is not None
+        )
+    )
+
+
+def _canonical_character_id(
+    character_id: str,
+    character_catalog: tuple[dict[str, Any], ...],
+) -> str:
+    """Resolve configured aliases before a visual request can create a new identity."""
+    target = _character_key(character_id)
+    for profile in character_catalog:
+        canonical = profile["character_id"]
+        names = (canonical, *_string_tuple(profile.get("aliases")))
+        if any(_character_key(name) == target for name in names):
+            return canonical
+    return character_id
+
+
+def _allowed_character_id(
+    character_id: str,
+    character_catalog: tuple[dict[str, Any], ...],
+) -> str | None:
+    """Keep named identities catalog-backed while allowing explicitly generic roles."""
+    canonical = _canonical_character_id(character_id, character_catalog)
+    if _is_configured_character(canonical, character_catalog):
+        return canonical
+    return canonical if _default_entity_type(canonical) != "named_identity" else None
+
+
+def _is_configured_character(
+    character_id: str, character_catalog: tuple[dict[str, Any], ...]
+) -> bool:
+    return any(profile["character_id"] == character_id for profile in character_catalog)
+
+
+def _character_key(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", value.lower())
 
 
 def _default_entity_type(character_id: str) -> str:
@@ -274,6 +357,10 @@ def _is_dynamic_visual_entity_id(character_id: str) -> bool:
         "elder",
         "person",
         "individual",
+        "institutional",
+        "decision",
+        "maker",
+        "official",
         "crowd",
         "group",
     }

@@ -9,6 +9,7 @@ from obify.agents import (
     AgentRegistry,
     AgentResult,
     agent_failure_diagnostic,
+    agent_trace_metadata,
     validated_intent,
 )
 from obify.agents.runtime import agent_timeout_sec, run_agent_with_timeout
@@ -16,7 +17,10 @@ from obify.domain import Clip, ScenePlan
 from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.contracts.state import PipelineState
 from obify.pipeline.shared.creative_brief import creative_brief_for_role
-from obify.pipeline.stages.prepare.visuals.prompts import build_clip_prompt
+from obify.pipeline.stages.prepare.visuals.prompts import (
+    build_clip_prompt,
+    shot_direction_for_clip,
+)
 
 
 def build_visual_direction_context(
@@ -40,6 +44,12 @@ def build_visual_direction_context(
         "viewer_takeaway": clip.viewer_takeaway or clip.metadata.get("viewer_takeaway"),
         "visual_purpose": clip.visual_purpose or clip.metadata.get("visual_purpose") or clip.metadata.get("clip_purpose"),
         "visual_moment": clip.metadata.get("visual_moment"),
+        "shot_direction": shot_direction_for_clip(
+            clip.visual_purpose
+            or clip.metadata.get("visual_purpose")
+            or clip.metadata.get("clip_purpose"),
+            previous_clip,
+        ),
         "narration_anchor": clip.metadata.get("narration_anchor") or clip.narration,
         "start_sec": clip.start_sec,
         "end_sec": clip.end_sec,
@@ -113,9 +123,11 @@ def direct_clip_intent(
         action = str(intent.get("asset_action") or "generate")
         metadata: dict[str, Any] = {
             "asset_action": action,
-            "visual_director_prompt": prompt.strip(),
-            "visual_director_visible_character_ids": tuple(intent.get("visible_character_ids") or ()),
+            "visible_character_ids": tuple(intent.get("visible_character_ids") or ()),
             "cast": tuple(intent.get("cast") or ()),
+            "visual_director_trace": agent_trace_metadata(
+                result, role="visual_director", source="visual_director_agent"
+            ),
         }
         if intent.get("source_path"):
             metadata["source_path"] = intent["source_path"]

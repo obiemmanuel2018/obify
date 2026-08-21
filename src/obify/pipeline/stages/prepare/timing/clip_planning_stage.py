@@ -2,13 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from obify.agents import AgentRegistry
 from obify.domain import Clip, ClipPlan, ScenePlan, ScriptSegment, TimingCue
 from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.contracts.state import PipelineState
 
 from .clip_direction import (
-    agent_clip_intent,
     character_ids,
     clip_kind,
     clip_purpose,
@@ -31,7 +29,6 @@ from .clip_timing import (
 class ClipPlanningStage:
     """Split voiceover-timed scenes into production-ready visual clips."""
 
-    agents: AgentRegistry | None = None
     name: str = "clip_planning"
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
@@ -52,9 +49,6 @@ class ClipPlanningStage:
             segment = segments_by_id.get(cue.script_segment_id or "")
             clips.extend(
                 _clips_from_cue(
-                    context=context,
-                    state=state,
-                    agents=self.agents,
                     cue=cue,
                     cue_index=cue_index,
                     scene=scene,
@@ -82,9 +76,6 @@ class ClipPlanningStage:
 
 def _clips_from_cue(
     *,
-    context: PipelineContext,
-    state: PipelineState,
-    agents: AgentRegistry | None,
     cue: TimingCue,
     cue_index: int,
     scene: ScenePlan | None,
@@ -104,20 +95,9 @@ def _clips_from_cue(
     spans = word_spans or allocate_spans(cue.start_sec, cue.end_sec, chunks)
     anchor_source = "elevenlabs_word_alignment" if word_spans else "proportional_text_allocation"
     metadata = merged_direction_metadata(scene=scene, segment=segment, cue=cue)
-    agent_result = agent_clip_intent(
-        context,
-        state,
-        agents,
-        cue=cue,
-        scene=scene,
-        segment=segment,
-    )
-    visual_brief_override = clean_optional(agent_result.get("visual_brief"))
-    base_motion_style = (
-        clean_optional(agent_result.get("motion_style"))
-        or metadata.get("motion_style")
-        or "slow_push"
-    )
+    # Timing owns deterministic editorial intent. The visual director runs once later,
+    # in the visuals stage, after all clips and their neighbours are available.
+    base_motion_style = clean_optional(metadata.get("motion_style")) or "slow_push"
 
     clips: list[Clip] = []
     for chunk_index, (chunk, span) in enumerate(zip(chunks, spans, strict=True), start=1):
@@ -151,7 +131,7 @@ def _clips_from_cue(
             clip_index=chunk_index,
             clip_count=len(chunks),
         )
-        brief = visual_brief_override or visual_brief(
+        brief = visual_brief(
             scene=scene,
             segment=segment,
             narration=chunk,

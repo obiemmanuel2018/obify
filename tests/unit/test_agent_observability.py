@@ -5,8 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from obify.agents import AgentInput, AgentResult, agent_failure_diagnostic
-from obify.agents.providers.role_agent import ModelRoleAgent, instructions_for_input, prompt_for_input
+from obify.agents import AgentInput, AgentResult, agent_failure_diagnostic, agent_trace_metadata
+from obify.agents.base import MODEL_BACKED_AGENT_ROLES
+from obify.agents.providers.role_agent import (
+    ModelRoleAgent,
+    instructions_for_input,
+    prompt_for_input,
+    prompt_sections_for_input,
+)
 from obify.agents.runtime import run_agent_with_timeout
 from obify.app.cli import commands as commands_module
 from obify.pipeline.contracts.state import PipelineState
@@ -21,6 +27,11 @@ class _SuccessfulClient:
             "metadata": {
                 "usage": {"input_tokens": 120, "output_tokens": 30},
                 "cost_usd": 0.004,
+                "provider_prompt_cache_enabled": True,
+                "provider_prompt_cache_ttl": "1h",
+                "provider_cache_creation_input_tokens": 100,
+                "provider_cache_read_input_tokens": 20,
+                "provider_uncached_input_tokens": 40,
             },
         }
 
@@ -31,6 +42,15 @@ class _CapturingClient:
 
     def run(self, **kwargs: object) -> dict[str, object]:
         self.instructions.append(str(kwargs["instructions"]))
+        return {"intent": {"title": "Measured output"}}
+
+
+class _PromptSectionCapturingClient:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def run(self, **kwargs: object) -> dict[str, object]:
+        self.calls.append(kwargs)
         return {"intent": {"title": "Measured output"}}
 
 class _FailingClient:
@@ -73,6 +93,12 @@ def test_provider_boundary_records_request_response_and_timing_metadata() -> Non
     assert result.metadata["response_parse_sec"] >= 0.0
 
     assert result.metadata["usage"] == {"input_tokens": 120, "output_tokens": 30}
+    trace = agent_trace_metadata(result, role="publisher", source="publisher_agent")
+    assert trace["agent_prompt_cache_enabled"] is True
+    assert trace["agent_prompt_cache_ttl"] == "1h"
+    assert trace["agent_cache_creation_input_tokens"] == 100
+    assert trace["agent_cache_read_input_tokens"] == 20
+    assert trace["agent_uncached_input_tokens"] == 40
 
 
 def test_provider_appends_only_matching_channel_prompt_override() -> None:
@@ -142,6 +168,49 @@ def test_provider_prompt_keeps_creative_settings_and_drops_runtime_configuration
         "visual_identity": {"style": "editorial"},
     }
     assert payload["context"]["episode"] == {"title": "The hidden deadline"}
+
+
+def test_prompt_sections_cache_shared_agent_inputs_for_every_model_role() -> None:
+    for role in MODEL_BACKED_AGENT_ROLES:
+        first = prompt_sections_for_input(
+            AgentInput(role=role, task="Make the assigned decision.", context={"clip_id": "one"})
+        )
+        second = prompt_sections_for_input(
+            AgentInput(role=role, task="Make the assigned decision.", context={"clip_id": "two"})
+        )
+
+        assert first.cacheable_prefix == second.cacheable_prefix
+        assert first.dynamic_suffix != second.dynamic_suffix
+        assert role in first.cacheable_prefix
+
+
+def test_model_role_agent_passes_prompt_sections_to_every_provider() -> None:
+    client = _PromptSectionCapturingClient()
+    agent = ModelRoleAgent(
+        role="publisher",
+        model="claude-test",
+        client=client,
+        provider="anthropic",
+    )
+
+    agent.run(AgentInput(role="publisher", task="Package this episode.", context={"scene": "one"}))
+
+    assert client.calls[0]["cacheable_prompt"]
+    assert client.calls[0]["dynamic_prompt"]
+
+
+def test_prompt_cache_configuration_accepts_legacy_and_explicit_values() -> None:
+    assert commands_module._prompt_cache_configuration(True) == (True, "1h", "24h")
+    assert commands_module._prompt_cache_configuration(False) == (False, "1h", "24h")
+    assert commands_module._prompt_cache_configuration(
+        {"enabled": True, "ttl": "5m", "openai_retention": "24h"}
+    ) == (True, "5m", "24h")
+    with pytest.raises(Exception, match="prompt_cache.ttl"):
+        commands_module._prompt_cache_configuration({"enabled": True, "ttl": "forever"})
+    with pytest.raises(Exception, match="prompt_cache.openai_retention"):
+        commands_module._prompt_cache_configuration(
+            {"enabled": True, "openai_retention": "1h"}
+        )
 
 
 def test_provider_failure_metadata_is_available_to_pipeline_diagnostics() -> None:

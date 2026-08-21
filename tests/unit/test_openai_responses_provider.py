@@ -251,6 +251,94 @@ def test_direct_openai_call_sends_attached_images(
     }
 
 
+def test_direct_openai_caches_shared_prompt_prefix_and_reports_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+    _install_fake_openai(
+        monkeypatch,
+        captured=captured,
+        responses=[_response({"intent": {"status": "ready"}})],
+    )
+
+    result = OpenAIResponsesClient(api_key="sk-test").run(
+        role="producer",
+        model="gpt-4.1-mini",
+        prompt="combined prompt",
+        cacheable_prompt="Shared role contract",
+        dynamic_prompt="Clip-specific direction",
+        instructions="Return the requested schema.",
+        temperature=0.2,
+    )
+
+    requests = captured["requests"]
+    assert isinstance(requests, list)
+    assert requests[0]["input"] == "Shared role contract\n\nClip-specific direction"
+    assert requests[0]["prompt_cache_key"].startswith("obify:producer:")
+    assert requests[0]["prompt_cache_retention"] == "24h"
+    assert result["metadata"]["provider_prompt_cache_enabled"] is True
+    assert result["metadata"]["provider_prompt_cache_ttl"] == "24h"
+    assert result["metadata"]["provider_cache_read_input_tokens"] == 80
+    assert result["metadata"]["provider_uncached_input_tokens"] == 100
+
+
+def test_direct_openai_prompt_cache_key_is_shared_only_for_identical_prefixes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+    _install_fake_openai(
+        monkeypatch,
+        captured=captured,
+        responses=[
+            _response({"intent": {"status": "first"}}),
+            _response({"intent": {"status": "second"}}),
+        ],
+    )
+    client = OpenAIResponsesClient(api_key="sk-test")
+
+    for dynamic_prompt in ("Direction for clip one", "Direction for clip two"):
+        client.run(
+            role="visual_director",
+            model="gpt-4.1-mini",
+            prompt="combined prompt",
+            cacheable_prompt="Shared visual-director contract",
+            dynamic_prompt=dynamic_prompt,
+            instructions="Return the requested schema.",
+            temperature=0.2,
+        )
+
+    requests = captured["requests"]
+    assert isinstance(requests, list)
+    assert requests[0]["prompt_cache_key"] == requests[1]["prompt_cache_key"]
+    assert requests[0]["input"] != requests[1]["input"]
+
+
+def test_direct_openai_omits_prompt_cache_controls_when_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+    _install_fake_openai(
+        monkeypatch,
+        captured=captured,
+        responses=[_response({"intent": {"status": "ready"}})],
+    )
+
+    OpenAIResponsesClient(api_key="sk-test", prompt_cache_enabled=False).run(
+        role="producer",
+        model="gpt-4.1-mini",
+        prompt="combined prompt",
+        cacheable_prompt="Shared role contract",
+        dynamic_prompt="Clip-specific direction",
+        instructions="Return the requested schema.",
+        temperature=0.2,
+    )
+
+    requests = captured["requests"]
+    assert isinstance(requests, list)
+    assert "prompt_cache_key" not in requests[0]
+    assert "prompt_cache_retention" not in requests[0]
+
+
 def test_direct_openai_call_repairs_locally_invalid_structured_output_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

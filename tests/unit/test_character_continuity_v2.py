@@ -58,6 +58,50 @@ def test_generic_group_is_prompt_only(tmp_path: Path) -> None:
     assert result.assets is not None and len(result.assets.requests) == 1
 
 
+def test_character_stage_replaces_prior_reference_requests_on_rerun(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode", episode_id="episode")
+    state = _state(
+        character_ids=("host",),
+        cast=({"entity_id": "host", "visual_description": "Warm presenter"},),
+    )
+
+    first = CharacterStage(provider=DeterministicImageProvider()).run(context, state)
+    second = CharacterStage(provider=DeterministicImageProvider()).run(context, first)
+
+    assert second.assets is not None
+    assert [request.purpose for request in second.assets.requests].count("character_reference") == 1
+
+
+def test_character_reference_uses_the_configured_visual_language(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode",
+        episode_id="episode",
+        settings={
+            "visual_identity": {
+                "variant": "premium_stylized_historical_animation",
+                "art_direction": {
+                    "medium": "Illustrated historical reconstruction.",
+                    "character_style": "Believable illustrated people.",
+                    "lighting": "Cinematic lighting.",
+                },
+                "channel_rules": {"no_readable_text": True, "avoid": ["photorealism"]},
+            }
+        },
+    )
+    state = _state(
+        character_ids=("host",),
+        cast=({"entity_id": "host", "visual_description": "Warm presenter"},),
+    )
+
+    result = CharacterStage(provider=DeterministicImageProvider()).run(context, state)
+
+    assert result.assets is not None
+    prompt = result.assets.requests[0].prompt or ""
+    assert "premium stylized historical animation" in prompt
+    assert "human rendering" in prompt
+    assert "photorealism or uncanny realism" in prompt
+
+
 def test_missing_explicit_reference_fails(tmp_path: Path) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode",

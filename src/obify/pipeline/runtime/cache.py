@@ -229,6 +229,7 @@ def _visual_asset_request_settings(settings: dict[str, Any]) -> dict[str, Any]:
     image_generation = generation.get("image") if isinstance(generation.get("image"), dict) else {}
     video_generation = generation.get("video") if isinstance(generation.get("video"), dict) else {}
     return {
+        "visual_prompt_contract": "narration_led_compact_v3",
         "tone": settings.get("tone"),
         "language": settings.get("language"),
         "visual_identity": settings.get("visual_identity"),
@@ -306,11 +307,12 @@ def cached_asset_requests_for_stage(
         return ()
     if persisted.assets is None:
         return ()
-    return tuple(
+    requests = tuple(
         request
         for request in persisted.assets.requests
         if request.metadata.get("stage") == stage_name
     )
+    return requests if asset_requests_match_stage_cache(requests, input_fingerprint=input_fingerprint) else ()
 
 
 def stamp_asset_requests_for_stage(
@@ -339,7 +341,9 @@ def asset_requests_match_stage_cache(
     *,
     input_fingerprint: str | None,
 ) -> bool:
-    return bool(requests)
+    return bool(requests) and input_fingerprint is not None and all(
+        _cached_fingerprint(request) == input_fingerprint for request in requests
+    )
 
 
 def value_matches_stage_cache(value: Any, *, input_fingerprint: str | None) -> bool:

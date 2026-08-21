@@ -10,12 +10,9 @@ from obify.agents.runtime import agent_fallback_policy
 from obify.domain import AssetPlan, Clip, ScenePlan
 from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.contracts.state import PipelineState
-from obify.pipeline.runtime.cache import (
-    asset_request_stage_cache_fingerprint,
-    cached_asset_requests_for_stage,
-    merge_cached_asset_requests_for_stage,
-    stamp_asset_requests_for_stage,
-)
+from obify.pipeline.observability.activity import emit_stage_activity
+from obify.pipeline.runtime.cache import asset_request_stage_cache_fingerprint
+from obify.pipeline.runtime.persistence import PipelineStatePersistence
 from obify.pipeline.shared.creative_brief import promise_alignment_metadata, promise_alignment_payload
 from obify.pipeline.stages.plan.strategy.handoff import (
     episode_strategy_from_state,
@@ -24,6 +21,7 @@ from obify.pipeline.stages.plan.strategy.handoff import (
 from obify.pipeline.stages.prepare.visuals.casting import (
     _candidate_character_ids,
     _configured_character_catalog,
+    relink_request_characters,
     _resolve_cast,
     _resolve_visible_character_ids,
 )
@@ -32,6 +30,7 @@ from obify.pipeline.stages.prepare.visuals.handoff import build_direct_visual_ha
 from obify.pipeline.stages.prepare.visuals.prompts import compile_visual_language
 from obify.pipeline.stages.prepare.visuals.requests import request_from_clip
 from obify.pipeline.stages.prepare.visuals.prompts import apply_prompt_style
+from obify.pipeline.stages.prepare.visuals.store import VisualRequestStore
 
 
 @dataclass(frozen=True)
@@ -49,49 +48,81 @@ class VisualStage:
                 "Visual preparation requires timed clips. Run timing preparation first."
             )
 
+        clips = state.clips.clips
         existing = state.assets or AssetPlan()
+        catalog = _configured_character_catalog(context.settings)
         fingerprint = asset_request_stage_cache_fingerprint(context, state, self.name)
-        existing_requests = tuple(
-            request for request in existing.requests if request.metadata.get("stage") == self.name
+        request_store = VisualRequestStore(context)
+        completed_by_clip = request_store.load(clips, input_fingerprint=fingerprint)
+        for clip_id, request in completed_by_clip.items():
+            request_store.save(request, clip_id=clip_id, input_fingerprint=fingerprint)
+        relinked = False
+        if not completed_by_clip:
+            relinked_requests = _relink_existing_visual_requests(existing, clips, catalog)
+            if relinked_requests is not None:
+                completed_by_clip = relinked_requests
+                relinked = True
+                for clip_id, request in completed_by_clip.items():
+                    request_store.save(request, clip_id=clip_id, input_fingerprint=fingerprint)
+        request_store.write_manifest(
+            clips,
+            completed_by_clip,
+            input_fingerprint=fingerprint,
+            promise_alignment=promise_alignment_payload(state.production_brief),
         )
-        if existing_requests:
-            self._raise_if_blocked(context, existing_requests)
-            return build_direct_visual_handoff(context, state)
-
-        cached = cached_asset_requests_for_stage(
-            context, stage_name=self.name, input_fingerprint=fingerprint
-        )
-        if cached:
-            self._raise_if_blocked(context, cached)
-            plan = merge_cached_asset_requests_for_stage(
+        if len(completed_by_clip) == len(clips):
+            requests = tuple(completed_by_clip[clip.clip_id] for clip in clips)
+            self._raise_if_blocked(context, requests)
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="relinking saved visual requests" if relinked else "reusing visual requests",
+                subject=f"{len(completed_by_clip)} timed clips",
+                progress=f"{len(completed_by_clip)}/{len(clips)}",
+                detail=(
+                    "canonical character aliases applied without calling the visual director"
+                    if relinked
+                    else "all visual requests already exist"
+                ),
+                prefix="Visual Direction",
+            )
+            plan = _visual_asset_plan(
                 existing,
-                stage_name=self.name,
-                cached_requests=cached,
+                clips=clips,
+                requests_by_clip=completed_by_clip,
                 metadata={
-                    "visual_request_count": len(cached),
-                    "visual_cache_status": "reused",
-                    **strategy_handoff_metadata(episode_strategy_from_state(state)),
+                    "visual_request_count": len(requests),
+                    "visual_cache_status": "relinked" if relinked else "reused",
                 },
             )
-            return build_direct_visual_handoff(
+            return build_direct_visual_handoff(context, state.with_assets(plan))
+        if completed_by_clip:
+            self._raise_if_blocked(context, tuple(completed_by_clip.values()))
+            emit_stage_activity(
                 context,
-                state.with_assets(plan).with_artifact(
-                    "visual_stage_cache",
-                    {
-                        "status": "reused",
-                        "stage": self.name,
-                        "fingerprint": fingerprint,
-                        "request_count": len(cached),
-                    },
-                ),
+                stage=self.name,
+                action="resuming visual requests",
+                subject=f"{len(completed_by_clip)} completed timed clips",
+                progress=f"{len(completed_by_clip)}/{len(clips)}",
+                detail="saved requests will be reused; only missing clips will run",
+                prefix="Visual Direction",
             )
 
-        clips = state.clips.clips
         visual_language = compile_visual_language(context.settings)
-        catalog = _configured_character_catalog(context.settings)
-        requests = []
         diagnostics: list[dict[str, Any]] = []
+        persistence = PipelineStatePersistence()
         for index, clip in enumerate(clips, start=1):
+            if clip.clip_id in completed_by_clip:
+                emit_stage_activity(
+                    context,
+                    stage=self.name,
+                    action="reusing saved visual request",
+                    subject=clip.clip_id,
+                    progress=f"{index}/{len(clips)}",
+                    detail="already completed",
+                    prefix="Visual Direction",
+                )
+                continue
             scene = _scene_for_clip(state.scenes, clip)
             candidates = _candidate_character_ids(clip)
             visible_ids = _resolve_visible_character_ids(
@@ -113,6 +144,15 @@ class VisualStage:
                 previous_clip["scene_changed"] = previous_clip["scene_id"] != clip.scene_id
             if next_clip is not None:
                 next_clip["scene_changed"] = next_clip["scene_id"] != clip.scene_id
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="directing visual prompt",
+                subject=clip.clip_id,
+                progress=f"{index}/{len(clips)}",
+                detail=clip.visual_purpose or "supporting narration",
+                prefix="Visual Direction",
+            )
             prompt, agent_metadata, diagnostic = direct_clip_intent(
                 context,
                 state,
@@ -128,7 +168,7 @@ class VisualStage:
             )
             if diagnostic:
                 diagnostics.append({**diagnostic, "clip_id": clip.clip_id})
-            agent_ids = tuple(agent_metadata.get("visual_director_visible_character_ids") or ())
+            agent_ids = tuple(agent_metadata.get("visible_character_ids") or ())
             if agent_ids:
                 visible_ids = _resolve_visible_character_ids(
                     agent_intent={"visible_character_ids": agent_ids},
@@ -148,39 +188,68 @@ class VisualStage:
                 character_ids=visible_ids,
                 character_catalog=catalog,
             )
-            requests.append(
-                request_from_clip(
-                    clip,
-                    index=index,
-                    scene=scene,
-                    prompt=prompt or "",
-                    visual_language=visual_language,
-                    character_ids=visible_ids,
-                    cast=cast,
-                    agent_metadata=agent_metadata,
-                    promise_alignment=promise_alignment_payload(state.production_brief),
-                    tone=state.require_episode().tone,
-                    language=state.require_episode().language,
-                    viewer_takeaway=clip.viewer_takeaway or clip.metadata.get("viewer_takeaway"),
-                    visual_purpose=clip.visual_purpose
-                    or clip.metadata.get("visual_purpose")
-                    or clip.metadata.get("clip_purpose"),
-                    visual_moment=clip.metadata.get("visual_moment"),
-                    previous_clip_summary=previous_clip,
-                    next_clip_summary=next_clip,
-                )
+            request = request_from_clip(
+                clip,
+                index=index,
+                scene=scene,
+                prompt=prompt or "",
+                visual_language=visual_language,
+                character_ids=visible_ids,
+                cast=cast,
+                agent_metadata=agent_metadata,
+                tone=state.require_episode().tone,
+                language=state.require_episode().language,
+                viewer_takeaway=clip.viewer_takeaway or clip.metadata.get("viewer_takeaway"),
+                visual_purpose=clip.visual_purpose
+                or clip.metadata.get("visual_purpose")
+                or clip.metadata.get("clip_purpose"),
+                visual_moment=clip.metadata.get("visual_moment"),
+                previous_clip_summary=previous_clip,
+                next_clip_summary=next_clip,
+            )
+            completed_by_clip[clip.clip_id] = request
+            request_store.save(
+                request, clip_id=clip.clip_id, input_fingerprint=fingerprint
+            )
+            request_store.write_manifest(
+                clips,
+                completed_by_clip,
+                input_fingerprint=fingerprint,
+                promise_alignment=promise_alignment_payload(state.production_brief),
+            )
+            partial = _visual_asset_plan(
+                existing,
+                clips=clips,
+                requests_by_clip=completed_by_clip,
+                metadata={
+                    "visual_request_count": len(completed_by_clip),
+                    "visual_cache_status": "partial",
+                    **strategy_handoff_metadata(episode_strategy_from_state(state)),
+                },
+            )
+            persistence.persist(
+                context,
+                state.with_assets(partial),
+                stage_name=self.name,
+                prune_missing_plans=False,
+            )
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="saved visual request",
+                subject=clip.clip_id,
+                progress=f"{index}/{len(clips)}",
+                detail="safe to resume from this clip if interrupted",
+                prefix="Visual Direction",
             )
 
-        self._raise_if_blocked(context, tuple(requests), diagnostics)
-        plan = AssetPlan(
-            requests=tuple(
-                request
-                for request in existing.requests
-                if request.metadata.get("stage") != self.name
-            ) + tuple(requests),
-            assets=existing.assets,
+        requests = tuple(completed_by_clip[clip.clip_id] for clip in clips)
+        self._raise_if_blocked(context, requests, diagnostics)
+        plan = _visual_asset_plan(
+            existing,
+            clips=clips,
+            requests_by_clip=completed_by_clip,
             metadata={
-                **existing.metadata,
                 "stage": self.name,
                 "visual_source": "clip_plan",
                 "timing_duration_sec": state.timing.duration_sec,
@@ -191,8 +260,11 @@ class VisualStage:
                 **({"agent_diagnostics": tuple(diagnostics)} if diagnostics else {}),
             },
         )
-        plan = stamp_asset_requests_for_stage(
-            plan, stage_name=self.name, input_fingerprint=fingerprint
+        request_store.write_manifest(
+            clips,
+            completed_by_clip,
+            input_fingerprint=fingerprint,
+            promise_alignment=promise_alignment_payload(state.production_brief),
         )
         return build_direct_visual_handoff(context, state.with_assets(plan))
 
@@ -229,6 +301,52 @@ def _clip_summary(clip: Clip) -> dict[str, Any]:
 
 def _scene_for_clip(scenes: tuple[ScenePlan, ...], clip: Clip) -> ScenePlan | None:
     return next((scene for scene in scenes if scene.scene_id == clip.scene_id), None)
+
+
+def _relink_existing_visual_requests(
+    existing: AssetPlan,
+    clips: tuple[Clip, ...],
+    catalog: tuple[dict[str, Any], ...],
+) -> dict[str, Any] | None:
+    """Reuse a complete persisted plan when canonical character aliases are the only change."""
+    by_clip = {
+        request.beat_id: request
+        for request in existing.requests
+        if request.metadata.get("stage") == "visual" and request.beat_id
+    }
+    if set(by_clip) != {clip.clip_id for clip in clips}:
+        return None
+    relinked = {
+        clip_id: relink_request_characters(request, catalog) for clip_id, request in by_clip.items()
+    }
+    if not any(
+        relinked[clip_id].character_ids != by_clip[clip_id].character_ids
+        for clip_id in by_clip
+    ):
+        return None
+    return relinked
+
+
+def _visual_asset_plan(
+    existing: AssetPlan,
+    *,
+    clips: tuple[Clip, ...],
+    requests_by_clip: dict[str, Any],
+    metadata: dict[str, Any],
+) -> AssetPlan:
+    """Build an ordered, resumable visual request plan without touching other stages."""
+    return AssetPlan(
+        requests=(
+            *(
+                request
+                for request in existing.requests
+                if request.metadata.get("stage") not in {"visual", "characters"}
+            ),
+            *(requests_by_clip[clip.clip_id] for clip in clips if clip.clip_id in requests_by_clip),
+        ),
+        assets=existing.assets,
+        metadata={**existing.metadata, **metadata},
+    )
 
 
 class VisualStageError(RuntimeError):

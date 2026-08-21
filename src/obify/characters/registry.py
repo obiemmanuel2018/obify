@@ -49,7 +49,7 @@ def _profile(
         raise CharacterRegistryError("character ids must be non-empty strings")
     if not isinstance(raw, dict):
         raise CharacterRegistryError(f"character {character_id!r} must be a mapping")
-    unknown = set(raw) - {"name", "visual_description", "reference_image"}
+    unknown = set(raw) - {"name", "visual_description", "reference_image", "aliases"}
     if unknown:
         raise CharacterRegistryError(
             f"character {character_id!r} contains unsupported key(s): {', '.join(sorted(unknown))}"
@@ -61,6 +61,14 @@ def _profile(
     if not isinstance(description, str) or not description.strip():
         raise CharacterRegistryError(
             f"character {character_id!r}.visual_description is required"
+        )
+    aliases = raw.get("aliases")
+    if aliases is not None and (
+        not isinstance(aliases, list)
+        or any(not isinstance(alias, str) or not alias.strip() for alias in aliases)
+    ):
+        raise CharacterRegistryError(
+            f"character {character_id!r}.aliases must be a list of non-empty strings"
         )
     configured_reference = raw.get("reference_image")
     if configured_reference is not None and (
@@ -91,6 +99,7 @@ def _profile(
         scope=scope,  # type: ignore[arg-type]
         reference_image=reference,
         source="configured",
+        aliases=tuple(alias.strip() for alias in aliases or ()),
     )
 
 
@@ -122,5 +131,6 @@ def character_catalog_to_config(catalog: CharacterCatalog) -> dict[str, dict[str
             "name": profile.name,
             "visual_description": profile.visual_description,
             "reference_image": profile.reference_image,
+            **({"aliases": list(profile.aliases)} if profile.aliases else {}),
         }
     return {"characters": output}

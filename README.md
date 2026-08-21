@@ -183,6 +183,19 @@ render   Obify builds the video file.
 review   Obify checks what was made and tells you what to inspect.
 ```
 
+To regenerate only packaging without rendering the video, use `package`:
+
+```powershell
+.\obify.ps1 package "D:\content\channels\discomentary\videos\football\01-messi-napkin"
+```
+
+Packaging reuses unchanged copy and thumbnail artifacts automatically. Use
+`--force` for a complete rebuild, `--copy-only` to refresh titles and concepts
+without images, `--thumbnails-only` to reuse the existing copy, or
+`--skip-visual-review` for an iteration where the creator will review the
+rendered thumbnails manually. The balanced default still generates twelve
+title-thumbnail ideas, three finalists, and one final visual review.
+
 New channels use a modest narration speed increase before Obify calculates scene,
 motion, and caption timing:
 
@@ -238,6 +251,12 @@ three finalists. Missing visual review or weak/placeholder artwork is reported a
 CTR risk with repair advice, but it does not silently trigger another paid
 generation or publish anything. The creator reviews the 320x180 previews and
 controls any YouTube deployment.
+
+Thumbnail finalist generation uses bounded concurrency from
+`publish.thumbnail.max_concurrent_requests` (default `3`) and preserves
+deterministic candidate ordering. Packaging cache fingerprints invalidate copy
+when episode strategy or publisher direction changes, and invalidate thumbnails
+when thumbnail guidance, concepts, image settings, or provider settings change.
 
 ## Optional Motion Setup
 

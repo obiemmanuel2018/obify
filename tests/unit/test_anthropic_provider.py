@@ -202,7 +202,7 @@ def test_direct_anthropic_call_uses_messages_structured_output(
         {
             "type": "text",
             "text": "Return the requested schema.",
-            "cache_control": {"type": "ephemeral"},
+            "cache_control": {"type": "ephemeral", "ttl": "1h"},
         }
     ]
     assert request["messages"] == [{"role": "user", "content": "Build the production brief."}]
@@ -223,6 +223,45 @@ def test_direct_anthropic_call_uses_messages_structured_output(
     assert result["metadata"]["usage"]["output_tokens"] == 60
     assert result["metadata"]["requested_max_output_tokens"] == 4096
     assert result["metadata"]["provider_api_latency_sec"] >= 0.0
+
+
+def test_direct_anthropic_caches_a_stable_prefix_and_reports_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+    _install_fake_anthropic(
+        monkeypatch,
+        captured=captured,
+        response=_response({"intent": {"status": "ready"}}),
+    )
+
+    result = AnthropicMessagesClient(api_key="sk-ant-test", prompt_cache_ttl="1h").run(
+        role="visual_director",
+        model="claude-sonnet-test",
+        prompt="combined prompt for non-Anthropic providers",
+        cacheable_prompt='{"role":"visual_director","creative_brief":"shared"}',
+        dynamic_prompt='{"context":{"clip_id":"clip-001"}}',
+        instructions="Return the requested schema.",
+        temperature=0.2,
+    )
+
+    request = captured["request"]
+    assert isinstance(request, dict)
+    assert request["system"] == "Return the requested schema."
+    content = request["messages"][0]["content"]
+    assert content == [
+        {
+            "type": "text",
+            "text": '{"role":"visual_director","creative_brief":"shared"}',
+            "cache_control": {"type": "ephemeral", "ttl": "1h"},
+        },
+        {"type": "text", "text": '{"context":{"clip_id":"clip-001"}}'},
+    ]
+    assert result["metadata"]["provider_prompt_cache_enabled"] is True
+    assert result["metadata"]["provider_prompt_cache_ttl"] == "1h"
+    assert result["metadata"]["provider_cache_creation_input_tokens"] == 0
+    assert result["metadata"]["provider_cache_read_input_tokens"] == 0
+    assert result["metadata"]["provider_uncached_input_tokens"] == 240
 
 
 def test_direct_anthropic_uses_json_schema_config_for_pydantic_constraints(

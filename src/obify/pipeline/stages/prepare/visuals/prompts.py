@@ -20,23 +20,20 @@ def build_clip_prompt(
     """Build one focused generation prompt from one timed clip."""
     viewer_takeaway = clip.viewer_takeaway or clip.metadata.get("viewer_takeaway")
     visual_purpose = clip.visual_purpose or clip.metadata.get("visual_purpose") or clip.metadata.get("clip_purpose")
-    visual_moment = clip.metadata.get("visual_moment")
     source_ids = tuple(clip.metadata.get("source_ids") or ())
     claim_ids = tuple(clip.metadata.get("claim_ids") or ())
     evidence = ", ".join((*map(str, source_ids), *map(str, claim_ids)))
     parts = [
-        f"viewer takeaway: {viewer_takeaway}" if viewer_takeaway else None,
-        f"visual purpose: {visual_purpose}" if visual_purpose else None,
-        f"visual moment: {visual_moment}" if visual_moment else None,
-        f"evidence focus: {evidence}" if evidence else None,
+        f"Make this clear: {viewer_takeaway}" if viewer_takeaway else None,
+        shot_direction_for_clip(visual_purpose, previous_clip),
         clip.visual_brief,
-        f"narration meaning: {clip.narration}" if clip.narration else None,
-        f"scene: {scene.title}" if scene is not None else None,
-        f"tone: {tone}" if tone else None,
-        f"characters: {', '.join(character_names)}" if character_names else None,
-        _neighbor_instruction("previous clip", previous_clip),
-        _neighbor_instruction("next clip", next_clip),
-        _language_instruction(visual_language),
+        f"Show this narration: {clip.narration}" if clip.narration else None,
+        f"Evidence focus: {evidence}" if evidence else None,
+        f"Setting: {scene.title}" if scene is not None else None,
+        f"Tone: {tone}" if tone else None,
+        f"Visible characters: {', '.join(character_names)}" if character_names else None,
+        _neighbor_instruction("Continue from", previous_clip),
+        _neighbor_instruction("Lead into", next_clip),
         "no modern objects unless explicitly required",
     ]
     return ", ".join(str(part).strip() for part in parts if part and str(part).strip())
@@ -57,14 +54,15 @@ def _language_instruction(language: dict[str, Any], *, include_human: bool = Fal
     values = [
         _text(language.get("style_anchor")),
         f"human rendering: {human_style}" if include_human and human_style else None,
-        _text(language.get("medium")),
         _text(language.get("palette")),
         _text(language.get("lighting")),
-        _text(language.get("composition")),
     ]
     negatives = language.get("negative_constraints")
     if isinstance(negatives, (list, tuple)) and negatives:
-        values.append(f"avoid: {', '.join(str(item) for item in negatives)}")
+        selected = [str(item) for item in negatives]
+        if not include_human:
+            selected = [item for item in selected if item != "cloned faces"]
+        values.append(f"avoid: {', '.join(selected)}")
     return ", ".join(value for value in values if value) or None
 
 
@@ -83,11 +81,7 @@ def compile_visual_language(settings: dict[str, Any]) -> dict[str, Any]:
 
     preset = _text(identity.get("preset"))
     variant = _text(identity.get("variant"))
-    anchor = ", ".join(item for item in (
-        f"preset {preset}" if preset else None,
-        f"variant {variant}" if variant else None,
-        value("medium"), value("linework"), value("lighting"), value("palette"), value("composition"),
-    ) if item)
+    anchor = _style_anchor(preset, variant, value("medium"))
     avoid = list(_string_values(direction.get("avoid"))) + list(_string_values(rules.get("avoid")))
     if rules.get("no_readable_text") is True:
         avoid.append("readable text, labels, captions, logos, and watermarks")
@@ -95,8 +89,17 @@ def compile_visual_language(settings: dict[str, Any]) -> dict[str, Any]:
         "preset": preset,
         "variant": variant,
         "style_anchor": anchor,
-        "human_style": value("character_style") or "",
-        "negative_constraints": tuple(dict.fromkeys(avoid)),
+        "human_style": "believable illustrated people with period-appropriate appearance"
+        if value("character_style")
+        else "",
+        "palette": "cinematic palette fitted to the documented period and setting"
+        if value("palette")
+        else "",
+        "lighting": "cinematic lighting with clear subject separation" if value("lighting") else "",
+        "composition": "one dominant subject with generous negative space"
+        if value("composition")
+        else "",
+        "negative_constraints": _essential_negative_constraints(avoid),
         "channel_rules": {key: rules[key] for key in ("no_readable_text", "use_split_panels", "use_symbolic_props") if key in rules},
     }
 
@@ -109,12 +112,66 @@ def _string_values(value: object) -> tuple[str, ...]:
     return ()
 
 
+def _style_anchor(preset: str | None, variant: str | None, medium: str | None) -> str | None:
+    values = []
+    if preset and preset != "custom_later":
+        values.append(preset.replace("_", " "))
+    if variant:
+        values.append(variant.replace("_", " "))
+    if medium:
+        values.append("illustrated historical reconstruction")
+    return ", ".join(values) or None
+
+
+def _essential_negative_constraints(values: list[str]) -> tuple[str, ...]:
+    """Keep only generation-safe constraints that materially change the image."""
+    source = " ".join(value.lower() for value in values)
+    constraints = []
+    if any(marker in source for marker in ("readable text", "logo", "watermark")):
+        constraints.append("readable text, logos, or watermarks")
+    if any(marker in source for marker in ("photoreal", "uncanny")):
+        constraints.append("photorealism or uncanny realism")
+    if "invented evidence" in source:
+        constraints.append("invented evidence artifacts")
+    if any(marker in source for marker in ("modern", "anachron")):
+        constraints.append("anachronistic objects or clothing")
+    if "busy background" in source:
+        constraints.append("visually busy backgrounds")
+    if "cloned" in source:
+        constraints.append("cloned faces")
+    return tuple(constraints)
+
+
+def shot_direction_for_clip(
+    visual_purpose: object, previous_clip: dict[str, Any] | None
+) -> str | None:
+    """Make each editorial beat advance the visual rather than repeat it."""
+    purpose = _text(visual_purpose)
+    directions = {
+        "hook": "Use one bold, immediately readable opening image.",
+        "question": "Make the uncertainty or question visible.",
+        "evidence": "Make the strongest truthful evidence the dominant subject.",
+        "turn": (
+            "Make the shift in meaning visible through action or consequence, not another "
+            "static evidence macro."
+        ),
+        "consequence": "Show the human or material consequence, not just its cause.",
+        "absence": "Make what is missing or withheld visually legible.",
+        "hold": "Use a simple, emotionally readable hold image.",
+        "develop": "Advance the idea with a new action, detail, or relationship.",
+        "payoff": "Deliver the promised answer or consequence clearly.",
+    }
+    direction = directions.get(purpose.lower()) if purpose else None
+    if previous_clip and not previous_clip.get("scene_changed"):
+        variation = "Change the focal relationship, action, or framing from the previous clip."
+        return f"{direction} {variation}" if direction else variation
+    return direction
+
+
 def _neighbor_instruction(label: str, clip: dict[str, Any] | None) -> str | None:
     if not clip:
         return None
     values = [
-        _text(clip.get("narration")),
-        _text(clip.get("viewer_takeaway")),
         _text(clip.get("visual_purpose")),
         _text(clip.get("visual_moment")),
     ]

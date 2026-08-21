@@ -3,47 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from obify.agents import AgentContractError, AgentInput, AgentRegistry, validated_intent
 from obify.domain import ScenePlan, ScriptSegment, TimingCue
-from obify.pipeline.contracts.context import PipelineContext
-from obify.pipeline.contracts.state import PipelineState
-from obify.pipeline.shared.creative_brief import creative_brief_for_role
-
-
-def agent_clip_intent(
-    context: PipelineContext,
-    state: PipelineState,
-    agents: AgentRegistry | None,
-    *,
-    cue: TimingCue,
-    scene: ScenePlan | None,
-    segment: ScriptSegment | None,
-) -> dict[str, Any]:
-    if agents is None or agents.get("visual_director") is None:
-        return {}
-    result = agents.run(
-        AgentInput(
-            role="visual_director",
-            creative_brief=creative_brief_for_role(context, state, "visual_director"),
-            task="Create timed clip-level visual direction from voiceover timing.",
-            context={
-                "scene_id": cue.scene_id,
-                "scene_title": scene.title if scene else None,
-                "scene_role": scene.role if scene else None,
-                "script_segment_id": cue.script_segment_id,
-                "narration": cue.text,
-                "visual_anchor": segment.metadata.get("visual_anchor") if segment else None,
-                "character_ids": segment.metadata.get("character_ids") if segment else (),
-                "start_sec": cue.start_sec,
-                "end_sec": cue.end_sec,
-            },
-            constraints=("match the spoken narration span", "preserve recurring character continuity"),
-        )
-    )
-    try:
-        return validated_intent(result, role="visual_director", allow_empty=True)
-    except AgentContractError:
-        return {}
 
 
 def merged_direction_metadata(

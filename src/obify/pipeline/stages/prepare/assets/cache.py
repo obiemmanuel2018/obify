@@ -107,7 +107,6 @@ def _request_metadata_for_asset(request: AssetRequest) -> dict[str, object]:
         "source_asset_id",
         "cast",
         "thumbnail_style_lock",
-        "visual_director_prompt",
         "visual_director_negative_prompt",
         "width",
         "height",
@@ -118,7 +117,10 @@ def _request_metadata_for_asset(request: AssetRequest) -> dict[str, object]:
         "visual_anchor",
         "motion_style",
     )
-    return {key: request.metadata[key] for key in preserved_keys if key in request.metadata}
+    metadata = {key: request.metadata[key] for key in preserved_keys if key in request.metadata}
+    if request.prompt:
+        metadata["visual_director_prompt"] = request.prompt
+    return metadata
 
 def _relative_asset(context: PipelineContext, asset: AssetRef) -> AssetRef:
     return AssetRef(

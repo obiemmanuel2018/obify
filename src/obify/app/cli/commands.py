@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from copy import copy
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -106,6 +107,10 @@ from obify.pipeline.stages import (
     MotionQualityStageError,
     TimingAlignmentError,
     VisualStage,
+)
+from obify.quality.packaging_cache import (
+    packaging_fingerprint,
+    thumbnail_cache_is_valid,
 )
 from obify.generation.providers import (
     ElevenLabsAudioProvider,
@@ -1190,9 +1195,23 @@ def _dry_run_blocking_issues(media: dict, decisions: dict) -> tuple[str, ...]:
 
 @v2_group.command(name="package")
 @click.argument("episode", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--force", is_flag=True, help="Ignore packaging and thumbnail caches and rebuild everything.")
+@click.option("--copy-only", is_flag=True, help="Regenerate copy and packaging concepts without rendering thumbnails.")
+@click.option("--thumbnails-only", is_flag=True, help="Reuse the existing package and regenerate thumbnails only.")
+@click.option("--skip-visual-review", is_flag=True, help="Skip rendered thumbnail review and mark it as unreviewed.")
 @click.pass_context
-def v2_package_cmd(ctx: click.Context, episode: Path) -> None:
+def v2_package_cmd(
+    ctx: click.Context,
+    episode: Path,
+    force: bool,
+    copy_only: bool,
+    thumbnails_only: bool,
+    skip_visual_review: bool,
+) -> None:
     """Regenerate packaging and three thumbnail finalists without rendering the video."""
+
+    if copy_only and thumbnails_only:
+        raise click.UsageError("--copy-only and --thumbnails-only cannot be used together.")
 
     episode = _resolve_plan_episode_path(
         episode,
@@ -1216,23 +1235,111 @@ def v2_package_cmd(ctx: click.Context, episode: Path) -> None:
         raise click.ClickException(
             f"package needs a persisted plan; run obify plan first: {exc}"
         ) from exc
-    state = UploadPackageStage(agents=options.agents).run(context, state)
+    started = time.perf_counter()
+    current_fingerprint = packaging_fingerprint(context, state)
+    cached_package = state.publish_package
+    cache_hit = (
+        not force
+        and not copy_only
+        and not thumbnails_only
+        and cached_package is not None
+        and cached_package.metadata.get("packaging_fingerprint") == current_fingerprint
+    )
+    if thumbnails_only and cached_package is None:
+        raise click.ClickException("--thumbnails-only requires an existing persisted publish package")
+    if cache_hit or thumbnails_only:
+        state = state.with_publish_package(
+            replace(
+                cached_package,
+                metadata={
+                    **cached_package.metadata,
+                    "packaging_cache_status": "hit" if cache_hit else "reused_for_thumbnail_only",
+                },
+            )
+        )
+        click.echo("packaging cache: hit" if cache_hit else "packaging copy: reused")
+    else:
+        click.echo("packaging cache: miss; rebuilding copy and title-thumbnail candidates")
+        state = UploadPackageStage(agents=options.agents).run(context, state)
     if state.publish_package is None:
         raise click.ClickException("package could not build a publish package from persisted state")
     from obify.quality.thumbnails import generate_thumbnail_candidates
     from obify.quality.publisher import write_publish_package
     from obify.quality.packaging import review_rendered_packaging
 
-    package = generate_thumbnail_candidates(
-        context,
-        state.publish_package,
-        provider=options.asset_provider,
+    package = state.publish_package
+    provider_name = getattr(options.asset_provider, "name", None) or (
+        "deterministic_thumbnail"
+        if options.asset_provider is None
+        else type(options.asset_provider).__name__
     )
-    package = review_rendered_packaging(context, package, agents=options.agents)
+    thumbnail_hit = (
+        not force
+        and not copy_only
+        and thumbnail_cache_is_valid(context, package, provider_name=provider_name)
+    )
+    if copy_only:
+        click.echo("thumbnail generation: skipped (--copy-only)")
+    elif thumbnail_hit:
+        package = replace(
+            package,
+            metadata={**package.metadata, "thumbnail_cache_status": "hit"},
+        )
+        click.echo("thumbnail cache: hit")
+    else:
+        click.echo("thumbnail cache: miss; generating finalists")
+        thumbnail_started = time.perf_counter()
+        package = generate_thumbnail_candidates(
+            context,
+            package,
+            provider=options.asset_provider,
+        )
+        package = replace(
+            package,
+            metadata={
+                **package.metadata,
+                "thumbnail_generation_elapsed_sec": round(
+                    time.perf_counter() - thumbnail_started, 2
+                ),
+                "thumbnail_cache_status": "miss",
+            },
+        )
+    if not copy_only and not thumbnail_hit and not skip_visual_review:
+        review_started = time.perf_counter()
+        package = review_rendered_packaging(context, package, agents=options.agents)
+        package = replace(
+            package,
+            metadata={
+                **package.metadata,
+                "packaging_visual_review_elapsed_sec": round(
+                    time.perf_counter() - review_started, 2
+                ),
+            },
+        )
+    elif not copy_only and skip_visual_review:
+        package = replace(
+            package,
+            metadata={
+                **package.metadata,
+                "packaging_visual_review_completed": False,
+                "packaging_visual_review_status": "skipped",
+                "packaging_repair_recommendations": (
+                    "Rendered thumbnail visual review was skipped by the CLI option.",
+                ),
+            },
+        )
+    state = state.with_publish_package(package)
+    elapsed = round(time.perf_counter() - started, 2)
+    package = replace(
+        package,
+        metadata={**package.metadata, "packaging_elapsed_sec": elapsed},
+    )
     state = state.with_publish_package(package)
     PipelineStatePersistence().persist(context, state, stage_name="assets")
     write_publish_package(context, state)
-    click.secho("packaging: generated and ranked 3 title-thumbnail finalists", fg="green")
+    click.secho("packaging: generated and ranked title-thumbnail finalists", fg="green")
+    click.echo(f"elapsed: {elapsed:.2f}s")
+    click.echo(f"thumbnail generation: {'reused' if thumbnail_hit else 'completed' if not copy_only else 'skipped'}")
     risk = package.metadata.get("packaging_ctr_risk", "medium")
     review_status = package.metadata.get("packaging_visual_review_status", "unavailable")
     click.echo(f"CTR risk: {risk}")
@@ -2717,8 +2824,7 @@ language: {_yaml_value(data.get("language", "en"))}
 audience: {_yaml_value(data.get("audience"))}
 tone: {_yaml_value(data.get("tone"))}
 
-# This is the only channel-facing visual input. Obify derives the visual bible,
-# shot cards, and balanced production anchors internally.
+# This is the channel-facing visual input. Obify derives shot prompts internally.
 visual_identity:
   preset: {_yaml_value(visual_identity.get("preset"))} # stick_figure_lecture | whiteboard_hand_drawn | infographic_explainer | cinematic_documentary_broll | archival_mystery | dark_horror_stills | motion_graphic_minimal | screen_record_tutorial | curiosity_listicle | custom_later
   variant: {_yaml_value(visual_identity.get("variant"))}
@@ -2813,7 +2919,7 @@ agents:
   compliance:
     mode: {_yaml_value((agents.get("compliance") if isinstance(agents.get("compliance"), dict) else {}).get("mode", "deterministic"))} # off | deterministic | hybrid
   timeout_sec: {_yaml_value(agents.get("timeout_sec"))} # applies to every agent role
-  prompt_cache: {_yaml_value(agents.get("prompt_cache"))} # Anthropic system prompts
+  prompt_cache: {_yaml_value(agents.get("prompt_cache"))} # shared provider agent prompt prefixes
   durable_requests: {_yaml_value(agents.get("durable_requests"))} # auto | true | false
   poll_interval_sec: {_yaml_value(agents.get("poll_interval_sec"))} # provider job status interval
   max_concurrent_requests: {_yaml_value(agents.get("max_concurrent_requests"))} # shared provider limit
@@ -2904,6 +3010,7 @@ publish:
     quality_policy: {_yaml_value((publish.get("packaging") if isinstance(publish.get("packaging"), dict) else {}).get("quality_policy"))} # warn
   thumbnail:
     candidate_count: {_yaml_value(publish_thumbnail.get("candidate_count"))} # number of candidates to generate
+    max_concurrent_requests: {_yaml_value(publish_thumbnail.get("max_concurrent_requests"))} # bounded thumbnail provider concurrency
     selected_candidate: {_yaml_value(publish_thumbnail.get("selected_candidate"))} # selected in publish package
     width: {_yaml_value(publish_thumbnail.get("width"))}
     height: {_yaml_value(publish_thumbnail.get("height"))}
@@ -3069,6 +3176,10 @@ agents:
     scene_writer: null
     publisher: null
     packaging_reviewer: null
+
+# Optional episode-local named character profiles.
+characters:
+  episode: {{}}
 
 # ============================================================
 # Research Overrides
@@ -3324,6 +3435,7 @@ def _channel_config(
             "packaging": {"mode": "automatic", "quality_policy": "warn"},
             "thumbnail": {
                 "candidate_count": 3,
+                "max_concurrent_requests": 3,
                 "selected_candidate": "auto",
                 "width": 1280,
                 "height": 720,
@@ -3405,7 +3517,7 @@ def _channel_config(
             "enabled": True,
             "fallback_policy": "block",
             "compliance": {"mode": "deterministic"},
-            "prompt_cache": True,
+            "prompt_cache": {"enabled": True, "ttl": "1h", "openai_retention": "24h"},
             "durable_requests": "auto",
             "poll_interval_sec": 1.0,
             "max_concurrent_requests": 4,
@@ -3512,6 +3624,7 @@ def _episode_config(
         "target_duration_sec": 480,
         "research_need": "auto",
         "layout_strategy": "inherit",
+        "characters": {"episode": {}},
         "research": {
             "query": None,
             "missing_policy": "placeholder",
@@ -4978,7 +5091,11 @@ def _run_agent_acceptance_probe(
         raise click.ClickException(
             "agent acceptance failed: visual director produced no visual AssetRequests"
         )
-    if not any(request.metadata.get("visual_director_asset_action") for request in visual_requests):
+    if not all(
+        request.metadata.get("asset_action", "generate")
+        in {"generate", "import", "reuse_existing"}
+        for request in visual_requests
+    ):
         raise click.ClickException(
             "agent acceptance failed: visual director structured asset action was not accepted"
         )
@@ -5069,7 +5186,7 @@ def _run_agent_acceptance_probe(
         f"  scenes: {len(state.scenes)}",
         "visual_director: accepted",
         f"  visual_requests: {len(visual_requests)}",
-        f"  first_asset_action: {visual_requests[0].metadata.get('visual_director_asset_action')}",
+        f"  first_asset_action: {visual_requests[0].metadata.get('asset_action', 'generate')}",
         f"  first_prompt: {visual_requests[0].prompt}",
         f"  asset_decisions: {len(state.asset_decisions.decisions) if state.asset_decisions is not None else 0}",
         *(
@@ -5173,7 +5290,7 @@ def _run_visual_director_acceptance_probe(
         raise click.ClickException(
             f"visual agent acceptance failed: visual director output rejected: {reasons}"
         )
-    action = request.metadata.get("visual_director_asset_action")
+    action = request.metadata.get("asset_action", "generate")
     if action not in {"generate", "import", "reuse_existing"}:
         raise click.ClickException(
             "visual agent acceptance failed: structured asset_action was not accepted"
@@ -5320,9 +5437,9 @@ def _write_agent_acceptance_report(
                 "accepted": bool(visual_requests),
                 "visual_request_count": len(visual_requests),
                 "actions": tuple(
-                    request.metadata.get("visual_director_asset_action")
+                    request.metadata.get("asset_action", "generate")
                     for request in visual_requests
-                    if request.metadata.get("visual_director_asset_action")
+                    if request.metadata.get("asset_action", "generate")
                 ),
             },
             "research": {
@@ -5588,7 +5705,9 @@ def _agent_provider_factory(provider: str, agents_config: dict, system_settings)
         )
         or 4
     )
-    prompt_cache = _bool_or_none(agents_config.get("prompt_cache"))
+    prompt_cache_enabled, prompt_cache_ttl, openai_prompt_cache_retention = (
+        _prompt_cache_configuration(agents_config.get("prompt_cache"))
+    )
     durable_requests = _durable_requests_for_provider(
         provider, agents_config.get("durable_requests")
     )
@@ -5608,6 +5727,8 @@ def _agent_provider_factory(provider: str, agents_config: dict, system_settings)
         return OpenAIResponsesClient(
             api_key=api_key,
             base_url=_string_or_none(agents_config.get("base_url")),
+            prompt_cache_enabled=prompt_cache_enabled,
+            prompt_cache_retention=openai_prompt_cache_retention,
             request_timeout_sec=request_timeout,
             max_output_tokens=max_output_tokens,
             role_max_output_tokens=role_max_output_tokens,
@@ -5624,7 +5745,8 @@ def _agent_provider_factory(provider: str, agents_config: dict, system_settings)
     return AnthropicMessagesClient(
         api_key=api_key,
         base_url=_string_or_none(agents_config.get("base_url")),
-        cache_system_prompt=True if prompt_cache is None else prompt_cache,
+        cache_system_prompt=prompt_cache_enabled,
+        prompt_cache_ttl=prompt_cache_ttl,
         request_timeout_sec=request_timeout,
         max_output_tokens=max_output_tokens,
         role_max_output_tokens=role_max_output_tokens,
@@ -5633,6 +5755,28 @@ def _agent_provider_factory(provider: str, agents_config: dict, system_settings)
         durable_requests=durable_requests,
         poll_interval_sec=poll_interval_sec,
     )
+
+
+def _prompt_cache_configuration(value: object) -> tuple[bool, str, str]:
+    """Accept legacy booleans and the provider-specific shared prompt-cache policy."""
+    if value is None:
+        return True, "1h", "24h"
+    if isinstance(value, bool):
+        return value, "1h", "24h"
+    if not isinstance(value, dict):
+        raise click.ClickException(
+            "agents.prompt_cache must be true, false, or {enabled, ttl, openai_retention}"
+        )
+    enabled = value.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise click.ClickException("agents.prompt_cache.enabled must be true or false")
+    ttl = value.get("ttl", "1h")
+    if not isinstance(ttl, str) or ttl not in {"5m", "1h"}:
+        raise click.ClickException("agents.prompt_cache.ttl must be '5m' or '1h'")
+    openai_retention = value.get("openai_retention", "24h")
+    if not isinstance(openai_retention, str) or openai_retention != "24h":
+        raise click.ClickException("agents.prompt_cache.openai_retention must be '24h'")
+    return enabled, ttl, openai_retention
 
 
 def _configured_agent_roles(agents_config: dict) -> dict:

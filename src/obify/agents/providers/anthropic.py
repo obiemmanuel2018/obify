@@ -40,6 +40,7 @@ class AnthropicMessagesClient:
     poll_interval_sec: float = DEFAULT_ANTHROPIC_POLL_INTERVAL_SEC
 
     cache_system_prompt: bool = True
+    prompt_cache_ttl: str = "1h"
     role_max_output_tokens: dict[AgentRole, int] = field(
         default_factory=dict,
         repr=False,
@@ -68,20 +69,38 @@ class AnthropicMessagesClient:
         output_model: type[Any] | None = None,
         output_schema: dict[str, Any] | None = None,
         media: tuple[AgentMedia, ...] = (),
+        cacheable_prompt: str | None = None,
+        dynamic_prompt: str | None = None,
     ) -> dict[str, Any]:
         if not self.api_key:
             raise AnthropicMessagesError("missing Anthropic API key in settings.yaml")
         max_output_tokens = self.role_max_output_tokens.get(role, self.max_output_tokens)
+        cacheable_prefix = cacheable_prompt.strip() if cacheable_prompt else None
         request: dict[str, Any] = {
             "model": model,
             "max_tokens": max_output_tokens,
-            "system": _system_prompt(
-                instructions,
-                cache_system_prompt=self.cache_system_prompt,
-            ),
-            "messages": [{"role": "user", "content": _message_content(prompt, media)}],
             "temperature": temperature,
         }
+        if cacheable_prefix and self.cache_system_prompt:
+            request["system"] = instructions
+            request["messages"] = [
+                {
+                    "role": "user",
+                    "content": _message_content(
+                        dynamic_prompt or prompt,
+                        media,
+                        cacheable_prefix=cacheable_prefix,
+                        cache_ttl=self.prompt_cache_ttl,
+                    ),
+                }
+            ]
+        else:
+            request["system"] = _system_prompt(
+                instructions,
+                cache_system_prompt=self.cache_system_prompt,
+                cache_ttl=self.prompt_cache_ttl,
+            )
+            request["messages"] = [{"role": "user", "content": _message_content(prompt, media)}]
         schema = output_model.model_json_schema() if output_model is not None else output_schema
         if schema is not None:
             request["output_config"] = {
@@ -128,6 +147,10 @@ class AnthropicMessagesClient:
                         ),
                         **(existing_metadata if isinstance(existing_metadata, dict) else {}),
                         "provider_batch_retry_count": batch_retry_count,
+                        **_prompt_cache_metadata(
+                            enabled=bool(cacheable_prefix and self.cache_system_prompt),
+                            ttl=self.prompt_cache_ttl,
+                        ),
                     }
                     if _should_retry_batch_failure(error) and batch_retry_count < self.max_retries:
                         batch_retry_count += 1
@@ -161,6 +184,11 @@ class AnthropicMessagesClient:
                 "requested_max_output_tokens": max_output_tokens,
                 "provider_error_type": error.__class__.__name__,
                 "provider_is_error": True,
+                **_prompt_cache_metadata(
+                    enabled=bool(cacheable_prefix and self.cache_system_prompt),
+                    ttl=self.prompt_cache_ttl,
+                    usage=_mapping(getattr(response, "usage", None)),
+                ),
             }
             if error is exc:
                 raise error
@@ -176,6 +204,11 @@ class AnthropicMessagesClient:
             "provider_execution_mode": "batch" if self.durable_requests else "synchronous",
             "provider_batch_retry_count": batch_retry_count,
             "provider_delivery_status": "confirmed",
+            **_prompt_cache_metadata(
+                enabled=bool(cacheable_prefix and self.cache_system_prompt),
+                ttl=self.prompt_cache_ttl,
+                usage=_mapping(getattr(response, "usage", None)),
+            ),
         }
         return output
 
@@ -608,6 +641,7 @@ def _system_prompt(
     instructions: str,
     *,
     cache_system_prompt: bool,
+    cache_ttl: str = "1h",
 ) -> str | list[dict[str, Any]]:
     if not cache_system_prompt:
         return instructions
@@ -615,15 +649,30 @@ def _system_prompt(
         {
             "type": "text",
             "text": instructions,
-            "cache_control": {"type": "ephemeral"},
+            "cache_control": {"type": "ephemeral", "ttl": cache_ttl},
         }
     ]
 
 
-def _message_content(prompt: str, media: tuple[AgentMedia, ...]) -> str | list[dict[str, Any]]:
-    if not media:
+def _message_content(
+    prompt: str,
+    media: tuple[AgentMedia, ...],
+    *,
+    cacheable_prefix: str | None = None,
+    cache_ttl: str = "1h",
+) -> str | list[dict[str, Any]]:
+    if not media and cacheable_prefix is None:
         return prompt
-    content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    content: list[dict[str, Any]] = []
+    if cacheable_prefix is not None:
+        content.append(
+            {
+                "type": "text",
+                "text": cacheable_prefix,
+                "cache_control": {"type": "ephemeral", "ttl": cache_ttl},
+            }
+        )
+    content.append({"type": "text", "text": prompt})
     for item in media:
         if item.kind != "image":
             raise AnthropicMessagesError(f"unsupported Anthropic media kind: {item.kind}")
@@ -646,6 +695,24 @@ def _message_content(prompt: str, media: tuple[AgentMedia, ...]) -> str | list[d
             }
         )
     return content
+
+
+def _prompt_cache_metadata(
+    *,
+    enabled: bool,
+    ttl: str,
+    usage: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    usage = usage or {}
+    return {
+        "provider_prompt_cache_enabled": enabled,
+        "provider_prompt_cache_ttl": ttl if enabled else None,
+        "provider_cache_creation_input_tokens": int(
+            usage.get("cache_creation_input_tokens") or 0
+        ),
+        "provider_cache_read_input_tokens": int(usage.get("cache_read_input_tokens") or 0),
+        "provider_uncached_input_tokens": int(usage.get("input_tokens") or 0),
+    }
 
 
 def _response_json(response: object) -> dict[str, Any]:

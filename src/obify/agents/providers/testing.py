@@ -25,6 +25,8 @@ class FakeModelClient(ModelClient):
         output_model: type[Any] | None = None,
         output_schema: dict[str, Any] | None = None,
         media: tuple[AgentMedia, ...] = (),
+        cacheable_prompt: str | None = None,
+        dynamic_prompt: str | None = None,
     ) -> dict[str, Any]:
         self.calls.append(
             {
@@ -36,6 +38,8 @@ class FakeModelClient(ModelClient):
                 "output_model": output_model,
                 "output_schema": output_schema,
                 "media": media,
+                "cacheable_prompt": cacheable_prompt,
+                "dynamic_prompt": dynamic_prompt,
             }
         )
         return self.response

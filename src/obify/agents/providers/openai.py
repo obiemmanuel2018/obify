@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import mimetypes
 import time
@@ -36,6 +37,8 @@ class OpenAIResponsesClient:
     max_concurrent_requests: int = DEFAULT_OPENAI_MAX_CONCURRENT_REQUESTS
     durable_requests: bool = False
     poll_interval_sec: float = DEFAULT_OPENAI_POLL_INTERVAL_SEC
+    prompt_cache_enabled: bool = True
+    prompt_cache_retention: str = "24h"
     role_max_output_tokens: dict[AgentRole, int] = field(
         default_factory=dict,
         repr=False,
@@ -65,11 +68,23 @@ class OpenAIResponsesClient:
         output_model: type[Any] | None = None,
         output_schema: dict[str, Any] | None = None,
         media: tuple[AgentMedia, ...] = (),
+        cacheable_prompt: str | None = None,
+        dynamic_prompt: str | None = None,
     ) -> dict[str, Any]:
         if not self.api_key:
             raise OpenAIResponsesError("missing OpenAI API key in settings.yaml")
         client = self._sdk_client()
-        current_prompt = prompt
+        cacheable_prefix = cacheable_prompt.strip() if cacheable_prompt else None
+        current_prompt = _combined_prompt(
+            prompt,
+            cacheable_prefix=cacheable_prefix,
+            dynamic_prompt=dynamic_prompt,
+        )
+        cache_key = (
+            _prompt_cache_key(role, instructions, cacheable_prefix)
+            if self.prompt_cache_enabled and cacheable_prefix
+            else None
+        )
         max_output_tokens = self.role_max_output_tokens.get(role, self.max_output_tokens)
         total_api_latency_sec = 0.0
         total_queue_wait_sec = 0.0
@@ -90,6 +105,8 @@ class OpenAIResponsesClient:
                     media=media,
                     max_output_tokens=max_output_tokens,
                     background=self.durable_requests,
+                    prompt_cache_key=cache_key,
+                    prompt_cache_retention=self.prompt_cache_retention if cache_key else None,
                 )
                 queue_started = time.perf_counter()
                 self._request_slots.acquire()
@@ -124,6 +141,10 @@ class OpenAIResponsesClient:
                         ),
                         **(existing_metadata if isinstance(existing_metadata, dict) else {}),
                         "provider_background_retry_count": background_retry_count,
+                        **_prompt_cache_metadata(
+                            enabled=bool(cache_key),
+                            retention=self.prompt_cache_retention,
+                        ),
                     }
                     if (
                         _should_retry_background_failure(error)
@@ -154,6 +175,11 @@ class OpenAIResponsesClient:
                     "provider_is_error": True,
                     "requested_max_output_tokens": max_output_tokens,
                     "structured_retry_count": attempt,
+                    **_prompt_cache_metadata(
+                        enabled=bool(cache_key),
+                        retention=self.prompt_cache_retention,
+                        usage=_mapping(getattr(response, "usage", None)),
+                    ),
                 }
                 raise
             try:
@@ -172,12 +198,17 @@ class OpenAIResponsesClient:
                     "provider_is_error": True,
                     "requested_max_output_tokens": max_output_tokens,
                     "structured_retry_count": attempt,
+                    **_prompt_cache_metadata(
+                        enabled=bool(cache_key),
+                        retention=self.prompt_cache_retention,
+                        usage=_mapping(getattr(response, "usage", None)),
+                    ),
                 }
                 if attempt + 1 >= attempt_count:
                     if error is exc:
                         raise error
                     raise error from exc
-                current_prompt = _structured_retry_prompt(prompt, error)
+                current_prompt = _structured_retry_prompt(current_prompt, error)
                 continue
 
             existing_metadata = (
@@ -195,6 +226,11 @@ class OpenAIResponsesClient:
                 "provider_poll_retry_count": total_poll_retry_count,
                 "provider_background_retry_count": background_retry_count,
                 "provider_delivery_status": "confirmed",
+                **_prompt_cache_metadata(
+                    enabled=bool(cache_key),
+                    retention=self.prompt_cache_retention,
+                    usage=_mapping(getattr(response, "usage", None)),
+                ),
             }
             return output
 
@@ -318,6 +354,8 @@ def _response_request(
     media: tuple[AgentMedia, ...],
     max_output_tokens: int,
     background: bool = False,
+    prompt_cache_key: str | None = None,
+    prompt_cache_retention: str | None = None,
 ) -> dict[str, Any]:
     request: dict[str, Any] = {
         "model": model,
@@ -328,6 +366,10 @@ def _response_request(
     }
     if background:
         request["background"] = True
+    if prompt_cache_key:
+        request["prompt_cache_key"] = prompt_cache_key
+    if prompt_cache_retention:
+        request["prompt_cache_retention"] = prompt_cache_retention
     if _supports_temperature(model):
         request["temperature"] = temperature
     if output_schema is not None:
@@ -410,6 +452,42 @@ def _structured_retry_prompt(prompt: str, error: Exception) -> str:
         "Return a corrected JSON response that satisfies the exact schema and enum values. "
         f"Validation error: {error}"
     )
+
+
+def _combined_prompt(
+    prompt: str,
+    *,
+    cacheable_prefix: str | None,
+    dynamic_prompt: str | None,
+) -> str:
+    if not cacheable_prefix:
+        return prompt
+    return f"{cacheable_prefix}\n\n{dynamic_prompt or prompt}"
+
+
+def _prompt_cache_key(role: AgentRole, instructions: str, cacheable_prefix: str) -> str:
+    digest = hashlib.sha256(f"{instructions}\n{cacheable_prefix}".encode("utf-8")).hexdigest()
+    return f"obify:{role}:{digest[:32]}"
+
+
+def _prompt_cache_metadata(
+    *,
+    enabled: bool,
+    retention: str,
+    usage: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    usage = usage or {}
+    details = usage.get("input_tokens_details")
+    cached_tokens = details.get("cached_tokens") if isinstance(details, dict) else 0
+    input_tokens = int(usage.get("input_tokens") or 0)
+    cache_read_tokens = int(cached_tokens or 0)
+    return {
+        "provider_prompt_cache_enabled": enabled,
+        "provider_prompt_cache_ttl": retention if enabled else None,
+        "provider_cache_creation_input_tokens": 0,
+        "provider_cache_read_input_tokens": cache_read_tokens,
+        "provider_uncached_input_tokens": max(0, input_tokens - cache_read_tokens),
+    }
 
 
 def _response_refusal(response: object) -> str | None:

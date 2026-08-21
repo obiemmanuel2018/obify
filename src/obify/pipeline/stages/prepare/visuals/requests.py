@@ -17,7 +17,6 @@ def request_from_clip(
     character_ids: tuple[str, ...] = (),
     cast: tuple[dict[str, Any], ...] = (),
     agent_metadata: dict[str, Any] | None = None,
-    promise_alignment: dict[str, str] | None = None,
     tone: str | None = None,
     language: str | None = None,
     viewer_takeaway: str | None = None,
@@ -31,34 +30,30 @@ def request_from_clip(
     if action not in {"generate", "import", "reuse_existing"}:
         action = "generate"
     resolved_takeaway = viewer_takeaway or clip.viewer_takeaway or clip.metadata.get("viewer_takeaway")
-    resolved_purpose = visual_purpose or clip.visual_purpose or clip.metadata.get("visual_purpose") or clip.metadata.get("clip_purpose")
+    resolved_purpose = (
+        visual_purpose
+        or clip.visual_purpose
+        or clip.metadata.get("visual_purpose")
+        or clip.metadata.get("clip_purpose")
+    )
     resolved_moment = visual_moment or clip.metadata.get("visual_moment")
     metadata = {
-        **clip.metadata,
         "stage": "visual",
-        "visual_source": "clip_plan",
         "clip_id": clip.clip_id,
-        "clip_kind": clip.kind,
         "narration": clip.narration,
-        "visual_brief": clip.visual_brief,
         "viewer_takeaway": resolved_takeaway,
         "visual_purpose": resolved_purpose,
         "visual_moment": resolved_moment,
-        "previous_clip_summary": previous_clip_summary,
-        "next_clip_summary": next_clip_summary,
-        "start_sec": clip.start_sec,
-        "end_sec": clip.end_sec,
+        "previous_clip": _neighbor_reference(previous_clip_summary),
+        "next_clip": _neighbor_reference(next_clip_summary),
+        "source_ids": tuple(str(item) for item in clip.metadata.get("source_ids") or ()),
+        "claim_ids": tuple(str(item) for item in clip.metadata.get("claim_ids") or ()),
         "motion_style": clip.motion_style,
-        "planned_asset_request_ids": clip.asset_request_ids,
         "cast": cast,
-        "visual_language": visual_language,
-        "visual_director_asset_action": action,
-        **({"promise_alignment": promise_alignment} if promise_alignment else {}),
     }
-    if scene is not None:
-        metadata.setdefault("scene_role", scene.role)
-    if agent_metadata:
-        metadata.update({key: value for key, value in agent_metadata.items() if key != "cast" or value})
+    if action != "generate":
+        metadata["asset_action"] = action
+    _merge_agent_metadata(metadata, agent_metadata)
     return AssetRequest(
         request_id=f"visual-{index:03d}",
         kind="video" if clip.kind in {"video", "broll"} else "image",
@@ -67,7 +62,9 @@ def request_from_clip(
         script_segment_id=clip.metadata.get("script_segment_id"),
         prompt=prompt,
         duration_sec=round(clip.duration_sec, 2),
-        style_tags=tuple(dict.fromkeys((*_style_tags(visual_language), *(item for item in (tone, language) if item))),),
+        style_tags=tuple(
+            dict.fromkeys((*_style_tags(visual_language), *(item for item in (tone, language) if item)))
+        ),
         character_ids=character_ids,
         metadata=metadata,
     )
@@ -80,3 +77,23 @@ def _style_tags(language: dict[str, Any]) -> tuple[str, ...]:
         if isinstance(value, str) and value.strip():
             values.append(value.strip())
     return tuple(values)
+
+
+def _neighbor_reference(summary: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not summary:
+        return None
+    return {
+        key: summary.get(key)
+        for key in ("clip_id", "scene_id", "scene_changed", "visual_purpose")
+        if summary.get(key) is not None
+    }
+
+
+def _merge_agent_metadata(metadata: dict[str, Any], agent_metadata: dict[str, Any] | None) -> None:
+    """Persist only the agent output needed to execute or diagnose this visual decision."""
+    if not agent_metadata:
+        return
+    for key in ("source_path", "visual_director_trace", "agent_diagnostics"):
+        value = agent_metadata.get(key)
+        if value is not None:
+            metadata[key] = value

@@ -227,7 +227,8 @@ def test_prompt_contains_click_contract_and_does_not_use_unrelated_source(
     assert "Unresolved click question: Will the first bite prove it is safe?" in prompt
     assert "Truthful evidence anchor:" in prompt
     assert "Controlled layout family: reaction_evidence" in prompt
-    assert "Do not render words" in prompt
+    assert "Render the exact thumbnail words in the artwork" in prompt
+    assert "FIRST BITE" in prompt
     assert request.metadata["source_asset_id"] is None
     assert request.metadata["reference_images"] == ()
     assert request.metadata["source_resolution_status"] == "missing_explicit_evidence"
@@ -253,7 +254,7 @@ def test_missing_visual_reviewer_warns_and_placeholder_is_high_risk(
 
 
 
-def test_compositor_applies_configured_type_and_transparent_graphic_layer(
+def test_compositor_preserves_model_rendered_type_and_does_not_add_text(
     tmp_path: Path, monkeypatch: object
 ) -> None:
     source = tmp_path / "source.png"
@@ -308,12 +309,11 @@ def test_compositor_applies_configured_type_and_transparent_graphic_layer(
         settings=ThumbnailSettings(),
     )
     command = " ".join(captured)
-    graphic = tmp_path / "final-graphics.png"
-    assert "font='Impact'" in command
-    assert "fontsize=84" in command
-    assert "x=w-text_w-64" in command
-    assert "filter_complex" in command
-    assert graphic.read_bytes().startswith(bytes.fromhex("89504e470d0a1a0a"))
+    assert "drawtext" not in command
+    assert "Impact" not in command
+    assert "FIRST BITE" not in command
+    assert "-vf" in command
+    assert not (tmp_path / "final-graphics.png").exists()
 def test_handoff_exports_variants_previews_report_and_offline_experiment(
     tmp_path: Path,
 ) -> None:

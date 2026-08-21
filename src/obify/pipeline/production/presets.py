@@ -149,7 +149,7 @@ def build_production_stages(
             if options.voiceover_provider is not None
             else VoiceoverStage(),
         ),
-        "timing": (TimingStage(), ClipPlanningStage(agents=options.agents)),
+        "timing": (TimingStage(), ClipPlanningStage()),
         "visual": (VisualStage(agents=options.agents),),
         "characters": (CharacterStage(provider=asset_provider),),
         "assets": (

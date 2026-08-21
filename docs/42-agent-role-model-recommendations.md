@@ -14,7 +14,9 @@ optional settings under `agents` or `models.creative`:
 - `request_timeout_sec`: per-request HTTP timeout, capped by `agents.timeout_sec`.
 - `max_output_tokens`: response budget from 256 to 65,536 tokens.
 - `max_retries`: recoverable result-read retry count from 0 to 3; the default is 1.
-- `prompt_cache`: enables Anthropic system-prompt caching; the default is `true`.
+- `prompt_cache`: enables shared-prefix prompt caching for every model-backed role.
+  It accepts legacy `true`/`false` values or `{enabled: true, ttl: 1h,
+  openai_retention: 24h}`. Anthropic uses `ttl`; OpenAI uses a 24-hour retention window.
 - `durable_requests`: `auto`, `true`, or `false`; `auto` uses durable OpenAI background requests and normal synchronous Anthropic Messages.
 - `poll_interval_sec`: provider result polling interval from 0.1 to 30 seconds; the default is 1.
 - `max_concurrent_requests`: shared per-provider request limit from 1 to 16; the default is 4.
@@ -35,8 +37,12 @@ still records provider request and message IDs when a response arrives.
 
 Agent SDK routing is not supported. Obify uses the providers' standard Python clients
 only as direct HTTP API transports. Each provider client is reused across roles and
-calls so its HTTP connection pool remains warm. OpenAI prompt caching is automatic;
-Anthropic receives an explicit cache breakpoint on the stable role instructions.
+calls so its HTTP connection pool remains warm. Anthropic receives an explicit one-hour
+cache breakpoint, while OpenAI receives a stable prompt-cache key with 24-hour retention.
+Both are applied after each role's stable instructions, task contract, constraints, and
+creative brief. The per-call context, such as a timed clip's narration and neighbors,
+remains uncached. Agent metadata records cache reads and writes so cost reports can show
+the result.
 
 Install the direct clients with `obify[models]` or `.[models]` from a source checkout.
 The old `agents` package extra remains only as an install-time compatibility alias; it

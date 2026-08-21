@@ -12,6 +12,7 @@ from obify.domain import AssetPlan, AssetRequest, CharacterCatalog, CharacterPro
 from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.contracts.state import PipelineState
 from obify.pipeline.stages.prepare.assets.providers import AssetProvider
+from obify.pipeline.stages.prepare.visuals.prompts import apply_prompt_style, compile_visual_language
 
 
 class CharacterStageError(ValueError):
@@ -32,9 +33,13 @@ class CharacterStage:
             context.project.root,
             context.settings.get("characters"),
         )
-        character_ids = _named_character_ids(state.assets.requests, configured)
+        visual_language = compile_visual_language(context.settings)
+        base_requests = tuple(
+            request for request in state.assets.requests if request.metadata.get("stage") != self.name
+        )
+        character_ids = _named_character_ids(base_requests, configured)
         profiles = _profiles_for_requests(
-            state.assets.requests, configured, character_ids, context.project.root
+            base_requests, configured, character_ids, context.project.root
         )
         reference_requests: list[AssetRequest] = []
         reference_request_ids: dict[str, str] = {}
@@ -48,7 +53,7 @@ class CharacterStage:
                 AssetRequest(
                     request_id=request_id,
                     kind="image",
-                    prompt=_reference_prompt(profile),
+                    prompt=_reference_prompt(profile, visual_language),
                     required=True,
                     purpose="character_reference",
                     character_ids=(profile.character_id,),
@@ -59,9 +64,9 @@ class CharacterStage:
                     },
                 )
             )
-        _validate_reference_capacity(self.provider, state.assets.requests, profiles)
+        _validate_reference_capacity(self.provider, base_requests, profiles)
         requests = _attach_references(
-            state.assets.requests,
+            base_requests,
             profiles,
             reference_request_ids,
         )
@@ -200,12 +205,13 @@ def _provider_capacity(provider: object) -> int | None:
     return int(value) if isinstance(value, int) and value >= 0 else None
 
 
-def _reference_prompt(profile: CharacterProfile) -> str:
-    return (
+def _reference_prompt(profile: CharacterProfile, visual_language: dict[str, Any]) -> str:
+    prompt = (
         "Create one neutral head-and-shoulders identity portrait for the same recurring character. "
-        "Use a clean pose, clear face, neutral background, and consistent cinematic illustration style. "
+        "Use a clean pose, clear face, neutral background, and a stable, reference-ready design. "
         f"Character: {profile.name}. Appearance: {profile.visual_description}."
     )
+    return apply_prompt_style(prompt, visual_language, include_human=True)
 
 
 def _cast_by_id(metadata: dict[str, Any]) -> dict[str, dict[str, Any]]:

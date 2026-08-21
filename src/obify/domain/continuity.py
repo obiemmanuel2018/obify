@@ -20,6 +20,7 @@ class CharacterProfile:
     scope: CharacterScope
     reference_image: str
     source: CharacterSource
+    aliases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -49,7 +49,7 @@ def agent_sound_design(
     agent_input = AgentInput(
         role="sound_director",
         creative_brief=creative_brief_for_role(context, state, "sound_director"),
-        task="Create a complete, voiceover-first sound design plan for the timed episode.",
+        task="Create a complete sound design plan for the timed episode.",
         context={
             "episode_id": context.episode_id,
             "title": episode.title,
@@ -69,11 +69,10 @@ def agent_sound_design(
             ) if state.voiceover_chunks is not None else (),
         },
         constraints=(
-            "voiceover clarity is always highest priority",
-            "create a music arc, ambience beds, and sparse SFX moments only where they help",
+            "support the narration, story, place, emotion, and rhythm without competing with them",
+            "choose among music, ambience, SFX, and silence according to the episode and supplied timeline",
             "music_beds must be instrumental score beds only: no vocals, no singing, no lyrics, no spoken words",
             "all timing must fit the provided scene timeline",
-            "prefer silence when sound would distract",
             "use target loudness and ducking metadata for later audio mix",
         ),
     )

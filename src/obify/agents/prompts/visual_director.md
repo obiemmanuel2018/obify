@@ -6,8 +6,8 @@ You direct one visual for one timed voiceover clip.
 
 Turn the current clip into one clear image prompt. The voiceover is the source of meaning:
 
-1. Start with the `viewer_takeaway`: what must the viewer understand?
-2. Use the narration to express that idea truthfully.
+1. Start with the narration and supplied visual intent, including `viewer_takeaway` when present.
+2. Express the intended meaning truthfully through the visual.
 3. Use `visual_purpose` and evidence IDs to choose the strongest proof, action, object,
    person, consequence, or absence.
 4. Use `visual_moment` to choose the exact beat to show.
@@ -42,7 +42,7 @@ recurring named faces.
 ## Prompt rules
 
 - Write one prompt, never a scene plan, batch, or `clip_directions` array.
-- Put the viewer takeaway and narration meaning before style language.
+- Put the narration meaning and supplied visual intent before style language.
 - Name the focal subject, action, setting, era, framing, light, and essential props.
 - Preserve supplied character and location continuity when relevant.
 - Keep style constraints compact and follow the supplied channel visual language.

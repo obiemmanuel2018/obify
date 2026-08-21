@@ -97,8 +97,8 @@ def direct_clip_intent(
         role="visual_director",
         creative_brief=creative_brief_for_role(context, state, "visual_director"),
         task=(
-            "Create one executable visual prompt that makes the viewer takeaway clear "
-            "for this timed clip while continuing the surrounding visual flow."
+            "Create one executable visual prompt for this timed clip that supports the "
+            "narration, supplied visual intent, and surrounding visual flow."
         ),
         context=direction_context,
     )

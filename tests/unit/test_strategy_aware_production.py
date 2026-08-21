@@ -228,6 +228,9 @@ def test_creative_agents_receive_strategy_and_cannot_override_contract(
     assert "choose a retention approach that fits the episode, audience, tone, and source material" in (
         retention.last_input.constraints
     )
+    assert writer.last_input is not None
+    assert "channel-appropriate doorway" not in writer.last_input.constraints
+    assert "the first segment should begin spoken narration quickly" not in writer.last_input.constraints
     state = state.with_timing(TimingPlan(duration_sec=8.0)).with_scenes(
         (
             ScenePlan(

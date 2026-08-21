@@ -147,9 +147,8 @@ class ModelRoleAgent:
 @lru_cache(maxsize=None)
 def instructions_for_role(role: AgentRole) -> str:
     base = (
-        f"You are Obify's {role}. "
-        "Never render files, mutate project state, or call external tools unless Obify explicitly passes them. "
-        "Produce creative intent for the deterministic pipeline. "
+        f"You are a professional {role.replace('_', ' ')}. "
+        "Provide the decision or direction your discipline owns; do not render files, mutate project state, or call external tools. "
         "When the provider gives you an output schema, treat that schema as the authority for shape and exact enum values. "
         "Use the role guidance for judgment, boundaries, and creative decisions.\n\n"
         "Authority order:\n"
@@ -414,7 +413,7 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             ),
             "source_rule": (
                 "Use only supplied record IDs and assign each record to at most one cluster. "
-                "Obify derives unclustered IDs from omitted records. Audience phrases must be exact source excerpts."
+                "Omitted records are treated as unclustered. Audience phrases must be exact source excerpts."
             ),
             "analysis_boundary": (
                 "Return an editorial taxonomy only. Do not calculate scores, ratios, rankings, "
@@ -443,8 +442,8 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "risks",
             ),
             "quality_bar": (
-                "Create a sharp audience promise, a first-15-seconds hook, and a story arc with tension, escalation, "
-                "truth boundaries, and payoff. Prefer specific, visual, source-aware direction over generic documentary language."
+                "Create a sharp audience promise, an opening contract, and a story arc with meaningful progression, "
+                "truth boundaries, and payoff. Prefer specific, visual, source-aware direction over generic language."
             ),
         }
     if role == "story_editor":
@@ -463,9 +462,8 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "title_card",
             ),
             "quality_bar": (
-                "Build a real reveal ladder. For an 8 minute episode, use roughly 6 to 10 beats: hook, setup, "
-                "evidence, contradiction, escalation, truth boundary, payoff. Every beat needs a visual anchor and a viewer question, "
-                "or tension. Do not plan music, SFX, detailed visual rendering, or render mechanics."
+                "Build an editorial structure that fits the material, audience, and duration. Every beat needs a visual anchor "
+                "and a clear editorial purpose or change. Do not plan music, SFX, detailed visual rendering, or render mechanics."
             ),
         }
     if role == "retention_director":
@@ -482,9 +480,8 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "non-empty array of {role, viewer_question, tension, transition_hook, devices}"
             ),
             "quality_bar": (
-                "Create a retention spine with direct viewer address where useful, reveal escalation, "
-                "sticky scene transitions, a clear YouTube opening hook, must-avoid patterns in notes, "
-                "and a satisfying closing reframe. Do not write the final script or production metadata."
+                "Create an episode-specific retention spine with an earned opening, meaningful progression, and a closing "
+                "that delivers the promised value. Do not write the final script or production metadata."
             ),
         }
     if role == "scene_writer":
@@ -502,8 +499,8 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "duration_rule": "write enough narration and scene turns to fit target_duration_sec within about 15 percent",
             "quality_bar": (
                 "Write a clean YouTube-first spoken script with simple visual ideas, not production metadata. "
-                "Start with narration quickly unless explicitly asked otherwise. Keep uncertainty honest when sources are missing. "
-                "Create a strong opening, varied scene rhythm, and enough substance for the requested runtime."
+                "Choose an opening form that fits the supplied structure and source material. Keep uncertainty honest when sources "
+                "are missing, and provide enough substance for the requested runtime."
             ),
         }
     if role == "voice_director":
@@ -529,7 +526,7 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "never return a batch, clip_directions array, or scene plan."
             ),
             "narration_led_rule": (
-                "Make viewer_takeaway the clearest thing the image communicates, grounded in the narration. "
+                "Ground the image in the narration and supplied visual intent, including viewer_takeaway when present. "
                 "Use visual_purpose and supplied evidence/source IDs to choose the strongest truthful subject, "
                 "action, object, person, or consequence."
             ),
@@ -574,7 +571,7 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "For fal, return prompt, optional negative_prompt, optional options, and a short reason. "
                 "Do not return camera, provider_params, action_constraints, continuity_notes, or motion_intent."
             ),
-            "duration_rule": "Do not invent duration. Obify supplies clip timing and the renderer fits motion to it.",
+            "duration_rule": "Do not invent duration. Clip timing is supplied and the renderer fits motion to it.",
             "quality_bar": (
                 "Motion should feel intentional and cinematic without hallucinating new story facts, readable text, "
                 "extra limbs, distorted hands, or distracting action. Prefer subtle documentary motion over random movement."
@@ -586,7 +583,7 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             "music_beds": "array of {prompt, mood}",
             "ambience_beds": "array of {prompt, scene_id, mood}",
             "sfx_moments": "array of {prompt, scene_id, time_hint, anchor_text, duration_sec, mood}",
-            "rule": "voiceover clarity is always highest priority; use silence when sound would distract.",
+            "rule": "Keep narration intelligible and use silence when sound would distract.",
         }
     if role == "quality_reviewer":
         return {
@@ -650,8 +647,7 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             ),
             "description_boundary": (
                 "Return only public opening/body copy in description. Do not include Chapters, Sources, Links, "
-                "hashtags, subscribe CTAs, upload checklist language, or other metadata sections; Obify appends "
-                "those sections exactly once in the final upload description."
+                "hashtags, subscribe CTAs, upload checklist language, or other metadata sections unless the schema requests them."
             ),
             "quality_bar": (
                 "Package the finished episode with a truthful click promise, a strong first two description lines, "

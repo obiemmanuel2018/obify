@@ -32,11 +32,11 @@ from obify.intelligence.market.analysis.creative_strategy import (
 from obify.intelligence.market.analysis.decision_store import write_market_opportunity_decision
 from obify.intelligence.market.analysis.evidence_store import write_market_evidence_map
 from obify.intelligence.strategy.recommendation_queue import write_next_video_queue
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.stages.plan.channel_strategy_stage import ChannelStrategyStage
-from obify.pipeline.stages.plan.research_stage import BriefResearchStage
-from obify.pipeline.state import PipelineState
-from obify.pipeline.strategy_handoff import (
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.stages.plan.strategy.channel_strategy_stage import ChannelStrategyStage
+from obify.pipeline.stages.plan.research.research_stage import BriefResearchStage
+from obify.pipeline.contracts.state import PipelineState
+from obify.pipeline.stages.plan.strategy.handoff import (
     apply_strategy_to_production_brief,
     episode_strategy_payload,
     strategy_handoff_metadata,

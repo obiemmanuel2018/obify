@@ -3,9 +3,9 @@ from __future__ import annotations
 from typing import Any
 
 from obify.domain import ReviewFinding
-from obify.pipeline.creative_brief import promise_alignment_payload
-from obify.pipeline.state import PipelineState
-from obify.pipeline.strategy_handoff import episode_strategy_from_state
+from obify.pipeline.shared.creative_brief import promise_alignment_payload
+from obify.pipeline.contracts.state import PipelineState
+from obify.pipeline.stages.plan.strategy.handoff import episode_strategy_from_state
 
 
 def build_promise_review(state: PipelineState) -> dict[str, Any]:

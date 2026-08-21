@@ -4,10 +4,10 @@ from pathlib import Path
 
 from obify.domain import ProductionBrief, ResearchClaim, ResearchDossier, ResearchSource
 from obify.domain.script import ScriptPlan, ScriptSegment
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.stages.plan.evidence_binder_stage import EvidenceBinderStage
-from obify.pipeline.stages.plan.plan_quality_stage import build_plan_quality_report
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.stages.plan.validation.evidence_binder_stage import EvidenceBinderStage
+from obify.pipeline.stages.plan.validation.plan_quality_stage import build_plan_quality_report
+from obify.pipeline.contracts.state import PipelineState
 from obify.quality.evidence_binder import build_evidence_binder_report
 from obify.quality.requirement_coverage import build_research_to_script_requirement_report
 from obify.quality.source_grounding import build_source_grounding_report

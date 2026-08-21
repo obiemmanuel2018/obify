@@ -5,7 +5,7 @@ from threading import Lock
 
 import pytest
 
-from obify.pipeline.stages.prepare import motion_stage
+from obify.pipeline.stages.prepare.motion import motion_stage
 
 
 def test_motion_batch_scheduler_stops_submitting_after_failure(

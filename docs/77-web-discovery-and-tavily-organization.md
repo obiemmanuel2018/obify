@@ -52,8 +52,8 @@ obify discover use the-currency-gap 1 --episode hidden-transfer-costs
 New code should use:
 
 ```python
-from obify.discovery.topics.tavily import TavilyTopicDiscoveryProvider
+from obify.intelligence.strategy.discovery.tavily import TavilyTopicDiscoveryProvider
 from obify.research.providers.tavily import TavilyResearchProvider
 ```
 
-The old `obify.discovery.providers.tavily` and `obify.research.tavily` paths re-export the canonical classes for existing integrations. They contain no provider logic.
+Discovery contracts and the Tavily topic provider live under `obify.intelligence.strategy.discovery`; this keeps web idea discovery with the strategy features that consume it.

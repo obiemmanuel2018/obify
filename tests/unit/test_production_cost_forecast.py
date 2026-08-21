@@ -4,9 +4,9 @@ from pathlib import Path
 
 from obify.domain import EpisodePlan, PublishPackage, SceneBeat, ScenePlan, ThumbnailConcept
 from obify.domain.script import ScriptPlan, ScriptSegment
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.stages.plan.production_gate_stage import ProductionGateStage
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.stages.plan.validation.production_gate_stage import ProductionGateStage
+from obify.pipeline.contracts.state import PipelineState
 from obify.quality.production_gate import GATE_ARTIFACT
 from obify.quality.production_cost import build_production_cost_forecast
 

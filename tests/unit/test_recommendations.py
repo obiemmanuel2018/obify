@@ -22,8 +22,8 @@ from obify.intelligence import (
     select_next_video_opportunity,
     write_next_video_queue,
 )
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.contracts.state import PipelineState
 from obify.pipeline.stages import ChannelStrategyStage
 from obify.intelligence.strategy.recommendation_service import build_channel_recommendations
 from obify.storage import ChannelRef

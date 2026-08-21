@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from obify.pipeline.graph import PRODUCTION_STAGE_SPECS
+from obify.pipeline.contracts.graph import PRODUCTION_STAGE_SPECS
 
 
 @dataclass(frozen=True)
@@ -151,23 +151,11 @@ STAGE_PROGRESS_COPY: dict[str, StageProgressCopy] = {
         "Preparation",
         "directing visual scene batches and clip prompts",
     ),
-    "character_planning": StageProgressCopy(
-        "Character Planning",
-        "extracting character continuity needs",
+    "characters": StageProgressCopy(
+        "Characters",
+        "creating reusable references for named characters",
         "Preparation",
-        "extracting character continuity needs",
-    ),
-    "character_reference": StageProgressCopy(
-        "Character References",
-        "creating or reusing character reference sets",
-        "Preparation",
-        "creating or reusing character reference sets",
-    ),
-    "continuity": StageProgressCopy(
-        "Continuity",
-        "binding references to visual requests",
-        "Preparation",
-        "binding character references to visual requests",
+        "attaching character references to visual shots",
     ),
     "sound": StageProgressCopy(
         "Sound Director",

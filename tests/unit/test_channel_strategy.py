@@ -8,9 +8,9 @@ import yaml
 from obify.app.cli.commands import _v2_project_settings
 from obify.domain import ChannelStrategy, EpisodeStrategyBrief, TopicOpportunity
 from obify.intelligence import ChannelStrategyValidationError, load_channel_memory
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.presets import ProductionPipelineOptions, build_production_stages
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.production.presets import ProductionPipelineOptions, build_production_stages
+from obify.pipeline.contracts.state import PipelineState
 from obify.pipeline.stages import ChannelStrategyStage
 from obify.storage import ChannelPathError, ChannelRef
 

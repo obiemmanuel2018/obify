@@ -5,8 +5,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.contracts.state import PipelineState
 from obify.quality.opportunity_release import build_opportunity_release_report
 from obify.research import research_validation_issues
 

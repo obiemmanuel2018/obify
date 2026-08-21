@@ -14,8 +14,8 @@ from obify.agents.compliance import (
 )
 from obify.app.projects import load_project_config
 from obify.domain import EpisodePlan, ScriptPlan, ScriptSegment
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.contracts.state import PipelineState
 from obify.quality.script_quality import build_script_quality_report
 
 

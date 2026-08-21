@@ -6,9 +6,9 @@ from typing import Any
 
 from obify.agents import AgentInput, AgentMedia, AgentRegistry, validated_intent
 from obify.domain import PackagingCandidate, PublishPackage, ThumbnailArtDirection, ThumbnailConcept
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.creative_brief import creative_brief_for_role
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.shared.creative_brief import creative_brief_for_role
+from obify.pipeline.contracts.state import PipelineState
 
 PACKAGING_IDEA_COUNT = 12
 PACKAGING_FINALIST_COUNT = 3

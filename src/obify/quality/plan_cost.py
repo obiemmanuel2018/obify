@@ -3,8 +3,8 @@ from __future__ import annotations
 from dataclasses import asdict, is_dataclass
 from typing import Any
 
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.contracts.state import PipelineState
 
 
 PLAN_COST_KIND = "obify.v2.plan_cost_report"

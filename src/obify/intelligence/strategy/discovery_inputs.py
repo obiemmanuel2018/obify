@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from obify.discovery import DiscoveryIdea, DiscoveryResult
+from obify.intelligence.strategy.discovery import DiscoveryIdea, DiscoveryResult
 from obify.storage import ChannelRef
 
 

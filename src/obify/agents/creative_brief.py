@@ -80,13 +80,6 @@ _CHANNEL_KEYS_BY_ROLE: dict[AgentRole, tuple[str, ...]] = {
         "exclusions",
         "visual_principles",
     ),
-    "character_director": (
-        "channel_id",
-        "promise",
-        "target_audience",
-        "exclusions",
-        "visual_principles",
-    ),
     "motion_director": (
         "channel_id",
         "promise",
@@ -133,7 +126,6 @@ _FULL_EPISODE_ROLES = {
 }
 _FULL_STRATEGY_ROLES = _FULL_EPISODE_ROLES | {
     "visual_director",
-    "character_director",
     "motion_director",
     "sound_director",
     "voice_director",
@@ -141,14 +133,6 @@ _FULL_STRATEGY_ROLES = _FULL_EPISODE_ROLES | {
 _UTILITY_EPISODE_KEYS: dict[AgentRole, tuple[str, ...]] = {
     "voice_director": ("title", "input_direction", "input_reference", "audience", "tone", "language"),
     "visual_director": (
-        "title",
-        "input_direction",
-        "input_reference",
-        "audience",
-        "tone",
-        "visual_identity",
-    ),
-    "character_director": (
         "title",
         "input_direction",
         "input_reference",

@@ -521,29 +521,31 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
         }
     if role == "visual_director":
         return {
-            "required_intent_fields": ("prompt or clip_directions",),
+            "required_intent_fields": ("prompt",),
             "asset_action": {"type": "string", "enum": ("reuse_existing", "import", "generate")},
-            "clip_directions": (
-                "optional array for batched scene direction; each item is "
-                "{clip_id, prompt, visible_character_ids, cast, asset_action, source_path}"
+            "optional_fields": ("source_path", "visible_character_ids", "cast"),
+            "single_clip_rule": (
+                "The context describes exactly one timed clip. Return exactly one executable visual prompt; "
+                "never return a batch, clip_directions array, or scene plan."
             ),
-            "optional_fields": ("source_path",),
+            "narration_led_rule": (
+                "Make viewer_takeaway the clearest thing the image communicates, grounded in the narration. "
+                "Use visual_purpose and supplied evidence/source IDs to choose the strongest truthful subject, "
+                "action, object, person, or consequence."
+            ),
+            "continuity_rule": (
+                "Use previous_clip and next_clip summaries to preserve character/location continuity while "
+                "changing shot intent; a scene boundary is a transition, not a continuation."
+            ),
             "casting_rule": (
-                "Treat the character catalog as available cast, never mandatory cast. Return "
-                "visible_character_ids and typed cast for every clip direction; empty lists mean no person "
-                "or ensemble is visible. Cast members include entity_id, entity_type, prominence, "
-                "face_visibility, continuity_mode, look_id, and moment_id. Anonymous groups are ensembles."
-            ),
-            "batch_rule": "when context.clips is supplied, return clip_directions with one item for each supplied clip_id",
-            "clip_rhythm_rule": (
-                "Use visual_beat_role, visual_beat_reason, clip_purpose, visual_moment, and narration_anchor "
-                "to make every clip visually distinct while preserving scene continuity."
+                "Treat the character catalog as available cast, never mandatory cast. Return visible_character_ids "
+                "and typed cast when people or ensembles are visible; empty lists mean no person is visible."
             ),
             "prompt_hygiene_rule": (
                 "Use compact style anchors, one hero subject, and two to four supporting props. "
                 "For illustrated identities, do not use photo, photographic, photorealistic, or photorealism "
-                "as positive style language. Any documents, maps, calendars, apps, receipts, or screens "
-                "must be blank, abstract, or unreadable unless legible source text is explicitly required."
+                "as positive style language. Documents, maps, calendars, apps, receipts, or screens must be "
+                "blank, abstract, or unreadable unless legible source text is explicitly required."
             ),
             "decision_rule": "reuse/import only when a concrete source_path is already available; otherwise choose generate",
         }

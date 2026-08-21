@@ -3,8 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.contracts.state import PipelineState
 
 
 FORECAST_ARTIFACT = "production_cost_forecast"
@@ -141,12 +141,11 @@ def _component_specs(
         if state.visual_plan is not None and state.visual_plan.shots
         else image_beats
     )
-    production_anchors = (
-        len(state.visual_plan.anchors.anchors)
-        if state.visual_plan is not None
-        else 0
+    character_references = sum(
+        request.purpose == "character_reference"
+        for request in (state.assets.requests if state.assets is not None else ())
     )
-    image_requests = planned_image_shots + production_anchors + thumbnails
+    image_requests = planned_image_shots + character_references + thumbnails
     scene_count = len(state.scenes)
     generation = _mapping(settings.get("generation"))
 
@@ -178,7 +177,7 @@ def _component_specs(
                 "per_generation_usd",
                 float(image_requests),
                 float(image_requests * repair_multiplier),
-                f"{planned_image_shots} planned still shots, {production_anchors} character/look/location/prop anchors, and {thumbnails} thumbnail candidates.",
+                f"{planned_image_shots} planned still shots, {character_references} character references, and {thumbnails} thumbnail candidates.",
             )
         )
     if _enabled(motion, default=True) and image_beats:

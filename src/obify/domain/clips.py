@@ -47,6 +47,8 @@ class Clip:
     kind: ClipKind = "image"
     narration: str | None = None
     visual_brief: str | None = None
+    viewer_takeaway: str | None = None
+    visual_purpose: str | None = None
     character_ids: tuple[str, ...] = ()
     motion_style: str | None = None
     asset_request_ids: tuple[str, ...] = ()

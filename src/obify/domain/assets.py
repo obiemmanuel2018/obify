@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 AssetKind = Literal["voiceover", "image", "video", "music", "sfx", "subtitle", "data"]
 AssetStatus = Literal["requested", "generated", "selected", "failed"]
+AssetPurpose = Literal["shot", "character_reference"]
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,11 @@ class AssetRequest:
     script_segment_id: str | None = None
     style_tags: tuple[str, ...] = ()
     required: bool = True
+    purpose: AssetPurpose = "shot"
+    character_ids: tuple[str, ...] = ()
+    reference_images: tuple[str, ...] = ()
+    depends_on_request_ids: tuple[str, ...] = ()
+    output_path: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
 

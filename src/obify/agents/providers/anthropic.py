@@ -328,8 +328,6 @@ class AnthropicMessagesClient:
 
 
 def _anthropic_schema(schema: dict[str, Any], *, role: AgentRole | None = None) -> dict[str, Any]:
-    if role == "visual_director" and _is_visual_director_scene_schema(schema):
-        return _visual_director_scene_anthropic_schema()
     if role == "scene_writer" and _is_scene_writer_schema(schema):
         return _scene_writer_anthropic_schema()
     if role == "publisher" and _is_publisher_schema(schema):
@@ -354,101 +352,6 @@ def _is_publisher_schema(schema: dict[str, Any]) -> bool:
     defs = schema.get("$defs")
     return isinstance(defs, dict) and "PublisherIntentOutput" in defs
 
-
-def _is_visual_director_scene_schema(schema: dict[str, Any]) -> bool:
-    defs = schema.get("$defs")
-    return isinstance(defs, dict) and "VisualDirectorSceneIntentOutput" in defs
-
-
-def _visual_director_scene_anthropic_schema() -> dict[str, Any]:
-    """Flatten the scene contract to avoid Anthropic's schema-complexity rejection."""
-
-    string = {"type": "string"}
-    string_array = {"type": "array", "items": string}
-    cast_member = {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {
-            "entity_id": string,
-            "entity_type": {
-                "type": "string",
-                "enum": [
-                    "named_identity",
-                    "recurring_role",
-                    "anonymous_ensemble",
-                    "generic_extra",
-                ],
-            },
-            "prominence": {
-                "type": "string",
-                "enum": ["primary", "secondary", "background"],
-            },
-            "face_visibility": {
-                "type": "string",
-                "enum": ["clear", "partial", "hidden", "none", "unknown"],
-            },
-            "continuity_mode": {
-                "type": "string",
-                "enum": ["required", "preferred", "off"],
-            },
-            "look_id": string,
-            "moment_id": string,
-            "state_tags": string_array,
-            "held_props": string_array,
-        },
-        "required": [
-            "entity_id",
-            "entity_type",
-            "prominence",
-            "face_visibility",
-            "continuity_mode",
-            "look_id",
-            "moment_id",
-            "state_tags",
-            "held_props",
-        ],
-    }
-    clip_direction = {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {
-            "clip_id": string,
-            "prompt": string,
-            "visible_character_ids": string_array,
-            "cast": {"type": "array", "items": cast_member},
-            "asset_action": {
-                "type": "string",
-                "enum": ["reuse_existing", "import", "generate"],
-            },
-            "source_path": string,
-        },
-        "required": [
-            "clip_id",
-            "prompt",
-            "visible_character_ids",
-            "cast",
-            "asset_action",
-            "source_path",
-        ],
-    }
-    intent = {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {
-            "clip_directions": {
-                "type": "array",
-                "items": clip_direction,
-                "minItems": 1,
-            }
-        },
-        "required": ["clip_directions"],
-    }
-    return {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {"intent": intent},
-        "required": ["intent"],
-    }
 
 
 def _scene_writer_anthropic_schema() -> dict[str, Any]:

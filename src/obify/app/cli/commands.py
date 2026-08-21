@@ -55,6 +55,8 @@ from obify.app.cli.root import project_settings
 from obify.app.cli.root import cli
 from obify.app.projects import load_project_config
 from obify.domain import (
+    Clip,
+    ClipPlan,
     EpisodePlan,
     ReviewFinding,
     SceneBeat,
@@ -62,29 +64,33 @@ from obify.domain import (
     TimingCue,
     TimingPlan,
 )
-from obify.discovery import TavilyDiscoveryError, TavilyTopicDiscoveryProvider
-from obify.pipeline import (
-    PipelineContext,
-    PipelineOrchestrator,
-    PipelineRehydrationError,
-    PipelineState,
-    PipelineStatePersistence,
+from obify.intelligence.strategy.discovery import TavilyDiscoveryError, TavilyTopicDiscoveryProvider
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.contracts.state import PipelineState
+from obify.pipeline.production.presets import (
     ProductionPipelineOptions,
     build_production_stages,
-    execute_resume_next_stage,
-    execute_resume_until_stop,
-    load_resume_snapshot,
-    load_state_from_plans,
-    plan_resume_dry_run,
     production_stage_by_name,
-    resume_option_flags_for_stage,
     run_production_pipeline,
 )
-from obify.pipeline.graph import (
+from obify.pipeline.runtime.orchestrator import PipelineOrchestrator
+from obify.pipeline.runtime.persistence import (
+    PipelineRehydrationError,
+    PipelineStatePersistence,
+    load_resume_snapshot,
+    load_state_from_plans,
+)
+from obify.pipeline.runtime.resume import (
+    execute_resume_next_stage,
+    execute_resume_until_stop,
+    plan_resume_dry_run,
+    resume_option_flags_for_stage,
+)
+from obify.pipeline.contracts.graph import (
     PRODUCTION_STAGE_ORDER,
     stage_is_complete,
 )
-from obify.pipeline.progress import create_cli_progress_reporter
+from obify.pipeline.observability.progress import create_cli_progress_reporter
 from obify.pipeline.stages import (
     AssetDecisionStage,
     EditorialStage,
@@ -3425,7 +3431,6 @@ def _channel_config(
                 "scene_writer": True,
                 "voice_director": True,
                 "visual_director": True,
-                "character_director": True,
                 "motion_director": True,
                 "sound_director": True,
                 "quality_reviewer": False,
@@ -4909,7 +4914,9 @@ def _run_agent_acceptance_probe(
             SceneStage(),
         ]
     ).run(context)
-    state = state.with_timing(_agent_acceptance_timing_plan(state))
+    state = state.with_timing(_agent_acceptance_timing_plan(state)).with_clips(
+        _acceptance_clips_from_scenes(state.scenes)
+    )
     state = PipelineOrchestrator([VisualStage(agents=registry), AssetDecisionStage()]).run(
         context, state
     )
@@ -5133,6 +5140,20 @@ def _run_visual_director_acceptance_probe(
             source="estimate",
             metadata={"source": "visual_agent_acceptance"},
         ),
+        clips=ClipPlan(
+            clips=(
+                Clip(
+                    clip_id="beat-001",
+                    scene_id="scene-001",
+                    start_sec=0.0,
+                    end_sec=5.0,
+                    narration="Elijah waits beside the dry brook as the water disappears.",
+                    visual_brief="Elijah beside a cracked dry brook in ancient Israel.",
+                    character_ids=("elijah",),
+                ),
+            ),
+            source="acceptance_probe",
+        ),
     )
     result = PipelineOrchestrator([VisualStage(agents=registry), AssetDecisionStage()]).run(
         context, state
@@ -5168,6 +5189,28 @@ def _run_visual_director_acceptance_probe(
         f"  first_prompt: {request.prompt}",
         f"  asset_decisions: {len(result.asset_decisions.decisions) if result.asset_decisions is not None else 0}",
     )
+
+
+def _acceptance_clips_from_scenes(scenes: tuple[ScenePlan, ...]) -> ClipPlan:
+    clips: list[Clip] = []
+    for scene in scenes:
+        for beat in scene.beats:
+            start = float(beat.start_sec or 0.0)
+            end = float(beat.end_sec or start + 1.0)
+            clips.append(
+                Clip(
+                    clip_id=beat.beat_id,
+                    scene_id=scene.scene_id,
+                    start_sec=start,
+                    end_sec=end,
+                    kind=beat.kind if beat.kind in {"image", "video", "broll", "graphic"} else "image",
+                    narration=scene.narration,
+                    visual_brief=beat.description,
+                    character_ids=tuple(beat.metadata.get("character_ids") or ()),
+                    metadata=dict(beat.metadata),
+                )
+            )
+    return ClipPlan(clips=tuple(clips), source="acceptance_probe")
 
 
 def _agent_acceptance_research_dossier() -> dict:
@@ -5455,7 +5498,6 @@ _DEFAULT_ROLE_MAX_OUTPUT_TOKENS = {
     "market_researcher": 8_192,
     "opportunity_strategist": 8_192,
     "visual_director": 8_192,
-    "character_director": 8_192,
     "producer": 6_144,
     "story_editor": 6_144,
     "retention_director": 6_144,
@@ -5974,8 +6016,8 @@ def _invalidate_downstream_state(
         changes["clips"] = None
     if first_index <= stage_index["visual"]:
         changes.update(visual_plan=None, assets=None)
-    if first_index <= stage_index["character_continuity"]:
-        changes.update(character_plan=None, continuity=None)
+    if first_index <= stage_index["characters"]:
+        changes.update(characters=None)
     if first_index <= stage_index["assets"]:
         changes["asset_decisions"] = None
         if state.assets is not None and "assets" not in changes:
@@ -7254,7 +7296,7 @@ def _missing_expected_plan_names(snapshot) -> tuple[str, ...]:
         "clip_planning": "clip-plan.json",
         "visual": "visual-plan.json",
         "visual_plan": "visual-plan.json",
-        "continuity": "continuity-plan.json",
+        "characters": "character-catalog.json",
         "sound": "asset-plan.json",
         "asset_decisions": "asset-decision-plan.json",
         "assets": "asset-plan.json",

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from obify.domain import AssetRef, AssetRequest, PublishPackage, ThumbnailCandidate, ThumbnailConcept, UploadChecklistItem
-from obify.pipeline.context import PipelineContext
+from obify.pipeline.contracts.context import PipelineContext
 from obify.quality.packaging import finalize_rendered_packaging, packaging_candidate_for_concept
 
 

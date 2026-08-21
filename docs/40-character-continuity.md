@@ -1,49 +1,39 @@
-# Character Continuity
+# Character references
 
-Character continuity is a deterministic production-anchor and identity-binding contract. It is separate from semantic image review.
-
-The default prepare flow is:
+Obify has one minimal character prepare stage:
 
 ```text
-visual → character_continuity → assets
+visual requests → character profiles → reference requests → shot attachment → assets
 ```
 
-The visual plan decides which identities, looks, recurring/story-critical locations, and hero/evidence props each shot needs. `character_continuity` creates missing anchors, technically validates them, and binds them to visual requests before ordinary shot generation.
+Only visible named characters are managed. Generic extras and anonymous groups remain
+prompt-only and do not receive identity references.
 
-## Balanced anchor packs
+## Profiles
 
-- A recurring or high-lock primary character receives a portrait, three-quarter view, and full-body reference.
-- A one-off managed character receives a portrait and three-quarter view.
-- Every active `look_id` receives one wardrobe/look reference derived from the character's base portrait.
-- Recurring or story-critical locations receive a canonical establishing reference.
-- Recurring, hero, or evidence props receive a canonical object reference.
-- Anonymous extras and crowds remain prompt-controlled and receive no identity anchor.
+Profiles are configured under `characters.channel` or `characters.episode`:
 
-Character references are generated sequentially. The portrait is created first; additional views and looks use that portrait as a required identity reference.
+```yaml
+characters:
+  channel:
+    host:
+      name: Host
+      visual_description: "Warm, expressive illustrated presenter..."
+      reference_image: assets/characters/host/reference.png # optional
+  episode:
+    witness:
+      name: Witness
+      visual_description: "Middle-aged market trader in..."
+```
 
-## Technical readiness
+An omitted `reference_image` creates one deterministic generated-reference request. An
+explicit path is authoritative: if it is missing or invalid, preparation stops with an
+actionable error.
 
-A generated anchor becomes `ready` when the provider succeeds, the file exists and is non-empty, it decodes as JPEG/PNG/WebP, it meets the minimum dimensions, and its fingerprint, revision, provider, model when available, and provenance are persisted.
+## Shot attachment
 
-There is no semantic candidate approval. The first technically valid result becomes canonical.
-
-## Ordered shot binding
-
-For each shot, Obify binds references in this order:
-
-1. one identity reference per managed visible character;
-2. each active look reference;
-3. the required location anchor;
-4. required hero/evidence prop anchors.
-
-Providers must report `required_reference_images_delivered`. A required reference may not be silently dropped. If a shot needs more references than the provider supports, prepare stops with an instruction to split or reframe the shot.
-
-## Binding-only proof
-
-`continuity-proof.json` uses `verification_mode: binding_only`. It is ready only when every managed character/look and required location/prop anchor is valid, every shot card has a matching request, every required anchor was delivered for generated shots, and every generated shot file passes technical media checks.
-
-## Delete to regenerate
-
-Deleting or corrupting one anchor marks it stale, increments that anchor's revision, generates a technically valid replacement, rebinds dependent requests, invalidates only dependent shot assets, and clears downstream motion, render, assembly, review, and approval state. Other valid views and anchors are reused.
-
-Deleting a generated shot similarly causes asset regeneration and downstream invalidation.
+Each character-bearing `AssetRequest` contains typed `character_ids`, `reference_images`,
+and `depends_on_request_ids`. Generated references are ordinary image requests, so they
+are priced, approved, generated, persisted, and resumed through the normal asset workflow.
+Dependent shots cannot generate until their reference output exists. The selected provider's
+reference capacity is checked before any provider call.

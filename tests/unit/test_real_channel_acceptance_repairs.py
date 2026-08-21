@@ -17,11 +17,11 @@ from obify.domain import (
     ThumbnailConcept,
 )
 from obify.domain.script import ScriptPlan, ScriptSegment
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.persistence import PipelineStatePersistence, load_state_from_plans
-from obify.pipeline.stages.plan.upload_package_stage import UploadPackageStage
-from obify.pipeline.state import PipelineState
-from obify.pipeline.strategy_handoff import strategy_handoff_metadata
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.runtime.persistence import PipelineStatePersistence, load_state_from_plans
+from obify.pipeline.stages.plan.packaging.upload_package_stage import UploadPackageStage
+from obify.pipeline.contracts.state import PipelineState
+from obify.pipeline.stages.plan.strategy.handoff import strategy_handoff_metadata
 from obify.quality.opportunity_release import build_opportunity_release_report
 from obify.quality.publisher import _supplemental_thumbnail_concepts
 from obify.quality.packaging_promise import build_packaging_to_promise_report

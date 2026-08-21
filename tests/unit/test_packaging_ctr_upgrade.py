@@ -11,9 +11,9 @@ from obify.domain import (
     ThumbnailArtDirection,
     ThumbnailConcept,
 )
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.persistence import PipelineStatePersistence, load_state_from_plans
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.runtime.persistence import PipelineStatePersistence, load_state_from_plans
+from obify.pipeline.contracts.state import PipelineState
 from obify.quality.packaging import build_packaging_candidates, review_rendered_packaging
 from obify.quality.publisher import write_publish_handoff
 from obify.quality.thumbnails import (

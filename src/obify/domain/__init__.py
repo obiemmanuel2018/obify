@@ -18,19 +18,7 @@ from obify.domain.channel_memory import (
     TopicMapStatus,
 )
 from obify.domain.clips import Clip, ClipPlan, VoiceoverAlignment, VoiceoverAlignmentSegment
-from obify.domain.continuity import (
-    CharacterAppearance,
-    CharacterIdentitySpec,
-    CharacterLook,
-    CharacterPlan,
-    CharacterProfile,
-    CharacterReference,
-    CharacterRegistry,
-    CharacterReferenceSet,
-    ContinuityBinding,
-    ContinuityPlan,
-    EnsembleProfile,
-)
+from obify.domain.continuity import CharacterCatalog, CharacterProfile
 from obify.domain.decisions import AssetDecision, AssetDecisionPlan
 from obify.domain.editorial import EditorialBeat, EditorialPlan
 from obify.domain.experiments import (
@@ -145,8 +133,6 @@ from obify.domain.voiceover import (
 )
 from obify.domain.visual import (
     EpisodeVisualBible,
-    ProductionAnchor,
-    ProductionAnchorPlan,
     SceneVisualPlan,
     ShotCard,
     VisualPlan,
@@ -169,19 +155,12 @@ __all__ = [
     "AssetPlan",
     "AssetRef",
     "AssetRequest",
+    "CharacterCatalog",
+    "CharacterCatalog",
     "CharacterProfile",
-    "CharacterAppearance",
-    "CharacterIdentitySpec",
-    "CharacterLook",
-    "CharacterPlan",
-    "CharacterReference",
     "Clip",
     "ClipPlan",
-    "CharacterRegistry",
-    "CharacterReferenceSet",
     "ChannelStrategy",
-    "ContinuityBinding",
-    "ContinuityPlan",
     "CreativeExperiment",
     "CreativeVariant",
     "ExperimentCollection",
@@ -218,7 +197,6 @@ __all__ = [
     "EditorialBeat",
     "EditorialPlan",
     "EpisodePlan",
-    "EnsembleProfile",
     "EpisodePostmortem",
     "EvidenceRecord",
     "EpisodeStrategyBrief",
@@ -297,8 +275,6 @@ __all__ = [
     "VoiceoverPlan",
     "VideoPerformanceSnapshot",
     "EpisodeVisualBible",
-    "ProductionAnchor",
-    "ProductionAnchorPlan",
     "SceneVisualPlan",
     "ShotCard",
     "VisualPlan",

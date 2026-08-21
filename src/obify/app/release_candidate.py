@@ -7,8 +7,8 @@ from typing import Any, Literal
 
 from obify.app.production import GenerationPolicyError, load_generation_policy, load_readiness_policy
 from obify.app.projects import load_project_config
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.persistence import load_state_from_plans
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.runtime.persistence import load_state_from_plans
 from obify.quality.acceptance import build_production_acceptance_matrix
 from obify.quality.fixtures import PublishFixtureName, create_publish_profile_fixture
 

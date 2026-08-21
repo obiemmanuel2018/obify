@@ -6,8 +6,10 @@ from typing import Any
 import yaml
 
 from obify.domain import ResearchDossier
-from obify.pipeline import PipelineContext, PipelineRehydrationError, PipelineState
-from obify.pipeline.persistence import PipelineStatePersistence, load_state_from_plans
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.contracts.state import PipelineState
+from obify.pipeline.runtime.persistence import PipelineRehydrationError
+from obify.pipeline.runtime.persistence import PipelineStatePersistence, load_state_from_plans
 from obify.research import (
     normalize_research_dossier,
     research_dossier_from_mapping,

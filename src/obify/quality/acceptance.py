@@ -2,15 +2,14 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.presets import ProductionPipelineOptions, production_stage_by_name
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.production.presets import ProductionPipelineOptions, production_stage_by_name
+from obify.pipeline.contracts.state import PipelineState
 from obify.quality.approval import (
     ReadinessProfileName,
     build_publish_readiness_report,
     readiness_policy_for_profile,
 )
-from obify.quality.continuity_proof import build_continuity_proof_report
 
 
 DEFAULT_ACCEPTANCE_PROFILES: tuple[ReadinessProfileName, ...] = ("draft", "pilot", "publish")
@@ -216,7 +215,6 @@ def _acceptance_case(
     )
     checks = (
         _renderer_check(production_mode, render_stage.available_renderers),
-        _continuity_proof_check(context, state),
         _stage_flag_check(
             "rendered_assembly_enforced",
             "Assembly stage follows readiness policy",
@@ -267,26 +265,6 @@ def _renderer_check(production_mode: str, available_renderers: tuple[str, ...]) 
         "passed": passed,
         "status": "passed" if passed else "failed",
         "detail": f"available={', '.join(available_renderers) or '-'}",
-    }
-
-
-def _continuity_proof_check(context: PipelineContext, state: PipelineState) -> dict[str, Any]:
-    proof = build_continuity_proof_report(state, project_root=context.project.root)
-    passed = proof.get("ready") is True
-    return {
-        "id": "character_continuity",
-        "label": "Character continuity proof is not blocked",
-        "required": True,
-        "passed": passed,
-        "status": "passed" if passed else "failed",
-        "detail": (
-            f"status={proof.get('status', 'unknown')} "
-            f"requests={proof.get('character_request_count', 0)} "
-            f"issues={proof.get('issue_count', 0)}"
-        ),
-        "proof_status": proof.get("status", "unknown"),
-        "character_request_count": proof.get("character_request_count", 0),
-        "issue_count": proof.get("issue_count", 0),
     }
 
 

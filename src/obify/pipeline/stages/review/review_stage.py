@@ -11,12 +11,12 @@ from obify.agents import (
     validated_intent,
 )
 from obify.domain import ReviewFinding, ReviewReport
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.creative_brief import creative_brief_for_role
-from obify.pipeline.stage_activity import emit_file_written, emit_stage_activity
-from obify.pipeline.stage_cache import STAGE_INPUT_ATTRS, state_attrs_stage_cache_fingerprint
-from obify.pipeline.state import PipelineState
-from obify.pipeline.strategy_handoff import (
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.shared.creative_brief import creative_brief_for_role
+from obify.pipeline.observability.activity import emit_file_written, emit_stage_activity
+from obify.pipeline.runtime.cache import STAGE_INPUT_ATTRS, state_attrs_stage_cache_fingerprint
+from obify.pipeline.contracts.state import PipelineState
+from obify.pipeline.stages.plan.strategy.handoff import (
     episode_strategy_from_state,
     episode_strategy_payload,
 )
@@ -305,7 +305,6 @@ def _findings(
     _check_clip_coverage(state, findings)
     _check_asset_decisions(state, findings)
     _check_assets(state, findings)
-    _check_continuity(state, findings)
     _check_render_jobs(state, findings)
     _check_assembly(state, findings)
     return findings
@@ -561,7 +560,7 @@ def _check_required_plans(state: PipelineState, findings: list[ReviewFinding]) -
         ("clips", state.clips, "visual"),
         ("asset_decisions", state.asset_decisions, "visual"),
         ("assets", state.assets, "visual"),
-        ("continuity", state.continuity, "visual"),
+        ("characters", state.characters, "visual"),
         ("render", state.render, "render"),
         ("assembly", state.assembly, "publishability"),
     )
@@ -812,47 +811,6 @@ def _check_assets(state: PipelineState, findings: list[ReviewFinding]) -> None:
                     artifact_id=asset.asset_id,
                     message=f"{asset.kind} asset is a placeholder.",
                     fix_hint="Replace placeholder assets with production media before publishing.",
-                )
-            )
-
-
-def _check_continuity(state: PipelineState, findings: list[ReviewFinding]) -> None:
-    if state.continuity is None:
-        return
-    review = state.continuity.metadata.get("review")
-    if isinstance(review, dict):
-        soft_without_refs = review.get("soft_lock_without_reference_ids") or ()
-        if soft_without_refs:
-            findings.append(
-                ReviewFinding(
-                    severity="warning",
-                    category="visual",
-                    message=f"Soft-lock character(s) lack ready references: {', '.join(soft_without_refs)}.",
-                    fix_hint="Generate references for recurring characters when visual continuity matters.",
-                )
-            )
-    if state.assets is not None:
-        visual_character_requests = [
-            request
-            for request in state.assets.requests
-            if request.kind in {"image", "video"}
-            and (
-                request.metadata.get("character_ids") or request.metadata.get("visible_characters")
-            )
-        ]
-        bound_request_ids = {binding.request_id for binding in state.continuity.bindings}
-        missing = tuple(
-            request.request_id
-            for request in visual_character_requests
-            if request.request_id not in bound_request_ids
-        )
-        if missing:
-            findings.append(
-                ReviewFinding(
-                    severity="error",
-                    category="visual",
-                    message=f"Character visual request(s) missing continuity binding: {', '.join(missing)}.",
-                    fix_hint="Run continuity before asset generation.",
                 )
             )
 

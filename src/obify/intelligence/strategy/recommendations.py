@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from obify.discovery import DiscoveryIdea, DiscoveryResult
+from obify.intelligence.strategy.discovery import DiscoveryIdea, DiscoveryResult
 from obify.domain import NextVideoQueue, TopicOpportunity
 from obify.intelligence.channel.channel_memory import ChannelMemory
 from obify.intelligence.strategy.opportunity_scoring import (

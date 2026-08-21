@@ -163,10 +163,10 @@ The supported creator commands use one 11-milestone graph:
 ```text
 plan_foundation → story → plan_validation
 → voiceover → timing → visual
-→ character_continuity → assets → render → finalize → review
+→ characters → assets → render → finalize → review
 ```
 
-Treat internal repair and provider operations as milestone activity, not separate user-facing stages. The `visual` milestone must produce an episode bible, scene plans, and exactly one timed shot card per clip. `character_continuity` must materialize and bind balanced character/look/location/hero-prop anchors before ordinary shot generation. Motion, music, SFX, and caption burn-in are opt-in. When DepthFlow is enabled, preserve one `still` or safety-bounded version 2 motion decision per eligible image; a failed motion-quality check falls back to the source still. Semantic image reviewers are not part of production. Deterministic technical media validation, evidence, advisory cost forecasting, render integrity, and final creator approval remain mandatory.
+Treat internal repair and provider operations as milestone activity, not separate user-facing stages. The `visual` milestone creates one request per timed clip. `characters` creates one profile and one reusable manual-or-generated reference for each visible named character, then attaches it to dependent shots before generation. Motion, music, SFX, and caption burn-in are opt-in. When DepthFlow is enabled, preserve one `still` or safety-bounded version 2 motion decision per eligible image; a failed motion-quality check falls back to the source still. Semantic image reviewers are not part of production. Deterministic technical media validation, evidence, advisory cost forecasting, render integrity, and final creator approval remain mandatory.
 ## Standard Workflow
 
 1. Authoring from nothing:
@@ -190,7 +190,7 @@ Treat internal repair and provider operations as milestone activity, not separat
    - If the user approves the developed story and no story exists, call `write_story(project, content)`.
    - If a story exists, call `write_story(project, content, force=true)` only after the user approves replacing it in the current conversation.
    - If `script.md` is missing or the user asks to redevelop it, call `develop_script(story=<resolved story.md path>)`.
-   - After `develop_script`, expect the developer path to create or refresh `inputs/references/characters.yaml` when character designs are available.
+   - Define optional channel and episode profiles under the effective `characters.channel` and `characters.episode` settings mappings.
    - Call `validate_script(project)` before planning.
 
 4. Plan and manifest:
@@ -198,16 +198,8 @@ Treat internal repair and provider operations as milestone activity, not separat
    - Call `compile_project_manifest(project, force=true)` after planning succeeds.
 
 5. Characters:
-   - Call `character_status(project)`.
-   - Do not call `sync_characters(project)` as the normal path after `develop_script` if a developer-generated `characters.yaml` already exists.
-   - Call `sync_characters(project)` only as a fallback or repair action when `character_status` shows the character registry is missing, stale, incomplete, or the script was hand-authored/legacy.
-   - If using `sync_characters(project)` as fallback, explain that it derives character prompts from `script.md` and may be less specific than the script developer's top-level character designs.
-   - If character references are blocked, explain which characters need references or failed technical validation.
-   - Before paid character reference generation, show readiness and estimated cost, then ask for spend approval.
-   - After approval, call `generate_character_references(project, confirm_paid_generation=true)`.
-   - Technically valid generated references become canonical automatically; do not add a model-review or candidate-approval step.
-   - Use `list_character_references(project)` to report canonical paths and provenance. Treat `approve_character_reference` as a legacy/manual-reference compatibility tool only.
-   - If a generated canonical reference is deleted, expect Obify to increment its revision, generate a fresh reference, rebind requests, and invalidate dependent outputs.
+   - If character references are blocked, explain which explicit file is missing, which generated request is unresolved, or which provider capacity was exceeded.
+   - Generated references are ordinary priced image requests and follow the existing approval flow.
 
 6. Generation readiness and spend:
    - Call `generation_readiness(project)`.

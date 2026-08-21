@@ -15,11 +15,11 @@ from obify.agents.providers.role_agent import (
 )
 from obify.agents.structured_outputs import output_schema_for_input
 from obify.domain import EpisodePlan
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.creative_brief import creative_brief_for_role
-from obify.pipeline.stages.plan.creative_brief_stage import AgentCreativeBriefStage
-from obify.pipeline.stage_cache import state_attrs_stage_cache_fingerprint
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.shared.creative_brief import creative_brief_for_role
+from obify.pipeline.stages.plan.foundation.creative_brief_stage import AgentCreativeBriefStage
+from obify.pipeline.runtime.cache import state_attrs_stage_cache_fingerprint
+from obify.pipeline.contracts.state import PipelineState
 
 
 class _CyclingAgent:

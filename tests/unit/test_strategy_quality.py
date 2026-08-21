@@ -22,9 +22,9 @@ from obify.intelligence import (
     build_strategy_quality_report,
     strategy_quality_payload,
 )
-from obify.pipeline.context import PipelineContext
+from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.stages import ChannelStrategyStage
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.state import PipelineState
 from obify.quality.strategy_review import strategy_quality_review_findings
 from obify.storage import ChannelRef
 

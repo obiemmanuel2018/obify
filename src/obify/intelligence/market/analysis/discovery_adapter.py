@@ -5,7 +5,7 @@ import os
 from dataclasses import asdict
 from pathlib import Path
 
-from obify.discovery import DiscoveryIdea, DiscoveryResult
+from obify.intelligence.strategy.discovery import DiscoveryIdea, DiscoveryResult
 from obify.domain.market_catalog import MarketEvidenceCatalog
 from obify.domain.market_evidence import MarketEvidenceMap
 from obify.storage import ChannelRef

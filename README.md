@@ -14,12 +14,12 @@ The V2 graph has 11 durable milestones:
 ```text
 plan_foundation -> story -> plan_validation
 -> voiceover -> timing -> visual
--> character_continuity -> assets -> render -> finalize -> review
+-> characters -> assets -> render -> finalize -> review
 ```
 
 Internal steps are persisted for recovery without crowding the creator-facing flow.
 
-Inside `visual`, Obify creates an episode visual bible, one plan per scene, and exactly one timed shot card per clip. Inside `character_continuity`, it builds balanced identity/look/location/prop anchors and binds the required references to each shot before generation.
+Inside `visual`, Obify creates one visual request per timed clip. Inside `characters`, it creates one profile and reusable reference image per visible named character, then attaches those references to character-bearing shots before generation.
 
 You do not need to understand Python, virtual environments, or FFmpeg to start. Run the setup script and follow the messages.
 

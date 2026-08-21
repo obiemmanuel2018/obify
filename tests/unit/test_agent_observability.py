@@ -9,7 +9,7 @@ from obify.agents import AgentInput, AgentResult, agent_failure_diagnostic
 from obify.agents.providers.role_agent import ModelRoleAgent, instructions_for_input, prompt_for_input
 from obify.agents.runtime import run_agent_with_timeout
 from obify.app.cli import commands as commands_module
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.state import PipelineState
 from obify.quality.agent_latency import build_agent_latency_report
 from obify.quality.plan_cost import _report as build_plan_cost_report
 

@@ -3,8 +3,8 @@ from __future__ import annotations
 from typing import Protocol
 
 from obify.domain import ResearchDossier
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.contracts.state import PipelineState
 
 
 class ResearchProvider(Protocol):

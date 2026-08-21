@@ -16,18 +16,18 @@ from obify.domain import (
     VoiceoverChunkPlan,
     VoiceoverPlan,
 )
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.state import PipelineState
-from obify.pipeline.stages.prepare import voiceover_stage as module
-from obify.pipeline.stages.prepare.voiceover_stage import (
-    FakeVoiceoverProvider,
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.contracts.state import PipelineState
+from obify.pipeline.stages.prepare.voiceover import processing as processing_module
+from obify.pipeline.stages.prepare.voiceover import cache as cache_module
+from obify.pipeline.stages.prepare.voiceover.alignment import retime_alignment
+from obify.pipeline.stages.prepare.voiceover.policy import (
     VoiceoverConfigurationError,
-    VoiceoverStage,
-    _migrate_legacy_raw_source,
-    _process_voiceover_media,
-    _retime_alignment,
     voiceover_processing_policy,
 )
+from obify.pipeline.stages.prepare.voiceover.processing import process_voiceover_media
+from obify.pipeline.stages.prepare.voiceover.providers import FakeVoiceoverProvider
+from obify.pipeline.stages.prepare.voiceover.stage import VoiceoverStage
 
 
 def test_policy_default_range_and_channel_override(tmp_path: Path) -> None:
@@ -71,9 +71,9 @@ def test_ffmpeg_atempo_uses_temporary_output(
         Path(command[-1]).write_bytes(b"processed")
         return subprocess.CompletedProcess(command, 0, "", "")
 
-    monkeypatch.setattr(module.subprocess, "run", run)
-    monkeypatch.setattr(module, "_probe_cached_duration_with_exe", lambda *args: 9.25)
-    assert _process_voiceover_media(
+    monkeypatch.setattr(processing_module.subprocess, "run", run)
+    monkeypatch.setattr(processing_module, "probe_duration_with_exe", lambda *args: 9.25)
+    assert process_voiceover_media(
         source, output, raw_duration_sec=10, speed_multiplier=1.08,
         ffmpeg_exe="ffmpeg", ffprobe_exe="ffprobe"
     ) == 9.25
@@ -86,18 +86,20 @@ def test_copy_and_placeholder_paths_do_not_run_ffmpeg(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        module.subprocess, "run", lambda *args, **kwargs: pytest.fail("unexpected FFmpeg")
+        processing_module.subprocess,
+        "run",
+        lambda *args, **kwargs: pytest.fail("unexpected FFmpeg"),
     )
-    monkeypatch.setattr(module, "_probe_cached_duration_with_exe", lambda *args: 10.0)
+    monkeypatch.setattr(processing_module, "probe_duration_with_exe", lambda *args: 10.0)
     audio = tmp_path / "raw.mp3"
     audio.write_bytes(b"raw")
-    assert _process_voiceover_media(
+    assert process_voiceover_media(
         audio, tmp_path / "voiceover.mp3", raw_duration_sec=10,
         speed_multiplier=1.0, ffmpeg_exe="ffmpeg", ffprobe_exe="ffprobe"
     ) == 10
     text = tmp_path / "raw.fake.txt"
     text.write_text("Narration", encoding="utf-8")
-    assert _process_voiceover_media(
+    assert process_voiceover_media(
         text, tmp_path / "voiceover.fake.txt", raw_duration_sec=10,
         speed_multiplier=1.1, ffmpeg_exe="ffmpeg", ffprobe_exe="ffprobe"
     ) == 9.091
@@ -113,7 +115,7 @@ def test_alignment_and_chunk_offsets_are_retimed(tmp_path: Path) -> None:
             )},
         ),),
     )
-    scaled = _retime_alignment(alignment, speed_multiplier=1.08, duration_sec=9.259)
+    scaled = retime_alignment(alignment, speed_multiplier=1.08, duration_sec=9.259)
     assert (scaled.segments[0].start_sec, scaled.segments[0].end_sec) == (1.0, 5.0)
     script = ScriptPlan("Two", segments=(
         ScriptSegment("s1", "c1", "First", estimated_duration_sec=10),
@@ -144,15 +146,15 @@ def test_legacy_migration_and_failure_preserve_canonical(
     raw = tmp_path / "raw" / "voiceover.mp3"
     output.write_bytes(b"legacy")
     output.with_suffix(".mp3.alignment.json").write_text("{}", encoding="utf-8")
-    _migrate_legacy_raw_source(output, raw)
+    cache_module.migrate_legacy_raw_source(output, raw)
     assert raw.read_bytes() == b"legacy"
     assert raw.with_suffix(".mp3.alignment.json").exists()
     monkeypatch.setattr(
-        module.subprocess, "run",
+        processing_module.subprocess, "run",
         lambda command, **kwargs: subprocess.CompletedProcess(command, 1, "", "failed")
     )
     with pytest.raises(ValueError, match="FFmpeg voiceover speed processing failed"):
-        _process_voiceover_media(
+        process_voiceover_media(
             raw, output, raw_duration_sec=10, speed_multiplier=1.08,
             ffmpeg_exe="ffmpeg", ffprobe_exe="ffprobe"
         )
@@ -202,8 +204,8 @@ def test_speed_change_reuses_paid_raw_and_invalidates_timing(
         output.write_bytes(source.read_bytes())
         return round(10.0 / float(kwargs["speed_multiplier"]), 3)
 
-    monkeypatch.setattr(module, "_process_voiceover_media", process)
-    monkeypatch.setattr(module, "_probe_cached_duration_with_exe", lambda *args: 10.0)
+    monkeypatch.setattr(processing_module, "process_voiceover_media", process)
+    monkeypatch.setattr(cache_module, "probe_cached_duration_with_exe", lambda *args: 10.0)
     first_context = PipelineContext(
         tmp_path / "episode",
         "episode",

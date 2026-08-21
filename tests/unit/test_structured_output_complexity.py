@@ -118,8 +118,9 @@ def test_role_schemas_omit_pipeline_owned_and_no_op_fields() -> None:
         ),
         (
             output_model_for_role("visual_director"),
-            "VisualDirectorClipDirectionOutput",
+            "VisualDirectorIntentOutput",
             {
+                "clip_directions",
                 "negative_prompt",
                 "composition_notes",
                 "continuity_notes",

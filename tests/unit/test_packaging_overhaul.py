@@ -5,9 +5,9 @@ from pathlib import Path
 
 from obify.agents import AgentInput, AgentRegistry, AgentResult, MODEL_BACKED_AGENT_ROLES
 from obify.domain import PackagingCandidate, PublishPackage, ThumbnailConcept
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.persistence import PipelineStatePersistence, load_state_from_plans
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.runtime.persistence import PipelineStatePersistence, load_state_from_plans
+from obify.pipeline.contracts.state import PipelineState
 from obify.quality.packaging import build_packaging_candidates
 from obify.quality.thumbnails import resolve_thumbnail_settings, thumbnail_asset_requests
 

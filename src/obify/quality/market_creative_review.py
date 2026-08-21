@@ -5,7 +5,7 @@ from typing import Any
 from obify.domain import ReviewFinding
 from obify.domain.market_creative import MarketCreativeStrategy
 from obify.intelligence.market.analysis.creative_strategy import normalized_title_fingerprint
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.state import PipelineState
 
 
 def market_creative_strategy_from_state(

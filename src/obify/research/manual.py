@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from obify.domain import ResearchClaim, ResearchDossier, ResearchSource
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.contracts.state import PipelineState
 
 
 @dataclass(frozen=True)

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from obify.app.cli.commands import _resolve_plan_episode_path
 from obify.app.projects import load_project_config
-from obify.characters.registry import load_character_registry
+from obify.characters.registry import load_character_catalog
 from obify.intelligence.strategy.recommendations import load_episode_topic_references
 from obify.storage import ChannelRef
 
@@ -19,8 +19,7 @@ def _nested_episode(tmp_path: Path, *, episode_id: str = "episode-001") -> tuple
         "characters:\n"
         "  channel:\n"
         "    host:\n"
-        "      lock: high\n"
-        "      description: Recurring channel host.\n",
+        "      visual_description: Recurring channel host.\n",
         encoding="utf-8",
     )
     (episode / "obify.yaml").write_text(
@@ -45,10 +44,7 @@ def test_nested_episode_inherits_channel_config_and_characters(tmp_path: Path) -
     channel_root, episode = _nested_episode(tmp_path)
 
     project = load_project_config(episode)
-    registry = load_character_registry(
-        episode,
-        {"characters": project.effective_config["characters"]},
-    )
+    registry = load_character_catalog(episode, project.effective_config["characters"])
 
     assert project.channel_dir == channel_root
     assert project.effective_config["tone"] == "channel tone"

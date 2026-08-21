@@ -14,7 +14,6 @@ from obify.domain import (
     AssetRequest,
     Clip,
     ClipPlan,
-    ContinuityPlan,
     EditorialBeat,
     EditorialPlan,
     EpisodePlan,
@@ -29,9 +28,9 @@ from obify.domain import (
     TimingPlan,
     VoiceoverPlan,
 )
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.persistence import PipelineStatePersistence
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.runtime.persistence import PipelineStatePersistence
+from obify.pipeline.contracts.state import PipelineState
 
 
 PublishFixtureName = Literal["draft-ready", "pilot-ready", "publish-ready", "publish-failing"]
@@ -201,7 +200,6 @@ def _fixture_state(*, name: str, profile: str) -> PipelineState:
                 ),
             ),
         ),
-        continuity=ContinuityPlan(metadata={"fixture": True}),
         render=RenderPlan(
             jobs=(
                 RenderJob(

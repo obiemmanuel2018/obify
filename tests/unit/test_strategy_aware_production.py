@@ -5,6 +5,8 @@ from pathlib import Path
 
 from obify.agents import AgentInput, AgentRegistry, AgentResult
 from obify.domain import (
+    Clip,
+    ClipPlan,
     EpisodePlan,
     EpisodeStrategyBrief,
     ProductionBrief,
@@ -15,14 +17,14 @@ from obify.domain import (
     ScriptSegment,
     TimingPlan,
 )
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.stage_cache import asset_request_stage_cache_fingerprint
-from obify.pipeline.stages.plan.production_brief_stage import ProductionBriefStage
-from obify.pipeline.stages.plan.retention_stage import RetentionStage
-from obify.pipeline.stages.plan.script_stage import ScriptStage
-from obify.pipeline.stages.prepare.visual_stage import VisualStage
-from obify.pipeline.state import PipelineState
-from obify.pipeline.strategy_handoff import (
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.runtime.cache import asset_request_stage_cache_fingerprint
+from obify.pipeline.stages.plan.foundation.production_brief_stage import ProductionBriefStage
+from obify.pipeline.stages.plan.story.retention_stage import RetentionStage
+from obify.pipeline.stages.plan.story.script_stage import ScriptStage
+from obify.pipeline.stages.prepare.visuals.stage import VisualStage
+from obify.pipeline.contracts.state import PipelineState
+from obify.pipeline.stages.plan.strategy.handoff import (
     apply_strategy_to_production_brief,
     apply_strategy_to_retention_plan,
     strategy_handoff_metadata,
@@ -161,6 +163,20 @@ def test_selected_strategy_flows_through_deterministic_production(
             ),
         )
     )
+    state = state.with_clips(
+        ClipPlan(
+            clips=(
+                Clip(
+                    clip_id="clip-001",
+                    scene_id="scene-001",
+                    start_sec=0.0,
+                    end_sec=8.0,
+                    narration=state.script.segments[0].text,
+                    visual_brief="A bill beside a phone balance showing the first fee.",
+                ),
+            )
+        )
+    )
     state = VisualStage().run(context, state)
 
     assert state.assets is not None
@@ -205,6 +221,13 @@ def test_creative_agents_receive_strategy_and_cannot_override_contract(
     state = ProductionBriefStage(agents=agents).run(context, state)
     state = RetentionStage(agents=agents).run(context, state)
     state = ScriptStage(agents=agents).run(context, state)
+
+    assert retention.last_input is not None
+    assert "retention_devices" not in retention.last_input.context
+    assert "make the ending reframe the opening" not in retention.last_input.constraints
+    assert "choose a retention approach that fits the episode, audience, tone, and source material" in (
+        retention.last_input.constraints
+    )
     state = state.with_timing(TimingPlan(duration_sec=8.0)).with_scenes(
         (
             ScenePlan(
@@ -221,14 +244,24 @@ def test_creative_agents_receive_strategy_and_cannot_override_contract(
             ),
         )
     )
+    state = state.with_clips(
+        ClipPlan(
+            clips=(
+                Clip(
+                    clip_id="clip-001",
+                    scene_id="scene-001",
+                    start_sec=0.0,
+                    end_sec=8.0,
+                    narration="The first fee causes the next one.",
+                    visual_brief="A marked bill and fee timeline.",
+                ),
+            )
+        )
+    )
     state = VisualStage(agents=agents).run(context, state)
 
-    for agent in (producer, retention, writer, visual):
-        assert agent.last_input is not None
-        assert (
-            agent.last_input.context["episode_strategy"]["opportunity_id"]
-            == strategy.opportunity_id
-        )
+    assert visual.last_input is not None
+    assert visual.last_input.context["clip_id"] == "clip-001"
     assert state.production_brief is not None
     assert state.production_brief.hook == strategy.opening_contract
     assert state.retention is not None

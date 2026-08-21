@@ -23,15 +23,15 @@ from obify.domain import (
     ThumbnailConcept,
     UploadChecklistItem,
 )
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.creative_brief import creative_brief_for_role
-from obify.pipeline.stage_activity import emit_stage_activity
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.shared.creative_brief import creative_brief_for_role
+from obify.pipeline.observability.activity import emit_stage_activity
+from obify.pipeline.contracts.state import PipelineState
 from obify.quality.thumbnails import (
     write_thumbnail_contact_sheet,
     write_thumbnail_mobile_preview,
 )
-from obify.pipeline.strategy_handoff import (
+from obify.pipeline.stages.plan.strategy.handoff import (
     episode_strategy_from_state,
     episode_strategy_payload,
     strategy_handoff_metadata,

@@ -15,11 +15,11 @@ from obify.domain import (
     ThumbnailConcept,
 )
 from obify.domain.script import ScriptPlan, ScriptSegment
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.stages.plan.upload_package_stage import UploadPackageStage
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.stages.plan.packaging.upload_package_stage import UploadPackageStage
 from obify.pipeline.stages.review.review_stage import ReviewStage
-from obify.pipeline.state import PipelineState
-from obify.pipeline.strategy_handoff import strategy_handoff_metadata
+from obify.pipeline.contracts.state import PipelineState
+from obify.pipeline.stages.plan.strategy.handoff import strategy_handoff_metadata
 from obify.quality.approval import build_publish_readiness_report
 from obify.quality.opportunity_release import (
     build_opportunity_release_report,

@@ -1,6 +1,5 @@
 """Role definitions for Obify creative agents."""
 
-from obify.agents.roles.character_director import AGENT_ROLE as CHARACTER_DIRECTOR_ROLE
 from obify.agents.roles.market_researcher import AGENT_ROLE as MARKET_RESEARCHER_ROLE
 from obify.agents.roles.niche_strategist import AGENT_ROLE as NICHE_STRATEGIST_ROLE
 from obify.agents.roles.opportunity_strategist import (
@@ -19,7 +18,6 @@ from obify.agents.roles.visual_director import AGENT_ROLE as VISUAL_DIRECTOR_ROL
 from obify.agents.roles.voice_director import AGENT_ROLE as VOICE_DIRECTOR_ROLE
 
 __all__ = [
-    "CHARACTER_DIRECTOR_ROLE",
     "MARKET_RESEARCHER_ROLE",
     "NICHE_STRATEGIST_ROLE",
     "OPPORTUNITY_STRATEGIST_ROLE",

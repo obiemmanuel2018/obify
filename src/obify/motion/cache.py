@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from obify.domain.motion import MotionProviderRequest, MotionProviderResult
-from obify.pipeline.context import PipelineContext
+from obify.pipeline.contracts.context import PipelineContext
 
 
 MOTION_CACHE_SCHEMA_VERSION = 6

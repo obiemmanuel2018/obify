@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.state import PipelineState
 from obify.quality.requirement_coverage import build_research_to_script_requirement_report
 from obify.quality.source_grounding import build_source_grounding_report
 

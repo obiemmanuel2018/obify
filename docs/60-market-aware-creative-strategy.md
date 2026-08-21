@@ -79,10 +79,10 @@ YouTube API, automatically select a topic, start production, upload, or publish.
 - `src/obify/domain/market_creative.py`: durable creative contract.
 - `src/obify/intelligence/market/creative_strategy.py`: validation, construction,
   and episode-strategy enrichment.
-- `src/obify/pipeline/stages/plan/channel_strategy_stage.py`: selected decision
+- `src/obify/pipeline/stages/plan/strategy/channel_strategy_stage.py`: selected decision
   and evidence-map loading.
-- `src/obify/pipeline/strategy_handoff.py`: downstream contract propagation.
-- `src/obify/pipeline/stages/plan/research_stage.py`: independent-research gate.
+- `src/obify/pipeline/stages/plan/strategy/handoff.py`: downstream contract propagation.
+- `src/obify/pipeline/stages/plan/research/research_stage.py`: independent-research gate.
 - `src/obify/quality/market_creative_review.py`: trace and no-copying checks.
 
 ## Next Phase

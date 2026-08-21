@@ -6,9 +6,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 from obify.quality.source_grounding import build_source_grounding_report
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.persistence import PipelineRehydrationError, load_state_from_plans
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.runtime.persistence import PipelineRehydrationError, load_state_from_plans
+from obify.pipeline.contracts.state import PipelineState
 
 
 ProofGateStatus = Literal["passed", "failed"]
@@ -19,7 +19,6 @@ REQUIRED_PROOF_PLAN_ARTIFACTS: tuple[str, ...] = (
     "script-plan.json",
     "timing-plan.json",
     "clip-plan.json",
-    "continuity-plan.json",
     "asset-decision-plan.json",
     "asset-plan.json",
     "render-plan.json",

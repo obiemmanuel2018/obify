@@ -3,8 +3,8 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from obify.domain import ReviewFinding
-from obify.pipeline.state import PipelineState
-from obify.pipeline.strategy_handoff import episode_strategy_from_state
+from obify.pipeline.contracts.state import PipelineState
+from obify.pipeline.stages.plan.strategy.handoff import episode_strategy_from_state
 from obify.quality.market_creative_review import market_creative_review_summary
 from obify.quality.packaging_promise import build_packaging_to_promise_report
 from obify.quality.requirement_coverage import (

@@ -9,15 +9,15 @@ from click import ClickException
 
 from obify.app.cli import commands
 from obify.domain import RetentionPlan, RetentionSceneBeat, ScriptPlan, ScriptSegment
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.milestone import MilestoneStage
-from obify.pipeline.persistence import PipelineRehydrationError
-from obify.pipeline.presets import ProductionPipelineOptions
-from obify.pipeline.stages.plan.script_stage import (
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.runtime.milestones import MilestoneStage
+from obify.pipeline.runtime.persistence import PipelineRehydrationError
+from obify.pipeline.production.presets import ProductionPipelineOptions
+from obify.pipeline.stages.plan.story.script_stage import (
     _audience_synopsis,
     _with_script_retention_metadata,
 )
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.state import PipelineState
 
 
 @dataclass(frozen=True)
@@ -42,7 +42,7 @@ def test_milestone_regeneration_does_not_mix_cached_substeps(
         cache_flags.append(allow_cache)
         return state, False
 
-    monkeypatch.setattr("obify.pipeline.milestone.execute_pipeline_stage", execute)
+    monkeypatch.setattr("obify.pipeline.runtime.milestones.execute_pipeline_stage", execute)
     milestone = MilestoneStage(
         "story",
         (

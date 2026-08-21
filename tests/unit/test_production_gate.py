@@ -6,9 +6,9 @@ import pytest
 
 from obify.domain import EpisodePlan, PublishPackage, ScenePlan, ThumbnailConcept
 from obify.domain.script import ScriptPlan, ScriptSegment
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.presets import build_production_stages
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.production.presets import build_production_stages
+from obify.pipeline.contracts.state import PipelineState
 from obify.quality.production_gate import (
     GATE_ARTIFACT,
     ProductionGateError,

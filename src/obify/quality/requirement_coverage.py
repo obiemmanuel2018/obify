@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any, Literal, Mapping
 
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.state import PipelineState
 
 
 RequirementCoverageStatus = Literal["not_applicable", "ready", "advisory", "blocked"]

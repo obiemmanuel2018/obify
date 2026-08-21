@@ -5,8 +5,8 @@ from typing import Any
 
 from obify.domain import ResearchDossier, ResearchSource
 from obify.integrations.tavily import TavilyError, TavilySearchClient, tavily_search
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.contracts.state import PipelineState
 from obify.research.requirements import selected_opportunity_research_requirements
 
 

@@ -9,7 +9,7 @@ from obify.quality.requirement_coverage import build_research_to_script_requirem
 from obify.research.source_alignment import claim_alignment_issues
 
 if TYPE_CHECKING:
-    from obify.pipeline.state import PipelineState
+    from obify.pipeline.contracts.state import PipelineState
 
 
 def build_source_grounding_report(state: PipelineState) -> dict[str, Any]:

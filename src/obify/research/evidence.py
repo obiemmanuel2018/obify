@@ -5,7 +5,7 @@ from dataclasses import asdict
 from typing import Any
 
 from obify.domain import ResearchClaim, ResearchDossier, ResearchEvidencePacket, ResearchSource
-from obify.pipeline.context import PipelineContext
+from obify.pipeline.contracts.context import PipelineContext
 
 
 RoleName = str

@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from obify.domain import ResearchDossier, ResearchSource
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.contracts.state import PipelineState
 from obify.progress import progress_event
 from obify.research.requirements import selected_opportunity_research_requirements
 

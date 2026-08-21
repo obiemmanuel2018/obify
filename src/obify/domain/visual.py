@@ -6,8 +6,6 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 
-VisualAnchorKind = Literal["character", "look", "location", "prop"]
-VisualAnchorStatus = Literal["planned", "ready", "stale", "failed"]
 ShotGenerationAction = Literal["generate", "reuse_existing", "import"]
 
 
@@ -81,42 +79,11 @@ class ShotCard:
 
 
 @dataclass(frozen=True)
-class ProductionAnchor:
-    """Fingerprintable visual reference used by one or more shot cards."""
-
-    anchor_id: str
-    kind: VisualAnchorKind
-    subject_id: str
-    prompt: str
-    dependency_ids: tuple[str, ...] = ()
-    required_by_shot_ids: tuple[str, ...] = ()
-    path: str | None = None
-    fingerprint: str | None = None
-    status: VisualAnchorStatus = "planned"
-    revision: int = 1
-    provider: str | None = None
-    model: str | None = None
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class ProductionAnchorPlan:
-    """All canonical character, look, location, and prop anchors for an episode."""
-
-    anchors: tuple[ProductionAnchor, ...] = ()
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-    def get(self, anchor_id: str) -> ProductionAnchor | None:
-        return next((item for item in self.anchors if item.anchor_id == anchor_id), None)
-
-
-@dataclass(frozen=True)
 class VisualPlan:
     """Complete inspectable visual-production handoff for an episode."""
 
     bible: EpisodeVisualBible | None = None
     scenes: tuple[SceneVisualPlan, ...] = ()
     shots: tuple[ShotCard, ...] = ()
-    anchors: ProductionAnchorPlan = field(default_factory=ProductionAnchorPlan)
     schema_version: int = 1
     metadata: dict[str, Any] = field(default_factory=dict)

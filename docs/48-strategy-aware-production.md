@@ -53,7 +53,7 @@ metadata. Reapplying the strategy is idempotent and preserves that first trace.
 | Upload handoff | Carries the complete episode strategy and alignment contract in metadata. |
 | Quality review | Checks that production, retention, script, visuals, and publishing retained the same opportunity ID. |
 
-The shared adapter lives in `src/obify/pipeline/strategy_handoff.py`. It produces
+The shared adapter lives in `src/obify/pipeline/stages/plan/strategy/handoff.py`. It produces
 three trace records:
 
 - `episode_strategy`: the bounded creative contract supplied to roles

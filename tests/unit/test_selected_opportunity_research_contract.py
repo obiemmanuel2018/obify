@@ -5,9 +5,9 @@ from pathlib import Path
 import pytest
 
 from obify.domain import ProductionBrief, ResearchClaim, ResearchDossier, ResearchSource
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.stages.plan.research_stage import BriefResearchStage, ResearchRequiredError
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.stages.plan.research.research_stage import BriefResearchStage, ResearchRequiredError
+from obify.pipeline.contracts.state import PipelineState
 from obify.research.briefing import research_briefing
 from obify.research.evidence import evidence_packet_for_role
 from obify.research.gpt_researcher import _query

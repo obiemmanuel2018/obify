@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
 from obify.agents import AgentInput, AgentRegistry, AgentResult
 from obify.domain import Clip, ClipPlan, EpisodePlan, ScenePlan, TimingPlan
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.state import PipelineState
-from obify.pipeline.stages.prepare.visual_stage import VisualStage, VisualStageError
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.contracts.state import PipelineState
+from obify.pipeline.stages.prepare.visuals.stage import VisualStage, VisualStageError
 
 
 class _InvalidVisualDirector:
@@ -22,12 +21,12 @@ class _InvalidVisualDirector:
     def run(self, inputs: AgentInput) -> AgentResult:
         self.calls += 1
         return AgentResult(
-            intent={"prompt": "Invalid scene response without clip_directions."},
+            intent={},
             confidence=0.2,
         )
 
 
-def test_visual_director_stops_and_records_failure_when_first_batch_fails(
+def test_visual_director_blocks_invalid_clip_fallback(
     tmp_path: Path,
 ) -> None:
     agent = _InvalidVisualDirector()
@@ -71,15 +70,7 @@ def test_visual_director_stops_and_records_failure_when_first_batch_fails(
         ),
     )
 
-    with pytest.raises(VisualStageError, match="Failure record:"):
+    with pytest.raises(VisualStageError, match="fallback is blocked"):
         VisualStage(agents=AgentRegistry(agents={}).with_agent(agent)).run(context, state)
 
-    assert agent.calls == 1
-    failures = tuple((context.project.plans_dir / "visual-director-failures").glob("*.json"))
-    assert len(failures) == 1
-    record = json.loads(failures[0].read_text(encoding="utf-8"))
-    assert record["kind"] == "obify.v2.visual_director_scene_failure"
-    assert record["scene_id"] == "scene-001"
-    assert record["clip_ids"] == ["visual-001"]
-    assert record["diagnostic"]["reason"] == "visual_director visible_character_ids is required."
-    assert not (context.project.plans_dir / "visual-director-scenes").exists()
+    assert agent.calls == 2

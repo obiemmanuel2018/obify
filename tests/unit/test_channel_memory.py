@@ -17,8 +17,8 @@ from obify.intelligence import (
     projection_char_count,
     write_channel_memory_document,
 )
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.contracts.state import PipelineState
 from obify.pipeline.stages import ChannelStrategyStage
 from obify.storage import ChannelRef
 

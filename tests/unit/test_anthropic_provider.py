@@ -20,7 +20,7 @@ from obify.agents.providers.anthropic import (
 )
 from obify.agents.structured_outputs import (
     PublisherAgentOutput,
-    VisualDirectorSceneAgentOutput,
+    VisualDirectorAgentOutput,
 )
 
 
@@ -265,29 +265,16 @@ def test_direct_anthropic_uses_json_schema_config_for_pydantic_constraints(
     assert result["score"] == 0.75
 
 
-def test_visual_director_scene_uses_compact_role_specific_schema() -> None:
-    original = VisualDirectorSceneAgentOutput.model_json_schema()
+def test_visual_director_uses_compact_single_clip_schema() -> None:
+    original = VisualDirectorAgentOutput.model_json_schema()
 
     schema = _anthropic_schema(original, role="visual_director")
 
     serialized = json.dumps(schema)
-    assert "$defs" not in serialized
-    assert "$ref" not in serialized
-    assert "anyOf" not in serialized
-    assert "brief_application" not in serialized
-    assert len(serialized) < len(json.dumps(original))
-    intent = schema["properties"]["intent"]
-    assert set(intent["properties"]) == {"clip_directions"}
-    direction = intent["properties"]["clip_directions"]["items"]
-    assert set(direction["properties"]) == {
-        "clip_id",
-        "prompt",
-        "visible_character_ids",
-        "cast",
-        "asset_action",
-        "source_path",
-    }
-    assert _optional_schema_parameter_count(schema) == 0
+    assert "VisualDirectorIntentOutput" in serialized
+    assert "clip_directions" not in serialized
+    assert "prompt" in serialized
+    assert "visible_character_ids" in serialized
 
 
 def test_publisher_uses_compact_role_specific_schema() -> None:

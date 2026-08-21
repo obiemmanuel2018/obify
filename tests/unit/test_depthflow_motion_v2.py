@@ -29,12 +29,12 @@ from obify.motion.providers import (
     validate_depthflow_controls,
 )
 from obify.motion.quality import MotionOutputInspection
-from obify.pipeline.context import PipelineContext
-from obify.pipeline.persistence import PipelineStatePersistence, load_state_from_plans
-from obify.pipeline.stages.prepare.motion_stage import MotionStage
-from obify.pipeline.stages.render.motion_quality_stage import MotionQualityStage
-from obify.pipeline.stages.render.render_stage import _rendered_motion_by_clip
-from obify.pipeline.state import PipelineState
+from obify.pipeline.contracts.context import PipelineContext
+from obify.pipeline.runtime.persistence import PipelineStatePersistence, load_state_from_plans
+from obify.pipeline.stages.prepare.motion.motion_stage import MotionStage
+from obify.pipeline.stages.render.motion.motion_quality_stage import MotionQualityStage
+from obify.pipeline.stages.render.finishing.render_stage import _rendered_motion_by_clip
+from obify.pipeline.contracts.state import PipelineState
 
 
 def test_depthflow_structured_output_accepts_still_and_bounded_motion() -> None:
@@ -231,7 +231,7 @@ def test_depthflow_quality_failure_falls_back_to_source_still(
         status="rendered",
     )
     monkeypatch.setattr(
-        "obify.pipeline.stages.render.motion_quality_stage.inspect_motion_output",
+        "obify.pipeline.stages.render.motion.motion_quality_stage.inspect_motion_output",
         lambda *_args, **_kwargs: MotionOutputInspection(
             status="failed",
             path=output,

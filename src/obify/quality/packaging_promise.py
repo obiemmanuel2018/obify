@@ -7,8 +7,8 @@ from obify.domain import ReviewFinding
 from obify.intelligence.market.analysis.creative_strategy import (
     normalized_title_fingerprint,
 )
-from obify.pipeline.state import PipelineState
-from obify.pipeline.strategy_handoff import episode_strategy_from_state
+from obify.pipeline.contracts.state import PipelineState
+from obify.pipeline.stages.plan.strategy.handoff import episode_strategy_from_state
 from obify.quality.market_creative_review import market_creative_strategy_from_state
 
 

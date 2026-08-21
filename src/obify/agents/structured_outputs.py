@@ -183,17 +183,6 @@ class VisualDirectorIntentOutput(BaseModel):
     cast: list[VisualDirectorCastMemberOutput] = Field(default_factory=list)
     asset_action: Literal["reuse_existing", "import", "generate"] = "generate"
     source_path: str | None = None
-    clip_directions: list[VisualDirectorClipDirectionOutput] = Field(default_factory=list)
-
-
-class VisualDirectorSceneIntentOutput(BaseModel):
-    """Minimal intent envelope used when directing a complete scene batch."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    clip_directions: list[VisualDirectorClipDirectionOutput] = Field(min_length=1)
-
-
 class MotionDirectorClipDirectionOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -285,39 +274,6 @@ class QualityReviewerIntentOutput(BaseModel):
     strengths: list[str] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
     findings: list[QualityReviewerFindingOutput] = Field(default_factory=list)
-
-
-class CharacterDirectorIdentityOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    age_band: str | None = None
-    presentation: str | None = None
-    heritage: str | None = None
-    complexion: str | None = None
-    face_shape: str | None = None
-    eyes: str | None = None
-    brows: str | None = None
-    nose: str | None = None
-    hair: str | None = None
-    build: str | None = None
-    distinctive_markers: list[str] = Field(default_factory=list)
-
-
-class CharacterDirectorProfileOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    character_id: str
-    entity_type: Literal["named_identity", "recurring_role", "anonymous_ensemble", "generic_extra"]
-    description: str
-    identity_spec: CharacterDirectorIdentityOutput | None = None
-    wardrobe: str | None = None
-    setting: str | None = None
-
-
-class CharacterDirectorIntentOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    profiles: list[CharacterDirectorProfileOutput]
 
 
 class PublisherThumbnailArtDirectionOutput(BaseModel):
@@ -610,10 +566,6 @@ class VisualDirectorAgentOutput(AgentOutputBase):
     intent: VisualDirectorIntentOutput
 
 
-class VisualDirectorSceneAgentOutput(AgentOutputBase):
-    intent: VisualDirectorSceneIntentOutput
-
-
 class MotionDirectorAgentOutput(AgentOutputBase):
     intent: MotionDirectorIntentOutput
 
@@ -662,10 +614,6 @@ class GenericAgentOutput(AgentOutputBase):
     intent: dict[str, Any] = Field(default_factory=dict)
 
 
-class CharacterDirectorAgentOutput(AgentOutputBase):
-    intent: CharacterDirectorIntentOutput
-
-
 def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
     """Return the native provider structured-output model for an Obify agent role."""
 
@@ -687,8 +635,6 @@ def output_model_for_role(role: AgentRole) -> type[BaseModel] | None:
         return VoiceDirectorAgentOutput
     if role == "visual_director":
         return VisualDirectorAgentOutput
-    if role == "character_director":
-        return CharacterDirectorAgentOutput
     if role == "motion_director":
         return MotionDirectorAgentOutput
     if role == "sound_director":
@@ -707,8 +653,6 @@ def output_model_for_input(inputs: AgentInput) -> type[BaseModel] | None:
 
     if inputs.role == "niche_strategist" and inputs.context.get("stage") == "evidence_review":
         return NicheEvidenceReviewAgentOutput
-    if inputs.role == "visual_director" and isinstance(inputs.context.get("clips"), tuple):
-        return VisualDirectorSceneAgentOutput
     if inputs.role == "motion_director":
         provider = str(inputs.context.get("provider") or "").strip().lower()
         if provider == "depthflow":

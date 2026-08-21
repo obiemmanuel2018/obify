@@ -27,7 +27,7 @@ from obify.intelligence.strategy.recommendation_queue import (
     write_next_video_queue,
 )
 from obify.intelligence.strategy.strategy_builder import build_episode_strategy_brief
-from obify.pipeline.strategy_handoff import (
+from obify.pipeline.stages.plan.strategy.handoff import (
     apply_strategy_to_production_brief,
     episode_strategy_payload,
     strategy_alignment_contract,

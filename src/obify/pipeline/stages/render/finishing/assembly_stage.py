@@ -352,7 +352,7 @@ def _segments_stream_copy_compatible(segment_paths: list[Path], *, ffmpeg_exe: s
     return len({signature for signature in signatures}) == 1
 
 
-def _stream_signature(path: Path, *, ffmpeg_exe: str) -> tuple[tuple[str, str, str, str], ...] | None:
+def _stream_signature(path: Path, *, ffmpeg_exe: str) -> tuple[tuple[str, ...], ...] | None:
     payload = _probe_media(path, ffmpeg_exe=ffmpeg_exe)
     if payload is None:
         return None
@@ -364,7 +364,10 @@ def _stream_signature(path: Path, *, ffmpeg_exe: str) -> tuple[tuple[str, str, s
             str(stream.get("codec_type") or ""),
             str(stream.get("codec_name") or ""),
             str(stream.get("width") or ""),
-            str(stream.get("height") or "") + "@" + str(stream.get("r_frame_rate") or ""),
+            str(stream.get("height") or ""),
+            str(stream.get("r_frame_rate") or ""),
+            str(stream.get("avg_frame_rate") or ""),
+            str(stream.get("time_base") or ""),
         )
         for stream in streams
         if isinstance(stream, dict) and stream.get("codec_type") == "video"
@@ -379,7 +382,7 @@ def _probe_media(path: Path, *, ffmpeg_exe: str) -> dict | None:
             "-v",
             "error",
             "-show_entries",
-            "stream=codec_type,codec_name,width,height,r_frame_rate:format=duration",
+            "stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,time_base:format=duration",
             "-of",
             "json",
             str(path),

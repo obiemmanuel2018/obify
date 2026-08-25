@@ -8,11 +8,15 @@ import re
 from typing import Any
 
 from obify.characters.registry import load_character_catalog
-from obify.domain import AssetPlan, AssetRequest, CharacterCatalog, CharacterProfile
+from obify.domain import AssetPlan, AssetReference, AssetRequest, CharacterCatalog, CharacterProfile
 from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.contracts.state import PipelineState
 from obify.pipeline.stages.prepare.assets.providers import AssetProvider
-from obify.pipeline.stages.prepare.visuals.prompts import apply_prompt_style, compile_visual_language
+from obify.pipeline.stages.prepare.visuals.prompts import (
+    apply_prompt_style,
+    build_style_lock,
+    compile_visual_language,
+)
 
 
 class CharacterStageError(ValueError):
@@ -61,6 +65,8 @@ class CharacterStage:
                     metadata={
                         "stage": self.name,
                         "character_id": profile.character_id,
+                        "visual_style_lock": build_style_lock(visual_language),
+                        "visual_style_lock_version": 5,
                     },
                 )
             )
@@ -171,6 +177,14 @@ def _attach_references(
                 request,
                 character_ids=ids,
                 reference_images=references,
+                references=tuple(
+                    AssetReference(
+                        path=by_id[character_id].reference_image,
+                        role="character_identity",
+                        character_id=character_id,
+                    )
+                    for character_id in ids
+                ),
                 depends_on_request_ids=dependencies,
             )
         )
@@ -199,6 +213,16 @@ def _validate_reference_capacity(
 
 
 def _provider_capacity(provider: object) -> int | None:
+    routed = getattr(provider, "providers", None)
+    if isinstance(routed, dict) and routed.get("image") is not None:
+        provider = routed["image"]
+    image_provider = getattr(provider, "image_provider", None)
+    if image_provider is not None:
+        provider = image_provider
+    effective = getattr(provider, "effective_reference_capacity", None)
+    if callable(effective):
+        value = effective()
+        return int(value) if isinstance(value, int) and value >= 0 else None
     value = getattr(provider, "max_reference_images", None)
     if callable(value):
         value = value()

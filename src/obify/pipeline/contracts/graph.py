@@ -89,15 +89,40 @@ def _timing_complete(state: PipelineState) -> bool:
 
 
 def _visual_complete(state: PipelineState) -> bool:
+    """Require the visual stage's explicit terminal handoff, never partial requests.
+
+    The visual stage checkpoints each completed clip so an interrupted provider run can
+    resume.  Those checkpoints are deliberately not a completed visual milestone:
+    advancing to character or asset generation would turn a partial direction pass into
+    paid production work.
+    """
+    if (
+        state.visual_plan is None
+        or state.visual_plan.metadata.get("flow") not in {
+            "clip_prompt_asset",
+            "storyboard_prompt_asset",
+        }
+        or state.assets is None
+        or state.assets.metadata.get("visual_direction_status") != "completed"
+        or state.clips is None
+        or not state.clips.clips
+    ):
+        return False
+
+    clip_ids = {clip.clip_id for clip in state.clips.clips}
+    visual_requests = tuple(
+        request for request in state.assets.requests if request.metadata.get("stage") == "visual"
+    )
+    request_clip_ids = {
+        str(request.metadata.get("clip_id") or request.beat_id)
+        for request in visual_requests
+    }
+    shot_clip_ids = {shot.clip_id for shot in state.visual_plan.shots}
     return (
-        state.visual_plan is not None
-        and state.visual_plan.metadata.get("flow") == "clip_prompt_asset"
-        and state.assets is not None
-        and bool(state.visual_plan.shots)
-        and any(
-            request.metadata.get("stage") == "visual"
-            for request in state.assets.requests
-        )
+        len(visual_requests) == len(clip_ids)
+        and request_clip_ids == clip_ids
+        and len(state.visual_plan.shots) == len(clip_ids)
+        and shot_clip_ids == clip_ids
     )
 
 

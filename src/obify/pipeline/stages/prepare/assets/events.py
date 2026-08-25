@@ -80,6 +80,11 @@ def _asset_request_metadata(
         "source_hint": request.metadata.get("source_hint"),
         "reference_image_count": len(_request_reference_images(request)),
         "character_ids": request.character_ids,
+        "continuity_mode": request.metadata.get("continuity_mode"),
+        "previous_frame_request_id": request.metadata.get("previous_frame_request_id"),
+        "previous_frame_path": request.metadata.get("previous_frame_path"),
+        "resolved_reference_count": request.metadata.get("resolved_reference_count"),
+        "continuity_fingerprint": request.metadata.get("continuity_fingerprint"),
         "prompt_preview": _prompt_preview(request.prompt),
     }
     if output_path is not None:
@@ -150,4 +155,3 @@ def _imported_asset_count(assets: tuple[AssetRef, ...]) -> int:
 
 def _real_media_asset_count(assets: tuple[AssetRef, ...]) -> int:
     return sum(1 for asset in assets if asset.metadata.get("placeholder") is not True)
-

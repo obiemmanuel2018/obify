@@ -24,6 +24,15 @@ class RenderStage:
     name: str = "render"
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
+        pending = (
+            state.assets.metadata.get("visual_quality_pending_request_ids", ())
+            if state.assets is not None
+            else ()
+        )
+        if pending:
+            raise RuntimeError(
+                "Render is blocked by unresolved visual-quality review for: " + ", ".join(pending)
+            )
         state = _state_with_current_scene_timing(state)
         available_renderers = _available_renderers(self.available_renderers, self.renderers)
         plan = (

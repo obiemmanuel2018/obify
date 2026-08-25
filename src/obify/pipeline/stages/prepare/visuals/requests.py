@@ -5,6 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 from obify.domain import AssetRequest, Clip, ScenePlan
+from .prompts import build_style_lock
+
+
+VISUAL_PROVIDER_PROMPT_CONTRACT_VERSION = 7
 
 
 def request_from_clip(
@@ -24,6 +28,8 @@ def request_from_clip(
     visual_moment: str | None = None,
     previous_clip_summary: dict[str, Any] | None = None,
     next_clip_summary: dict[str, Any] | None = None,
+    recent_shot_history_fingerprint: str | None = None,
+    storyboard: dict[str, Any] | None = None,
 ) -> AssetRequest:
     """Create exactly one request for one timed clip."""
     action = str((agent_metadata or {}).get("asset_action") or "generate")
@@ -50,6 +56,12 @@ def request_from_clip(
         "claim_ids": tuple(str(item) for item in clip.metadata.get("claim_ids") or ()),
         "motion_style": clip.motion_style,
         "cast": cast,
+        "visual_style_lock": build_style_lock(visual_language),
+        "visual_style_lock_version": 5,
+        "visual_provider_prompt_contract_version": VISUAL_PROVIDER_PROMPT_CONTRACT_VERSION,
+        "recent_shot_history_fingerprint": recent_shot_history_fingerprint,
+        "intentional_hold": clip.metadata.get("intentional_hold") is True,
+        **({"storyboard": storyboard} if storyboard else {}),
     }
     if action != "generate":
         metadata["asset_action"] = action
@@ -93,7 +105,13 @@ def _merge_agent_metadata(metadata: dict[str, Any], agent_metadata: dict[str, An
     """Persist only the agent output needed to execute or diagnose this visual decision."""
     if not agent_metadata:
         return
-    for key in ("source_path", "visual_director_trace", "agent_diagnostics"):
+    for key in (
+        "source_path",
+        "provider_prompt",
+        "visual_director_trace",
+        "agent_diagnostics",
+        "shot_summary",
+    ):
         value = agent_metadata.get(key)
         if value is not None:
             metadata[key] = value

@@ -3,7 +3,8 @@
 #   C:/Users/<you>/.config/obify/settings.yaml
 #
 # This file is intentionally small. It is for machine-level runtime settings
-# and private provider credentials only.
+# and non-secret provider configuration only. The signed Obify runtime stores all
+# provider keys in Windows Credential Manager; never put them here.
 #
 # Put creative behavior in channel.yaml or episode obify.yaml:
 # - research provider/depth/query/source policy
@@ -22,25 +23,9 @@ ffmpeg:
   temp_dir: null
 
 providers:
-  # Used by OpenAI-backed creative agents. Semantic visual review is not configured.
-  openai:
-    api_key: null
-
-  # Used by Anthropic/Claude-backed agents.
-  anthropic:
-    api_key: null
-
-  # Used for image/video generation through Fal.
-  fal:
-    api_key: null
-
-  # Used for voiceover, music, and SFX generation.
-  elevenlabs:
-    api_key: null
-
-  # Used by discovery flows, and by GPT Researcher when it performs web search.
-  tavily:
-    api_key: null
+  # Keys are stored in the OS credential vault by the installed runtime.
+  # This block remains empty so old settings files can be migrated safely.
+  {}
 
 youtube:
   # Shared retry count for YouTube API requests.

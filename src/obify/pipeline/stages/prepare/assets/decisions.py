@@ -8,7 +8,9 @@ from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.contracts.state import PipelineState
 from obify.quality.thumbnails import thumbnail_asset_requests
 from .budget import _apply_cost_budget, _budget_summary, _estimated_cost
+from .continuity import continuity_stale_request_ids
 from .media_library import _approved_media_entries, _matching_approved_media, _matching_media_library_item, _resolve_project_path
+from .style import with_current_visual_style_locks
 
 class AssetDecisionError(ValueError):
     """Raised when asset generation would happen without an auditable decision."""
@@ -22,6 +24,12 @@ class AssetDecisionStage:
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         state = _with_prepare_thumbnail_requests(context, state, stage_name=self.name)
+        if state.assets is not None:
+            assets, style_refreshed = with_current_visual_style_locks(context, state.assets)
+            if style_refreshed:
+                # Style changes affect the provider prompt and therefore both cost
+                # decisions and asset-cache validity.
+                state = replace(state.with_assets(assets), asset_decisions=None)
         if state.asset_decisions is not None and _covers_requests(context, state):
             return state
         if state.assets is None or not state.assets.requests:
@@ -34,7 +42,15 @@ class AssetDecisionStage:
             for asset in state.assets.assets
             if _asset_ref_available(context, asset)
         }
-        stale_asset_count = len(state.assets.assets) - len(existing_assets)
+        continuity_stale = continuity_stale_request_ids(
+            context, state.assets.requests, existing_assets
+        )
+        decision_existing_assets = {
+            request_id: asset
+            for request_id, asset in existing_assets.items()
+            if request_id not in continuity_stale
+        }
+        stale_asset_count = len(state.assets.assets) - len(existing_assets) + len(continuity_stale)
         approved_media = tuple(_approved_media_entries(context.settings))
         decisions: list[AssetDecision] = []
         requests: list[AssetRequest] = []
@@ -43,8 +59,9 @@ class AssetDecisionStage:
                 context,
                 request,
                 index=index,
-                existing_assets=existing_assets,
+                existing_assets=decision_existing_assets,
                 approved_media=approved_media,
+                continuity_stale=request.request_id in continuity_stale,
             )
             decisions.append(decision)
         decisions = _apply_cost_budget(context.settings, decisions)
@@ -75,6 +92,7 @@ class AssetDecisionStage:
                 "asset_decision_stage": self.name,
                 "asset_decision_count": len(decisions),
                 "stale_asset_ref_count": stale_asset_count,
+                "continuity_stale_request_count": len(continuity_stale),
             },
         )
         return state.with_assets(assets).with_asset_decisions(plan)
@@ -120,6 +138,8 @@ def _covers_requests(context: PipelineContext, state: PipelineState) -> bool:
         return False
     decisions = {decision.request_id: decision for decision in state.asset_decisions.decisions}
     assets = {asset.asset_id: asset for asset in state.assets.assets}
+    if continuity_stale_request_ids(context, state.assets.requests, assets):
+        return False
     for request in state.assets.requests:
         decision = decisions.get(request.request_id)
         if decision is None:
@@ -137,11 +157,13 @@ def _decision_for_request(
     index: int,
     existing_assets: dict[str, Any],
     approved_media: tuple[dict[str, Any], ...],
+    continuity_stale: bool = False,
 ) -> AssetDecision:
     force_regenerate = _force_regenerate_enabled(context.settings, request)
     clip_id = request.metadata.get("clip_id") if isinstance(request.metadata.get("clip_id"), str) else None
     source_path = _explicit_source_path(request)
     cached_path = _expected_cached_path(context, request)
+    missing_explicit_source: Path | None = None
 
     existing_asset = existing_assets.get(request.request_id)
     if existing_asset is not None and not force_regenerate:
@@ -174,16 +196,11 @@ def _decision_for_request(
                 estimated_cost=0.0,
                 metadata=metadata,
             )
-        return _decision(
-            request,
-            index=index,
-            kind="blocked",
-            reason="Explicit user media was requested but the source file is missing.",
-            clip_id=clip_id,
-            source_path=resolved.as_posix(),
-            estimated_cost=0.0,
-            metadata={"blocked_reason": "missing_explicit_source"},
-        )
+        # A stale handoff path must not suppress a concrete, request-scoped cache
+        # output. This occurs when a creator supplies a replacement still after a
+        # prior local-media path was removed. The cache branch below remains
+        # request-scoped and is only considered when an output actually exists.
+        missing_explicit_source = resolved
 
     approved = _matching_approved_media(context, request, approved_media)
     if approved is not None and not force_regenerate:
@@ -222,6 +239,7 @@ def _decision_for_request(
         cached_path.exists()
         and cached_path.stat().st_size > 0
         and not force_regenerate
+        and not continuity_stale
     ):
         return _decision(
             request,
@@ -234,6 +252,20 @@ def _decision_for_request(
             metadata={"cache_path": context.project.relative_path(cached_path)},
         )
 
+    if missing_explicit_source is not None:
+        return _decision(
+            request,
+            index=index,
+            kind="blocked",
+            reason="Explicit user media was requested but the source file is missing.",
+            clip_id=clip_id,
+            source_path=missing_explicit_source.as_posix(),
+            estimated_cost=0.0,
+            metadata={"blocked_reason": "missing_explicit_source"},
+        )
+
+    unit_cost = _estimated_cost(context.settings, request)
+    reserved_cost, attempts = _quality_retry_reservation(context.settings, request, unit_cost)
     return _decision(
         request,
         index=index,
@@ -242,9 +274,37 @@ def _decision_for_request(
         clip_id=clip_id,
         source_path=None,
         provider=_provider_for_kind(context.settings, request.kind),
-        estimated_cost=_estimated_cost(context.settings, request),
-        metadata={"force_regenerate": force_regenerate},
+        estimated_cost=reserved_cost,
+        metadata={
+            "force_regenerate": force_regenerate,
+            "generation_attempt_cost": unit_cost,
+            "generation_attempt_reservation": attempts,
+            **({"continuity_stale": True} if continuity_stale else {}),
+        },
     )
+
+
+def _quality_retry_reservation(
+    settings: dict[str, Any], request: AssetRequest, unit_cost: float | None
+) -> tuple[float | None, int]:
+    """Reserve all eligible retry attempts before a paid shot is approved."""
+    if (
+        unit_cost is None
+        or request.kind != "image"
+        or request.purpose != "shot"
+        or request.metadata.get("stage") != "visual"
+    ):
+        return unit_cost, 1
+    generation = settings.get("generation")
+    image = generation.get("image") if isinstance(generation, dict) else None
+    gate = image.get("quality_gate") if isinstance(image, dict) else None
+    gate = gate if isinstance(gate, dict) else {}
+    if gate.get("enabled", True) is False:
+        return unit_cost, 1
+    retries = gate.get("max_retries", 2)
+    retries = retries if isinstance(retries, int) and not isinstance(retries, bool) else 2
+    attempts = max(1, retries + 1)
+    return round(unit_cost * attempts, 4), attempts
 
 def _decision(
     request: AssetRequest,

@@ -2,6 +2,16 @@
 
 Obify helps you turn an idea into a finished YouTube-style video.
 
+## Codex Desktop plugin (in development)
+
+Obify is adding a local-first Codex Desktop plugin. Its supported creator flow stays the same:
+Obify owns project state, quality gates, cost controls, rendering, and review; Codex provides the
+guided production interface. The plugin can prepare the exact image request used by Fal for Codex
+native image generation and safely import the result into Obify's canonical asset cache.
+
+This is not yet a public release. See [roadmap.md](roadmap.md) for platform support, privacy,
+native-image handoff, signed-installer, and release gates.
+
 You give Obify the idea. Obify plans the story, writes the script, prepares upload copy and thumbnail prompts, creates voiceover timing, locks recurring character identities, generates or reuses still visuals, renders the video, and prepares it for creator review. Motion, enhanced sound, and caption burn-in are optional.
 
 The normal user flow is:
@@ -19,9 +29,16 @@ plan_foundation -> story -> plan_validation
 
 Internal steps are persisted for recovery without crowding the creator-facing flow.
 
-Inside `visual`, Obify creates one visual request per timed clip. Inside `characters`, it creates one profile and reusable reference image per visible named character, then attaches those references to character-bearing shots before generation.
+Inside `visual`, Obify first creates an episode visual bible and scene storyboard, then writes one
+visual request per timed shot. The storyboard gives each shot a story function, evidence class,
+continuity anchors, transition, and required visual change so documentary and narrative sequences
+play as a progression rather than unrelated B-roll. Inside `characters`, it creates one profile and
+reusable reference image per visible named character, then attaches those references to
+character-bearing shots before generation.
 
-You do not need to understand Python, virtual environments, or FFmpeg to start. Run the setup script and follow the messages.
+The signed private-beta installer is being prepared for creators who should not need Python, Git,
+terminal commands, or manual FFmpeg setup. Until its clean-machine acceptance gates pass,
+`setup.ps1` below remains the developer/source-install route.
 
 ## Install Obify
 
@@ -84,6 +101,10 @@ obify --help
 The sections below show the normal channel and video workflow.
 
 ## Add Your Keys
+
+Signed-runtime creators add provider keys through the local OS-vault flow; Obify never writes them
+to project files, diagnostics, or the runtime settings YAML. The YAML instructions below apply only
+to legacy source installs while their credentials are migrated.
 
 After setup, open:
 
@@ -189,12 +210,10 @@ To regenerate only packaging without rendering the video, use `package`:
 .\obify.ps1 package "D:\content\channels\discomentary\videos\football\01-messi-napkin"
 ```
 
-Packaging reuses unchanged copy and thumbnail artifacts automatically. Use
-`--force` for a complete rebuild, `--copy-only` to refresh titles and concepts
-without images, `--thumbnails-only` to reuse the existing copy, or
-`--skip-visual-review` for an iteration where the creator will review the
-rendered thumbnails manually. The balanced default still generates twelve
-title-thumbnail ideas, three finalists, and one final visual review.
+Packaging reads the final title and one thumbnail prompt directly from `obify.yaml`.
+It makes one publisher call for description and upload metadata, then generates one
+creator-locked thumbnail. Use `--force` for a complete rebuild, `--copy-only` to
+refresh metadata without an image, or `--thumbnails-only` to regenerate the one image.
 
 New channels use a modest narration speed increase before Obify calculates scene,
 motion, and caption timing:
@@ -229,34 +248,28 @@ videos/[category/]<your-video>/dist/final.audio.mp4
 Upload-ready copy and thumbnail files are split like this:
 
 ```text
-cache/plans/publish-package.json      structured title, description, tags, chapters, pinned comment, and thumbnail concepts
-cache/assets/image/thumbnail-01.png   generated thumbnail candidates
-cache/assets/image/thumbnail-02.png
-cache/assets/image/thumbnail-03.png
+cache/plans/publish-package.json      structured creator-locked title, metadata, and thumbnail prompt
+cache/assets/image/thumbnail-01.png   generated creator-locked thumbnail
 dist/upload/publish.md                copy-and-paste upload notes
 dist/upload/upload-handoff.json       machine-readable upload handoff
 dist/upload/thumbnail.png             selected thumbnail copied from the cache
-dist/upload/thumbnail-contact-sheet.png comparison of all rendered finalists
-dist/upload/variants/*/thumbnail.png     three test-ready finalist thumbnails
-dist/upload/variants/*/mobile-preview.png 320x180 mobile-feed previews
-dist/upload/variants/*/package.json      paired title, promise, hypothesis, scores, and findings
-dist/upload/packaging-report.json        CTR-risk status, review availability, and repair advice
-dist/upload/experiment-manifest.json     creator-controlled title-only and thumbnail-only test plan
+dist/upload/packaging-report.json        creator-locked package status and review reminder
 ```
 
 
-Packaging is mobile-first: Obify prefers titles at or below 60 characters, keeps
-YouTube's 100-character maximum, ranks complete title-thumbnail pairs, and exports
-three finalists. Missing visual review or weak/placeholder artwork is reported as
-CTR risk with repair advice, but it does not silently trigger another paid
-generation or publish anything. The creator reviews the 320x180 previews and
-controls any YouTube deployment.
+Packaging is YAML-locked: `title`, `publish.thumbnail.prompt`, and
+`publish.thumbnail.overlay_text` are required. The image model renders the exact
+overlay text; Obify does not write text onto the image. Optional
+`publish.thumbnail.reference_images` is optional (`null` when no creator-supplied
+reference is needed). When provided, it contains one or more project-relative local
+image paths, such as `assets/thumbnails/references/subject.jpg`, and those images are
+validated and attached to the thumbnail image request.
+Packaging does not rewrite the title, generate variants, trigger another paid
+generation, or publish anything.
 
-Thumbnail finalist generation uses bounded concurrency from
-`publish.thumbnail.max_concurrent_requests` (default `3`) and preserves
-deterministic candidate ordering. Packaging cache fingerprints invalidate copy
-when episode strategy or publisher direction changes, and invalidate thumbnails
-when thumbnail guidance, concepts, image settings, or provider settings change.
+Packaging cache fingerprints invalidate metadata when the title or publisher settings
+change, and invalidate the thumbnail when its YAML prompt, overlay, references, image
+settings, or provider changes.
 
 ## Optional Motion Setup
 

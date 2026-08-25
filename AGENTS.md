@@ -10,6 +10,10 @@ V2 workflow: `idea -> plan -> prepare -> render -> review`. Extend this pipeline
 creating a parallel architecture. Treat `README.md`, `docs/`, `pyproject.toml`, and executable
 tests as the canonical sources when this file is incomplete.
 
+For plugin, MCP, local-runtime, installer, image-route, or creator-onboarding work, read and
+maintain `roadmap.md` first. It is the canonical delivery contract for the public, local-first
+Codex Desktop plugin and records release gates that must not be represented as complete early.
+
 ## Environment and commands
 
 Use Windows PowerShell examples unless the task requires another shell. Python 3.10 or newer

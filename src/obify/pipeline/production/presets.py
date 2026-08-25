@@ -155,7 +155,11 @@ def build_production_stages(
         "assets": (
             _ConditionalSoundStage(SoundStage(agents=options.agents)),
             AssetDecisionStage(),
-            AssetStage(provider=asset_provider, packaging_agents=options.agents),
+            AssetStage(
+                provider=asset_provider,
+                packaging_agents=options.agents,
+                quality_agents=options.agents,
+            ),
         ),
         "render": (
             _ConditionalMotionStage(MotionStage(agents=options.agents)),

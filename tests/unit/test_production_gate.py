@@ -25,7 +25,7 @@ def test_default_graph_has_eleven_milestones_without_approval() -> None:
         "voiceover",
         "timing",
         "visual",
-        "character_continuity",
+        "characters",
         "assets",
         "render",
         "finalize",

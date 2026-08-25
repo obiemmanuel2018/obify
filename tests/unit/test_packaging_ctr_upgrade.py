@@ -314,13 +314,13 @@ def test_compositor_preserves_model_rendered_type_and_does_not_add_text(
     assert "FIRST BITE" not in command
     assert "-vf" in command
     assert not (tmp_path / "final-graphics.png").exists()
-def test_handoff_exports_variants_previews_report_and_offline_experiment(
+def test_handoff_exports_one_thumbnail_and_simple_report(
     tmp_path: Path,
 ) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode",
         episode_id="episode",
-        settings={"publish": {"thumbnail": {"candidate_count": 3}}},
+        settings={"publish": {"thumbnail": {"candidate_count": 1}}},
     )
     package = build_packaging_candidates(context, PipelineState(), _package())
     package = generate_thumbnail_candidates(context, package)
@@ -330,25 +330,8 @@ def test_handoff_exports_variants_previews_report_and_offline_experiment(
 
     upload = context.project.dist_dir / "upload"
     report = json.loads((upload / "packaging-report.json").read_text(encoding="utf-8"))
-    experiment = json.loads(
-        (upload / "experiment-manifest.json").read_text(encoding="utf-8")
-    )
-    variant_manifests = tuple((upload / "variants").glob("*/package.json"))
-    previews = tuple((upload / "variants").glob("*/mobile-preview.png"))
-
-    assert len(variant_manifests) == 3
-    assert len(previews) == 3
+    assert not (upload / "experiment-manifest.json").exists()
+    assert not (upload / "variants").exists()
     assert report["high_ctr_risk"] is True
     assert report["visual_review_available"] is False
-    assert experiment["primary_metric"] == "impressions_ctr"
-    assert experiment["deployment_status"] == "creator_controlled"
-    assert experiment["category"] == "packaging"
-    assert experiment["status"] == "planned"
-    assert {variant["kind"] for variant in experiment["variants"]} == {
-        "title", "thumbnail"
-    }
-    assert all(variant["deployed"] is False for variant in experiment["variants"])
-    assert {variant["changed_variable"] for variant in experiment["variants"]} == {
-        "title",
-        "thumbnail",
-    }
+    assert report["variant_paths"] == []

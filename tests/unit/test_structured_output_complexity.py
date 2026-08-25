@@ -4,7 +4,12 @@ from typing import Any
 
 from obify.agents import AgentInput
 from obify.agents.providers.role_agent import prompt_for_input
-from obify.agents.structured_outputs import output_model_for_input, output_model_for_role
+from obify.agents.structured_outputs import (
+    VisualDirectorClipAgentOutput,
+    VisualDirectorSceneStoryboardAgentOutput,
+    output_model_for_input,
+    output_model_for_role,
+)
 
 
 _MAX_OPTIONAL_PROPERTIES = 25
@@ -79,6 +84,28 @@ def test_provider_envelope_contains_intent_and_optional_brief_trace() -> None:
         schema = model.model_json_schema()
         assert set(schema["properties"]) == {"intent", "brief_application"}
         assert schema["required"] == ["intent"]
+
+
+def test_visual_director_uses_distinct_clip_and_storyboard_schemas() -> None:
+    clip_model = output_model_for_input(
+        AgentInput(role="visual_director", task="Direct one clip.", context={})
+    )
+    storyboard_model = output_model_for_input(
+        AgentInput(
+            role="visual_director",
+            task="Refine a scene storyboard.",
+            context={"storyboard_task": True},
+        )
+    )
+
+    assert clip_model is VisualDirectorClipAgentOutput
+    assert storyboard_model is VisualDirectorSceneStoryboardAgentOutput
+    assert "prompt" in clip_model.model_json_schema()["$defs"]["VisualDirectorClipIntentOutput"][
+        "required"
+    ]
+    assert "scene_storyboard" in storyboard_model.model_json_schema()["$defs"][
+        "VisualDirectorSceneStoryboardIntentOutput"
+    ]["required"]
 
 
 def test_prompt_advertises_business_intent_and_brief_trace() -> None:

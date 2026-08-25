@@ -1,7 +1,14 @@
 """Core Obify v2 domain contracts."""
 
 from obify.domain.approval import ApprovalRecord
-from obify.domain.assets import AssetPlan, AssetRef, AssetRequest
+from obify.domain.assets import (
+    AssetPlan,
+    AssetRef,
+    AssetReference,
+    AssetRequest,
+    VisualQualityFinding,
+    VisualQualityReport,
+)
 from obify.domain.channel_strategy import (
     ChannelStrategy,
     EpisodeStrategyBrief,
@@ -133,8 +140,10 @@ from obify.domain.voiceover import (
 )
 from obify.domain.visual import (
     EpisodeVisualBible,
+    PlannedVisualMediaKind,
     SceneVisualPlan,
     ShotCard,
+    VisualEvidenceClass,
     VisualPlan,
 )
 from obify.domain.youtube_intelligence import (
@@ -154,7 +163,10 @@ __all__ = [
     "AssetDecisionPlan",
     "AssetPlan",
     "AssetRef",
+    "AssetReference",
     "AssetRequest",
+    "VisualQualityFinding",
+    "VisualQualityReport",
     "CharacterCatalog",
     "CharacterCatalog",
     "CharacterProfile",
@@ -275,7 +287,9 @@ __all__ = [
     "VoiceoverPlan",
     "VideoPerformanceSnapshot",
     "EpisodeVisualBible",
+    "PlannedVisualMediaKind",
     "SceneVisualPlan",
     "ShotCard",
+    "VisualEvidenceClass",
     "VisualPlan",
 ]

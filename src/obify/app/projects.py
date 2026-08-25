@@ -111,6 +111,7 @@ def _validate_agent_compliance(
             f"{path}: {field}.mode must be off, deterministic, or hybrid"
         )
 
+
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged = dict(base)
     for key, override_value in override.items():

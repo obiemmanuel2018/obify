@@ -24,6 +24,20 @@ def _approved_media_entries(settings: dict[str, Any]) -> tuple[dict[str, Any], .
         return ()
     return tuple(item for item in candidates if isinstance(item, dict) and item.get("source_path"))
 
+
+def is_approved_local_media_source(context: PipelineContext, source_path: str) -> bool:
+    """Return whether a storyboard-selected import is already approved and local."""
+    candidate = _resolve_project_path(context, source_path)
+    if not candidate.exists() or not candidate.is_file():
+        return False
+    resolved = candidate.resolve()
+    for item in _approved_media_entries(context.settings):
+        if _resolve_project_path(context, str(item["source_path"])).resolve() == resolved:
+            return True
+    if _media_library_scan_enabled(context.settings):
+        return any(item["path"].resolve() == resolved for item in _media_library_candidates(context.project.root))
+    return False
+
 def _matching_approved_media(
     context: PipelineContext,
     request: AssetRequest,

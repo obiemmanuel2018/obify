@@ -18,6 +18,7 @@ DEFAULT_IMAGE_MODEL = "openai/gpt-image-2"
 DEFAULT_IMAGE_REFERENCE_MODEL = "openai/gpt-image-2/edit"
 DEFAULT_IMAGE_REFERENCE_ARGUMENT = "image_urls"
 DEFAULT_IMAGE_REFERENCE_MODE = "list"
+DEFAULT_IMAGE_MODEL_PROFILE = "auto"
 DEFAULT_OUTPUT_ASPECT = "landscape"
 DEFAULT_OUTPUT_QUALITY = "2k"
 DEFAULT_OUTPUT_FPS = 30
@@ -39,8 +40,16 @@ DEFAULT_IMAGE_GENERATION_ARGUMENTS: dict[str, Any] = {
     "quality": "medium",
     "output_format": "png",
     "num_images": 1,
-    "num_inference_steps": 4,
 }
+
+
+@dataclass(frozen=True)
+class VisualQualityGatePolicy:
+    enabled: bool = True
+    max_retries: int = 2
+    duplicate_similarity_threshold: float = 0.90
+    require_vision_review: bool = True
+    retain_rejected_candidates: bool = True
 
 
 @dataclass(frozen=True)
@@ -76,10 +85,12 @@ class ImageGenerationPolicy:
     reference_model: str | None = DEFAULT_IMAGE_REFERENCE_MODEL
     reference_argument: str = DEFAULT_IMAGE_REFERENCE_ARGUMENT
     reference_mode: str = DEFAULT_IMAGE_REFERENCE_MODE
+    model_profile: str = DEFAULT_IMAGE_MODEL_PROFILE
     max_reference_images: int | None = None
     arguments: dict[str, Any] = field(
         default_factory=lambda: copy.deepcopy(DEFAULT_IMAGE_GENERATION_ARGUMENTS)
     )
+    quality_gate: VisualQualityGatePolicy = VisualQualityGatePolicy()
 
 
 @dataclass(frozen=True)
@@ -196,8 +207,10 @@ def load_generation_policy(config: dict[str, Any]) -> GenerationPolicy:
                 image.get("reference_argument"), DEFAULT_IMAGE_REFERENCE_ARGUMENT
             ),
             reference_mode=_reference_mode(image.get("reference_mode")),
+            model_profile=_image_model_profile(image.get("model_profile")),
             max_reference_images=_max_reference_images(image.get("max_reference_images")),
             arguments=_image_generation_arguments(image.get("arguments"), output=output),
+            quality_gate=_visual_quality_gate_policy(image.get("quality_gate")),
         ),
         voice=_voice_policy(_voice_config(raw)),
         video_provider=_provider_name(raw, "video", "fal"),
@@ -352,6 +365,16 @@ def _reference_mode(value: object) -> str:
     return mode
 
 
+def _image_model_profile(value: object) -> str:
+    profile = _text(value, DEFAULT_IMAGE_MODEL_PROFILE)
+    supported = {"auto", "flux_2_pro_edit", "gpt_image_2", "generic_fal"}
+    if profile not in supported:
+        raise GenerationPolicyError(
+            "generation.image.model_profile must be auto, flux_2_pro_edit, gpt_image_2, or generic_fal"
+        )
+    return profile
+
+
 def _max_reference_images(value: object) -> int | None:
     if value is None:
         return None
@@ -360,6 +383,32 @@ def _max_reference_images(value: object) -> int | None:
             "generation.image.max_reference_images must be an integer from 1 to 16"
         )
     return value
+
+
+def _visual_quality_gate_policy(value: object) -> VisualQualityGatePolicy:
+    if value is None:
+        return VisualQualityGatePolicy()
+    if not isinstance(value, dict):
+        raise GenerationPolicyError("generation.image.quality_gate must be a mapping")
+    max_retries = value.get("max_retries", 2)
+    if not isinstance(max_retries, int) or isinstance(max_retries, bool) or not 0 <= max_retries <= 5:
+        raise GenerationPolicyError("generation.image.quality_gate.max_retries must be an integer from 0 to 5")
+    threshold = value.get("duplicate_similarity_threshold", 0.90)
+    if (
+        not isinstance(threshold, (int, float))
+        or isinstance(threshold, bool)
+        or not 0 <= float(threshold) <= 1
+    ):
+        raise GenerationPolicyError(
+            "generation.image.quality_gate.duplicate_similarity_threshold must be from 0 to 1"
+        )
+    return VisualQualityGatePolicy(
+        enabled=_bool(value.get("enabled"), True),
+        max_retries=max_retries,
+        duplicate_similarity_threshold=float(threshold),
+        require_vision_review=_bool(value.get("require_vision_review"), True),
+        retain_rejected_candidates=_bool(value.get("retain_rejected_candidates"), True),
+    )
 
 
 def _provider_arguments(value: object, field: str) -> dict[str, Any] | None:

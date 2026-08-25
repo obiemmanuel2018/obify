@@ -1,36 +1,23 @@
 {
   "name": "obify",
   "version": "0.1.0",
-  "description": "Turn stories into production-ready cinematic video packages with Obify's AI production command center.",
+  "description": "Guide creators from an idea to a reviewable local video project.",
   "author": {
-    "name": "Emmanuel Obi"
+    "name": "Obify"
   },
-  "keywords": [
-    "cinematic-video",
-    "ai-production",
-    "story-development",
-    "mcp",
-    "media-generation"
-  ],
   "skills": "./skills/",
-  "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Obify",
-    "shortDescription": "AI production command center for cinematic videos",
-    "longDescription": "Obify helps creators move from raw story ideas to production-ready video episodes: develop scripts, plan scenes, lock character references, forecast media-generation costs, generate stills, motion, voiceover, music, and SFX, render MP4s, and inspect delivery readiness through the Obify MCP server.",
+    "shortDescription": "Turn an idea into a reviewable video.",
+    "longDescription": "Obify guides Codex Desktop creators from an idea through planning, approved asset generation, rendering, and local review while preserving explicit cost and publishing controls.",
     "developerName": "Obify",
     "category": "Productivity",
-    "capabilities": [
-      "Read",
-      "Write"
-    ],
-    "composerIcon": "./assets/obify-icon.png",
-    "logo": "./assets/obify-icon.png",
+    "capabilities": ["Read", "Write"],
     "defaultPrompt": [
-      "Use Obify to turn my story into a production-ready cinematic video episode.",
-      "Use Obify to inspect this production and tell me the highest-impact next step.",
-      "Use Obify to prepare this episode for generation, including readiness, character locks, and estimated spend."
-    ],
-    "brandColor": "#C9A961"
-  }
+      "Use Obify to turn my idea into a reviewable video project.",
+      "Use Obify to check my local setup and explain the next safe action.",
+      "Use Obify to review my episode and prepare the delivery handoff."
+    ]
+  },
+  "mcpServers": "./.mcp.json"
 }

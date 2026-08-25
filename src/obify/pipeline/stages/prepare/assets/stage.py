@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+from shutil import copy2
 
 from obify.agents import AgentRegistry
 from obify.domain import AssetRef, AssetRequest
@@ -12,10 +13,19 @@ from obify.quality.packaging import review_rendered_packaging
 from obify.quality.thumbnails import publish_package_with_thumbnail_assets
 from obify.storage import ArtifactRef
 from .cache import _asset_ref_available, _asset_with_decision, _cached_asset, _decisions_by_request, _relative_asset
+from .continuity import asset_matches_continuity, is_visual_image_request, resolve_visual_continuity
 from .events import _emit_asset_request_event, _imported_asset_count, _planned_asset_action, _placeholder_asset_count, _real_media_asset_count
 from .imports import _import_asset
 from .providers import AssetProvider, PlaceholderAssetProvider
+from .style import with_current_visual_style_locks
 from .validation import _inspect_image_asset, _is_output_same_aspect_reuse
+from .quality import (
+    candidate_path,
+    deterministic_visual_report,
+    review_visual_candidate,
+    visual_quality_gate_settings,
+    write_human_review_queue,
+)
 
 @dataclass(frozen=True)
 class AssetStage:
@@ -23,11 +33,16 @@ class AssetStage:
 
     provider: AssetProvider = PlaceholderAssetProvider()
     packaging_agents: AgentRegistry | None = None
+    quality_agents: AgentRegistry | None = None
     name: str = "assets"
 
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         if state.assets is None or not state.assets.requests:
             return state
+
+        assets, style_refreshed = with_current_visual_style_locks(context, state.assets)
+        if style_refreshed:
+            state = state.with_assets(assets)
 
         requests_by_id = {request.request_id: request for request in state.assets.requests}
         existing_asset_list: list[AssetRef] = []
@@ -51,11 +66,13 @@ class AssetStage:
         existing_assets = tuple(existing_asset_list)
         stale_asset_count = unavailable_asset_count + output_aspect_stale_asset_count
         existing_assets_by_id = {asset.asset_id: asset for asset in existing_assets}
-        existing_ids = {asset.asset_id for asset in existing_assets}
         decisions_by_request = _decisions_by_request(state)
         generated_assets: list[AssetRef] = []
         executed_requests: list[AssetRequest] = []
         available_assets_by_id = dict(existing_assets_by_id)
+        previous_visual_frames: dict[str, AssetRef] = {}
+        accepted_visual_frames: list[AssetRef] = []
+        quality_pending: list[str] = []
         updated = state
         total_requests = len(state.assets.requests)
         emit_stage_activity(
@@ -80,18 +97,62 @@ class AssetStage:
         )
         for index, request in enumerate(state.assets.requests, start=1):
             executed_requests.append(request)
-            if request.request_id in existing_ids:
+            continuity = None
+            effective_request = request
+            if is_visual_image_request(request):
+                continuity = resolve_visual_continuity(
+                    context,
+                    request,
+                    previous_frame=previous_visual_frames.get(request.scene_id or ""),
+                    max_reference_images=_provider_reference_capacity(self.provider),
+                )
+                effective_request = continuity.request
+            generation_fingerprint = (
+                None
+                if _planned_asset_action(effective_request) == "import"
+                else _provider_generation_fingerprint(self.provider, effective_request)
+            )
+            existing_asset = existing_assets_by_id.get(request.request_id)
+            continuity_stale = continuity is not None and (
+                existing_asset is None or not asset_matches_continuity(existing_asset, continuity)
+            )
+            if (
+                existing_asset is not None
+                and is_visual_image_request(effective_request)
+                and not _asset_is_quality_approved(existing_asset)
+            ):
+                quality_pending.append(request.request_id)
                 _emit_asset_request_event(
                     context,
                     "asset_request_skipped",
-                    request,
+                    effective_request,
+                    index=index,
+                    total=total_requests,
+                    action="needs_human_review",
+                    provider=self.provider.name,
+                    asset=existing_asset,
+                    reason="retained_quality_candidates_require_creator_decision",
+                )
+                continue
+            if existing_asset is not None and (
+                continuity is None or asset_matches_continuity(existing_asset, continuity)
+            ) and _asset_matches_generation(existing_asset, generation_fingerprint):
+                _emit_asset_request_event(
+                    context,
+                    "asset_request_skipped",
+                    effective_request,
                     index=index,
                     total=total_requests,
                     action="reuse",
                     provider=self.provider.name,
-                    asset=existing_assets_by_id.get(request.request_id),
+                    asset=existing_asset,
                     reason="already_resolved",
                 )
+                _remember_previous_visual_frame(
+                    context, effective_request, existing_asset, previous_visual_frames
+                )
+                if is_visual_image_request(effective_request) and _asset_is_quality_approved(existing_asset):
+                    accepted_visual_frames.append(existing_asset)
                 continue
             decision = decisions_by_request.get(request.request_id)
             if request.metadata.get("asset_decision_kind") == "blocked":
@@ -111,20 +172,20 @@ class AssetStage:
                 continue
             missing_dependencies = tuple(
                 dependency
-                for dependency in request.depends_on_request_ids
+                for dependency in effective_request.depends_on_request_ids
                 if dependency not in available_assets_by_id
             )
             if missing_dependencies:
                 raise RuntimeError(
-                    f"{request.request_id}: missing character reference asset dependency(s): "
+                    f"{effective_request.request_id}: missing character reference asset dependency(s): "
                     + ", ".join(missing_dependencies)
                 )
-            output_path = _output_path(context, request, provider=self.provider)
-            planned_action = _planned_asset_action(request)
+            output_path = _output_path(context, effective_request, provider=self.provider)
+            planned_action = _planned_asset_action(effective_request)
             _emit_asset_request_event(
                 context,
                 "asset_request_started",
-                request,
+                effective_request,
                 index=index,
                 total=total_requests,
                 action=planned_action,
@@ -133,12 +194,27 @@ class AssetStage:
                 decision=decision,
             )
             try:
-                imported_asset = _import_asset(context, request, output_path, decision=decision)
+                imported_asset = _import_asset(context, effective_request, output_path, decision=decision)
                 cached_asset = (
                     None
-                    if imported_asset is not None
-                    else _cached_asset(context, request, output_path, provider=self.provider)
+                    if (
+                        imported_asset is not None
+                        or (continuity_stale and getattr(decision, "kind", None) != "cache")
+                        or (
+                            generation_fingerprint is not None
+                            and getattr(decision, "kind", None) != "cache"
+                        )
+                    )
+                    else _cached_asset(context, effective_request, output_path, provider=self.provider)
                 )
+                if cached_asset is not None and generation_fingerprint is not None:
+                    cached_asset = replace(
+                        cached_asset,
+                        metadata={
+                            **cached_asset.metadata,
+                            "image_generation_fingerprint": generation_fingerprint,
+                        },
+                    )
                 action = (
                     "import"
                     if imported_asset is not None
@@ -146,15 +222,58 @@ class AssetStage:
                     if cached_asset is not None
                     else "generate"
                 )
-                asset = (
-                    imported_asset or cached_asset or self.provider.generate(request, output_path)
-                )
-                asset = _inspect_image_asset(context, request, asset)
+                if is_visual_image_request(effective_request) and imported_asset is None and cached_asset is None:
+                    asset, reports = self._generate_accepted_visual(
+                        context=context,
+                        state=updated,
+                        request=effective_request,
+                        output_path=output_path,
+                        accepted_frames=tuple(accepted_visual_frames),
+                    )
+                    if asset is None:
+                        quality_pending.append(request.request_id)
+                        report_path, sheet_path = write_human_review_queue(
+                            context, effective_request, reports
+                        )
+                        failed = AssetRef(
+                            asset_id=request.request_id,
+                            kind="image",
+                            path=reports[-1].candidate_path,
+                            scene_id=request.scene_id,
+                            beat_id=request.beat_id,
+                            status="failed",
+                            duration_sec=request.duration_sec,
+                            metadata={
+                                "visual_quality": reports[-1].to_metadata(),
+                                "visual_quality_reports": tuple(report.to_metadata() for report in reports),
+                                "visual_quality_review_path": context.project.relative_path(report_path),
+                                "visual_quality_contact_sheet": context.project.relative_path(sheet_path),
+                            },
+                        )
+                        generated_assets.append(failed)
+                        continue
+                else:
+                    asset = imported_asset or cached_asset or self.provider.generate(effective_request, output_path)
+                    asset = _inspect_image_asset(context, effective_request, asset)
+                    if is_visual_image_request(effective_request) and (
+                        imported_asset is not None or cached_asset is not None
+                    ):
+                        report = deterministic_visual_report(context, effective_request, asset)
+                        asset = replace(
+                            asset,
+                            metadata={
+                                **asset.metadata,
+                                "visual_quality": report.to_metadata(),
+                                "visual_quality_reports": (report.to_metadata(),),
+                            },
+                        )
+                        if report.status != "approved":
+                            quality_pending.append(request.request_id)
             except Exception as exc:
                 _emit_asset_request_event(
                     context,
                     "asset_request_failed",
-                    request,
+                    effective_request,
                     index=index,
                     total=total_requests,
                     action=planned_action,
@@ -165,14 +284,19 @@ class AssetStage:
                 )
                 raise
             relative_asset = _relative_asset(
-                context, _asset_with_decision(asset, decision, request)
+                context, _asset_with_decision(asset, decision, effective_request)
             )
             generated_assets.append(relative_asset)
             available_assets_by_id[request.request_id] = relative_asset
+            _remember_previous_visual_frame(
+                context, effective_request, relative_asset, previous_visual_frames
+            )
+            if is_visual_image_request(effective_request) and _asset_is_quality_approved(relative_asset):
+                accepted_visual_frames.append(relative_asset)
             _emit_asset_request_event(
                 context,
                 "asset_request_finished",
-                request,
+                effective_request,
                 index=index,
                 total=total_requests,
                 action=action,
@@ -223,6 +347,8 @@ class AssetStage:
                     if request.metadata.get("asset_decision_kind") == "blocked"
                 ),
                 "asset_provider": self.provider.name,
+                "visual_quality_pending_request_ids": tuple(quality_pending),
+                "visual_quality_status": "needs_human_review" if quality_pending else "approved",
                 **_provider_metadata(self.provider),
             },
         )
@@ -247,6 +373,63 @@ class AssetStage:
             )
             updated = updated.with_publish_package(publish_package)
         return updated
+
+    def _generate_accepted_visual(
+        self,
+        *,
+        context: PipelineContext,
+        state: PipelineState,
+        request: AssetRequest,
+        output_path: Path,
+        accepted_frames: tuple[AssetRef, ...],
+    ) -> tuple[AssetRef | None, tuple]:
+        """Generate retained attempts until an image-level gate accepts a candidate."""
+        policy = visual_quality_gate_settings(context.settings)
+        # Thumbnails have their own packaging-level candidate review. Reusing the
+        # shot-level gate here creates redundant candidates under assets/image/candidates.
+        if not policy.enabled or _is_thumbnail_request(request):
+            generated = self.provider.generate(request, output_path)
+            return _inspect_image_asset(context, request, generated), ()
+        reports = []
+        effective_request = request
+        suffix = self.provider.output_suffix(request)
+        for attempt in range(1, policy.max_retries + 2):
+            attempt_path = candidate_path(context, request, attempt, suffix)
+            attempt_path.parent.mkdir(parents=True, exist_ok=True)
+            candidate = self.provider.generate(effective_request, attempt_path)
+            candidate = _inspect_image_asset(context, effective_request, candidate)
+            report = review_visual_candidate(
+                context=context,
+                state=state,
+                request=effective_request,
+                candidate=candidate,
+                attempt=attempt,
+                accepted_frames=accepted_frames,
+                agents=self.quality_agents or self.packaging_agents,
+            )
+            reports.append(report)
+            if report.status == "approved":
+                copy2(attempt_path, output_path)
+                accepted = replace(
+                    candidate,
+                    path=output_path.as_posix(),
+                    metadata={
+                        **candidate.metadata,
+                        "visual_quality": report.to_metadata(),
+                        "visual_quality_reports": tuple(item.to_metadata() for item in reports),
+                        "visual_quality_approved": True,
+                    },
+                )
+                return _inspect_image_asset(context, effective_request, accepted), tuple(reports)
+            if report.status != "retry" or attempt > policy.max_retries:
+                break
+            repair = report.retry_prompt or "Repair the stated visual-quality issue."
+            effective_request = replace(
+                effective_request,
+                prompt=f"{effective_request.prompt or ''}\n\nQUALITY REVISION: {repair}",
+                metadata={**effective_request.metadata, "quality_retry_attempt": attempt + 1},
+            )
+        return None, tuple(reports)
 
 
 def _output_path(context: PipelineContext, request: AssetRequest, *, provider: AssetProvider) -> Path:
@@ -279,3 +462,70 @@ def _provider_metadata(provider: AssetProvider) -> dict[str, str]:
             f"{kind}:{candidate.name}" for kind, candidate in sorted(routed.items())
         )
     return metadata
+
+
+def _provider_generation_fingerprint(provider: object, request: AssetRequest) -> str | None:
+    """Ask an image provider for its compiled request identity before reuse."""
+    candidate = provider
+    routed = getattr(provider, "providers", None)
+    if request.kind == "image" and isinstance(routed, dict):
+        candidate = routed.get("image", provider)
+    image_provider = getattr(candidate, "image_provider", None)
+    if request.kind == "image" and image_provider is not None:
+        candidate = image_provider
+    method = getattr(candidate, "generation_fingerprint", None)
+    return method(request) if callable(method) else None
+
+
+def _provider_reference_capacity(provider: object) -> int | None:
+    candidate = provider
+    routed = getattr(provider, "providers", None)
+    if isinstance(routed, dict):
+        candidate = routed.get("image", provider)
+    image_provider = getattr(candidate, "image_provider", None)
+    if image_provider is not None:
+        candidate = image_provider
+    method = getattr(candidate, "effective_reference_capacity", None)
+    if callable(method):
+        return method()
+    value = getattr(candidate, "max_reference_images", None)
+    return value if isinstance(value, int) else None
+
+
+def _asset_matches_generation(asset: AssetRef, fingerprint: str | None) -> bool:
+    if fingerprint is None:
+        return True
+    return asset.metadata.get("image_generation_fingerprint") == fingerprint
+
+
+def _remember_previous_visual_frame(
+    context: PipelineContext,
+    request: AssetRequest,
+    asset: AssetRef,
+    frames: dict[str, AssetRef],
+) -> None:
+    if not is_visual_image_request(request):
+        return
+    scene_id = request.scene_id or ""
+    if (
+        asset.metadata.get("placeholder") is True
+        or asset.metadata.get("imported") is True
+        or not _asset_is_quality_approved(asset)
+    ):
+        frames.pop(scene_id, None)
+        return
+    path = context.project.resolve(asset.path)
+    if path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"} or not path.exists():
+        frames.pop(scene_id, None)
+        return
+    frames[scene_id] = asset
+
+
+def _asset_is_quality_approved(asset: AssetRef) -> bool:
+    report = asset.metadata.get("visual_quality") if isinstance(asset.metadata, dict) else None
+    # Legacy assets retain established behaviour; new gated assets must have an approval.
+    return not isinstance(report, dict) or report.get("status") == "approved"
+
+
+def _is_thumbnail_request(request: AssetRequest) -> bool:
+    return request.metadata.get("publish_thumbnail") is True or request.metadata.get("stage") == "thumbnail"

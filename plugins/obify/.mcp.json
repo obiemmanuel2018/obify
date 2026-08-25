@@ -1,12 +1,8 @@
 {
   "mcpServers": {
     "obify": {
-      "type": "stdio",
-      "command": "python",
-      "args": [
-        "-m",
-        "obify.mcp.server"
-      ],
+      "command": "obify-mcp",
+      "args": ["serve"],
       "env": {}
     }
   }

@@ -6,7 +6,6 @@ from obify.agents import AgentRegistry
 from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.contracts.state import PipelineState
 from obify.quality.opportunity_release import build_opportunity_release_report
-from obify.quality.packaging import build_packaging_candidates
 from obify.quality.packaging_promise import build_packaging_to_promise_report
 from obify.quality.packaging_cache import packaging_fingerprint
 from obify.quality.publisher import build_publish_package_model
@@ -23,7 +22,6 @@ class UploadPackageStage:
         if state.episode is None or state.script is None or not state.scenes:
             return state
         package = build_publish_package_model(context, state, agents=self.agents, stage_name=self.name)
-        package = build_packaging_candidates(context, state, package, agents=self.agents)
         package = replace(
             package,
             metadata={

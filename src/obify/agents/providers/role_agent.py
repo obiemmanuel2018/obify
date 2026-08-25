@@ -564,7 +564,14 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
         return {
             "required_intent_fields": ("prompt",),
             "asset_action": {"type": "string", "enum": ("reuse_existing", "import", "generate")},
-            "optional_fields": ("source_path", "visible_character_ids", "cast"),
+            "optional_fields": (
+                "source_path",
+                "visible_character_ids",
+                "cast",
+                "shot_summary",
+                "episode_bible",
+                "scene_storyboard",
+            ),
             "single_clip_rule": (
                 "The context describes exactly one timed clip. Return exactly one executable visual prompt; "
                 "never return a batch, clip_directions array, or scene plan."
@@ -576,7 +583,12 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
             ),
             "continuity_rule": (
                 "Use previous_clip and next_clip summaries to preserve character/location continuity while "
-                "changing shot intent; a scene boundary is a transition, not a continuation."
+                "changing shot intent; a scene boundary is a transition, not a continuation. Do not repeat a "
+                "recent_shot_history dominant subject and composition unless the current visual_purpose is hold."
+            ),
+            "shot_summary_rule": (
+                "Return a compact shot_summary with dominant_subject, primary_action, setting, framing, and "
+                "visual_strategy. It is a short factual record, never a copy of the image prompt."
             ),
             "casting_rule": (
                 "Treat the character catalog as available cast, never mandatory cast. Return visible_character_ids "
@@ -589,6 +601,13 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
                 "blank, abstract, or unreadable unless legible source text is explicitly required."
             ),
             "decision_rule": "reuse/import only when a concrete source_path is already available; otherwise choose generate",
+            "storyboard_rule": (
+                "When context.storyboard_task is true, return the requested episode_bible or "
+                "scene_storyboard instead of a clip prompt. A scene storyboard must keep the supplied "
+                "clip IDs and timings, make every non-hold shot change at least two visual dimensions, "
+                "and classify every documentary shot as sourced_asset, faithful_reconstruction, "
+                "explanatory_graphic, or metaphorical_visual."
+            ),
         }
     if role == "motion_director":
         return {

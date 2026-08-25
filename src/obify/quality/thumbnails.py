@@ -63,12 +63,12 @@ class ThumbnailImageProvider(Protocol):
 
 @dataclass(frozen=True)
 class ThumbnailSettings:
-    candidate_count: int = 3
-    selected_candidate: int | str = "auto"
+    candidate_count: int = 1
+    selected_candidate: int | str = 1
     width: int = DEFAULT_THUMBNAIL_WIDTH
     height: int = DEFAULT_THUMBNAIL_HEIGHT
     quality: str | None = None
-    max_concurrent_requests: int = 3
+    max_concurrent_requests: int = 1
 
     @property
     def aspect_ratio(self) -> str:
@@ -88,24 +88,15 @@ def resolve_thumbnail_settings(settings: dict[str, Any]) -> ThumbnailSettings:
     publish = raw_publish if isinstance(raw_publish, dict) else {}
     raw_thumbnail = publish.get("thumbnail")
     thumbnail = raw_thumbnail if isinstance(raw_thumbnail, dict) else {}
-    candidate_count = _bounded_int(thumbnail.get("candidate_count"), default=3, minimum=1, maximum=5)
-    selected_raw = thumbnail.get("selected_candidate", "auto")
-    selected_candidate: int | str
-    if isinstance(selected_raw, str) and selected_raw.strip().lower() == "auto":
-        selected_candidate = "auto"
-    else:
-        selected_candidate = _bounded_int(
-            selected_raw, default=1, minimum=1, maximum=candidate_count
-        )
+    candidate_count = 1
+    selected_candidate: int | str = 1
     width = _positive_int(thumbnail.get("width"), default=DEFAULT_THUMBNAIL_WIDTH)
     height = _positive_int(thumbnail.get("height"), default=DEFAULT_THUMBNAIL_HEIGHT)
     if width * 9 != height * 16:
         width = DEFAULT_THUMBNAIL_WIDTH
         height = DEFAULT_THUMBNAIL_HEIGHT
     quality = _thumbnail_quality(thumbnail.get("quality"))
-    max_concurrent_requests = _bounded_int(
-        thumbnail.get("max_concurrent_requests"), default=3, minimum=1, maximum=5
-    )
+    max_concurrent_requests = 1
     return ThumbnailSettings(
         candidate_count=candidate_count,
         selected_candidate=selected_candidate,
@@ -591,6 +582,8 @@ def _thumbnail_asset_request(
     source_context: ThumbnailSourceContext | None = None,
 ) -> AssetRequest:
     source_context = source_context or ThumbnailSourceContext()
+    yaml_references = _yaml_thumbnail_reference_images(package)
+    reference_images = yaml_references or source_context.reference_images
     paired_candidate = packaging_candidate_for_concept(package, concept.concept_id)
     paired_title = paired_candidate.title if paired_candidate is not None else package.title
     return AssetRequest(
@@ -598,12 +591,14 @@ def _thumbnail_asset_request(
         kind="image",
         prompt=_thumbnail_prompt(package, concept, settings=settings, source_context=source_context),
         style_tags=("youtube_thumbnail", "publish_thumbnail", "episode_visual_style", settings.aspect_ratio),
+        # Providers route only typed request references; metadata is retained for auditability.
+        reference_images=reference_images,
         metadata={
             "stage": "thumbnail",
             "publish_thumbnail": True,
             "source_resolution_status": (
                 "resolved"
-                if source_context.source_asset_id or source_context.reference_images
+                if source_context.source_asset_id or reference_images
                 else "missing_explicit_evidence"
             ),
             "title": paired_title,
@@ -611,7 +606,7 @@ def _thumbnail_asset_request(
             "overlay_text": concept.overlay_text,
             "source_hint": concept.source_hint,
             "source_asset_id": source_context.source_asset_id,
-            "reference_images": source_context.reference_images,
+            "reference_images": reference_images,
             "thumbnail_style_lock": "match_episode_visual_director_style",
             "visual_director_prompt": source_context.source_prompt,
             "visual_director_negative_prompt": source_context.negative_prompt,
@@ -640,6 +635,16 @@ def _thumbnail_prompt(
     source_context: ThumbnailSourceContext | None = None,
 ) -> str:
     source_context = source_context or ThumbnailSourceContext()
+    yaml_prompt = _clean_text(package.metadata.get("yaml_thumbnail_prompt"))
+    if yaml_prompt:
+        return "\n".join(
+            (
+                yaml_prompt,
+                f"Canvas: {settings.width}x{settings.height}, {settings.aspect_ratio} aspect ratio.",
+                "Render this exact overlay text inside the artwork, verbatim: "
+                f"{concept.overlay_text}. Do not add any other readable text.",
+            )
+        )
     art = concept.art_direction
     layout = art.visual_strategy if art is not None else "unanswered_evidence"
     paired_candidate = packaging_candidate_for_concept(package, concept.concept_id)
@@ -649,6 +654,11 @@ def _thumbnail_prompt(
     lines = [
         "Create a high-retention YouTube thumbnail image as artwork in the exact established episode visual style and channel visual world.",
         f"Canvas: {settings.width}x{settings.height}, {settings.aspect_ratio} aspect ratio.",
+        (
+            "HIGHEST-PRIORITY EPISODE THUMBNAIL DIRECTION: follow the episode thumbnail guide below exactly. "
+            "It overrides generic reconstruction instructions and any conflicting source-visual direction. "
+            f"{thumbnail_guide}"
+        ) if thumbnail_guide else "",
         f"Video title for context only: {paired_title}.",
         f"Visual direction: {concept.visual_direction}.",
         f"What the title communicates: {paired_candidate.title_message if paired_candidate else paired_title}.",
@@ -687,12 +697,6 @@ def _thumbnail_prompt(
     ]
     if thumbnail_style:
         lines.append(f"Channel thumbnail style: {thumbnail_style}.")
-    if thumbnail_guide:
-        lines.append(
-            "Episode thumbnail guide: follow this creator direction for every variation while "
-            "preserving the candidate-specific subject, composition, and title pairing: "
-            f"{thumbnail_guide}"
-        )
     if source_context.reference_images:
         lines.append(
             "Use supplied reference images as binding style, character, palette, and setting references; "
@@ -715,6 +719,13 @@ def _thumbnail_prompt(
     if concept.rationale:
         lines.append(f"Click-idea rationale: {concept.rationale}.")
     return "\n".join(lines)
+
+
+def _yaml_thumbnail_reference_images(package: PublishPackage) -> tuple[str, ...]:
+    raw = package.metadata.get("yaml_thumbnail_reference_images")
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    return tuple(_clean_text(value) for value in raw if _clean_text(value))
 
 
 def _thumbnail_source_context(

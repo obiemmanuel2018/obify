@@ -76,6 +76,7 @@ def build_packaging_to_promise_report(state: PipelineState) -> dict[str, Any]:
     thumbnail_references = _thumbnail_references(contract, strategy)
     exact_reference_match = _matches_public_reference_title(state, title)
     publisher_quality = _publisher_quality(package)
+    creator_locked = bool(package is not None and package.metadata.get("yaml_locked_packaging") is True)
 
     checks = (
         _check(
@@ -102,7 +103,7 @@ def build_packaging_to_promise_report(state: PipelineState) -> dict[str, Any]:
                 or _matches_any(title, title_directions, minimum_hits=2)
                 or _matches_any(title, (viewer_promise, click_trigger), minimum_hits=2)
             ),
-            "error",
+            "warning" if creator_locked else "error",
             "The final title no longer expresses the selected title direction or click promise.",
             "Rewrite the title around the selected title territory, viewer promise, and click trigger.",
             title=title,

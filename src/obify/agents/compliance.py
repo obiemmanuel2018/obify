@@ -389,16 +389,49 @@ def deterministic_compliance(
     )
 
 
-@lru_cache(maxsize=1)
-def compliance_runtime_fingerprint() -> str:
-    """Fingerprint prompts and agent-stage code that can change instruction behavior."""
+_STAGE_RUNTIME_SCOPES: dict[str, tuple[str, ...]] = {
+    "production_brief": ("pipeline/stages/plan/foundation", "agents/prompts/producer.md"),
+    "retention": ("pipeline/stages/plan/story", "agents/prompts/retention_director.md"),
+    "editorial": ("pipeline/stages/plan/story", "agents/prompts/story_editor.md"),
+    "script": ("pipeline/stages/plan/story", "agents/prompts/scene_writer.md"),
+    "script_quality": ("pipeline/stages/plan", "agents/prompts/quality_reviewer.md"),
+    "voiceover_direction": (
+        "pipeline/stages/prepare/voiceover",
+        "agents/prompts/voice_director.md",
+    ),
+    "visual": ("pipeline/stages/prepare/visuals", "agents/prompts/visual_director.md"),
+    "sound": ("pipeline/stages/prepare/sound", "agents/prompts/sound_director.md"),
+    "motion": ("pipeline/stages/prepare/motion", "agents/prompts/motion_director.md"),
+    "review": ("pipeline/stages/review", "agents/prompts/quality_reviewer.md"),
+}
+
+
+@lru_cache(maxsize=None)
+def compliance_runtime_fingerprint(stage_name: str | None = None) -> str:
+    """Fingerprint only the shared and stage-specific code for a cached stage."""
 
     root = Path(__file__).resolve().parents[1]
-    paths = [
+    common = [
         Path(__file__),
-        *sorted((root / "agents" / "prompts").glob("*.md")),
-        *sorted((root / "pipeline" / "stages").rglob("*.py")),
+        root / "agents" / "base.py",
+        root / "agents" / "contracts.py",
+        root / "agents" / "providers" / "role_agent.py",
     ]
+    scopes = _STAGE_RUNTIME_SCOPES.get(stage_name)
+    if scopes is None:
+        paths = [
+            *common,
+            *sorted((root / "agents" / "prompts").glob("*.md")),
+            *sorted((root / "pipeline" / "stages").rglob("*.py")),
+        ]
+    else:
+        paths = list(common)
+        for scope in scopes:
+            candidate = root / scope
+            if candidate.is_dir():
+                paths.extend(sorted(candidate.rglob("*.py")))
+            elif candidate.is_file():
+                paths.append(candidate)
     digest = hashlib.sha256()
     for path in paths:
         digest.update(path.relative_to(root).as_posix().encode("utf-8"))

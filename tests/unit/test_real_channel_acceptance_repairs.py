@@ -141,7 +141,7 @@ def test_failed_publisher_repair_blocks_packaging_release() -> None:
     assert any(item["code"] == "publisher_output_usable" for item in report["issues"])
 
 
-def test_selected_strategy_can_deterministically_repair_failed_publisher(
+def test_failed_metadata_publisher_uses_deterministic_fallback_without_repair(
     tmp_path: Path,
 ) -> None:
     root = tmp_path / "episode-001"
@@ -149,7 +149,15 @@ def test_selected_strategy_can_deterministically_repair_failed_publisher(
     context = PipelineContext(
         project_root=root,
         episode_id="episode-001",
-        settings={"publish": {"thumbnail": {"candidate_count": 3}}},
+        settings={
+            "title": "How Families Move Money Without a Bank",
+            "publish": {
+                "thumbnail": {
+                    "prompt": "A family passes a handwritten ledger across a table.",
+                    "overlay_text": "NO BANK",
+                }
+            },
+        },
     )
     state = replace(
         _release_state(),
@@ -197,19 +205,15 @@ def test_selected_strategy_can_deterministically_repair_failed_publisher(
         agents=AgentRegistry(agents={}).with_agent(_WeakPublisher())
     ).run(context, state)
 
-    assert len(calls) == 2
+    assert len(calls) == 1
     assert result.publish_package is not None
     package = result.publish_package
-    assert package.metadata["publisher_repair_status"] == "deterministic_applied"
-    assert package.metadata["publisher_final_quality_status"] == "ready"
+    assert package.metadata["publisher_status"] == "deterministic_fallback"
+    assert package.metadata["publisher_final_quality_status"] == "fallback"
     assert package.metadata["publisher_final_quality_ready"] is True
-    assert [item.overlay_text for item in package.thumbnail_concepts] == [
-        "NO BANK",
-        "WHAT ACTUALLY MOVES?",
-        "WHO DO YOU TRUST?",
-    ]
-    assert package.description.startswith("If your life crosses borders")
-    assert result.artifacts["packaging_to_promise_validation"]["status"] == "ready"
+    assert [item.overlay_text for item in package.thumbnail_concepts] == ["NO BANK"]
+    assert package.description.startswith("A family needs to move money")
+    assert result.artifacts["packaging_to_promise_validation"]["status"] == "advisory"
     assert result.artifacts["opportunity_release_gate"]["status"] == "ready"
 
 

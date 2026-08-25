@@ -34,6 +34,7 @@ def test_visual_director_blocks_invalid_clip_fallback(
         project_root=tmp_path / "episode-001",
         episode_id="ep-001",
         settings={
+            "visual_flow": False,
             "agents": {
                 "fallback_policy": "block",
                 "visual_director": {"max_parallel_scene_batches": 4},
@@ -73,4 +74,4 @@ def test_visual_director_blocks_invalid_clip_fallback(
     with pytest.raises(VisualStageError, match="fallback is blocked"):
         VisualStage(agents=AgentRegistry(agents={}).with_agent(agent)).run(context, state)
 
-    assert agent.calls == 2
+    assert agent.calls == 1

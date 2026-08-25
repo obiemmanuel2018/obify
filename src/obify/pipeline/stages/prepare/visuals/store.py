@@ -8,11 +8,13 @@ import json
 from pathlib import Path
 from typing import Any
 
-from obify.domain import AssetRequest, Clip
+from obify.domain import AssetReference, AssetRequest, Clip
 from obify.pipeline.contracts.context import PipelineContext
+from .prompts import build_style_lock, compile_visual_language
+from .requests import VISUAL_PROVIDER_PROMPT_CONTRACT_VERSION
 
 
-VISUAL_REQUEST_STORE_SCHEMA = 1
+VISUAL_REQUEST_STORE_SCHEMA = 4
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,25 @@ class VisualRequestStore:
                 continue
             request = _request_from_payload(payload, clip=clip)
             if request is not None:
+                if (
+                    request.metadata.get("visual_provider_prompt_contract_version")
+                    != VISUAL_PROVIDER_PROMPT_CONTRACT_VERSION
+                ):
+                    # The director's old wording can contain a retired channel
+                    # policy (for example, forced unreadable text), so it must
+                    # be directed again rather than merely restyled at Fal.
+                    continue
+                current_style_lock = build_style_lock(
+                    compile_visual_language(self.context.settings)
+                )
+                metadata = {
+                    **request.metadata,
+                    # Recompile on load so channel style edits invalidate old provider
+                    # prompts instead of preserving a stale lock from the request file.
+                    "visual_style_lock": current_style_lock,
+                    "visual_style_lock_version": 5,
+                }
+                request = replace(request, metadata=metadata)
                 requests[clip.clip_id] = request
         return requests
 
@@ -64,6 +85,9 @@ class VisualRequestStore:
                 "clip_id": clip_id,
                 "input_fingerprint": input_fingerprint,
                 "clip_fingerprint": _request_clip_fingerprint(clip_id, request),
+                "recent_shot_history_fingerprint": request.metadata.get(
+                    "recent_shot_history_fingerprint"
+                ),
                 "request": request,
             },
         )
@@ -176,6 +200,7 @@ def _request_from_payload(payload: object, *, clip: Clip) -> AssetRequest | None
         purpose="character_reference" if request.get("purpose") == "character_reference" else "shot",
         character_ids=_strings(request.get("character_ids")),
         reference_images=_strings(request.get("reference_images")),
+        references=_references(request.get("references")),
         depends_on_request_ids=_strings(request.get("depends_on_request_ids")),
         output_path=_string_or_none(request.get("output_path")),
         metadata=request_metadata,
@@ -201,6 +226,7 @@ def _request_clip_fingerprint(clip_id: str, request: AssetRequest) -> str:
             "source_ids": metadata.get("source_ids"),
             "claim_ids": metadata.get("claim_ids"),
             "motion_style": metadata.get("motion_style"),
+            "storyboard": metadata.get("storyboard"),
         }
     )
 
@@ -222,6 +248,7 @@ def _planned_clip_fingerprint(clip: Clip) -> str:
             "source_ids": tuple(str(item) for item in clip.metadata.get("source_ids") or ()),
             "claim_ids": tuple(str(item) for item in clip.metadata.get("claim_ids") or ()),
             "motion_style": clip.motion_style,
+            "storyboard": clip.metadata.get("storyboard"),
         }
     )
 
@@ -255,6 +282,7 @@ def _refresh_legacy_request(request: AssetRequest, clip: Clip) -> AssetRequest:
         "source_ids": tuple(str(item) for item in clip.metadata.get("source_ids") or ()),
         "claim_ids": tuple(str(item) for item in clip.metadata.get("claim_ids") or ()),
         "motion_style": clip.motion_style,
+        "storyboard": clip.metadata.get("storyboard"),
     }
     return replace(request, duration_sec=round(clip.duration_sec, 2), metadata=metadata)
 
@@ -272,7 +300,13 @@ def _compact_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
         "source_ids",
         "claim_ids",
         "motion_style",
+        "recent_shot_history_fingerprint",
+        "shot_summary",
         "cast",
+        "visual_style_lock",
+        "visual_style_lock_version",
+        "visual_provider_prompt_contract_version",
+        "storyboard",
         "source_path",
         "visual_director_trace",
         "agent_diagnostics",
@@ -312,6 +346,28 @@ def _strings(value: object) -> tuple[str, ...]:
     if not isinstance(value, (list, tuple)):
         return ()
     return tuple(item for item in value if isinstance(item, str))
+
+
+def _references(value: object) -> tuple[AssetReference, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    parsed: list[AssetReference] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        path = item.get("path")
+        role = item.get("role")
+        character_id = item.get("character_id")
+        if not isinstance(path, str) or role not in {"character_identity", "previous_frame", "style"}:
+            continue
+        parsed.append(
+            AssetReference(
+                path=path,
+                role=role,
+                character_id=character_id if isinstance(character_id, str) else None,
+            )
+        )
+    return tuple(parsed)
 
 
 def _string_or_none(value: object) -> str | None:

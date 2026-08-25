@@ -14,9 +14,15 @@ from obify.domain import (
 from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.contracts.state import PipelineState
 from obify.pipeline.stages.prepare.visuals.prompts import compile_visual_language
+from obify.pipeline.stages.prepare.visuals.storyboard import StoryboardBundle, storyboard_metadata
 
 
-def build_direct_visual_handoff(context: PipelineContext, state: PipelineState) -> PipelineState:
+def build_direct_visual_handoff(
+    context: PipelineContext,
+    state: PipelineState,
+    *,
+    storyboard: StoryboardBundle | None = None,
+) -> PipelineState:
     """Expose one shot per visual request for existing V2 consumers."""
     if state.assets is None or state.clips is None or not state.clips.clips:
         return state
@@ -27,6 +33,8 @@ def build_direct_visual_handoff(context: PipelineContext, state: PipelineState) 
     }
     if set(requests) != {clip.clip_id for clip in state.clips.clips}:
         return state
+    if storyboard is not None:
+        return _build_storyboard_handoff(state, requests, storyboard)
 
     language = compile_visual_language(context.settings)
     bible = EpisodeVisualBible(
@@ -37,7 +45,11 @@ def build_direct_visual_handoff(context: PipelineContext, state: PipelineState) 
         composition_rules=("one clear hero subject per frame",),
         edit_rhythm="one purposeful visual per timed clip",
         evidence_treatment="show evidence without inventing claims",
-        text_treatment="avoid generated readable text",
+        text_treatment=(
+            "avoid generated readable text"
+            if language.get("channel_rules", {}).get("no_readable_text") is True
+            else "generated readable text is allowed"
+        ),
         prohibited_styles=_strings(language.get("negative_constraints")),
         metadata={"source": "direct_clip_handoff", "strict": False},
     )
@@ -113,6 +125,62 @@ def build_direct_visual_handoff(context: PipelineContext, state: PipelineState) 
         state.with_assets(replace(state.assets, requests=tuple(updated)))
         .with_visual_plan(plan)
         .with_artifact("visual_handoff", {"flow": "clip_prompt_asset", "request_count": len(updated)})
+    )
+
+
+def _build_storyboard_handoff(
+    state: PipelineState,
+    requests: dict[str, AssetRequest],
+    storyboard: StoryboardBundle,
+) -> PipelineState:
+    """Preserve the planned cards instead of recreating generic cards from prompts."""
+    assert state.assets is not None
+    updated: list[AssetRequest] = []
+    shots: list[ShotCard] = []
+    for clip in state.clips.clips:  # type: ignore[union-attr]
+        request = requests[clip.clip_id]
+        original = storyboard.shots_by_clip[clip.clip_id]
+        action = str(request.metadata.get("asset_action") or "generate")
+        if action not in {"generate", "import", "reuse_existing"}:
+            action = "generate"
+        shot = replace(
+            original,
+            prompt=request.prompt or "",
+            negative_constraints=storyboard.bible.prohibited_styles,
+            generation_action=action,  # type: ignore[arg-type]
+            source_path=_text(request.metadata.get("source_path")),
+        )
+        shots.append(shot)
+        updated.append(
+            replace(
+                request,
+                duration_sec=shot.duration_sec,
+                metadata={
+                    **request.metadata,
+                    "shot_id": shot.shot_id,
+                    "shot_purpose": shot.purpose,
+                    "storyboard": storyboard_metadata(shot),
+                },
+            )
+        )
+    plan = VisualPlan(
+        bible=storyboard.bible,
+        scenes=storyboard.scenes,
+        shots=tuple(shots),
+        schema_version=2,
+        metadata={
+            "stage": "visual",
+            "flow": "storyboard_prompt_asset",
+            "story_mode": storyboard.mode,
+        },
+    )
+    return (
+        state.with_assets(replace(state.assets, requests=tuple(updated)))
+        .with_visual_plan(plan)
+        .with_artifact(
+            "visual_handoff",
+            {"flow": "storyboard_prompt_asset", "request_count": len(updated)},
+        )
     )
 
 

@@ -6,6 +6,7 @@ import time
 from copy import copy
 from dataclasses import asdict, replace
 from pathlib import Path
+from shutil import copy2
 from urllib.parse import urlparse
 
 import click
@@ -1196,9 +1197,16 @@ def _dry_run_blocking_issues(media: dict, decisions: dict) -> tuple[str, ...]:
 @v2_group.command(name="package")
 @click.argument("episode", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--force", is_flag=True, help="Ignore packaging and thumbnail caches and rebuild everything.")
-@click.option("--copy-only", is_flag=True, help="Regenerate copy and packaging concepts without rendering thumbnails.")
-@click.option("--thumbnails-only", is_flag=True, help="Reuse the existing package and regenerate thumbnails only.")
-@click.option("--skip-visual-review", is_flag=True, help="Skip rendered thumbnail review and mark it as unreviewed.")
+@click.option(
+    "--copy-only",
+    is_flag=True,
+    help="Refresh description, tags, hashtags, and pinned comment without rendering the thumbnail.",
+)
+@click.option(
+    "--thumbnails-only",
+    is_flag=True,
+    help="Reuse persisted upload metadata and regenerate the one creator-locked thumbnail.",
+)
 @click.pass_context
 def v2_package_cmd(
     ctx: click.Context,
@@ -1206,9 +1214,8 @@ def v2_package_cmd(
     force: bool,
     copy_only: bool,
     thumbnails_only: bool,
-    skip_visual_review: bool,
 ) -> None:
-    """Regenerate packaging and three thumbnail finalists without rendering the video."""
+    """Regenerate creator-locked metadata and one thumbnail without rendering the video."""
 
     if copy_only and thumbnails_only:
         raise click.UsageError("--copy-only and --thumbnails-only cannot be used together.")
@@ -1259,15 +1266,14 @@ def v2_package_cmd(
         )
         click.echo("packaging cache: hit" if cache_hit else "packaging copy: reused")
     else:
-        click.echo("packaging cache: miss; rebuilding copy and title-thumbnail candidates")
+        click.echo("packaging cache: miss; rebuilding upload metadata")
         state = UploadPackageStage(agents=options.agents).run(context, state)
     if state.publish_package is None:
         raise click.ClickException("package could not build a publish package from persisted state")
     from obify.quality.thumbnails import generate_thumbnail_candidates
-    from obify.quality.publisher import write_publish_package
-    from obify.quality.packaging import review_rendered_packaging
+    from obify.quality.publisher import refresh_yaml_locked_thumbnail, write_publish_package
 
-    package = state.publish_package
+    package = refresh_yaml_locked_thumbnail(context, state.publish_package)
     provider_name = getattr(options.asset_provider, "name", None) or (
         "deterministic_thumbnail"
         if options.asset_provider is None
@@ -1287,7 +1293,7 @@ def v2_package_cmd(
         )
         click.echo("thumbnail cache: hit")
     else:
-        click.echo("thumbnail cache: miss; generating finalists")
+        click.echo("thumbnail cache: miss; generating one creator-locked thumbnail")
         thumbnail_started = time.perf_counter()
         package = generate_thumbnail_candidates(
             context,
@@ -1304,30 +1310,6 @@ def v2_package_cmd(
                 "thumbnail_cache_status": "miss",
             },
         )
-    if not copy_only and not thumbnail_hit and not skip_visual_review:
-        review_started = time.perf_counter()
-        package = review_rendered_packaging(context, package, agents=options.agents)
-        package = replace(
-            package,
-            metadata={
-                **package.metadata,
-                "packaging_visual_review_elapsed_sec": round(
-                    time.perf_counter() - review_started, 2
-                ),
-            },
-        )
-    elif not copy_only and skip_visual_review:
-        package = replace(
-            package,
-            metadata={
-                **package.metadata,
-                "packaging_visual_review_completed": False,
-                "packaging_visual_review_status": "skipped",
-                "packaging_repair_recommendations": (
-                    "Rendered thumbnail visual review was skipped by the CLI option.",
-                ),
-            },
-        )
     state = state.with_publish_package(package)
     elapsed = round(time.perf_counter() - started, 2)
     package = replace(
@@ -1337,21 +1319,18 @@ def v2_package_cmd(
     state = state.with_publish_package(package)
     PipelineStatePersistence().persist(context, state, stage_name="assets")
     write_publish_package(context, state)
-    click.secho("packaging: generated and ranked title-thumbnail finalists", fg="green")
+    click.secho("packaging: generated creator-locked title and thumbnail", fg="green")
     click.echo(f"elapsed: {elapsed:.2f}s")
     click.echo(f"thumbnail generation: {'reused' if thumbnail_hit else 'completed' if not copy_only else 'skipped'}")
     risk = package.metadata.get("packaging_ctr_risk", "medium")
-    review_status = package.metadata.get("packaging_visual_review_status", "unavailable")
     click.echo(f"CTR risk: {risk}")
-    click.echo(f"visual review: {review_status}")
-    click.echo(f"variants: {context.project.dist_dir / 'upload' / 'variants'}")
     click.echo(f"report: {context.project.dist_dir / 'upload' / 'packaging-report.json'}")
     click.echo(
         "recommended action: "
         + (
             "repair the report findings before deployment"
             if risk == "high"
-            else "review mobile previews and test one variable at a time"
+            else "review the creator-locked thumbnail before deployment"
         )
     )
     click.echo(f"selected title: {package.title}")
@@ -1546,7 +1525,7 @@ def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | Non
     click.echo(f"assets: {asset_count}")
     _print_visual_output_command_summary(result)
     _print_upload_package_summary(context, result.publish_package)
-    _print_motion_prepare_command_summary(result)
+    _print_motion_prepare_command_summary(result, settings=context.settings)
     _print_command_next("render", episode)
 
 
@@ -1641,10 +1620,16 @@ def _print_command_next(command: str, episode: Path) -> None:
     click.echo(f"next: obify {command} {episode}")
 
 
-def _print_motion_prepare_command_summary(state: PipelineState) -> None:
+def _print_motion_prepare_command_summary(
+    state: PipelineState, *, settings: dict[str, object] | None = None
+) -> None:
     motion = state.motion
     if motion is None:
-        click.echo("motion: disabled")
+        motion_settings = settings.get("motion") if isinstance(settings, dict) else None
+        motion_enabled = (
+            isinstance(motion_settings, dict) and motion_settings.get("enabled") is True
+        )
+        click.echo("motion: deferred to render" if motion_enabled else "motion: disabled")
         return
     planned = len(motion.requests)
     skipped = motion.metadata.get("skipped_clip_count", 0)
@@ -1957,6 +1942,89 @@ def v2_review_request_revision_cmd(episode: Path, note: str) -> None:
     """Record a creator revision request for a produced draft."""
 
     _write_creator_review_decision(episode, decision="revision_requested", note=note)
+
+
+@v2_review_group.command(name="visual")
+@click.argument("episode", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--asset", "asset_id", required=True, help="Visual request/asset id to review.")
+@click.option(
+    "--decision",
+    type=click.Choice(("approve", "revision_requested"), case_sensitive=False),
+    required=True,
+)
+@click.option("--note", required=True, help="Creator rationale for this visual decision.")
+def v2_review_visual_cmd(episode: Path, asset_id: str, decision: str, note: str) -> None:
+    """Approve the latest retained candidate or keep a visual shot blocked for revision."""
+
+    context = PipelineContext(
+        project_root=episode, episode_id=episode.name, settings=_v2_project_settings(episode)
+    )
+    try:
+        state = load_state_from_plans(context)
+    except PipelineRehydrationError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if state.assets is None:
+        raise click.ClickException("No asset plan is available for visual review.")
+    asset = next((item for item in state.assets.assets if item.asset_id == asset_id), None)
+    request = next((item for item in state.assets.requests if item.request_id == asset_id), None)
+    if asset is None or request is None:
+        raise click.ClickException(f"Unknown visual asset: {asset_id}")
+    reports = asset.metadata.get("visual_quality_reports")
+    if not isinstance(reports, (list, tuple)) or not reports:
+        raise click.ClickException(f"{asset_id} has no retained visual-quality candidates.")
+    latest = reports[-1] if isinstance(reports[-1], dict) else None
+    if not isinstance(latest, dict):
+        raise click.ClickException(f"{asset_id} has an invalid visual-quality report.")
+    if decision == "approve":
+        candidate = latest.get("candidate_path")
+        if not isinstance(candidate, str) or not candidate.strip():
+            raise click.ClickException(f"{asset_id} has no candidate path to approve.")
+        candidate_path = context.project.resolve(candidate)
+        if not candidate_path.exists():
+            raise click.ClickException(f"Retained candidate is missing: {candidate_path}")
+        output_path = context.cache.asset_artifact("image", f"{asset_id}{candidate_path.suffix}")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        copy2(candidate_path, output_path)
+        approved = replace(
+            asset,
+            path=context.project.relative_path(output_path),
+            status="selected",
+            metadata={
+                **asset.metadata,
+                "visual_quality": {
+                    **latest,
+                    "status": "approved",
+                    "human_decision": "approve",
+                    "human_note": note,
+                },
+                "visual_quality_approved": True,
+            },
+        )
+        assets = tuple(approved if item.asset_id == asset_id else item for item in state.assets.assets)
+        pending = tuple(
+            item
+            for item in state.assets.metadata.get("visual_quality_pending_request_ids", ())
+            if item != asset_id
+        )
+        plan = replace(
+            state.assets,
+            assets=assets,
+            metadata={
+                **state.assets.metadata,
+                "visual_quality_pending_request_ids": pending,
+                "visual_quality_status": "needs_human_review" if pending else "approved",
+            },
+        )
+        PipelineStatePersistence().persist(context, state.with_assets(plan), stage_name="assets")
+        click.secho(f"visual approved: {asset_id}", fg="green")
+        click.echo(f"selected candidate: {candidate}")
+        return
+    report_path = context.cache.review_artifact("visual-quality").with_suffix("") / f"{asset_id}.json"
+    payload = json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else {}
+    payload["creator_decision"] = {"decision": "revision_requested", "note": note}
+    context.manifests.write_json(report_path, payload)
+    click.secho(f"visual remains blocked: {asset_id}", fg="yellow")
+    click.echo("A later generation run requires the normal paid-generation approval.")
 
 
 @v2_research_group.command(name="import")
@@ -3009,9 +3077,10 @@ publish:
     mode: {_yaml_value((publish.get("packaging") if isinstance(publish.get("packaging"), dict) else {}).get("mode"))}
     quality_policy: {_yaml_value((publish.get("packaging") if isinstance(publish.get("packaging"), dict) else {}).get("quality_policy"))} # warn
   thumbnail:
-    candidate_count: {_yaml_value(publish_thumbnail.get("candidate_count"))} # number of candidates to generate
-    max_concurrent_requests: {_yaml_value(publish_thumbnail.get("max_concurrent_requests"))} # bounded thumbnail provider concurrency
-    selected_candidate: {_yaml_value(publish_thumbnail.get("selected_candidate"))} # selected in publish package
+    prompt: {_yaml_value(publish_thumbnail.get("prompt"))} # required full creator-owned image prompt
+    overlay_text: {_yaml_value(publish_thumbnail.get("overlay_text"))} # required exact words rendered by the image model
+    reference_images: {_yaml_value(publish_thumbnail.get("reference_images", []))} # optional local image paths
+    candidate_count: 1 # YAML-locked packaging always generates one thumbnail
     width: {_yaml_value(publish_thumbnail.get("width"))}
     height: {_yaml_value(publish_thumbnail.get("height"))}
   title_style:
@@ -3092,6 +3161,7 @@ generation:
     provider: {_yaml_value(image.get("provider"))} # fal | none
     model: {_yaml_value(image.get("model"))}
     reference_model: {_yaml_value(image.get("reference_model"))}
+    model_profile: {_yaml_value(image.get("model_profile", "auto"))} # auto | flux_2_pro_edit | gpt_image_2
     reference_argument: {_yaml_value(image.get("reference_argument"))} # image_urls | image_url
     reference_mode: {_yaml_value(image.get("reference_mode"))} # list | single
     arguments:
@@ -3099,7 +3169,6 @@ generation:
       quality: {_yaml_value(image_arguments.get("quality"))} # low | medium | high
       output_format: {_yaml_value(image_arguments.get("output_format"))}
       num_images: {_yaml_value(image_arguments.get("num_images"))}
-      num_inference_steps: {_yaml_value(image_arguments.get("num_inference_steps"))}
   voice:
     enabled: {_yaml_value(voice.get("enabled"))}
     provider: {_yaml_value(voice.get("provider"))} # elevenlabs | none
@@ -3434,9 +3503,12 @@ def _channel_config(
             "platform": "youtube",
             "packaging": {"mode": "automatic", "quality_policy": "warn"},
             "thumbnail": {
-                "candidate_count": 3,
-                "max_concurrent_requests": 3,
-                "selected_candidate": "auto",
+                "prompt": None,
+                "overlay_text": None,
+                "reference_images": [],
+                "candidate_count": 1,
+                "max_concurrent_requests": 1,
+                "selected_candidate": 1,
                 "width": 1280,
                 "height": 720,
             },
@@ -3559,6 +3631,7 @@ def _channel_config(
                 "provider": "fal",
                 "model": "openai/gpt-image-2",
                 "reference_model": "openai/gpt-image-2/edit",
+                "model_profile": "auto",
                 "reference_argument": "image_urls",
                 "reference_mode": "list",
                 "arguments": {
@@ -3566,7 +3639,6 @@ def _channel_config(
                     "quality": "medium",
                     "output_format": "png",
                     "num_images": 1,
-                    "num_inference_steps": 4,
                 },
             },
             "voice": {
@@ -4683,8 +4755,10 @@ def _v2_asset_provider_for_settings(
             ),
             model=policy.image.model,
             reference_model=policy.image.reference_model,
+            reference_argument=policy.image.reference_argument,
             max_reference_images=policy.image.max_reference_images,
             reference_mode=policy.image.reference_mode,
+            model_profile=policy.image.model_profile,
             generation_arguments=policy.image.arguments,
         )
     if settings.get("visual_sources") or settings.get("media_sources"):
@@ -6240,8 +6314,8 @@ def _missing_prepare_artifacts(state: PipelineState) -> list[str]:
         missing.append("asset-decision-plan.json")
     if state.assets is None:
         missing.append("asset-plan.json")
-    if state.motion is None:
-        missing.append("motion-plan.json")
+    # Motion planning is the first render milestone, not a prepare artifact.
+    # Render creates motion-plan.json after this preflight succeeds.
     return missing
 
 

@@ -102,7 +102,7 @@ def state_attrs_stage_cache_fingerprint(
     payload = {
         "schema": STAGE_CACHE_SCHEMA_VERSION,
         "stage": stage_name,
-        "agent_runtime": compliance_runtime_fingerprint(),
+        "agent_runtime": compliance_runtime_fingerprint(stage_name),
         "episode_id": context.episode_id,
         "settings": context.settings,
         "extra": extra or {},
@@ -199,7 +199,7 @@ def asset_request_stage_cache_fingerprint(
     payload = {
         "schema": STAGE_CACHE_SCHEMA_VERSION,
         "stage": stage_name,
-        "agent_runtime": compliance_runtime_fingerprint(),
+        "agent_runtime": compliance_runtime_fingerprint(stage_name),
         "episode_id": context.episode_id,
         "settings": _asset_request_cache_settings(context.settings, stage_name),
         "agent_creative_brief": _creative_brief_fingerprints(state),
@@ -229,7 +229,10 @@ def _visual_asset_request_settings(settings: dict[str, Any]) -> dict[str, Any]:
     image_generation = generation.get("image") if isinstance(generation.get("image"), dict) else {}
     video_generation = generation.get("video") if isinstance(generation.get("video"), dict) else {}
     return {
-        "visual_prompt_contract": "narration_led_compact_v3",
+        "visual_prompt_contract": "storyboard_flow_v3_enforced_scene_turns",
+        "visual_flow": settings.get("visual_flow"),
+        "visual_story_mode": settings.get("visual_story_mode"),
+        "approved_media": settings.get("approved_media"),
         "tone": settings.get("tone"),
         "language": settings.get("language"),
         "visual_identity": settings.get("visual_identity"),
@@ -241,6 +244,7 @@ def _visual_asset_request_settings(settings: dict[str, Any]) -> dict[str, Any]:
         "visual_director_model": role_models.get("visual_director"),
         "image_model": image_generation.get("model"),
         "image_reference_model": image_generation.get("reference_model"),
+        "image_model_profile": image_generation.get("model_profile", "auto"),
         "video_model": video_generation.get("model"),
     }
 

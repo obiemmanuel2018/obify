@@ -17,6 +17,7 @@ from obify.agents import (
 from obify.agents.runtime import agent_timeout_sec, run_agent_with_timeout
 from obify.domain import (
     EpisodeStrategyBrief,
+    PackagingCandidate,
     PublishChapter,
     PublishPackage,
     ThumbnailArtDirection,
@@ -27,10 +28,7 @@ from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.shared.creative_brief import creative_brief_for_role
 from obify.pipeline.observability.activity import emit_stage_activity
 from obify.pipeline.contracts.state import PipelineState
-from obify.quality.thumbnails import (
-    write_thumbnail_contact_sheet,
-    write_thumbnail_mobile_preview,
-)
+from obify.quality.thumbnails import write_thumbnail_mobile_preview
 from obify.pipeline.stages.plan.strategy.handoff import (
     episode_strategy_from_state,
     episode_strategy_payload,
@@ -224,14 +222,10 @@ def build_publish_package_model(
 
     package = _deterministic_publish_package(context, state)
     if agents is None or agents.get("publisher") is None:
-        if publisher_role_enabled(context.settings):
-            raise PublishPackageError(
-                "Publisher agent is required because agents.roles.publisher is true, but no publisher agent was configured."
-            )
         return _package_with_metadata(
             package, publisher_used=False, publisher_status="not_configured"
         )
-    return _agent_enhanced_package(context, state, package, agents=agents, stage_name=stage_name)
+    return _agent_metadata_package(context, state, package, agents=agents, stage_name=stage_name)
 
 
 def publisher_role_enabled(settings: dict[str, Any]) -> bool:
@@ -240,6 +234,238 @@ def publisher_role_enabled(settings: dict[str, Any]) -> bool:
         return False
     roles = agents.get("roles")
     return isinstance(roles, dict) and roles.get("publisher") is True
+
+
+def _locked_thumbnail_config(
+    context: PipelineContext, *, episode_title: str
+) -> dict[str, Any] | None:
+    """Read and validate the creator-owned one-title, one-thumbnail contract."""
+
+    publish = _publish_config(context)
+    thumbnail = publish.get("thumbnail") if isinstance(publish.get("thumbnail"), dict) else {}
+    if not thumbnail:
+        return None
+    # Existing persisted plans and third-party callers may still carry the former
+    # thumbnail settings shape. They keep the legacy path until their YAML is
+    # migrated; a config that starts the locked shape must satisfy it completely.
+    if "prompt" not in thumbnail and "overlay_text" not in thumbnail:
+        return None
+    title = _clean_text(context.settings.get("title") or episode_title)
+    prompt = _clean_text(thumbnail.get("prompt"))
+    overlay = _clean_text(thumbnail.get("overlay_text"))
+    if not title:
+        raise PublishPackageError("YAML-locked packaging requires a non-empty top-level title.")
+    if len(title) > 100:
+        raise PublishPackageError("YAML-locked packaging title must be 100 characters or fewer.")
+    if not prompt:
+        raise PublishPackageError("YAML-locked packaging requires publish.thumbnail.prompt.")
+    if not overlay:
+        raise PublishPackageError("YAML-locked packaging requires publish.thumbnail.overlay_text.")
+    if len(overlay.split()) > 5:
+        raise PublishPackageError(
+            "publish.thumbnail.overlay_text must contain five words or fewer for mobile readability."
+        )
+    raw_references = thumbnail.get("reference_images") or ()
+    if isinstance(raw_references, str):
+        raw_references = (raw_references,)
+    if not isinstance(raw_references, (list, tuple)):
+        raise PublishPackageError(
+            "publish.thumbnail.reference_images must be null, one local image path, or a list of local image paths."
+        )
+    references: list[str] = []
+    for raw_path in raw_references:
+        path_text = _clean_text(raw_path)
+        if not path_text:
+            continue
+        path = context.project.resolve(path_text)
+        if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
+            raise PublishPackageError(
+                f"Thumbnail reference image does not exist or is unsupported: {path_text}"
+            )
+        references.append(path.as_posix())
+    concept = ThumbnailConcept(
+        concept_id="yaml-thumbnail-01",
+        overlay_text=overlay,
+        visual_direction=prompt,
+        source_hint=references[0] if references else None,
+        rationale="Creator-locked YAML thumbnail prompt.",
+        art_direction=ThumbnailArtDirection(
+            visual_strategy="reaction_evidence",
+            primary_subject="Creator-defined in publish.thumbnail.prompt.",
+            emotional_read="Creator-defined thumbnail composition.",
+            supporting_proof="Creator-defined in publish.thumbnail.prompt.",
+            composition="Use the creator-authored thumbnail prompt verbatim.",
+            text_safe_zone="left",
+            graphic_device="arrow",
+            evidence_anchor="Creator-defined in publish.thumbnail.prompt.",
+        ),
+    )
+    candidate = PackagingCandidate(
+        candidate_id="yaml-package-01",
+        title=title,
+        thumbnail=concept,
+        title_thumbnail_relationship="Creator-locked YAML title and thumbnail prompt.",
+        status="creator_locked",
+        selected=True,
+    )
+    return {
+        "title": title,
+        "prompt": prompt,
+        "reference_images": tuple(references),
+        "concept": concept,
+        "candidate": candidate,
+    }
+
+
+def refresh_yaml_locked_thumbnail(
+    context: PipelineContext, package: PublishPackage
+) -> PublishPackage:
+    """Refresh creator-owned thumbnail fields without regenerating upload metadata."""
+
+    locked = _locked_thumbnail_config(context, episode_title=package.title)
+    if locked is None:
+        return package
+    return replace(
+        package,
+        title=locked["title"],
+        alternate_titles=(),
+        thumbnail_concepts=(locked["concept"],),
+        packaging_candidates=(locked["candidate"],),
+        metadata={
+            **package.metadata,
+            "yaml_locked_packaging": True,
+            "yaml_thumbnail_prompt": locked["prompt"],
+            "yaml_thumbnail_reference_images": locked["reference_images"],
+            "packaging_mode": "yaml_locked",
+            "packaging_idea_count": 1,
+            "packaging_finalist_count": 1,
+            "packaging_selected_candidate_id": locked["candidate"].candidate_id,
+            "packaging_selection_status": "creator_locked",
+        },
+    )
+
+
+def _agent_metadata_package(
+    context: PipelineContext,
+    state: PipelineState,
+    package: PublishPackage,
+    *,
+    agents: AgentRegistry,
+    stage_name: str,
+) -> PublishPackage:
+    """Ask the publisher for metadata only; title and thumbnail remain creator-owned."""
+
+    try:
+        emit_stage_activity(
+            context,
+            stage=stage_name,
+            action="asking publisher",
+            subject="upload metadata",
+            progress="one pass",
+            detail="description, tags, hashtags, and pinned comment",
+            prefix="Upload Package",
+        )
+        result = _run_publisher_agent(
+            context,
+            agents,
+            _metadata_publisher_agent_input(context, state, package),
+        )
+        intent = validated_intent(
+            result,
+            role="publisher",
+            required_keys=("description", "tags", "hashtags", "pinned_comment"),
+        )
+        if not _clean_multiline(intent.get("description")):
+            raise AgentContractError("publisher metadata response must include a public description")
+        return _apply_metadata_intent(
+            package,
+            intent,
+            result,
+            state=state,
+            publish_config=_publish_config(context),
+        )
+    except Exception as exc:
+        return _package_with_metadata(
+            package,
+            publisher_used=False,
+            publisher_status="deterministic_fallback",
+            publisher_final_quality_ready=True,
+            publisher_final_quality_status="fallback",
+            publisher_metadata_error=str(exc),
+        )
+
+
+def _metadata_publisher_agent_input(
+    context: PipelineContext, state: PipelineState, package: PublishPackage
+) -> AgentInput:
+    return AgentInput(
+        role="publisher",
+        creative_brief=creative_brief_for_role(context, state, "publisher"),
+        task="Write only the YouTube upload metadata for this creator-locked package.",
+        context={
+            **_publisher_context(context, state, package),
+            "locked_title": package.title,
+            "locked_thumbnail_prompt": package.metadata.get("yaml_thumbnail_prompt"),
+            "locked_thumbnail_overlay": package.thumbnail_concepts[0].overlay_text,
+        },
+        constraints=(
+            "The title and thumbnail are creator-locked; do not propose or modify either.",
+            "return description, tags, hashtags, and pinned_comment only",
+            "write public-facing YouTube metadata with factual/source transparency",
+            "description must not contain Chapters, Sources, Links, hashtags, subscribe CTAs, or upload checklist language",
+        ),
+    )
+
+
+def _apply_metadata_intent(
+    package: PublishPackage,
+    intent: dict[str, Any],
+    result: AgentResult,
+    *,
+    state: PipelineState,
+    publish_config: dict[str, Any],
+) -> PublishPackage:
+    raw_hashtags = _agent_hashtags(intent.get("hashtags"), fallback=package.hashtags)
+    public_description = _public_description_copy(
+        _clean_multiline(intent.get("description")), publish_config=publish_config
+    )
+    tags = _youtube_discovery_tags(
+        state,
+        title=package.title,
+        public_description=public_description,
+        agent_tags=_agent_tags(intent.get("tags"), fallback=package.tags),
+    )
+    hashtags = _youtube_hashtags(
+        tags,
+        agent_hashtags=raw_hashtags,
+        configured=publish_config.get("default_hashtags"),
+    )
+    return replace(
+        package,
+        description=_description_with_template_sections(
+            public_description,
+            state,
+            chapters=package.chapters,
+            hashtags=hashtags,
+            publish_config=publish_config,
+        ).rstrip()
+        + "\n",
+        tags=tags,
+        hashtags=hashtags,
+        pinned_comment=_clean_text(intent.get("pinned_comment"))
+        or _pinned_comment(package.title, state, publish_config=publish_config),
+        metadata={
+            **package.metadata,
+            "phase": "phase_2_publisher_metadata",
+            "publisher_used": True,
+            "publisher_status": "applied",
+            "publisher_final_quality_ready": True,
+            "publisher_final_quality_status": "ready",
+            "publisher_public_description": public_description,
+            "publisher_trace": agent_trace_metadata(result, role="publisher", source="publisher_metadata_agent"),
+            "publisher_notes": tuple(result.notes),
+        },
+    )
 
 
 def validate_publish_package_policy(
@@ -251,7 +477,9 @@ def validate_publish_package_policy(
         raise PublishPackageError(
             "Publisher agent is required because agents.roles.publisher is true, but no publish package was produced."
         )
-    if package.metadata.get("publisher_status") != "applied":
+    # Metadata failures deliberately fall back to deterministic, source-grounded
+    # copy. A locked title and thumbnail never need a second remote repair call.
+    if package.metadata.get("publisher_status") not in {"applied", "deterministic_fallback"}:
         status = package.metadata.get("publisher_status") or "unknown"
         raise PublishPackageError(
             "Publisher agent is required because agents.roles.publisher is true, "
@@ -263,19 +491,22 @@ def _deterministic_publish_package(
     context: PipelineContext, state: PipelineState
 ) -> PublishPackage:
     episode = state.require_episode()
-    strategy = episode_strategy_from_state(state)
     publish_config = _publish_config(context)
-    strategy_title = (
-        strategy.title_directions[0] if strategy and strategy.title_directions else None
-    )
-    title = _apply_title_style(
-        _clean_text(
-            strategy_title
-            or (state.script.title if state.script and state.script.title else None)
-            or episode.title
-            or context.episode_id
-        ),
-        publish_config,
+    locked_thumbnail = _locked_thumbnail_config(context, episode_title=episode.title)
+    strategy = episode_strategy_from_state(state)
+    strategy_title = strategy.title_directions[0] if strategy and strategy.title_directions else None
+    title = (
+        locked_thumbnail["title"]
+        if locked_thumbnail is not None
+        else _apply_title_style(
+            _clean_text(
+                strategy_title
+                or (state.script.title if state.script and state.script.title else None)
+                or episode.title
+                or context.episode_id
+            ),
+            publish_config,
+        )
     )
     final_video_path = _final_output_path(context, state)
     chapters = _chapters_for_state(state)
@@ -287,17 +518,24 @@ def _deterministic_publish_package(
     return PublishPackage(
         episode_id=context.episode_id,
         title=title,
-        alternate_titles=_strategy_title_options(
-            strategy, title=title, fallback=_title_options(title, state)
+        alternate_titles=(
+            ()
+            if locked_thumbnail is not None
+            else _strategy_title_options(strategy, title=title, fallback=_title_options(title, state))
         ),
         description=description,
         chapters=chapters,
         hashtags=hashtags,
         tags=tags,
         pinned_comment=_pinned_comment(title, state, publish_config=publish_config),
-        thumbnail_concepts=_strategy_thumbnail_concepts(
-            strategy, title=title, fallback=_thumbnail_concepts(state, title=title)
+        thumbnail_concepts=(
+            (locked_thumbnail["concept"],)
+            if locked_thumbnail is not None
+            else _strategy_thumbnail_concepts(
+                strategy, title=title, fallback=_thumbnail_concepts(state, title=title)
+            )
         ),
+        packaging_candidates=(locked_thumbnail["candidate"],) if locked_thumbnail is not None else (),
         upload_checklist=_checklist(state, final_video_path=final_video_path),
         final_video_path=context.project.relative_path(final_video_path)
         if final_video_path
@@ -319,6 +557,22 @@ def _deterministic_publish_package(
             else None,
             "publish_platform": _publish_platform(publish_config),
             "publish_template": _publish_template_metadata(publish_config),
+            **(
+                {
+                    "yaml_locked_packaging": True,
+                    "yaml_thumbnail_prompt": locked_thumbnail["prompt"],
+                    "yaml_thumbnail_reference_images": locked_thumbnail["reference_images"],
+                    "packaging_mode": "yaml_locked",
+                    "packaging_idea_count": 1,
+                    "packaging_finalist_count": 1,
+                    "packaging_selected_candidate_id": locked_thumbnail["candidate"].candidate_id,
+                    "packaging_selection_status": "creator_locked",
+                    "packaging_ctr_risk": "medium",
+                    "packaging_quality_policy": "warn",
+                }
+                if locked_thumbnail is not None
+                else {}
+            ),
             "agent_compliance": state.artifacts.get("agent_compliance"),
             **strategy_handoff_metadata(episode_strategy_from_state(state)),
         },
@@ -383,10 +637,7 @@ def write_publish_handoff(
     upload_dir = context.project.dist_dir / "upload"
     upload_dir.mkdir(parents=True, exist_ok=True)
     thumbnail_path = _copy_selected_thumbnail(context, package, upload_dir)
-    contact_sheet_path = write_thumbnail_contact_sheet(context, package.thumbnail_candidates)
-    variant_paths = _write_packaging_variants(context, package, upload_dir)
-    report_path = _write_packaging_report(context, package, upload_dir, variant_paths)
-    experiment_path = _write_packaging_experiment(context, package, upload_dir)
+    report_path = _write_packaging_report(context, package, upload_dir, ())
     thumbnail_relative = (
         context.project.relative_path(thumbnail_path) if thumbnail_path is not None else None
     )
@@ -394,10 +645,7 @@ def write_publish_handoff(
         package,
         metadata={
             **package.metadata,
-            "thumbnail_contact_sheet_path": context.project.relative_path(contact_sheet_path) if contact_sheet_path is not None else None,
-            "packaging_variant_paths": tuple(variant_paths),
             "packaging_report_path": context.project.relative_path(report_path),
-            "packaging_experiment_path": context.project.relative_path(experiment_path),
         },
     )
     markdown_path = upload_dir / "publish.md"
@@ -493,7 +741,7 @@ def _write_packaging_report(
     if not recommendations and selected is not None:
         recommendations = selected.findings
     if not recommendations and not review_available:
-        recommendations = ("Review all finalists at 320x180 before publishing.",)
+        recommendations = ("Review the creator-locked thumbnail at mobile size before publishing.",)
     path = upload_dir / "packaging-report.json"
     context.manifests.write_json(
         path,
@@ -501,6 +749,7 @@ def _write_packaging_report(
             "kind": "obify.v2.packaging_report",
             "selected_candidate_id": selected.candidate_id if selected else None,
             "selected_title": selected.title if selected else package.title,
+            "creator_locked": package.metadata.get("yaml_locked_packaging") is True,
             "ctr_risk": risk,
             "high_ctr_risk": risk == "high",
             "visual_review_available": review_available,
@@ -508,13 +757,9 @@ def _write_packaging_report(
                 "packaging_visual_review_status", "unavailable"
             ),
             "quality_policy": package.metadata.get("packaging_quality_policy", "warn"),
-            "recommended_creator_action": (
-                "Repair the listed weaknesses before deployment."
-                if risk == "high"
-                else "Review mobile previews, then deploy one variable at a time."
-            ),
+            "recommended_creator_action": "Review the single thumbnail before deployment.",
             "repair_recommendations": recommendations,
-            "variant_paths": variant_paths,
+            "variant_paths": (),
             "candidates": [asdict(candidate) for candidate in package.packaging_candidates],
             "thumbnail_quality_report": package.metadata.get("thumbnail_quality_report"),
         },
@@ -633,7 +878,6 @@ def upload_handoff_payload(
             "tags": list(package.tags),
         },
         "copy": {
-            "alternate_titles": list(package.alternate_titles),
             "hashtags": list(package.hashtags),
             "pinned_comment": package.pinned_comment,
         },
@@ -646,7 +890,7 @@ def upload_handoff_payload(
             "thumbnail_candidates": [
                 asdict(candidate) for candidate in package.thumbnail_candidates
             ],
-            "packaging_variants": [asdict(candidate) for candidate in package.packaging_candidates],
+            "packaging_variants": [],
         },
         "checklist": [asdict(item) for item in package.upload_checklist],
         "metadata": {
@@ -708,20 +952,7 @@ def publish_markdown(package: PublishPackage, *, selected_thumbnail_path: str | 
             if value:
                 lines.append(f"- {label}: {value}")
         lines.append("")
-    lines.extend(
-        [
-            "## Final Title",
-            "",
-            package.title,
-            "",
-            "## Alternate Titles",
-            "",
-        ]
-    )
-    if package.alternate_titles:
-        lines.extend(f"- {title}" for title in package.alternate_titles)
-    else:
-        lines.append("-")
+    lines.extend(["## Final Title", "", package.title, ""])
     lines.extend(
         [
             "",
@@ -737,21 +968,6 @@ def publish_markdown(package: PublishPackage, *, selected_thumbnail_path: str | 
     lines.extend(["", "## Hashtags", ""])
     lines.append(" ".join(package.hashtags) if package.hashtags else "-")
     lines.extend(["", "## Pinned Comment", "", package.pinned_comment or "-"])
-    if package.packaging_candidates:
-        lines.extend(["", "## Packaging Finalists", ""])
-        for candidate in package.packaging_candidates:
-            marker = "SELECTED" if candidate.selected else "FINALIST"
-            lines.extend([
-                f"### {marker}: {candidate.title}",
-                "",
-                f"- Score: {candidate.score if candidate.score is not None else '-'}",
-                f"- Status: {candidate.status}",
-                f"- Promise: {candidate.viewer_promise or '-'}",
-                f"- Click trigger: {candidate.click_trigger or '-'}",
-                f"- Pairing: {candidate.title_thumbnail_relationship or '-'}",
-                f"- Rendered: {candidate.rendered_path or '-'}",
-                "",
-            ])
     if _section_count(package.description, "Chapters") == 0:
         lines.extend(["", "## Chapters", ""])
         if package.chapters:
@@ -760,12 +976,12 @@ def publish_markdown(package: PublishPackage, *, selected_thumbnail_path: str | 
             )
         else:
             lines.append("-")
-    lines.extend(["", "## Thumbnail Concepts", ""])
+    lines.extend(["", "## Creator-Locked Thumbnail", ""])
     if package.thumbnail_concepts:
         for concept in package.thumbnail_concepts:
             lines.extend(
                 [
-                    f"### {concept.concept_id}: {concept.overlay_text}",
+                    f"### Overlay: {concept.overlay_text}",
                     "",
                     f"Visual: {concept.visual_direction}",
                     f"Source: {concept.source_hint or '-'}",
@@ -792,8 +1008,8 @@ def publish_markdown(package: PublishPackage, *, selected_thumbnail_path: str | 
             [
                 "",
                 "Settings:",
-                f"- candidate_count: {thumbnail_settings.get('candidate_count')}",
-                f"- selected_candidate: {thumbnail_settings.get('selected_candidate')}",
+                "- candidate_count: 1",
+                "- selected_candidate: 1",
                 f"- size: {thumbnail_settings.get('width')}x{thumbnail_settings.get('height')}",
                 f"- aspect_ratio: {thumbnail_settings.get('aspect_ratio')}",
             ]
@@ -1049,6 +1265,8 @@ def _publisher_agent_input(
             "use one psychology angle: identity tension, contradiction, hidden mechanism, relief promise, mistake correction, or unfinished question",
             "lead with the viewer's lived tension, question, mistake, or surprise",
             "when episode_strategy is supplied, preserve its title direction, thumbnail relationship, click trigger, viewer promise, payoff, and truth constraints",
+            "treat publish.thumbnail.guide as the highest-priority thumbnail direction; every concept must visibly follow its named subject, proof object, age, identity, composition, and exclusions",
+            "never replace a specifically named person or proof object in publish.thumbnail.guide with a symbolic scene, generic setting, unrelated prop, or substitute character",
             "do not invent facts, sources, scenes, or visual moments",
             "prefer long-form titles at 60 characters or fewer",
             "never exceed the YouTube title maximum of 100 characters",
@@ -3063,9 +3281,8 @@ def _publish_config(context: PipelineContext) -> dict[str, Any]:
 
 
 def _thumbnail_concept_target(publish_config: dict[str, Any]) -> int:
-    thumbnail = publish_config.get("thumbnail")
-    candidate_count = thumbnail.get("candidate_count") if isinstance(thumbnail, dict) else None
-    return max(1, min(5, _positive_int(candidate_count, default=3)))
+    # The creator-locked package path deliberately has one thumbnail only.
+    return 1
 
 
 def _publish_platform(publish_config: dict[str, Any]) -> str:
@@ -3140,9 +3357,9 @@ def _publish_template_metadata(publish_config: dict[str, Any]) -> dict[str, Any]
         "pinned_comment_template_used": isinstance(pinned_comment_style, dict)
         and bool(_clean_text(pinned_comment_style.get("template") or "")),
         "thumbnail_style": thumbnail_style if isinstance(thumbnail_style, dict) else {},
-        "thumbnail_guide": (
-            _clean_text(thumbnail.get("guide"))
-            if isinstance(thumbnail, dict) and thumbnail.get("guide")
+        "thumbnail_prompt": (
+            _clean_text(thumbnail.get("prompt"))
+            if isinstance(thumbnail, dict) and thumbnail.get("prompt")
             else ""
         ),
     }

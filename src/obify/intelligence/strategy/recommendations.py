@@ -258,7 +258,12 @@ def load_episode_topic_references(channel: ChannelRef) -> tuple[TopicReference, 
     if not videos_dir.exists():
         return ()
     references: list[TopicReference] = []
-    episode_roots = sorted(path.parent for path in videos_dir.rglob("obify.yaml"))
+    # An episode becomes channel knowledge as soon as its creator-facing input exists. Waiting for
+    # obify.yaml leaves newly created episodes out of duplicate checks and stale recommendations.
+    episode_roots = sorted(
+        {path.parent for path in videos_dir.rglob("obify.yaml")}
+        | {path.parent for path in videos_dir.rglob("input.md")}
+    )
     for episode in episode_roots:
         relative_parts = episode.relative_to(videos_dir).parts
         if any(part.startswith("__") for part in relative_parts):

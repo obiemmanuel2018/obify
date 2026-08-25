@@ -164,6 +164,61 @@ class VisualDirectorCastMemberOutput(BaseModel):
     held_props: list[str] = Field(default_factory=list)
 
 
+class VisualDirectorShotSummaryOutput(BaseModel):
+    """Compact record used to prevent adjacent visual repetition."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dominant_subject: str
+    primary_action: str
+    setting: str
+    framing: str
+    visual_strategy: str
+
+
+class VisualDirectorStoryboardShotOutput(BaseModel):
+    """Scene-level editorial instruction that a later prompt must execute."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    clip_id: str
+    story_function: str
+    subject: str
+    action: str
+    shot_size: str
+    camera_angle: str
+    composition: str
+    evidence_class: Literal[
+        "sourced_asset",
+        "faithful_reconstruction",
+        "explanatory_graphic",
+        "metaphorical_visual",
+    ]
+    planned_media_kind: Literal["image", "video"] = "image"
+    required_change: list[str] = Field(default_factory=list)
+    continuity_anchor_ids: list[str] = Field(default_factory=list)
+    transition_in: str = "cut"
+    transition_out: str = "cut"
+
+
+class VisualDirectorSceneStoryboardOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scene_id: str
+    objective: str
+    story_arc: list[str] = Field(min_length=1)
+    shots: list[VisualDirectorStoryboardShotOutput] = Field(min_length=1)
+
+
+class VisualDirectorEpisodeBibleOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    camera_language: str
+    edit_rhythm: str
+    recurring_motifs: list[str] = Field(default_factory=list)
+    continuity_rules: list[str] = Field(default_factory=list)
+
+
 class VisualDirectorClipDirectionOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -171,18 +226,52 @@ class VisualDirectorClipDirectionOutput(BaseModel):
     prompt: str
     visible_character_ids: list[str]
     cast: list[VisualDirectorCastMemberOutput] = Field(default_factory=list)
+    shot_summary: VisualDirectorShotSummaryOutput | None = None
     asset_action: Literal["reuse_existing", "import", "generate"] = "generate"
     source_path: str | None = None
 
 
 class VisualDirectorIntentOutput(BaseModel):
+    """Legacy/general visual-director envelope.
+
+    Concrete clip and storyboard calls use stricter task-specific envelopes below.
+    Keeping this general model preserves the public role schema for integrations
+    that do not provide a task context.
+    """
+
     model_config = ConfigDict(extra="forbid")
 
     prompt: str | None = None
     visible_character_ids: list[str] = Field(default_factory=list)
     cast: list[VisualDirectorCastMemberOutput] = Field(default_factory=list)
+    shot_summary: VisualDirectorShotSummaryOutput | None = None
     asset_action: Literal["reuse_existing", "import", "generate"] = "generate"
     source_path: str | None = None
+    episode_bible: VisualDirectorEpisodeBibleOutput | None = None
+    scene_storyboard: VisualDirectorSceneStoryboardOutput | None = None
+
+
+class VisualDirectorClipIntentOutput(BaseModel):
+    """A clip-direction response must always contain an executable prompt."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str
+    visible_character_ids: list[str] = Field(default_factory=list)
+    cast: list[VisualDirectorCastMemberOutput] = Field(default_factory=list)
+    shot_summary: VisualDirectorShotSummaryOutput | None = None
+    asset_action: Literal["reuse_existing", "import", "generate"] = "generate"
+    source_path: str | None = None
+
+
+class VisualDirectorSceneStoryboardIntentOutput(BaseModel):
+    """An opt-in storyboard refinement cannot be mistaken for a clip prompt."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scene_storyboard: VisualDirectorSceneStoryboardOutput
+
+
 class MotionDirectorClipDirectionOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -262,6 +351,22 @@ class QualityReviewerFindingOutput(BaseModel):
     artifact_id: str | None = None
 
 
+class VisualAssetQualityOutput(BaseModel):
+    """Image-level decision returned when the quality reviewer receives a candidate."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["approved", "retry", "blocked", "needs_human_review"]
+    prompt_adherence: float = Field(ge=0, le=1)
+    continuity: float = Field(ge=0, le=1)
+    anatomy: float = Field(ge=0, le=1)
+    character_identity: float = Field(ge=0, le=1)
+    wardrobe: float = Field(ge=0, le=1)
+    uniqueness: float = Field(ge=0, le=1)
+    findings: list[str] = Field(default_factory=list)
+    revision_instruction: str | None = None
+
+
 class QualityReviewerIntentOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -274,6 +379,7 @@ class QualityReviewerIntentOutput(BaseModel):
     strengths: list[str] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
     findings: list[QualityReviewerFindingOutput] = Field(default_factory=list)
+    asset_review: VisualAssetQualityOutput | None = None
 
 
 class PublisherThumbnailArtDirectionOutput(BaseModel):
@@ -566,6 +672,18 @@ class VisualDirectorAgentOutput(AgentOutputBase):
     intent: VisualDirectorIntentOutput
 
 
+class VisualDirectorClipAgentOutput(AgentOutputBase):
+    """Strict response envelope for a single timed visual clip."""
+
+    intent: VisualDirectorClipIntentOutput
+
+
+class VisualDirectorSceneStoryboardAgentOutput(AgentOutputBase):
+    """Strict response envelope for an opt-in scene storyboard refinement."""
+
+    intent: VisualDirectorSceneStoryboardIntentOutput
+
+
 class MotionDirectorAgentOutput(AgentOutputBase):
     intent: MotionDirectorIntentOutput
 
@@ -653,6 +771,10 @@ def output_model_for_input(inputs: AgentInput) -> type[BaseModel] | None:
 
     if inputs.role == "niche_strategist" and inputs.context.get("stage") == "evidence_review":
         return NicheEvidenceReviewAgentOutput
+    if inputs.role == "visual_director":
+        if inputs.context.get("storyboard_task"):
+            return VisualDirectorSceneStoryboardAgentOutput
+        return VisualDirectorClipAgentOutput
     if inputs.role == "motion_director":
         provider = str(inputs.context.get("provider") or "").strip().lower()
         if provider == "depthflow":

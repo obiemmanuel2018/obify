@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import json
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -87,6 +88,17 @@ class VoiceoverDirectionStage:
 
         script = state.require_script()
         config = _voiceover_config(context.settings)
+        cached_plan = _cached_chunk_plan(context, script)
+        if cached_plan is not None:
+            emit_stage_activity(
+                context,
+                stage=self.name,
+                action="reusing cached voice direction",
+                subject=f"{len(cached_plan.chunks)} chunk(s)",
+                detail="recovered from completed voiceover chunk manifest",
+                prefix="Voice Director",
+            )
+            return state.with_voiceover_chunks(cached_plan)
         emit_stage_activity(
             context,
             stage=self.name,
@@ -193,6 +205,60 @@ class VoiceoverDirectionStage:
             ), _script_with_voiceover_diagnostic(script, diagnostic)
         return directed, _script_with_voiceover_agent_metadata(script, directed)
 
+
+def _cached_chunk_plan(
+    context: PipelineContext,
+    script: ScriptPlan,
+) -> VoiceoverChunkPlan | None:
+    """Recover a chunk plan when audio completed but its pipeline snapshot was lost."""
+    voiceover_dir = context.cache.asset_artifact("voiceover", "voiceover.mp3").parent
+    manifests = sorted(voiceover_dir.glob("voiceover.*.chunks.json"))
+    if not manifests:
+        return None
+    try:
+        payload = json.loads(manifests[0].read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict) or payload.get("kind") != "obify.v2.voiceover_master_chunks":
+        return None
+    segments = {segment.segment_id: segment for segment in script.segments}
+    recovered: list[VoiceoverChunk] = []
+    for item in payload.get("chunks") or ():
+        if not isinstance(item, dict):
+            return None
+        segment_ids = tuple(str(value) for value in item.get("script_segment_ids") or ())
+        scene_ids = tuple(str(value) for value in item.get("scene_ids") or ())
+        if not segment_ids or any(segment_id not in segments for segment_id in segment_ids):
+            return None
+        chunk_path = item.get("path")
+        if not isinstance(chunk_path, str) or not context.project.resolve(chunk_path).exists():
+            return None
+        text = " ".join(segments[segment_id].text for segment_id in segment_ids)
+        recovered.append(
+            VoiceoverChunk(
+                chunk_id=str(item.get("chunk_id") or ""),
+                script_segment_ids=segment_ids,
+                scene_ids=scene_ids,
+                spoken_text=text,
+                tts_text=text,
+                target_duration_sec=float(item["duration_sec"])
+                if item.get("duration_sec") is not None
+                else None,
+                pause_after_sec=float(item.get("pause_after_sec") or 0.0),
+                metadata={"recovered_from_manifest": True},
+            )
+        )
+    if not recovered:
+        return None
+    return VoiceoverChunkPlan(
+        chunks=tuple(recovered),
+        mode="chunked",
+        performance_style="recovered_cached_audio",
+        metadata={
+            "source": "voiceover_chunk_manifest_recovery",
+            "manifest": context.project.relative_path(manifests[0]),
+        },
+    )
 
 def _raise_if_voice_fallback_blocked(settings: dict[str, Any], diagnostic: dict[str, Any]) -> None:
     if agent_fallback_policy(settings) != "block":

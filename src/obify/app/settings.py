@@ -8,6 +8,8 @@ from pathlib import Path
 
 import yaml
 
+from obify.app.credentials import CredentialStore, CredentialStoreError, provider_credential_name
+
 
 class SettingsError(ValueError):
     """Raised when the V2 settings file is invalid."""
@@ -279,25 +281,32 @@ def _provider_settings(raw: object) -> ProviderSettings:
     if unknown:
         raise SettingsError("providers contains unsupported key(s): " + ", ".join(unknown))
     return ProviderSettings(
-        fal=FalSettings(api_key=_provider_key(raw.get("fal") or {}, "providers.fal")),
+        fal=FalSettings(api_key=_provider_key(raw.get("fal") or {}, "providers.fal", "fal")),
         elevenlabs=ElevenLabsSettings(
-            api_key=_provider_key(raw.get("elevenlabs") or {}, "providers.elevenlabs")
+            api_key=_provider_key(raw.get("elevenlabs") or {}, "providers.elevenlabs", "elevenlabs")
         ),
-        openai=OpenAISettings(api_key=_provider_key(raw.get("openai") or {}, "providers.openai")),
+        openai=OpenAISettings(api_key=_provider_key(raw.get("openai") or {}, "providers.openai", "openai")),
         anthropic=AnthropicSettings(
-            api_key=_provider_key(raw.get("anthropic") or {}, "providers.anthropic")
+            api_key=_provider_key(raw.get("anthropic") or {}, "providers.anthropic", "anthropic")
         ),
-        tavily=TavilySettings(api_key=_provider_key(raw.get("tavily") or {}, "providers.tavily")),
+        tavily=TavilySettings(api_key=_provider_key(raw.get("tavily") or {}, "providers.tavily", "tavily")),
     )
 
 
-def _provider_key(raw: object, label: str) -> str | None:
+def _provider_key(raw: object, label: str, provider: str) -> str | None:
     if not isinstance(raw, dict):
         raise SettingsError(f"{label} must be a mapping")
     unknown = sorted(set(raw) - {"api_key"})
     if unknown:
         raise SettingsError(f"{label} contains unsupported key(s): " + ", ".join(unknown))
-    return _optional_string(raw.get("api_key"), f"{label}.api_key")
+    legacy_value = _optional_string(raw.get("api_key"), f"{label}.api_key")
+    try:
+        vault_value = CredentialStore().get(provider_credential_name(provider))
+    except CredentialStoreError:
+        # Development and legacy CLI installs remain usable until the signed runtime has installed
+        # the OS-vault backend and imported the creator's provider credentials.
+        vault_value = None
+    return vault_value or legacy_value
 
 
 def _path(value: object, *, default: Path) -> Path:

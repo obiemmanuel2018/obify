@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from obify.domain import (
     EpisodePlan,
     EpisodeStrategyBrief,
@@ -20,6 +21,7 @@ from obify.quality.packaging_promise import (
     build_packaging_to_promise_report,
     packaging_to_promise_findings,
 )
+from obify.quality.publisher import PublishPackageError, build_publish_package_model
 
 
 def test_aligned_package_preserves_selected_preview_and_script_payoff() -> None:
@@ -150,10 +152,38 @@ def test_upload_package_stage_persists_validation_report(tmp_path: Path) -> None
     report = result.artifacts["packaging_to_promise_validation"]
     assert report["status"] == "ready"
     assert result.publish_package.metadata["packaging_promise_ready"] is True
+    assert result.publish_package.title == "Why Your Salary Abroad Still Feels Smaller"
+    assert len(result.publish_package.packaging_candidates) == 1
+    assert len(result.publish_package.thumbnail_concepts) == 1
+    assert result.publish_package.thumbnail_concepts[0].overlay_text == "WHERE DID IT GO?"
     assert result.artifacts["upload_package"]["packaging_promise_status"] == "ready"
     assert context.cache.plan_artifact(
         "packaging-to-promise-validation"
     ).exists()
+
+
+def test_yaml_locked_package_rejects_missing_thumbnail_prompt(tmp_path: Path) -> None:
+    context = PipelineContext(
+        project_root=tmp_path / "episode",
+        episode_id="episode-001",
+        settings={
+            "title": "Locked title",
+            "publish": {"thumbnail": {"overlay_text": "LOCKED"}},
+        },
+    )
+
+    with pytest.raises(PublishPackageError, match="thumbnail.prompt"):
+        build_publish_package_model(
+            context,
+            replace(
+                _state(),
+                episode=EpisodePlan(
+                    episode_id="episode-001",
+                    title="Locked title",
+                    channel_id="channel",
+                ),
+            ),
+        )
 
 
 def test_final_review_consumes_packaging_validation(tmp_path: Path) -> None:
@@ -252,4 +282,16 @@ def _strategy() -> EpisodeStrategyBrief:
 def _context(tmp_path: Path) -> PipelineContext:
     root = tmp_path / "episode-001"
     root.mkdir()
-    return PipelineContext(project_root=root, episode_id="episode-001")
+    return PipelineContext(
+        project_root=root,
+        episode_id="episode-001",
+        settings={
+            "title": "Why Your Salary Abroad Still Feels Smaller",
+            "publish": {
+                "thumbnail": {
+                    "prompt": "One clear salary-and-rent visual with bold mobile composition.",
+                    "overlay_text": "WHERE DID IT GO?",
+                }
+            },
+        },
+    )

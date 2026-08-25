@@ -196,6 +196,7 @@ def relink_request_characters(
         request,
         character_ids=character_ids,
         reference_images=(),
+        references=(),
         depends_on_request_ids=(),
         metadata={**request.metadata, "cast": cast},
     )
@@ -230,6 +231,25 @@ def _cast_members(
         name = _string_or_none(value.get("name"))
         if name:
             member["name"] = name
+        for key in ("look_id", "moment_id"):
+            text = _string_or_none(value.get(key))
+            if text:
+                member[key] = text
+        for key in ("state_tags", "held_props"):
+            raw_items = value.get(key)
+            if isinstance(raw_items, (list, tuple)):
+                items = tuple(str(item).strip() for item in raw_items if str(item).strip())
+                if items:
+                    member[key] = items
+        wardrobe = _string_or_none(value.get("wardrobe"))
+        if wardrobe:
+            member["wardrobe"] = wardrobe
+        else:
+            profile = next(
+                (item for item in character_catalog if item["character_id"] == entity_id), None
+            )
+            if profile and _string_or_none(profile.get("wardrobe")):
+                member["wardrobe"] = _string_or_none(profile.get("wardrobe"))
         members.append(member)
     return tuple({member["entity_id"]: member for member in members}.values())
 

@@ -8,13 +8,25 @@ version = "0.1.0"
 description = "CLI to compile multi-channel story videos via FFmpeg"
 requires-python = ">=3.10"
 dependencies = [
+    "cryptography>=42",
     "pydantic>=2.5",
     "click>=8.1",
+    "keyring>=25.0",
     "pyyaml>=6.0",
     "rich>=13.7",
 ]
 
 [project.optional-dependencies]
+mcp = [
+    "mcp>=1.0",
+]
+runtime = [
+    "mcp>=1.0",
+    "fal-client",
+    "anthropic>=0.100.0",
+    "openai>=2.38.0",
+    "pyinstaller>=6.0",
+]
 providers = [
     "fal-client",
     "gpt-researcher",
@@ -31,7 +43,6 @@ agents = [
 youtube = [
     "google-api-python-client>=2.0",
     "google-auth-oauthlib>=1.2",
-    "keyring>=25.0",
 ]
 dev = [
     "pytest>=8.0",
@@ -42,6 +53,7 @@ dev = [
 
 [project.scripts]
 obify = "obify.app.cli.main:cli"
+obify-mcp = "obify.app.mcp.server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

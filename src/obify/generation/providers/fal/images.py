@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import inspect
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -26,6 +27,9 @@ from obify.generation.providers.fal.responses import image_url
 from obify.generation.providers.fal.retry import retry_fal_transient
 from obify.generation.providers.fal.storage import cached_upload
 
+from .image_compiler import CompiledFalImageRequest, compile_fal_image_request, normalized_references
+from .image_profiles import resolve_image_profile
+
 
 class FalImageClient(Protocol):
     """Transport boundary; the live client is intentionally separate from planning."""
@@ -38,6 +42,7 @@ class FalImageClient(Protocol):
         output_path: Path,
         reference_images: tuple[str, ...],
         generation_arguments: dict[str, Any] | None = None,
+        cache_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Write the generated file and return provider-specific safe metadata."""
 
@@ -72,6 +77,7 @@ class FalSdkImageClient:
         output_path: Path,
         reference_images: tuple[str, ...],
         generation_arguments: dict[str, Any] | None = None,
+        cache_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self._require_api_key()
         effective_arguments = (
@@ -83,6 +89,7 @@ class FalSdkImageClient:
             output_path=output_path,
             reference_images=reference_images,
             generation_arguments=effective_arguments,
+            cache_metadata=cache_metadata,
         )
         if recovered is not None:
             return recovered
@@ -115,6 +122,7 @@ class FalSdkImageClient:
                 prompt=prompt,
                 reference_images=reference_images,
                 generation_arguments=effective_arguments,
+                cache_metadata=cache_metadata,
             ),
             output_url=url,
             response=response,
@@ -150,6 +158,7 @@ class FalSdkImageClient:
         output_path: Path,
         reference_images: tuple[str, ...],
         generation_arguments: dict[str, Any] | None,
+        cache_metadata: dict[str, Any] | None,
     ) -> dict[str, Any] | None:
         sidecar_path = remote_output_sidecar_path(output_path, kind="image")
         record = read_matching_remote_output_record(
@@ -160,6 +169,7 @@ class FalSdkImageClient:
                 prompt=prompt,
                 reference_images=reference_images,
                 generation_arguments=generation_arguments,
+                cache_metadata=cache_metadata,
             ),
         )
         if record is None:
@@ -231,8 +241,10 @@ class FalImageProvider:
     client: FalImageClient
     model: str
     reference_model: str | None = None
+    reference_argument: str = "image_urls"
     max_reference_images: int | None = None
     reference_mode: str = "list"
+    model_profile: str = "auto"
     generation_arguments: dict[str, Any] | None = None
     name: str = "fal"
 
@@ -242,36 +254,38 @@ class FalImageProvider:
     def generate(self, request: AssetRequest, output_path: Path) -> AssetRef:
         if request.kind != "image":
             raise FalImageProviderError(f"FalImageProvider cannot generate {request.kind!r} assets")
-        route = _reference_route(request, max_reference_images=self._effective_max_reference_images())
-        references = route.reference_images
+        compiled = self._compile(request)
+        references = compiled.reference_images
         required_references = _required_references(request)
         missing_required = tuple(
             path for path in required_references if path not in references
         )
-        if missing_required:
+        if missing_required and compiled.profile.name != "generic_fal":
             raise FalImageProviderError(
                 f"{request.request_id}: provider routing dropped required character reference(s): "
                 + ", ".join(missing_required)
             )
-        model = self.reference_model if references else self.model
-        if references and not model:
-            raise FalImageProviderError(
-                f"{request.request_id}: references are bound but no Fal reference_model is configured"
-            )
-        if not model:
-            raise FalImageProviderError("Fal image model is required")
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        prompt = request.prompt or ""
-        generation_arguments = _request_generation_arguments(self.generation_arguments, request)
-        response = self.client.generate_image(
-            model=model,
-            prompt=prompt,
+        response = _client_generate_image(
+            self.client,
+            model=compiled.model,
+            prompt=compiled.prompt,
             output_path=output_path,
             reference_images=references,
-            generation_arguments=generation_arguments,
+            generation_arguments=compiled.generation_arguments,
+            cache_metadata={
+                "image_model_profile": compiled.profile.name,
+                "image_model_profile_version": compiled.profile.version,
+                "image_generation_fingerprint": compiled.fingerprint,
+                "selected_references": compiled.metadata["selected_references"],
+            },
         )
         if not output_path.exists():
             raise FalImageProviderError(f"{request.request_id}: Fal client did not write {output_path}")
+        previous_frame_path = request.metadata.get("previous_frame_path")
+        previous_frame_dropped = isinstance(previous_frame_path, str) and any(
+            reference.path == previous_frame_path for reference in compiled.dropped_references
+        )
         return AssetRef(
             asset_id=request.request_id,
             kind="image",
@@ -281,25 +295,76 @@ class FalImageProvider:
             duration_sec=request.duration_sec,
             metadata={
                 "provider": self.name,
-                "model": model,
+                "model": compiled.model,
                 "reference_model_used": bool(references),
                 "reference_image_count": len(references),
-                "reference_images_available_count": route.available_count,
-                "reference_images_dropped_count": route.dropped_count,
+                "reference_images_available_count": len(compiled.references) + len(compiled.dropped_references),
+                "reference_images_dropped_count": len(compiled.dropped_references),
+                "previous_frame_dropped_for_capacity": previous_frame_dropped,
+                **(
+                    {"continuity_diagnostic": "previous_frame_dropped_for_provider_capacity"}
+                    if previous_frame_dropped
+                    else {}
+                ),
                 "reference_routing": {
                     "provider": self.name,
                     "max_reference_images": self.max_reference_images,
                     "effective_max_reference_images": self._effective_max_reference_images(),
                     "reference_mode": self.reference_mode,
-                    "selected_by_character": route.selected_by_character,
-                    "dropped_reference_images": route.dropped_reference_images,
+                    "selected_by_character": _selected_by_character(compiled),
+                    "dropped_reference_images": tuple(
+                        reference.path for reference in compiled.dropped_references
+                    ),
                 },
                 "character_ids": request.character_ids,
                 "source_request_id": request.request_id,
                 "reference_purpose": request.purpose,
-                "generation_arguments": generation_arguments,
+                "generation_arguments": compiled.generation_arguments,
+                **compiled.metadata,
                 "provider_response": response,
             },
+        )
+
+    def generation_fingerprint(self, request: AssetRequest) -> str:
+        """Stable effective request identity used before an existing output is reused."""
+        return self._compile(request).fingerprint
+
+    def effective_reference_capacity(self) -> int | None:
+        profile = resolve_image_profile(
+            model=self.model,
+            reference_model=self.reference_model,
+            requested=self.model_profile,
+        )
+        limits = tuple(
+            value
+            for value in (profile.max_reference_images, self._effective_max_reference_images())
+            if value is not None
+        )
+        return min(limits) if limits else None
+
+    def _compile(self, request: AssetRequest) -> CompiledFalImageRequest:
+        profile = resolve_image_profile(
+            model=self.model,
+            reference_model=self.reference_model,
+            requested=self.model_profile,
+        )
+        if profile.reference_argument and self.reference_argument != profile.reference_argument:
+            raise FalImageProviderError(
+                f"image model profile {profile.name!r} requires reference_argument "
+                f"{profile.reference_argument!r}, got {self.reference_argument!r}"
+            )
+        if profile.reference_mode and self.reference_mode != profile.reference_mode:
+            raise FalImageProviderError(
+                f"image model profile {profile.name!r} requires reference_mode "
+                f"{profile.reference_mode!r}, got {self.reference_mode!r}"
+            )
+        return compile_fal_image_request(
+            request,
+            model=self.model,
+            reference_model=self.reference_model,
+            profile=profile,
+            generation_arguments=_request_generation_arguments(self.generation_arguments, request),
+            configured_max_references=self._effective_max_reference_images(),
         )
 
     def _effective_max_reference_images(self) -> int | None:
@@ -473,14 +538,64 @@ def _image_remote_inputs(
     prompt: str,
     reference_images: tuple[str, ...],
     generation_arguments: dict[str, Any] | None,
+    cache_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "prompt": prompt,
         "reference_images": list(reference_images),
         "generation_arguments": generation_arguments or {},
+        **(cache_metadata or {}),
     }
 
 
+def _selected_by_character(compiled: CompiledFalImageRequest) -> dict[str, tuple[str, ...]]:
+    selected: dict[str, tuple[str, ...]] = {}
+    for reference in compiled.references:
+        if reference.role == "character_identity" and reference.character_id:
+            selected[reference.character_id] = (reference.path,)
+    return selected
+
+
+def _client_generate_image(
+    client: FalImageClient,
+    *,
+    model: str,
+    prompt: str,
+    output_path: Path,
+    reference_images: tuple[str, ...],
+    generation_arguments: dict[str, Any],
+    cache_metadata: dict[str, Any],
+) -> dict[str, Any]:
+    """Keep older deterministic test/client adapters source-compatible."""
+    kwargs: dict[str, Any] = {
+        "model": model,
+        "prompt": prompt,
+        "output_path": output_path,
+        "reference_images": reference_images,
+        "generation_arguments": generation_arguments,
+    }
+    try:
+        parameters = inspect.signature(client.generate_image).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    if "cache_metadata" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
+    ):
+        kwargs["cache_metadata"] = cache_metadata
+    return client.generate_image(**kwargs)
+
+
 def _required_references(request: AssetRequest) -> tuple[str, ...]:
-    return tuple(request.reference_images)
+    typed = normalized_references(request)
+    required_typed = tuple(
+        reference.path for reference in typed if reference.role == "character_identity"
+    )
+    if required_typed:
+        return required_typed
+    previous_frame_path = request.metadata.get("previous_frame_path")
+    return tuple(
+        path
+        for path in request.reference_images
+        if not isinstance(previous_frame_path, str) or path != previous_frame_path
+    )
 

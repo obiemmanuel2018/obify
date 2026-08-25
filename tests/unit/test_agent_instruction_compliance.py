@@ -345,6 +345,53 @@ def test_script_quality_flags_planned_cold_open_appended_after_payoff(
     )
     assert finding["segment_id"] == "seg-003"
     assert finding["severity"] == "error"
+
+
+def test_script_quality_does_not_enforce_generic_deterministic_retention_guidance(
+    tmp_path: Path,
+) -> None:
+    from obify.domain import RetentionPlan
+
+    script = ScriptPlan(
+        title="Did Pele Really Stop a War?",
+        segments=(
+            ScriptSegment(
+                "seg-001",
+                "scene-001",
+                "The story is usually told in one clean sentence: Pelé stopped a war.",
+                metadata={"visual_anchor": "A stadium under wartime headlines."},
+            ),
+            ScriptSegment(
+                "seg-002",
+                "scene-002",
+                "The opening image is memorable, but the evidence is less cinematic.",
+                metadata={"visual_anchor": "A newspaper archive."},
+            ),
+        ),
+    )
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="pele", title=script.title),
+        retention=RetentionPlan(
+            core_question="What is really happening?",
+            opening_hook="Start with a concrete doorway into the story.",
+            viewer_implication="Show why the evidence matters.",
+            closing_payoff="Return to the opening image and make it mean something different.",
+            metadata={"source": "deterministic"},
+        ),
+        script=script,
+    )
+
+    report = build_script_quality_report(
+        PipelineContext(project_root=tmp_path, episode_id="pele", settings={}),
+        state,
+    )
+
+    codes = {item["code"] for item in report["findings"]}
+    assert "misplaced_opening_hook" not in codes
+    assert "retention_hook_mismatch" not in codes
+    assert "closing_payoff_mismatch" not in codes
+
+
 def test_compliance_modes_control_review_and_repair_cost() -> None:
     clean = _writer_result("One person takes a bite. The group waits.")
     risky = _writer_result("The oldest system saved humanity.")

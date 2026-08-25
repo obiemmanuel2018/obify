@@ -171,7 +171,7 @@ else {
 
 Write-Step "Installing Obify"
 Invoke-Checked $venvPython @("-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel") "Could not update pip."
-Invoke-Checked $venvPython @("-m", "pip", "install", "-e", ".") "Could not install Obify."
+Invoke-Checked $venvPython @("-m", "pip", "install", "-e", ".[mcp]") "Could not install Obify."
 Write-Ok "Installed Obify core"
 
 if (!$SkipOptional) {
@@ -223,7 +223,7 @@ Write-Host ""
 Write-Host "Next:" -ForegroundColor Cyan
 Write-Host "  1. Open your private settings file:" -ForegroundColor Gray
 Write-Host "     $settingsPath"
-Write-Host "  2. Paste your API keys where the values say null." -ForegroundColor Gray
+Write-Host "  2. For the signed runtime, add provider keys through the OS-vault setup flow." -ForegroundColor Gray
 Write-Host "  3. Create your first channel:" -ForegroundColor Gray
 Write-Host "     .\obify.ps1 init channel hidden-cost"
 Write-Host ""

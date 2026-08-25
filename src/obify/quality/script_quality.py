@@ -124,7 +124,7 @@ def _opening_findings(findings: list[dict[str, Any]], state: PipelineState) -> N
             "Open with the specific tension, image, decision, or contradiction that makes this episode worth watching.",
             segment_id=first.segment_id,
         )
-    if state.retention is not None and state.retention.opening_hook:
+    if _has_enforceable_retention_contract(state) and state.retention is not None:
         overlap = _token_overlap(text, state.retention.opening_hook)
         if overlap < 2:
             _finding(
@@ -168,7 +168,7 @@ def _closing_findings(findings: list[dict[str, Any]], state: PipelineState) -> N
             "End with a clear consequence, reframe, callback, or emotional answer.",
             segment_id=last.segment_id,
         )
-    if state.retention is None or not state.retention.closing_payoff:
+    if not _has_enforceable_retention_contract(state) or state.retention is None:
         return
     if _token_overlap(last.text, state.retention.closing_payoff) < 2:
         _finding(
@@ -179,6 +179,21 @@ def _closing_findings(findings: list[dict[str, Any]], state: PipelineState) -> N
             "End with the promised reframe, consequence, or emotional answer.",
             segment_id=last.segment_id,
         )
+
+
+def _has_enforceable_retention_contract(state: PipelineState) -> bool:
+    """Return whether retention text is specific enough to judge narration against it.
+
+    The deterministic retention fallback is generic process guidance (for example,
+    "return to the opening image") rather than an episode-specific creative promise.
+    Comparing narration to that text produces accidental token matches and should not
+    block a sourced script. Model or creator-provided retention contracts remain
+    enforceable.
+    """
+    if state.retention is None:
+        return False
+    source = _clean(state.retention.metadata.get("source")).lower()
+    return source != "deterministic"
 
 
 def _retention_shape_findings(findings: list[dict[str, Any]], state: PipelineState) -> None:

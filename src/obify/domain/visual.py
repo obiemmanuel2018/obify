@@ -7,6 +7,13 @@ from typing import Any, Literal
 
 
 ShotGenerationAction = Literal["generate", "reuse_existing", "import"]
+VisualEvidenceClass = Literal[
+    "sourced_asset",
+    "faithful_reconstruction",
+    "explanatory_graphic",
+    "metaphorical_visual",
+]
+PlannedVisualMediaKind = Literal["image", "video"]
 
 
 @dataclass(frozen=True)
@@ -41,6 +48,8 @@ class SceneVisualPlan:
     transition_out: str
     character_look_ids: tuple[str, ...] = ()
     required_anchor_ids: tuple[str, ...] = ()
+    story_mode: Literal["documentary", "narrative"] = "documentary"
+    story_arc: tuple[str, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -71,6 +80,14 @@ class ShotCard:
     source_ids: tuple[str, ...] = ()
     generation_action: ShotGenerationAction = "generate"
     source_path: str | None = None
+    story_function: str = "develop"
+    evidence_class: VisualEvidenceClass = "faithful_reconstruction"
+    required_change: tuple[str, ...] = ()
+    continuity_anchor_ids: tuple[str, ...] = ()
+    planned_media_kind: PlannedVisualMediaKind = "image"
+    source_clip_ids: tuple[str, ...] = ()
+    transition_in: str = "cut"
+    transition_out: str = "cut"
     metadata: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -85,5 +102,5 @@ class VisualPlan:
     bible: EpisodeVisualBible | None = None
     scenes: tuple[SceneVisualPlan, ...] = ()
     shots: tuple[ShotCard, ...] = ()
-    schema_version: int = 1
+    schema_version: int = 2
     metadata: dict[str, Any] = field(default_factory=dict)

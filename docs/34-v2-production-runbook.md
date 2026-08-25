@@ -110,6 +110,7 @@ generation:
 
 captions:
   burn_in: false
+
 ```
 
 Voiceover muxing remains part of `finalize`. Subtitle sidecars can be written without burning captions into the video. Explicit settings on existing channels still enable motion, music, SFX, or caption burn-in.
@@ -159,30 +160,23 @@ For factual channels, publish approval still blocks when required claims do not 
 ## CTR packaging handoff
 
 Long-form YouTube packaging is created inside the supported pipeline; it is not a
-parallel publishing workflow. Planning produces 12 distinct title-thumbnail pairs
-with a click question, viewer promise, stakes, evidence support, and complete art
-direction. Preparation renders and composites the three strongest eligible
-finalists.
+parallel publishing workflow. The creator locks one title and one full thumbnail
+prompt in `obify.yaml`; packaging creates the upload metadata and renders that one
+thumbnail.
 
-The title target is 60 characters for mobile scanning. Titles above 100 characters
-are ineligible. Ranking considers cold-impression clarity and curiosity,
-title-thumbnail complement, specificity and stakes, visual strength, mobile
-readability, novelty, and channel fit. Truth, safety, evidence support, and
-originality remain eligibility gates.
+Titles above YouTube's 100-character maximum are ineligible. The YAML thumbnail
+prompt and its short exact overlay text are required. Truth, safety, evidence
+support, and original image-reference paths remain eligibility gates.
 
 The upload handoff includes:
 
 - the selected title, copy, and dist/upload/thumbnail.png;
-- three finalist directories under dist/upload/variants/;
-- a full-size thumbnail and 320x180 preview for each finalist;
-- thumbnail-contact-sheet.png and packaging-report.json;
-- experiment-manifest.json with a baseline, title-only variant, and
-  thumbnail-only variant.
+- one full-size creator-locked thumbnail;
+- packaging-report.json and upload-handoff.json.
 
-Visual review is advisory for CTR quality. If a multimodal reviewer is missing or
-all finalists are weak, Obify exports the best available package, marks the risk,
-and recommends concrete repairs. It does not regenerate paid artwork, swap a live
-thumbnail, pull analytics, upload, or publish without creator control.
+Packaging does not rewrite the creator's title or thumbnail prompt, generate
+variants, run a visual-review call, swap a live thumbnail, pull analytics, upload,
+or publish without creator control.
 
 For packaging iteration, run:
 
@@ -191,13 +185,10 @@ For packaging iteration, run:
 ```
 
 The command fingerprints the persisted plan and packaging configuration. An
-unchanged package reuses its title/copy candidates; unchanged thumbnail inputs
-reuse rendered finalists. Use `--force` to bypass both caches, `--copy-only` to
-refresh copy without image generation, `--thumbnails-only` to reuse existing
-copy, and `--skip-visual-review` when manual thumbnail review will follow.
-Thumbnail generation is bounded by `publish.thumbnail.max_concurrent_requests`
-and defaults to three concurrent finalist requests while keeping output ordering
-stable.
+unchanged package reuses metadata and the one thumbnail. Use `--force` to bypass
+both caches, `--copy-only` to refresh description/tags/hashtags/pinned comment
+without image generation, or `--thumbnails-only` to reuse metadata and regenerate
+the one thumbnail.
 
 
 ## Recovery

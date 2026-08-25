@@ -16,6 +16,8 @@ def build_clip_prompt(
     character_names: tuple[str, ...] = (),
     previous_clip: dict[str, Any] | None = None,
     next_clip: dict[str, Any] | None = None,
+    recent_shot_history: tuple[dict[str, Any], ...] = (),
+    storyboard_shot: Any | None = None,
 ) -> str:
     """Build one focused generation prompt from one timed clip."""
     viewer_takeaway = clip.viewer_takeaway or clip.metadata.get("viewer_takeaway")
@@ -34,6 +36,13 @@ def build_clip_prompt(
         f"Visible characters: {', '.join(character_names)}" if character_names else None,
         _neighbor_instruction("Continue from", previous_clip),
         _neighbor_instruction("Lead into", next_clip),
+        _recent_history_instruction(recent_shot_history, visual_purpose),
+        _storyboard_instruction(storyboard_shot),
+        (
+            "Create a new shot for this clip; use character references for identity and surrounding "
+            "clip context for continuity, not as a composition to copy. Change the "
+            "action, framing, camera distance, or focal emphasis unless this is an intentional hold."
+        ),
         "no modern objects unless explicitly required",
     ]
     return ", ".join(str(part).strip() for part in parts if part and str(part).strip())
@@ -49,11 +58,31 @@ def apply_prompt_style(
     return f"{prompt.strip()}, {instruction}"
 
 
+def build_style_lock(language: dict[str, Any]) -> str:
+    """Build the short, fixed style contract sent to the image provider."""
+    configured = _text(language.get("provider_style_contract"))
+    if configured:
+        return configured
+    values = [
+        _text(language.get("style_anchor")),
+        _first_sentence(language.get("medium")),
+        _first_sentence(language.get("linework")),
+        _first_sentence(language.get("provider_palette")) or _text(language.get("palette")),
+        _first_sentence(language.get("provider_lighting")) or _text(language.get("lighting")),
+        "never photorealistic or live action",
+    ]
+    return "; ".join(value for value in values if value)
+
+
 def _language_instruction(language: dict[str, Any], *, include_human: bool = False) -> str | None:
     human_style = _text(language.get("human_style"))
     values = [
         _text(language.get("style_anchor")),
         f"human rendering: {human_style}" if include_human and human_style else None,
+        (
+            "if people are shown: anatomically coherent human form, natural proportions, "
+            "believable posture, limbs, joints, and facial features"
+        ),
         _text(language.get("palette")),
         _text(language.get("lighting")),
     ]
@@ -68,6 +97,13 @@ def _language_instruction(language: dict[str, Any], *, include_human: bool = Fal
 
 def _text(value: object) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _first_sentence(value: object) -> str | None:
+    text = _text(value)
+    if not text:
+        return None
+    return text.split(".", maxsplit=1)[0].strip() or None
 
 
 def compile_visual_language(settings: dict[str, Any]) -> dict[str, Any]:
@@ -89,13 +125,21 @@ def compile_visual_language(settings: dict[str, Any]) -> dict[str, Any]:
         "preset": preset,
         "variant": variant,
         "style_anchor": anchor,
+        "provider_style_contract": _text(identity.get("provider_style_contract")),
+        "medium": value("medium") or "",
         "human_style": "believable illustrated people with period-appropriate appearance"
         if value("character_style")
         else "",
+        "linework": value("linework") or "",
         "palette": "cinematic palette fitted to the documented period and setting"
         if value("palette")
         else "",
         "lighting": "cinematic lighting with clear subject separation" if value("lighting") else "",
+        # Keep the full channel language at the provider boundary.  The compact
+        # values above are for planning prompts, where they should not overwhelm
+        # the clip's editorial direction.
+        "provider_palette": value("palette") or "",
+        "provider_lighting": value("lighting") or "",
         "composition": "one dominant subject with generous negative space"
         if value("composition")
         else "",
@@ -139,6 +183,10 @@ def _essential_negative_constraints(values: list[str]) -> tuple[str, ...]:
         constraints.append("visually busy backgrounds")
     if "cloned" in source:
         constraints.append("cloned faces")
+    constraints.append(
+        "distorted or malformed human anatomy, implausible proportions, duplicated or "
+        "misaligned body parts"
+    )
     return tuple(constraints)
 
 
@@ -163,7 +211,10 @@ def shot_direction_for_clip(
     }
     direction = directions.get(purpose.lower()) if purpose else None
     if previous_clip and not previous_clip.get("scene_changed"):
-        variation = "Change the focal relationship, action, or framing from the previous clip."
+        variation = (
+            "Use the previous clip only for identity and continuity. Change the focal relationship, "
+            "action, framing, camera distance, or focal emphasis to create a different shot."
+        )
         return f"{direction} {variation}" if direction else variation
     return direction
 
@@ -180,3 +231,52 @@ def _neighbor_instruction(label: str, clip: dict[str, Any] | None) -> str | None
         return None
     transition = "transition across a scene boundary" if clip.get("scene_changed") else "continue visual logic"
     return f"{label}: {summary} ({transition})"
+
+
+def _recent_history_instruction(
+    history: tuple[dict[str, Any], ...], visual_purpose: object
+) -> str | None:
+    if not history:
+        return None
+    if _text(visual_purpose) == "hold":
+        return "Recent-shot continuity may be preserved because this clip is an intentional hold."
+    summaries = []
+    for shot in history:
+        values = [
+            _text(shot.get("dominant_subject")),
+            _text(shot.get("primary_action")),
+            _text(shot.get("framing")),
+        ]
+        summary = " / ".join(value for value in values if value)
+        if summary:
+            summaries.append(summary)
+    if not summaries:
+        return None
+    return (
+        "Recent shots already used: "
+        + " | ".join(summaries)
+        + ". Do not repeat their dominant subject and composition; choose a different visual "
+        "strategy that still explains the current narration."
+    )
+
+
+def _storyboard_instruction(shot: Any | None) -> str | None:
+    """Keep prompt direction bound to the planned visual sequence."""
+    if shot is None:
+        return None
+    values = [
+        _text(getattr(shot, "story_function", None)),
+        _text(getattr(shot, "subject", None)),
+        _text(getattr(shot, "action", None)),
+        _text(getattr(shot, "shot_size", None)),
+        _text(getattr(shot, "camera_angle", None)),
+        _text(getattr(shot, "composition", None)),
+        _text(getattr(shot, "evidence_class", None)),
+    ]
+    details = "; ".join(value for value in values if value)
+    changes = getattr(shot, "required_change", ())
+    change_text = ", ".join(str(value) for value in changes if str(value).strip())
+    if not details:
+        return None
+    suffix = f" Required change from prior shot: {change_text}." if change_text else ""
+    return f"Binding storyboard direction: {details}.{suffix} Execute this shot, do not replace it with a generic illustration."

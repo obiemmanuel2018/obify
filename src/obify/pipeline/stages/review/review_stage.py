@@ -802,6 +802,22 @@ def _check_assets(state: PipelineState, findings: list[ReviewFinding]) -> None:
                 )
             )
     for asset in state.assets.assets:
+        visual_quality = asset.metadata.get("visual_quality")
+        if isinstance(visual_quality, dict) and visual_quality.get("status") in {
+            "retry",
+            "blocked",
+            "needs_human_review",
+        }:
+            findings.append(
+                ReviewFinding(
+                    severity="error",
+                    category="visual",
+                    scene_id=asset.scene_id,
+                    artifact_id=asset.asset_id,
+                    message="Visual asset has not passed the image-level quality gate.",
+                    fix_hint="Approve a retained candidate or request a new generation.",
+                )
+            )
         if asset.metadata.get("placeholder"):
             findings.append(
                 ReviewFinding(

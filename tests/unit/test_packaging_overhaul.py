@@ -48,7 +48,7 @@ def test_package_cli_exposes_cache_and_iteration_modes() -> None:
     assert "--force" in result.output
     assert "--copy-only" in result.output
     assert "--thumbnails-only" in result.output
-    assert "--skip-visual-review" in result.output
+    assert "--skip-visual-review" not in result.output
 
 
 def test_packaging_builds_twelve_pairs_and_projects_three_ranked_finalists(
@@ -146,6 +146,40 @@ def test_thumbnail_prompt_requires_model_rendered_text_and_arrow(tmp_path: Path)
     assert "Obify adds exact overlay text afterward" not in prompt
 
 
+def test_yaml_thumbnail_prompt_and_reference_are_passed_without_competing_direction(
+    tmp_path: Path,
+) -> None:
+    reference = tmp_path / "messi.jpg"
+    reference.write_bytes(b"reference")
+    package = PublishPackage(
+        episode_id="episode",
+        title="The Napkin That Saved Messi's Barcelona Trial",
+        thumbnail_concepts=(
+            ThumbnailConcept(
+                concept_id="yaml-thumbnail-01",
+                overlay_text="SAVED HIS TRIAL",
+                visual_direction="ignored fallback direction",
+            ),
+        ),
+        metadata={
+            "yaml_locked_packaging": True,
+            "yaml_thumbnail_prompt": "Real adult Messi beside the restaurant napkin.",
+            "yaml_thumbnail_reference_images": (reference.as_posix(),),
+        },
+    )
+
+    request = thumbnail_asset_requests(
+        package,
+        settings={"publish": {"thumbnail": {"candidate_count": 1}}},
+        project_root=tmp_path,
+    )[0]
+
+    assert request.prompt.startswith("Real adult Messi beside the restaurant napkin.")
+    assert "ignored fallback direction" not in (request.prompt or "")
+    assert request.reference_images == (reference.as_posix(),)
+    assert request.metadata["reference_images"] == (reference.as_posix(),)
+
+
 def test_thumbnail_prompt_includes_episode_guide_for_each_variation(tmp_path: Path) -> None:
     package = PublishPackage(
         episode_id="episode",
@@ -173,28 +207,25 @@ def test_thumbnail_prompt_includes_episode_guide_for_each_variation(tmp_path: Pa
         project_root=tmp_path,
     )[0]
 
-    assert "Episode thumbnail guide:" in (request.prompt or "")
+    assert "HIGHEST-PRIORITY EPISODE THUMBNAIL DIRECTION:" in (request.prompt or "")
     assert "one ordinary napkin as the proof subjects" in (request.prompt or "")
 
 
-def test_thumbnail_selection_accepts_auto_and_legacy_integer() -> None:
-    automatic = resolve_thumbnail_settings(
+def test_thumbnail_settings_are_locked_to_one_creator_thumbnail() -> None:
+    settings = resolve_thumbnail_settings(
         {"publish": {"thumbnail": {"candidate_count": 3, "selected_candidate": "auto"}}}
     )
-    legacy = resolve_thumbnail_settings(
-        {"publish": {"thumbnail": {"candidate_count": 3, "selected_candidate": 2}}}
-    )
 
-    assert automatic.selected_candidate == "auto"
-    assert legacy.selected_candidate == 2
+    assert settings.candidate_count == 1
+    assert settings.selected_candidate == 1
 
 
-def test_thumbnail_settings_bound_provider_concurrency() -> None:
+def test_thumbnail_settings_disable_provider_concurrency() -> None:
     settings = resolve_thumbnail_settings(
         {"publish": {"thumbnail": {"candidate_count": 3, "max_concurrent_requests": 99}}}
     )
 
-    assert settings.max_concurrent_requests == 5
+    assert settings.max_concurrent_requests == 1
 
 
 def test_packaging_fingerprint_ignores_thumbnail_guide_but_thumbnail_cache_does_not(tmp_path: Path) -> None:
@@ -228,7 +259,7 @@ def test_packaging_fingerprint_ignores_thumbnail_guide_but_thumbnail_cache_does_
     assert not thumbnail_cache_is_valid(first_context, package, provider_name="test")
 
 
-def test_thumbnail_generation_preserves_candidate_order_with_parallel_provider(tmp_path: Path) -> None:
+def test_thumbnail_generation_produces_one_creator_locked_candidate(tmp_path: Path) -> None:
     class _Provider:
         name = "test-provider"
 
@@ -247,7 +278,7 @@ def test_thumbnail_generation_preserves_candidate_order_with_parallel_provider(t
     context = PipelineContext(
         project_root=tmp_path / "episode",
         episode_id="episode",
-        settings={"publish": {"thumbnail": {"candidate_count": 3, "max_concurrent_requests": 3}}},
+        settings={"publish": {"thumbnail": {"candidate_count": 1}}},
     )
     package = PublishPackage(
         episode_id="episode",
@@ -264,16 +295,8 @@ def test_thumbnail_generation_preserves_candidate_order_with_parallel_provider(t
 
     result = generate_thumbnail_candidates(context, package, provider=_Provider())
 
-    assert [item.candidate_id for item in result.thumbnail_candidates] == [
-        "thumbnail-01",
-        "thumbnail-02",
-        "thumbnail-03",
-    ]
-    assert [item["candidate_id"] for item in result.metadata["thumbnail_prompts"]] == [
-        "thumbnail-01",
-        "thumbnail-02",
-        "thumbnail-03",
-    ]
+    assert [item.candidate_id for item in result.thumbnail_candidates] == ["thumbnail-01"]
+    assert [item["candidate_id"] for item in result.metadata["thumbnail_prompts"]] == ["thumbnail-01"]
 
 
 def test_thumbnail_provider_error_is_recorded_under_warn_policy(tmp_path: Path) -> None:

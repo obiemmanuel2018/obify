@@ -181,7 +181,7 @@ or publish without creator control.
 For packaging iteration, run:
 
 ```powershell
-.\obify.ps1 package "D:\content\channels\discomentary\videos\football\01-messi-napkin"
+python -m obify.app.cli.main v2 proof video "D:\content\channels\discomentary\videos\football\01-messi-napkin"
 ```
 
 The command fingerprints the persisted plan and packaging configuration. An

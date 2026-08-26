@@ -1,9 +1,0 @@
-{
-  "mcpServers": {
-    "obify": {
-      "command": "obify-mcp",
-      "args": ["serve"],
-      "env": {}
-    }
-  }
-}

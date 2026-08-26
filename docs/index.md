@@ -44,7 +44,6 @@ Obify has one supported architecture: the V2 production pipeline.
 - [Production contract map](37-production-contract-map.md)
 - [Provider acceptance runbook](35-provider-acceptance-runbook.md)
 - [Production channel pilot runbook](36-production-channel-pilot-runbook.md)
-- [Real channel release candidate runbook](39-real-channel-release-candidate-runbook.md)
 - [Character continuity](40-character-continuity.md)
 - [Visual production](41-visual-production.md)
 

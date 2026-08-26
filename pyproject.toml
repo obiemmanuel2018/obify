@@ -17,16 +17,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-mcp = [
-    "mcp>=1.0",
-]
-runtime = [
-    "mcp>=1.0",
-    "fal-client",
-    "anthropic>=0.100.0",
-    "openai>=2.38.0",
-    "pyinstaller>=6.0",
-]
 providers = [
     "fal-client",
     "gpt-researcher",
@@ -53,7 +43,6 @@ dev = [
 
 [project.scripts]
 obify = "obify.app.cli.main:cli"
-obify-mcp = "obify.app.mcp.server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

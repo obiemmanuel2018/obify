@@ -30,6 +30,8 @@ Check:
 
 Review the actual artifact, not the creator's stated intention. A defect is actionable only when its location and consequence are clear.
 
+When the review scope is `script_narrative`, inspect spoken narration only. Approve only when it feels like an unfolding, source-grounded story: people or a collective face documented pressure around a concrete object, decision, or consequence, and each segment pulls the viewer forward. Flag report/process language, abstract explanation that replaces events, and emotion that has no factual anchor. Do not demand fabricated eyewitness testimony, dialogue, motives, or sensory detail.
+
 ## Status Rules
 
 For whole-production review:

@@ -33,9 +33,9 @@ class CharacterStage:
     def run(self, context: PipelineContext, state: PipelineState) -> PipelineState:
         if state.assets is None:
             return state.with_characters(CharacterCatalog())
-        configured = load_character_catalog(
-            context.project.root,
-            context.settings.get("characters"),
+        configured = _merged_catalog(
+            load_character_catalog(context.project.root, context.settings.get("characters")),
+            state.characters,
         )
         visual_language = compile_visual_language(context.settings)
         base_requests = tuple(
@@ -87,6 +87,14 @@ class CharacterStage:
         )
         return state.with_characters(CharacterCatalog(profiles=profiles)).with_assets(plan)
 
+
+
+def _merged_catalog(configured: CharacterCatalog, discovered: CharacterCatalog | None) -> CharacterCatalog:
+    """Configured profiles stay authoritative; discovery fills missing identities."""
+    profiles = {profile.character_id: profile for profile in configured.profiles}
+    for profile in discovered.profiles if discovered is not None else ():
+        profiles.setdefault(profile.character_id, profile)
+    return CharacterCatalog(profiles=tuple(profiles.values()))
 
 def _named_character_ids(
     requests: tuple[AssetRequest, ...], configured: CharacterCatalog

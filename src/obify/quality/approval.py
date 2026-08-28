@@ -344,6 +344,9 @@ def _policy_blockers(
             blockers.append(f"Real media policy found {placeholder_count} placeholder asset(s).")
     if policy.require_source_grounding:
         blockers.extend(_source_grounding_blockers(state))
+    sound_quality = state.artifacts.get("sound_quality")
+    if isinstance(sound_quality, dict) and sound_quality.get("status") == "blocked":
+        blockers.append("Sound autopilot blocked the final mix.")
     opportunity_release = build_opportunity_release_report(state)
     if opportunity_release.get("required") and not opportunity_release.get("ready"):
         blockers.append(

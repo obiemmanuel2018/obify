@@ -19,6 +19,7 @@ from obify.motion import (
 )
 from obify.motion.validation import MotionDirectionValidationError
 from obify.motion.providers.depthflow.presets import (
+    DEPTHFLOW_MOVE_PROGRESS_MODE,
     DEPTHFLOW_PRESET_LIBRARY_VERSION,
     validate_depthflow_controls,
 )
@@ -123,8 +124,11 @@ class MotionStage:
             stage=self.name,
             action="planning motion requests",
             subject=f"{len(image_clips)} image clip(s)",
-            progress=f"{len(image_clips)}/{len(clips)}",
-            detail=f"provider={capabilities.provider_id} skipped={len(skipped)}",
+            progress=f"0/{len(image_clips)}",
+            detail=(
+                f"provider={capabilities.provider_id} skipped={len(skipped)} "
+                "- awaiting Motion Director direction"
+            ),
             prefix="Motion Director",
         )
         directions = _motion_directions(
@@ -241,6 +245,11 @@ class MotionStage:
                         if capabilities.provider_id == "depthflow"
                         else None
                     ),
+                    "move_progress_mode": (
+                        DEPTHFLOW_MOVE_PROGRESS_MODE
+                        if capabilities.provider_id == "depthflow"
+                        else None
+                    ),
                     "decision_count": len(decisions),
                     "still_count": sum(
                         1 for decision in decisions if decision.treatment == "still"
@@ -331,6 +340,14 @@ def _motion_directions(
     batch_size = _motion_director_batch_size(context)
     batches = _clip_batches(tuple(pending), batch_size)
     max_workers = _motion_director_parallelism(context, batch_count=len(batches))
+    _emit_motion_direction_progress(
+        context,
+        action="preparing motion direction batches",
+        subject=f"{len(pending)} uncached clip(s)",
+        batch_progress=f"0/{len(batches)} batches",
+        clip_progress=f"{exact_cache_hits + stale_cache_hits}/{len(image_clips)} clips directed",
+        detail=f"batch_size={batch_size} parallel={max_workers}",
+    )
 
     def cache_batch(batch: tuple[Clip, ...], batch_directions: dict[str, dict[str, Any]]) -> None:
         directions.update(batch_directions)
@@ -347,6 +364,17 @@ def _motion_directions(
 
     if max_workers <= 1:
         for batch_index, batch in enumerate(batches, start=1):
+            _emit_motion_direction_progress(
+                context,
+                action="requesting motion direction",
+                subject=f"batch {batch_index}/{len(batches)}",
+                batch_progress=f"{batch_index - 1}/{len(batches)} batches",
+                clip_progress=(
+                    f"{exact_cache_hits + stale_cache_hits + (batch_index - 1) * batch_size}"
+                    f"/{len(image_clips)} clips directed"
+                ),
+                detail=f"{len(batch)} clip(s) sent to Motion Director",
+            )
             cache_batch(
                 batch,
                 _run_motion_direction_batch(
@@ -359,6 +387,17 @@ def _motion_directions(
                     assets_by_clip=assets_by_clip,
                     capabilities=capabilities,
                 ),
+            )
+            _emit_motion_direction_progress(
+                context,
+                action="received motion direction",
+                subject=f"batch {batch_index}/{len(batches)}",
+                batch_progress=f"{batch_index}/{len(batches)} batches",
+                clip_progress=(
+                    f"{exact_cache_hits + stale_cache_hits + min(batch_index * batch_size, len(pending))}"
+                    f"/{len(image_clips)} clips directed"
+                ),
+                detail=f"{len(batch)} clip(s) validated and cached",
             )
     else:
         _run_parallel_motion_direction_batches(
@@ -376,6 +415,28 @@ def _motion_directions(
     return directions
 
 
+def _emit_motion_direction_progress(
+    context: PipelineContext | None,
+    *,
+    action: str,
+    subject: str,
+    batch_progress: str,
+    clip_progress: str,
+    detail: str,
+) -> None:
+    if context is None:
+        return
+    emit_stage_activity(
+        context,
+        stage="motion",
+        action=action,
+        subject=subject,
+        progress=batch_progress,
+        detail=f"{clip_progress}; {detail}",
+        prefix="Motion Director",
+    )
+
+
 def _run_parallel_motion_direction_batches(
     context: PipelineContext,
     agents: AgentRegistry,
@@ -391,6 +452,8 @@ def _run_parallel_motion_direction_batches(
     ordered_results: list[dict[str, dict[str, Any]] | None] = [None] * batch_count
     next_batch_index = 0
     in_flight: dict[Future[dict[str, dict[str, Any]]], int] = {}
+    completed_batches = 0
+    completed_clips = 0
 
     with ThreadPoolExecutor(
         max_workers=max_workers,
@@ -416,10 +479,26 @@ def _run_parallel_motion_direction_batches(
             )
             in_flight[future] = result_index
             next_batch_index += 1
+            _emit_motion_direction_progress(
+                context,
+                action="requesting motion direction",
+                subject=f"batch {result_index + 1}/{batch_count}",
+                batch_progress=f"{completed_batches}/{batch_count} batches",
+                clip_progress=f"{completed_clips}/{sum(len(batch) for batch in batches)} clips directed",
+                detail=f"{len(batch)} clip(s) sent; {len(in_flight)} batch(es) in flight",
+            )
             return True
 
         for _ in range(min(max_workers, batch_count)):
             submit_next()
+        _emit_motion_direction_progress(
+            context,
+            action="waiting for Motion Director",
+            subject=f"{len(in_flight)} batch(es) in flight",
+            batch_progress=f"0/{batch_count} batches",
+            clip_progress=f"0/{sum(len(batch) for batch in batches)} clips directed",
+            detail="agent responses are validated as each batch returns",
+        )
 
         try:
             while in_flight:
@@ -440,6 +519,18 @@ def _run_parallel_motion_direction_batches(
                     ordered_results[result_index] = result
                     if on_batch_result is not None:
                         on_batch_result(result_index, result)
+                    completed_batches += 1
+                    completed_clips += len(batches[result_index])
+                    _emit_motion_direction_progress(
+                        context,
+                        action="received motion direction",
+                        subject=f"batch {result_index + 1}/{batch_count}",
+                        batch_progress=f"{completed_batches}/{batch_count} batches",
+                        clip_progress=(
+                            f"{completed_clips}/{sum(len(batch) for batch in batches)} clips directed"
+                        ),
+                        detail=f"validated; {len(in_flight)} batch(es) still in flight",
+                    )
                 if first_error is not None:
                     raise first_error
                 for _ in completed:
@@ -942,6 +1033,7 @@ def _depthflow_motion_params(
     )
     params["preset"] = preset.name
     params["preset_library_version"] = DEPTHFLOW_PRESET_LIBRARY_VERSION
+    params["move_progress_mode"] = DEPTHFLOW_MOVE_PROGRESS_MODE
     params["intensity"] = intensity
     params["direction"] = motion_direction
     params["confidence"] = confidence

@@ -25,10 +25,13 @@ Producer owns the promise. Retention Director owns why viewers keep watching. St
 - Include a simple visual anchor per segment. When useful, carry the supplied `visual_click_object` into an early anchor and the payoff.
 - Write toward the target runtime, usually within about 15 percent, with enough short segments for visual rhythm.
 - Let emotion emerge from situation, choice, evidence, and consequence. Do not instruct the viewer what to feel.
+- When a channel requests immersive third-person narration, write from inside documented pressure: a person or collective, a concrete situation, a proof object, a choice or consequence, and a forward turn. Do not fabricate an eyewitness, private thought, dialogue, motive, or sensory detail to create immediacy.
 
 ## Source Discipline
 
 If research is supplied, carry evidence through `source_notes`, `source_ids`, or `claim_ids` for factual segments. Never put claim/source IDs inside spoken narration. Preserve qualifications and attribution when they change meaning. Do not invent unsupported details, quotes, numbers, dates, causality, private thoughts, dialogue, or motives. If research is required but missing, use honest uncertainty or explicit placeholders.
+
+Keep research workflow backstage. Never make spoken narration say "the supplied research packet," "this episode cannot honestly," "we should be precise," "the sources do not permit," or equivalent process language. Put those limits in `source_notes`; when the limit matters to the audience, phrase it naturally through what the surviving record does and does not preserve.
 
 ## Boundaries
 

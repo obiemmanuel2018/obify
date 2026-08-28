@@ -15,4 +15,6 @@ def test_pipeline_packages_expose_the_v2_graph_and_runtime_boundaries() -> None:
     assert ResearchDispositionStage.name == "research_disposition"
     characters = next(stage for stage in stages if stage.name == "characters")
     assert isinstance(characters.steps[0], CharacterStage)
-    assert next(stage for stage in stages if stage.name == "visual").steps[0].name == "visual"
+    assert [step.name for step in next(stage for stage in stages if stage.name == "visual").steps] == [
+        "character_discovery", "visual"
+    ]

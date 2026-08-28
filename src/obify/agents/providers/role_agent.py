@@ -642,11 +642,16 @@ def _role_contract(role: AgentRole) -> dict[str, Any]:
         }
     if role == "sound_director":
         return {
-            "required_intent_fields": ("music_beds or ambience_beds or sfx_moments",),
+            "required_intent_fields": ("cues or music_beds or ambience_beds or sfx_moments",),
+            "cues": (
+                "array of {kind, playback_mode, story_purpose, mood, prompt, "
+                "start_after_segment_id, end_after_segment_id, pause_after_segment_id, "
+                "pause_duration_sec}; music-only, sfx-only, and silence must reserve a pause"
+            ),
             "music_beds": "array of {prompt, mood}",
             "ambience_beds": "array of {prompt, scene_id, mood}",
             "sfx_moments": "array of {prompt, scene_id, time_hint, anchor_text, duration_sec, mood}",
-            "rule": "Keep narration intelligible and use silence when sound would distract.",
+            "rule": "Keep narration intelligible. Music may not overlap music, ambience, or SFX.",
         }
     if role == "quality_reviewer":
         return {

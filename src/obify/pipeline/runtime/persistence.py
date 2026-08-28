@@ -27,6 +27,8 @@ from obify.domain import (
     ReviewReport,
     ScenePlan,
     ScriptPlan,
+    SoundDirectionPlan,
+    SoundTimeline,
     ScriptSegment,
     StrategyQualityReport,
     TimingPlan,
@@ -50,8 +52,10 @@ PLAN_ATTRS: tuple[tuple[str, str], ...] = (
     ("retention", "retention-plan"),
     ("editorial", "editorial-plan"),
     ("script", "script-plan"),
+    ("sound_direction", "sound-direction-plan"),
     ("voiceover_chunks", "voiceover-chunk-plan"),
     ("timing", "timing-plan"),
+    ("sound_timeline", "sound-timeline"),
     ("voiceover_alignment", "voiceover-alignment"),
     ("clips", "clip-plan"),
     ("visual_plan", "visual-plan"),
@@ -82,8 +86,10 @@ PLAN_LOADERS: tuple[tuple[str, str, type[Any]], ...] = (
     ("retention", "retention-plan", RetentionPlan),
     ("editorial", "editorial-plan", EditorialPlan),
     ("script", "script-plan", ScriptPlan),
+    ("sound_direction", "sound-direction-plan", SoundDirectionPlan),
     ("voiceover_chunks", "voiceover-chunk-plan", VoiceoverChunkPlan),
     ("timing", "timing-plan", TimingPlan),
+    ("sound_timeline", "sound-timeline", SoundTimeline),
     ("voiceover_alignment", "voiceover-alignment", VoiceoverAlignment),
     ("clips", "clip-plan", ClipPlan),
     ("visual_plan", "visual-plan", VisualPlan),
@@ -634,8 +640,10 @@ def _state_index(state: PipelineState) -> dict[str, Any]:
         "retention": state.retention is not None,
         "editorial": state.editorial is not None,
         "script": state.script is not None,
+        "sound_direction": state.sound_direction is not None,
         "scene_count": len(state.scenes),
         "timing": state.timing is not None,
+        "sound_timeline": state.sound_timeline is not None,
         "voiceover_alignment": state.voiceover_alignment is not None,
         "clip_count": len(state.clips.clips) if state.clips is not None else 0,
         "asset_decisions": state.asset_decisions is not None,
@@ -693,10 +701,14 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_editorial(value)
     if attr == "script":
         return state.with_script(value)
+    if attr == "sound_direction":
+        return state.with_sound_direction(value)
     if attr == "voiceover_chunks":
         return state.with_voiceover_chunks(value)
     if attr == "timing":
         return state.with_timing(value)
+    if attr == "sound_timeline":
+        return state.with_sound_timeline(value)
     if attr == "voiceover_alignment":
         return state.with_voiceover_alignment(value)
     if attr == "clips":

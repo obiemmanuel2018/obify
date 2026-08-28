@@ -117,10 +117,12 @@ def review_visual_candidate(
                     "prompt": request.prompt,
                     "visual_state": request.metadata.get("cast", ()),
                     "shot_summary": request.metadata.get("shot_summary"),
+                    "storyboard_card": request.metadata.get("storyboard"),
+                    "scene_storyboard": request.metadata.get("scene_storyboard"),
                     "previous_accepted_frame_ids": tuple(frame.asset_id for frame in accepted_frames[-3:]),
                 },
                 constraints=(
-                    "Check prompt adherence, continuity, anatomy, identity, wardrobe/props, and uniqueness.",
+                    "Check prompt adherence, storyboard role/claim, continuity, anatomy, identity, wardrobe/props, and uniqueness.",
                     "Set asset_review.status to retry for repairable failures and include revision_instruction.",
                     "Approve only when all six dimensions are visually acceptable.",
                     "Also supply the required top-level status and reason fields for the reviewer contract.",

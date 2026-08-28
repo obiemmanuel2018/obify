@@ -10,7 +10,31 @@ import click
 from obify.app.settings import Settings, SettingsError, load_settings
 
 
-@click.group()
+def _is_invalid_console_handle(exc: OSError) -> bool:
+    """Return whether an OSError is the Windows console handle race."""
+    # Colorama/Click can lose the console handle immediately after Rich closes its
+    # progress display.  Windows reports this as ERROR_INVALID_HANDLE (6); keep
+    # the errno/message checks for wrapped and test-created OSError instances.
+    return (
+        getattr(exc, "winerror", None) == 6
+        or exc.errno == 6
+        or "Windows error: 6" in str(exc)
+    )
+
+
+class _ResilientGroup(click.Group):
+    """Prevent a completed command becoming a failure during final console output."""
+
+    def invoke(self, ctx: click.Context):  # type: ignore[override]
+        try:
+            return super().invoke(ctx)
+        except OSError as exc:
+            if _is_invalid_console_handle(exc):
+                return None
+            raise
+
+
+@click.group(cls=_ResilientGroup)
 @click.version_option()
 @click.option(
     "--settings",

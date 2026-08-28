@@ -27,7 +27,7 @@ from obify.domain.channel_memory import (
 from obify.domain.clips import Clip, ClipPlan, VoiceoverAlignment, VoiceoverAlignmentSegment
 from obify.domain.continuity import CharacterCatalog, CharacterProfile
 from obify.domain.decisions import AssetDecision, AssetDecisionPlan
-from obify.domain.editorial import EditorialBeat, EditorialPlan
+from obify.domain.editorial import EditorialBeat, EditorialPlan, minimum_editorial_beats
 from obify.domain.experiments import (
     CreativeExperiment,
     CreativeVariant,
@@ -132,6 +132,7 @@ from obify.domain.render import AssemblyPlan, RenderJob, RenderPlan
 from obify.domain.review import ReviewFinding, ReviewReport
 from obify.domain.scene import SceneBeat, ScenePlan
 from obify.domain.script import ScriptPlan, ScriptSegment
+from obify.domain.sound import SoundCue, SoundDirectionCue, SoundDirectionPlan, SoundTimeline
 from obify.domain.timing import TimingCue, TimingPlan, VoiceoverPlan
 from obify.domain.voiceover import (
     VoiceoverChunk,
@@ -145,6 +146,7 @@ from obify.domain.visual import (
     ShotCard,
     VisualEvidenceClass,
     VisualPlan,
+    VisualRole,
 )
 from obify.domain.youtube_intelligence import (
     EpisodePostmortem,
@@ -208,6 +210,7 @@ __all__ = [
     "VariantKind",
     "EditorialBeat",
     "EditorialPlan",
+    "minimum_editorial_beats",
     "EpisodePlan",
     "EpisodePostmortem",
     "EvidenceRecord",
@@ -261,6 +264,10 @@ __all__ = [
     "ScenePlan",
     "ScriptPlan",
     "ScriptSegment",
+    "SoundCue",
+    "SoundDirectionCue",
+    "SoundDirectionPlan",
+    "SoundTimeline",
     "StrategyProvenance",
     "StrategyLesson",
     "StrategyLessonCategory",
@@ -292,4 +299,5 @@ __all__ = [
     "ShotCard",
     "VisualEvidenceClass",
     "VisualPlan",
+    "VisualRole",
 ]

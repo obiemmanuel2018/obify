@@ -5,6 +5,11 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from obify.renderers.ffmpeg.color import resolve_color_preset
+from obify.renderers.ffmpeg.transitions import (
+    resolve_transition_preset,
+    transition_for_timed_boundary,
+)
 from obify.renderers.v2 import RenderJobRequest, RenderJobResult
 
 
@@ -109,6 +114,8 @@ def _timed_segment_command(
 ) -> list[str]:
     duration = f"{duration_sec:.3f}"
     target_size = _output_frame_size(metadata)
+    color_preset = resolve_color_preset(metadata.get("color_preset"))
+    transition_preset = resolve_transition_preset(metadata.get("transition_preset"))
     args = [ffmpeg_exe, "-hide_banner", "-loglevel", "error", "-y"]
     for path, _clip_duration, _clip_metadata in timed_clips:
         if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
@@ -118,25 +125,37 @@ def _timed_segment_command(
     audio_index = len(timed_clips)
     args.extend(["-f", "lavfi", "-t", duration, "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"])
 
+    transitions = _timed_clip_transitions(
+        timed_clips=timed_clips,
+        scene_id=scene_id,
+        preset_name=transition_preset.name,
+    )
     filters: list[str] = []
-    labels: list[str] = []
-    for index, (_path, clip_duration, clip_metadata) in enumerate(timed_clips):
+    for index, (_path, clip_duration, _clip_metadata) in enumerate(timed_clips):
         label = f"v{index}"
-        labels.append(f"[{label}]")
-        base_chain = _visual_base_filter_chain(duration_sec=clip_duration, scene_fade=False, output_size=target_size)
-        transition_chain = _timed_clip_transition_chain(
+        input_duration = clip_duration + (
+            _SOFT_TRANSITION_DURATION_SEC if index > 0 and transitions[index - 1] == "soft" else 0.0
+        )
+        base_chain = _visual_base_filter_chain(
             duration_sec=clip_duration,
-            index=index,
-            clip_count=len(timed_clips),
+            scene_fade=False,
+            output_size=target_size,
+            color_filter=color_preset.filter_chain,
+        )
+        transition_chain = _timed_clip_fade_chain(
+            duration_sec=input_duration,
+            fade_in=index > 0 and transitions[index - 1] == "dark",
+            fade_out=index < len(transitions) and transitions[index] == "dark",
         )
         filters.append(
             (
                 f"[{index}:v:0]"
-                f"{base_chain},trim=duration={clip_duration:.3f},setpts=PTS-STARTPTS{transition_chain}"
+                f"{base_chain},format=yuv420p,trim=duration={input_duration:.3f},setpts=PTS-STARTPTS"
+                f"{transition_chain}"
                 f"[{label}]"
             )
         )
-    filters.append(f"{''.join(labels)}concat=n={len(labels)}:v=1:a=0[vbase]")
+    filters.extend(_timed_clip_composition_filters(timed_clips=timed_clips, transitions=transitions))
     filters.append("[vbase]format=yuv420p[vout]")
     return [
         *args,
@@ -173,7 +192,14 @@ def _segment_command(
 ) -> list[str]:
     duration = f"{duration_sec:.3f}"
     target_size = _output_frame_size(metadata)
-    base_chain = _visual_base_filter_chain(duration_sec=duration_sec, output_size=target_size)
+    color_preset = resolve_color_preset(metadata.get("color_preset"))
+    transition_preset = resolve_transition_preset(metadata.get("transition_preset"))
+    base_chain = _visual_base_filter_chain(
+        duration_sec=duration_sec,
+        scene_fade=transition_preset.name == "dark",
+        output_size=target_size,
+        color_filter=color_preset.filter_chain,
+    )
     video_filter = f"{base_chain},format=yuv420p"
     if source_path is not None and source_path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
         source_args = ["-loop", "1", "-i", str(source_path)]
@@ -193,19 +219,70 @@ def _segment_command(
     ]
 
 
-def _timed_clip_transition_chain(*, duration_sec: float, index: int, clip_count: int) -> str:
-    if clip_count <= 1 or duration_sec < 1.0:
+_SOFT_TRANSITION_DURATION_SEC = 0.18
+
+
+def _timed_clip_transitions(
+    *,
+    timed_clips: tuple[tuple[Path, float, dict], ...],
+    scene_id: str,
+    preset_name: str,
+) -> tuple[str, ...]:
+    resolution = resolve_transition_preset(preset_name)
+    transitions: list[str] = []
+    for index, (_path, left_duration, left_metadata) in enumerate(timed_clips[:-1]):
+        _right_path, right_duration, right_metadata = timed_clips[index + 1]
+        transition = transition_for_timed_boundary(
+            resolution,
+            scene_id=scene_id,
+            left_clip_id=left_metadata.get("clip_id", index),
+            right_clip_id=right_metadata.get("clip_id", index + 1),
+        )
+        if left_duration < 1.0 or right_duration < 1.0:
+            transition = "cut"
+        transitions.append(transition)
+    return tuple(transitions)
+
+
+def _timed_clip_fade_chain(*, duration_sec: float, fade_in: bool, fade_out: bool) -> str:
+    if duration_sec < 1.0 or not (fade_in or fade_out):
         return ""
     fade_duration = min(0.16, duration_sec / 5)
     parts: list[str] = []
-    if index > 0:
+    if fade_in:
         parts.append(f"fade=t=in:st=0:d={fade_duration:.3f}")
-    if index + 1 < clip_count:
+    if fade_out:
         start = max(0.0, duration_sec - fade_duration)
         parts.append(f"fade=t=out:st={start:.3f}:d={fade_duration:.3f}")
     if not parts:
         return ""
     return "," + ",".join(parts)
+
+
+def _timed_clip_composition_filters(
+    *,
+    timed_clips: tuple[tuple[Path, float, dict], ...], transitions: tuple[str, ...]
+) -> list[str]:
+    current_label = "v0"
+    current_duration = timed_clips[0][1]
+    filters: list[str] = []
+    for index, transition in enumerate(transitions, start=1):
+        right_label = f"v{index}"
+        right_duration = timed_clips[index][1]
+        output_label = f"mix{index}"
+        if transition == "soft":
+            offset = max(0.0, current_duration - _SOFT_TRANSITION_DURATION_SEC)
+            filters.append(
+                f"[{current_label}][{right_label}]xfade=transition=fade:duration="
+                f"{_SOFT_TRANSITION_DURATION_SEC:.3f}:offset={offset:.3f}[{output_label}]"
+            )
+            current_duration += right_duration
+        else:
+            filters.append(f"[{current_label}][{right_label}]concat=n=2:v=1:a=0[{output_label}]")
+            current_duration += right_duration
+        current_label = output_label
+    filters.append(f"[{current_label}]null[vbase]")
+    return filters
 
 
 def _source_asset_path(request: RenderJobRequest) -> Path | None:
@@ -236,11 +313,19 @@ def _positive_int(value: object) -> int | None:
     return parsed if parsed > 0 else None
 
 
-def _visual_base_filter_chain(*, duration_sec: float, scene_fade: bool = True, output_size: tuple[int, int] | None = None) -> str:
+def _visual_base_filter_chain(
+    *,
+    duration_sec: float,
+    scene_fade: bool = True,
+    output_size: tuple[int, int] | None = None,
+    color_filter: str | None = None,
+) -> str:
     target_width, target_height = output_size or (1280, 720)
     chain = f"scale={target_width}:{target_height}:force_original_aspect_ratio=increase,crop={target_width}:{target_height},setsar=1"
     if scene_fade:
         chain = _with_scene_fade(chain, max(0.1, float(duration_sec or 0.1)))
+    if color_filter:
+        chain = f"{chain},{color_filter}"
     return chain
 
 

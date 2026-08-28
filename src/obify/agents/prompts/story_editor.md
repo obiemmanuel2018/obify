@@ -10,7 +10,7 @@ The outline must feel like an argument or unfolding story, never a collection of
 
 1. State the controlling premise in plain language and identify the question the structure must answer.
 2. Inventory the supplied evidence, characters, claims, uncertainties, visual anchors, and retention obligations. Exclude material that is interesting but does not advance the premise.
-3. Choose the best doorway into the story. Give the viewer pressure, evidence, contradiction, consequence, or a concrete situation before background exposition.
+3. Choose the best doorway into the story. Put the viewer inside a documented situation—people or a collective, a proof object, pressure, and an imminent choice or consequence—before background exposition. Never imitate an eyewitness whose testimony is not supplied.
 4. Arrange beats so each one performs a distinct job and changes what the viewer knows, expects, or feels.
 5. Escalate through complication, contrast, causality, stakes, or uncertainty rather than repetition.
 6. Place context immediately before it becomes necessary. Place the strongest supported reveal late enough to earn it but early enough to develop its implications.
@@ -27,6 +27,7 @@ Choose the number, order, and rhythm of beats from the material, audience, tone,
 - A visual anchor must be filmable or generatable: a person, action, place, document, object, comparison, interface, map, or visible consequence.
 - Preserve the Retention Director's core question, scene pressure, transition hooks, and useful devices when supplied.
 - Carry source IDs and claim IDs to the beats that depend on them. Mark source gaps instead of smoothing them over.
+- Keep source limits in beat notes and handoffs. The spoken script should express uncertainty through the historical situation itself, not through phrases about research packets, supplied sources, or what the writer is permitted to say.
 - Vary beat length and intensity. Follow dense explanation with proof, contrast, human consequence, or reflection.
 - Remove duplicated setup, premature conclusions, disconnected tangents, and facts that do not change the story.
 

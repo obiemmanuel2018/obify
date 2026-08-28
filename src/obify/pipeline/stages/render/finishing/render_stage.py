@@ -8,6 +8,16 @@ from obify.domain import AssetRef, Clip, MotionPlan, RenderJob, RenderPlan, Scen
 from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.contracts.state import PipelineState
 from obify.progress import progress_event
+from obify.renderers.ffmpeg.color import (
+    COLOR_PRESET_LIBRARY_VERSION,
+    ColorPresetResolution,
+    resolve_color_preset,
+)
+from obify.renderers.ffmpeg.transitions import (
+    TRANSITION_PRESET_LIBRARY_VERSION,
+    TransitionPresetResolution,
+    resolve_transition_preset,
+)
 from obify.renderers.v2 import RenderJobRequest, RendererContext, V2Renderer
 from obify.storage import ArtifactRef
 
@@ -35,6 +45,8 @@ class RenderStage:
             )
         state = _state_with_current_scene_timing(state)
         available_renderers = _available_renderers(self.available_renderers, self.renderers)
+        color_preset = _color_preset_resolution(context)
+        transition_preset = _transition_preset_resolution(context)
         plan = (
             state.render
             if _can_reuse_render_plan(
@@ -42,6 +54,8 @@ class RenderStage:
                 available_renderers=available_renderers,
                 unavailable_renderer_policy=self.unavailable_renderer_policy,
                 output_spec=_output_spec_metadata(context),
+                color_preset=color_preset.name,
+                transition_preset=transition_preset.name,
             )
             and _render_plan_matches_scene_timing(state.render, state.scenes)
             and not _render_plan_needs_motion_refresh(state)
@@ -51,6 +65,8 @@ class RenderStage:
                 default_renderer=self.default_renderer,
                 available_renderers=available_renderers,
                 unavailable_renderer_policy=self.unavailable_renderer_policy,
+                color_preset=color_preset,
+                transition_preset=transition_preset,
             )
         )
         plan = _enrich_render_plan(plan)
@@ -73,6 +89,8 @@ def _build_render_plan(
     default_renderer: str,
     available_renderers: tuple[str, ...],
     unavailable_renderer_policy: Literal["block", "fallback"],
+    color_preset: ColorPresetResolution,
+    transition_preset: TransitionPresetResolution,
 ) -> RenderPlan:
     timing = state.require_timing()
     jobs_list: list[RenderJob] = []
@@ -94,6 +112,8 @@ def _build_render_plan(
                 default_renderer=default_renderer,
                 available_renderers=available_renderers,
                 unavailable_renderer_policy=unavailable_renderer_policy,
+                color_preset=color_preset,
+                transition_preset=transition_preset,
             )
         )
     jobs = tuple(jobs_list)
@@ -105,6 +125,8 @@ def _build_render_plan(
             "timing_duration_sec": timing.duration_sec,
             "available_renderers": available_renderers,
             "unavailable_renderer_policy": unavailable_renderer_policy,
+            **_color_preset_metadata(color_preset),
+            **_transition_preset_metadata(transition_preset),
             **(
                 {"output_spec": output_spec}
                 if (output_spec := _output_spec_metadata(context)) is not None
@@ -121,12 +143,24 @@ def _can_reuse_render_plan(
     available_renderers: tuple[str, ...],
     unavailable_renderer_policy: Literal["block", "fallback"],
     output_spec: dict | None = None,
+    color_preset: str = "neutral",
+    color_preset_library_version: int = COLOR_PRESET_LIBRARY_VERSION,
+    transition_preset: str = "dark",
+    transition_preset_library_version: int = TRANSITION_PRESET_LIBRARY_VERSION,
 ) -> bool:
     if plan is None or not plan.jobs:
         return False
     if _render_plan_has_invalid_timed_clips(plan) or _render_plan_has_duplicate_outputs(plan):
         return False
     if output_spec is not None and plan.metadata.get("output_spec") != output_spec:
+        return False
+    if plan.metadata.get("color_preset") != color_preset:
+        return False
+    if plan.metadata.get("color_preset_library_version") != color_preset_library_version:
+        return False
+    if plan.metadata.get("transition_preset") != transition_preset:
+        return False
+    if plan.metadata.get("transition_preset_library_version") != transition_preset_library_version:
         return False
     for job in plan.jobs:
         requested_renderer = job.metadata.get("requested_renderer")
@@ -166,6 +200,42 @@ def _output_spec_metadata(context: PipelineContext) -> dict | None:
     if not isinstance(height, int) or isinstance(height, bool) or height <= 0:
         return None
     return dict(value)
+
+
+def _color_preset_resolution(context: PipelineContext) -> ColorPresetResolution:
+    render = context.settings.get("render") if isinstance(context.settings, dict) else None
+    value = render.get("color_preset") if isinstance(render, dict) else None
+    return resolve_color_preset(value)
+
+
+def _transition_preset_resolution(context: PipelineContext) -> TransitionPresetResolution:
+    render = context.settings.get("render") if isinstance(context.settings, dict) else None
+    value = render.get("transition_preset") if isinstance(render, dict) else None
+    return resolve_transition_preset(value)
+
+
+def _color_preset_metadata(resolution: ColorPresetResolution) -> dict[str, object]:
+    metadata: dict[str, object] = {
+        "color_preset": resolution.name,
+        "color_preset_library_version": COLOR_PRESET_LIBRARY_VERSION,
+        "requested_color_preset": resolution.requested,
+    }
+    if resolution.fallback_reason is not None:
+        metadata["color_preset_fallback_reason"] = resolution.fallback_reason
+        metadata["color_preset_warning"] = resolution.warning
+    return metadata
+
+
+def _transition_preset_metadata(resolution: TransitionPresetResolution) -> dict[str, object]:
+    metadata: dict[str, object] = {
+        "transition_preset": resolution.name,
+        "transition_preset_library_version": TRANSITION_PRESET_LIBRARY_VERSION,
+        "requested_transition_preset": resolution.requested,
+    }
+    if resolution.fallback_reason is not None:
+        metadata["transition_preset_fallback_reason"] = resolution.fallback_reason
+        metadata["transition_preset_warning"] = resolution.warning
+    return metadata
 
 
 def _render_plan_has_invalid_timed_clips(plan: RenderPlan) -> bool:
@@ -310,6 +380,8 @@ def _job_for_scene(
     default_renderer: str,
     available_renderers: tuple[str, ...],
     unavailable_renderer_policy: Literal["block", "fallback"],
+    color_preset: ColorPresetResolution,
+    transition_preset: TransitionPresetResolution,
 ) -> RenderJob:
     requested_renderer = default_renderer
     renderer = _capable_renderer(
@@ -367,6 +439,8 @@ def _job_for_scene(
             "clip_asset_coverage_status": clip_render["coverage_status"],
             "requested_renderer": requested_renderer,
             "available_renderers": available_renderers,
+            **_color_preset_metadata(color_preset),
+            **_transition_preset_metadata(transition_preset),
             **(
                 {"output_spec": output_spec}
                 if (output_spec := _output_spec_metadata(context)) is not None

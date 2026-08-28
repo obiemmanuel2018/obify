@@ -21,6 +21,7 @@ from obify.domain import (
 )
 from obify.motion.providers import (
     DEPTHFLOW_INTENSITY_ENVELOPES,
+    DEPTHFLOW_MOVE_PROGRESS_MODE,
     DEPTHFLOW_PRESET_LIBRARY_VERSION,
     DEPTHFLOW_PRESETS,
     DepthFlowPresetError,
@@ -91,7 +92,12 @@ def test_depthflow_expressive_controls_require_high_confidence_and_no_risks() ->
         )
 
 
-def test_all_depthflow_v2_camera_states_stay_inside_intensity_envelopes() -> None:
+def test_all_depthflow_v3_camera_states_stay_inside_intensity_envelopes() -> None:
+    assert DEPTHFLOW_INTENSITY_ENVELOPES["micro"].max_zoom_change == 0.025
+    assert DEPTHFLOW_INTENSITY_ENVELOPES["subtle"].max_zoom_change == 0.10
+    assert DEPTHFLOW_INTENSITY_ENVELOPES["subtle"].max_offset_x == 0.09
+    assert DEPTHFLOW_INTENSITY_ENVELOPES["expressive"].max_zoom_change == 0.14
+    assert DEPTHFLOW_INTENSITY_ENVELOPES["expressive"].max_offset_x == 0.14
     for preset in DEPTHFLOW_PRESETS.values():
         for intensity in preset.supported_intensities:
             envelope = DEPTHFLOW_INTENSITY_ENVELOPES[intensity]
@@ -110,11 +116,11 @@ def test_all_depthflow_v2_camera_states_stay_inside_intensity_envelopes() -> Non
                     assert abs(float(state["zoom"]) - 1.0) <= envelope.max_zoom_change + 1e-9
 
 
-def test_depthflow_move_spans_short_clips_and_caps_long_clips_at_six_seconds() -> None:
+def test_depthflow_move_spans_the_full_duration_of_short_and_long_clips() -> None:
     assert depthflow_move_progress(tau=0.5, duration_sec=2.0) == 0.5
     assert depthflow_move_progress(tau=1.0, duration_sec=2.0) == 1.0
-    assert depthflow_move_progress(tau=0.25, duration_sec=12.0) == 0.5
-    assert depthflow_move_progress(tau=0.5, duration_sec=12.0) == 1.0
+    assert depthflow_move_progress(tau=0.25, duration_sec=12.0) == 0.25
+    assert depthflow_move_progress(tau=0.5, duration_sec=12.0) == 0.5
     assert depthflow_move_progress(tau=1.0, duration_sec=12.0) == 1.0
 
 
@@ -192,8 +198,10 @@ def test_motion_stage_records_mixed_still_and_depthflow_decisions(tmp_path: Path
     assert tuple(clip.clip_id for clip in result.motion.clips) == ("clip-motion",)
     assert tuple(request.clip_id for request in result.motion.requests) == ("clip-motion",)
     assert result.motion.metadata["preset_library_version"] == DEPTHFLOW_PRESET_LIBRARY_VERSION
+    assert result.motion.metadata["move_progress_mode"] == DEPTHFLOW_MOVE_PROGRESS_MODE
     assert result.motion.metadata["still_count"] == 1
     assert result.motion.metadata["depthflow_count"] == 1
+    assert result.motion.requests[0].params["move_progress_mode"] == DEPTHFLOW_MOVE_PROGRESS_MODE
 
 
 def test_depthflow_quality_failure_falls_back_to_source_still(
@@ -294,7 +302,7 @@ def test_depthflow_decisions_persist_and_rehydrate(tmp_path: Path) -> None:
     assert loaded.motion.decisions[0].risk_flags == ("readable_text",)
 
 
-def test_depthflow_v1_plan_is_invalidated_during_rehydration(tmp_path: Path) -> None:
+def test_previous_depthflow_preset_version_is_invalidated_during_rehydration(tmp_path: Path) -> None:
     context = PipelineContext(
         project_root=tmp_path / "episode",
         episode_id="episode",
@@ -302,7 +310,9 @@ def test_depthflow_v1_plan_is_invalidated_during_rehydration(tmp_path: Path) -> 
     )
     PipelineStatePersistence().persist(
         context,
-        PipelineState(motion=MotionPlan(provider="depthflow")),
+        PipelineState(
+            motion=MotionPlan(provider="depthflow", metadata={"preset_library_version": 2})
+        ),
         stage_name="motion",
     )
 
@@ -312,7 +322,7 @@ def test_depthflow_v1_plan_is_invalidated_during_rehydration(tmp_path: Path) -> 
 
 
 @pytest.mark.integration
-def test_depthflow_v2_presets_optional_local_smoke(tmp_path: Path) -> None:
+def test_depthflow_v3_presets_optional_local_smoke(tmp_path: Path) -> None:
     image = os.environ.get("OBIFY_DEPTHFLOW_SMOKE_IMAGE")
     python = os.environ.get("OBIFY_DEPTHFLOW_SCENE_PYTHON")
     if not image or not python:

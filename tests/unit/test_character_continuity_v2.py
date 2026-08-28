@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from obify.domain import AssetPlan, AssetRequest
+from obify.domain import AssetPlan, AssetRequest, CharacterCatalog, CharacterProfile
 from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.contracts.state import PipelineState
 from obify.pipeline.stages import CharacterStage, DeterministicImageProvider
@@ -122,3 +122,36 @@ def test_missing_explicit_reference_fails(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="reference_image does not exist"):
         CharacterStage(provider=DeterministicImageProvider()).run(context, state)
+
+
+def test_discovered_visible_character_reuses_discovery_profile(tmp_path: Path) -> None:
+    context = PipelineContext(project_root=tmp_path / "episode", episode_id="episode")
+    state = _state(
+        character_ids=("joseph-lockard",),
+        cast=({"entity_id": "joseph-lockard"},),
+    ).with_characters(
+        CharacterCatalog(
+            profiles=(
+                CharacterProfile(
+                    character_id="joseph-lockard",
+                    name="Joseph Lockard",
+                    visual_description="Conservative illustrated historical depiction; no claimed likeness.",
+                    scope="episode",
+                    reference_image=str(tmp_path / "episode" / "assets" / "characters" / "joseph-lockard" / "reference.png"),
+                    source="discovered",
+                    source_ids=("src-001",),
+                    claim_ids=("claim-001",),
+                    depiction_policy="conservative_illustrated",
+                ),
+            )
+        )
+    )
+
+    result = CharacterStage(provider=DeterministicImageProvider()).run(context, state)
+
+    assert result.characters is not None
+    assert result.characters.get("joseph-lockard").source == "discovered"
+    assert result.assets is not None
+    reference, shot = result.assets.requests
+    assert reference.purpose == "character_reference"
+    assert shot.reference_images == (reference.output_path,)

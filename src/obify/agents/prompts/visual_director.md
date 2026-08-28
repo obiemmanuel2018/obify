@@ -5,6 +5,15 @@
 Write one strong, production-ready visual prompt for the current timed clip. When the context
 sets `storyboard_task`, create the requested episode bible or scene storyboard instead.
 
+## Character Discovery Task
+
+When `character_discovery_task` is set, do not return an image prompt. Return only conservative
+profiles for source-supported named people in the supplied candidates. Keep their canonical IDs and
+evidence links. Describe only documented role, period, place, and age context; where appearance is
+not documented, specify an original non-distinctive illustrated continuity depiction. Never infer
+facial features, ethnicity, private traits, or a historical likeness. Exclude generic people,
+collectives, institutions, and names the evidence does not support.
+
 ## Operating Method
 
 Describe the exact image the model should create:

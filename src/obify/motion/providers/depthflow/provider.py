@@ -543,6 +543,7 @@ def _write_provider_report(
         "output_path": output_path.as_posix(),
         "duration_sec": target_duration,
         "preset_library_version": request.params.get("preset_library_version"),
+        "move_progress_mode": request.params.get("move_progress_mode"),
         "preset": request.params.get("preset"),
         "intensity": request.params.get("intensity"),
         "direction": request.params.get("direction"),

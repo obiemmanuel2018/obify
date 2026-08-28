@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from obify.domain import minimum_editorial_beats
 from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.contracts.state import PipelineState
 from obify.quality.agent_compliance import (
@@ -58,6 +59,11 @@ def build_plan_quality_report(context: PipelineContext, state: PipelineState) ->
     script_duration = _script_duration_sec(state)
     source_grounding_report = build_source_grounding_report(state)
     script_quality_report = state.artifacts.get("script_quality") if isinstance(state.artifacts.get("script_quality"), dict) else {}
+    narrative_review = (
+        script_quality_report.get("narrative_review")
+        if isinstance(script_quality_report.get("narrative_review"), dict)
+        else {}
+    )
     evidence_binder_report = state.artifacts.get("evidence_binder") if isinstance(state.artifacts.get("evidence_binder"), dict) else {}
 
     if brief is None:
@@ -77,7 +83,7 @@ def build_plan_quality_report(context: PipelineContext, state: PipelineState) ->
         _finding(findings, "error", "editorial", "Editorial plan is missing.", "Rerun `obify plan`.")
     else:
         _agent_diagnostic_findings(findings, "story_editor", editorial.metadata.get("agent_diagnostics"))
-        min_beats = _minimum_editorial_beats(target_duration)
+        min_beats = minimum_editorial_beats(target_duration)
         if len(editorial.beats) < min_beats:
             _finding(
                 findings,
@@ -158,6 +164,8 @@ def build_plan_quality_report(context: PipelineContext, state: PipelineState) ->
         "source_grounding_issue_count": source_grounding_report.get("issue_count"),
         "script_quality_status": script_quality_report.get("status"),
         "script_quality_score": script_quality_report.get("script_score"),
+        "script_narrative_review_status": narrative_review.get("status", "not_enabled"),
+        "script_narrative_review_reason": narrative_review.get("reason", ""),
         "evidence_binder_status": evidence_binder_report.get("status"),
         "evidence_binder_ready": evidence_binder_report.get("ready"),
         "evidence_bound_segments": evidence_binder_report.get("bound_segment_count"),
@@ -333,12 +341,6 @@ def _script_duration_sec(state: PipelineState) -> float:
     if state.script is None:
         return 0.0
     return round(sum(float(segment.estimated_duration_sec or 0.0) for segment in state.script.segments), 2)
-
-
-def _minimum_editorial_beats(target_duration: float) -> int:
-    if target_duration <= 0:
-        return 2
-    return max(3, min(10, round(target_duration / 75)))
 
 
 def _minimum_script_segments(target_duration: float) -> int:

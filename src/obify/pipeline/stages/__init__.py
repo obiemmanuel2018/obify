@@ -18,10 +18,13 @@ from obify.pipeline.stages.prepare.assets.providers import (
 )
 from obify.pipeline.stages.prepare.assets.decisions import AssetDecisionError, AssetDecisionStage
 from obify.pipeline.stages.prepare.assets.stage import AssetStage
+from obify.pipeline.stages.prepare.characters.discovery import CharacterDiscoveryStage
 from obify.pipeline.stages.prepare.characters.stage import CharacterStage, CharacterStageError
 from obify.pipeline.stages.prepare.timing.clip_planning_stage import ClipPlanningStage
 from obify.pipeline.stages.prepare.motion.stage import MotionStage, MotionStageError
 from obify.pipeline.stages.prepare.sound.stage import SoundStage
+from obify.pipeline.stages.prepare.sound.direction_stage import SoundDirectionStage
+from obify.pipeline.stages.prepare.sound.readiness import AudioCueReadinessError, AudioCueReadinessStage
 from obify.pipeline.stages.prepare.timing.timing_stage import TimingAlignmentError, TimingStage
 from obify.pipeline.stages.prepare.visuals.stage import VisualStage, VisualStageError
 from obify.pipeline.stages.prepare.voiceover.direction import VoiceoverDirectionError, VoiceoverDirectionStage
@@ -46,6 +49,7 @@ from obify.pipeline.stages.plan.research.source_grounding_repair_stage import So
 from obify.pipeline.stages.plan.packaging.upload_package_stage import UploadPackageStage
 from obify.pipeline.stages.render.finishing.assembly_stage import AssemblyStage
 from obify.pipeline.stages.render.finishing.audio_mix_stage import AudioMixStage
+from obify.pipeline.stages.render.finishing.sound_quality_stage import SoundQualityStage
 from obify.pipeline.stages.render.motion.depth_map_stage import DepthMapStage, DepthMapStageError
 from obify.pipeline.stages.render.motion.motion_quality_stage import MotionQualityStage, MotionQualityStageError
 from obify.pipeline.stages.render.motion.motion_render_stage import MotionProvider, MotionRenderStage, MotionRenderStageError
@@ -62,6 +66,7 @@ __all__ = [
     "AudioMixStage",
     "AssemblyStage",
     "BriefResearchStage",
+    "CharacterDiscoveryStage",
     "CharacterStage",
     "CharacterStageError",
     "ChannelStrategyStage",
@@ -101,6 +106,10 @@ __all__ = [
     "ScriptQualityStage",
     "SourceGroundingRepairStage",
     "SoundStage",
+    "SoundQualityStage",
+    "SoundDirectionStage",
+    "AudioCueReadinessError",
+    "AudioCueReadinessStage",
     "SubtitleStage",
     "TimingAlignmentError",
     "TimingStage",

@@ -156,6 +156,11 @@ class ReviewStage:
                 "source_grounding_path": context.project.relative_path(source_grounding_path),
                 "source_grounding_status": str(source_grounding_report.get("status") or "unknown"),
                 "source_grounding_ready": str(bool(source_grounding_report.get("ready"))).lower(),
+                "sound_quality_status": str(
+                    state.artifacts.get("sound_quality", {}).get("status", "not_run")
+                )
+                if isinstance(state.artifacts.get("sound_quality"), dict)
+                else "not_run",
                 "source_grounding_issue_count": str(source_grounding_report.get("issue_count", 0)),
                 "promise_review_status": str(promise_review.get("status") or "unknown"),
                 "promise_review_summary": str(promise_review.get("summary") or ""),
@@ -307,6 +312,7 @@ def _findings(
     _check_assets(state, findings)
     _check_render_jobs(state, findings)
     _check_assembly(state, findings)
+    _check_sound_quality(state, findings)
     return findings
 
 
@@ -996,12 +1002,61 @@ def _check_audio_mix_measurements(state: PipelineState, findings: list[ReviewFin
         )
 
 
+def _check_sound_quality(state: PipelineState, findings: list[ReviewFinding]) -> None:
+    quality = state.artifacts.get("sound_quality")
+    if not isinstance(quality, dict):
+        return
+    status = quality.get("status")
+    if status == "blocked":
+        findings.append(
+            ReviewFinding(
+                severity="error",
+                category="audio",
+                message="Sound autopilot blocked the final mix.",
+                fix_hint=str(quality.get("next_action") or "Inspect cache/reviews/sound-quality.json."),
+            )
+        )
+    elif status == "fixed":
+        findings.append(
+            ReviewFinding(
+                severity="info",
+                category="audio",
+                message="Sound autopilot repaired the final mix using existing assets.",
+            )
+        )
+    elif status == "approved":
+        findings.append(
+            ReviewFinding(
+                severity="info",
+                category="audio",
+                message="Sound autopilot approved the final mix.",
+            )
+        )
+
+
 def _summary(passed: bool, findings: tuple[ReviewFinding, ...]) -> str:
     errors = sum(1 for finding in findings if finding.severity == "error")
     warnings = sum(1 for finding in findings if finding.severity == "warning")
+    sound = next(
+        (
+            "Sound: blocked."
+            if finding.message == "Sound autopilot blocked the final mix."
+            else "Sound: fixed automatically."
+            if finding.message == "Sound autopilot repaired the final mix using existing assets."
+            else "Sound: approved."
+            for finding in findings
+            if finding.message
+            in {
+                "Sound autopilot blocked the final mix.",
+                "Sound autopilot repaired the final mix using existing assets.",
+                "Sound autopilot approved the final mix.",
+            }
+        ),
+        "",
+    )
     if passed:
-        return f"Review passed with {warnings} warning(s)."
-    return f"Review failed with {errors} error(s) and {warnings} warning(s)."
+        return f"Review passed with {warnings} warning(s). {sound}".strip()
+    return f"Review failed with {errors} error(s) and {warnings} warning(s). {sound}".strip()
 
 
 def _string_or_none(value) -> str | None:

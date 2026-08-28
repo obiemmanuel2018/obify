@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from obify.pipeline.contracts.context import PipelineContext
@@ -8,6 +9,29 @@ from obify.pipeline.contracts.state import PipelineState
 
 
 ScriptQualityStatus = Literal["approved", "revise", "blocked"]
+DEFAULT_NARRATIVE_REWRITE_ATTEMPTS = 3
+MAX_NARRATIVE_REWRITE_ATTEMPTS = 3
+
+
+@dataclass(frozen=True)
+class ScriptNarrativePolicy:
+    """Optional channel policy for story-first nonfiction narration."""
+
+    enabled: bool = False
+    rewrite_attempts: int = 0
+    block_on_unresolved: bool = False
+
+    @property
+    def requires_approved_rewrite(self) -> bool:
+        return self.enabled and self.block_on_unresolved
+
+    @property
+    def releases_narrative_advisory(self) -> bool:
+        return self.enabled and not self.block_on_unresolved
+
+
+# v5 replaces opaque narrative modes with explicit creator-facing controls.
+NARRATIVE_POLICY_VERSION = "script-narrative-v5"
 
 
 WEAK_OPENING_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
@@ -47,6 +71,7 @@ def build_script_quality_report(context: PipelineContext, state: PipelineState) 
     _text_integrity_findings(findings, state)
     _claim_scale_findings(findings, state)
     _narrative_progression_findings(findings, state)
+    _narrative_process_findings(findings, state, script_narrative_policy(context.settings))
     _research_findings(findings, state)
 
     status: ScriptQualityStatus = "approved"
@@ -61,6 +86,37 @@ def build_script_quality_report(context: PipelineContext, state: PipelineState) 
         script_duration=script_duration,
         segment_count=len(script.segments),
     )
+
+
+def script_narrative_policy(settings: dict[str, Any]) -> ScriptNarrativePolicy:
+    """Read explicit narrative controls while preserving legacy channel configuration."""
+
+    quality = settings.get("quality") if isinstance(settings.get("quality"), dict) else {}
+    raw = quality.get("script_narrative") if isinstance(quality.get("script_narrative"), dict) else {}
+    if "enabled" in raw or "rewrite_attempts" in raw or "block_on_unresolved" in raw:
+        enabled = raw.get("enabled") is True
+        attempts = raw.get("rewrite_attempts", DEFAULT_NARRATIVE_REWRITE_ATTEMPTS if enabled else 0)
+        return ScriptNarrativePolicy(
+            enabled=enabled,
+            rewrite_attempts=_narrative_rewrite_attempts(attempts) if enabled else 0,
+            block_on_unresolved=raw.get("block_on_unresolved") is True,
+        )
+
+    # Compatibility for early adopters of the experimental mode/enforcement form.
+    mode = raw.get("mode", "standard")
+    enforcement = raw.get("enforcement", "warn")
+    enabled = mode == "immersive_third_person"
+    return ScriptNarrativePolicy(
+        enabled=enabled,
+        rewrite_attempts=2 if enabled and enforcement == "rewrite_twice_then_warn" else int(enabled),
+        block_on_unresolved=enabled and enforcement == "rewrite_then_block",
+    )
+
+
+def _narrative_rewrite_attempts(value: object) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        return 1
+    return min(MAX_NARRATIVE_REWRITE_ATTEMPTS, max(0, value))
 
 
 def script_quality_rank(report: dict[str, Any]) -> tuple[int, float, int, int]:
@@ -406,6 +462,56 @@ def _narrative_progression_findings(
             "One generic retention question is repeated across too many scenes.",
             "Give scenes distinct questions or tensions that reflect their actual story purpose.",
         )
+
+
+_REPORT_PROCESS_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\bthe supplied (?:evidence|research|research packet|packet|sources)\b",
+        r"\bthis episode cannot honestly\b",
+        r"\bwe should be precise\b",
+        r"\bthe sources (?:do not|cannot) (?:permit|allow|establish)\b",
+        r"\bthe research (?:packet|supplied|does not|cannot)\b",
+        r"\b(?:the )?material supplied (?:here|to (?:us|this production))\b",
+        r"\bhistorical storytelling\b",
+        r"\b(?:this )?(?:script|episode|story) (?:cannot|must not|should not)\b",
+        r"\bthe (?:historical )?record requires care\b",
+        r"\bthe correct shape is\b",
+        r"\bwe need to (?:see|understand|distinguish)\b",
+    )
+)
+
+
+def _narrative_process_findings(
+    findings: list[dict[str, Any]],
+    state: PipelineState,
+    policy: ScriptNarrativePolicy,
+) -> None:
+    """Keep research workflow language out of opt-in audience-facing narration."""
+
+    if not policy.enabled or state.script is None:
+        return
+    for segment in state.script.segments:
+        match = next(
+            (candidate for pattern in _REPORT_PROCESS_PATTERNS if (candidate := pattern.search(segment.text))),
+            None,
+        )
+        if match is None:
+            continue
+        severity: Literal["warning", "error"] = (
+            "error" if policy.requires_approved_rewrite else "warning"
+        )
+        _finding(
+            findings,
+            severity,
+            "report_process_language",
+            "Narration exposes research-process language: "
+            f"'{match.group(0)}'.",
+            "Keep source limits in metadata or express the historical uncertainty naturally "
+            "through the event, object, or consequence.",
+            segment_id=segment.segment_id,
+        )
+
 
 def _research_findings(findings: list[dict[str, Any]], state: PipelineState) -> None:
     if not _research_required(state):

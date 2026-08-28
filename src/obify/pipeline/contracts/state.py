@@ -21,6 +21,8 @@ from obify.domain import (
     ReviewReport,
     ScenePlan,
     ScriptPlan,
+    SoundDirectionPlan,
+    SoundTimeline,
     TimingPlan,
     VoiceoverAlignment,
     VoiceoverChunkPlan,
@@ -39,8 +41,10 @@ class PipelineState:
     retention: RetentionPlan | None = None
     editorial: EditorialPlan | None = None
     script: ScriptPlan | None = None
+    sound_direction: SoundDirectionPlan | None = None
     scenes: tuple[ScenePlan, ...] = ()
     timing: TimingPlan | None = None
+    sound_timeline: SoundTimeline | None = None
     voiceover_chunks: VoiceoverChunkPlan | None = None
     voiceover_alignment: VoiceoverAlignment | None = None
     clips: ClipPlan | None = None
@@ -80,11 +84,17 @@ class PipelineState:
     def with_script(self, script: ScriptPlan) -> "PipelineState":
         return replace(self, script=script)
 
+    def with_sound_direction(self, sound_direction: SoundDirectionPlan) -> "PipelineState":
+        return replace(self, sound_direction=sound_direction)
+
     def with_scenes(self, scenes: tuple[ScenePlan, ...]) -> "PipelineState":
         return replace(self, scenes=scenes)
 
     def with_timing(self, timing: TimingPlan) -> "PipelineState":
         return replace(self, timing=timing)
+
+    def with_sound_timeline(self, sound_timeline: SoundTimeline) -> "PipelineState":
+        return replace(self, sound_timeline=sound_timeline)
 
     def with_voiceover_chunks(self, voiceover_chunks: VoiceoverChunkPlan) -> "PipelineState":
         return replace(self, voiceover_chunks=voiceover_chunks)

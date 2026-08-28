@@ -77,14 +77,18 @@ def music_request(*, state: PipelineState, bed: dict[str, Any], index: int, desi
             "target_lufs": float_or_default(bed.get("target_lufs"), default=-24.0), "mood": mood,
             "music_policy": "instrumental_only", "disallow_vocals": True,
             "mix_notes": dict(design.get("mix_notes") or {}), **agent_metadata(design),
+            **_editorial_metadata(bed),
         },
     )
 
 
 def ambience_request(*, bed: dict[str, Any], index: int, state: PipelineState, design: dict[str, Any]) -> AssetRequest:
     scene = scene_by_id(state, str(bed.get("scene_id")).strip() if bed.get("scene_id") is not None else None)
-    start_sec = scene_start(scene) if scene else 0.0
-    end_sec = scene_end(scene) if scene else start_sec + 5.0
+    has_timeline_bounds = bed.get("start_sec") is not None and bed.get("end_sec") is not None
+    start_sec = float_or_default(bed.get("start_sec"), default=scene_start(scene) if scene else 0.0)
+    end_sec = float_or_default(
+        bed.get("end_sec"), default=scene_end(scene) if scene else start_sec + 5.0
+    )
     if end_sec <= start_sec:
         end_sec = start_sec + 0.5
     raw_prompt = str(bed.get("prompt") or default_ambience_prompt(scene))
@@ -102,15 +106,24 @@ def ambience_request(*, bed: dict[str, Any], index: int, state: PipelineState, d
             "target_lufs": float_or_default(bed.get("target_lufs"), default=-30.0),
             "prompt_original_char_count": len(raw_prompt), "prompt_max_char_count": SFX_PROMPT_MAX_CHARS,
             "prompt_truncated": len(prompt) < len(raw_prompt), "mix_notes": dict(design.get("mix_notes") or {}),
+            "placement_source": "sound_timeline" if has_timeline_bounds else "scene_timing",
             **agent_metadata(design),
+            **_editorial_metadata(bed),
         },
     )
 
 
 def sfx_request(*, moment: dict[str, Any], index: int, state: PipelineState, design: dict[str, Any]) -> AssetRequest:
     scene = scene_by_id(state, str(moment.get("scene_id")).strip() if moment.get("scene_id") is not None else None)
+    explicit_start = moment.get("start_sec")
+    explicit_end = moment.get("end_sec")
+    has_timeline_bounds = explicit_start is not None and explicit_end is not None
+    start_sec = float_or_default(explicit_start, default=0.0)
     duration_sec = float_or_default(moment.get("duration_sec"), default=1.2)
-    start_sec = moment_start_sec(moment, scene=scene, duration_sec=duration_sec)
+    if has_timeline_bounds:
+        duration_sec = max(0.2, float_or_default(explicit_end, default=start_sec + duration_sec) - start_sec)
+    else:
+        start_sec = moment_start_sec(moment, scene=scene, duration_sec=duration_sec)
     end_sec = start_sec + max(0.2, duration_sec)
     raw_prompt = str(moment.get("prompt") or default_sfx_prompt(scene))
     prompt = fit_provider_text(raw_prompt)
@@ -127,13 +140,14 @@ def sfx_request(*, moment: dict[str, Any], index: int, state: PipelineState, des
             "source": design.get("source"), "scene_role": scene.role if scene else None,
             "start_sec": round(start_sec, 3), "end_sec": round(end_sec, 3),
             "time_hint": moment.get("time_hint"), "anchor_text": moment.get("anchor_text"),
-            "placement_source": "derived_time_hint",
+            "placement_source": "sound_timeline" if has_timeline_bounds else "derived_time_hint",
             "duck_under_voiceover": moment.get("duck_under_voiceover") if isinstance(moment.get("duck_under_voiceover"), bool) else False,
             "target_lufs": float_or_default(moment.get("target_lufs"), default=-19.0),
             "standout_policy": "short_editorial_accent_above_music_below_voiceover",
             "prompt_original_char_count": len(raw_prompt), "prompt_max_char_count": SFX_PROMPT_MAX_CHARS,
             "prompt_truncated": len(prompt) < len(raw_prompt), "mix_notes": dict(design.get("mix_notes") or {}),
             **agent_metadata(design),
+            **_editorial_metadata(moment),
         },
     )
 
@@ -145,3 +159,11 @@ def scene_start(scene: Any) -> float:
 def scene_end(scene: Any) -> float:
     default = scene_start(scene) + max(0.5, float(scene.actual_duration_sec or 0.5))
     return float_or_default(scene.metadata.get("end_sec"), default=default)
+
+
+def _editorial_metadata(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: item[key]
+        for key in ("sound_cue_id", "playback_mode", "story_purpose")
+        if item.get(key) is not None
+    }

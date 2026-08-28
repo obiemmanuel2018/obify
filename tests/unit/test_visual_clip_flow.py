@@ -278,6 +278,32 @@ def test_character_aliases_resolve_to_one_canonical_visual_identity() -> None:
     assert cast == ({"entity_id": "rexach", "entity_type": "named_identity"},)
 
 
+def test_discovered_profile_context_is_carried_into_visual_casting() -> None:
+    catalog = (
+        {
+            "character_id": "joseph-lockard",
+            "name": "Joseph Lockard",
+            "description": "Conservative illustrated historical depiction; no claimed likeness.",
+            "aliases": ("lockard",),
+            "source_ids": ("src-001",),
+            "claim_ids": ("claim-001",),
+            "depiction_policy": "conservative_illustrated",
+        },
+    )
+
+    cast = _resolve_cast(
+        agent_intent=None,
+        explicit=None,
+        character_ids=("joseph-lockard",),
+        character_catalog=catalog,
+    )
+
+    assert cast[0]["entity_id"] == "joseph-lockard"
+    assert cast[0]["visual_description"].startswith("Conservative")
+    assert cast[0]["depiction_policy"] == "conservative_illustrated"
+    assert cast[0]["source_ids"] == ("src-001",)
+
+
 def test_visual_casting_rejects_an_unconfigured_named_identity() -> None:
     visible = _resolve_visible_character_ids(
         agent_intent={"visible_character_ids": ["unconfigured_historical_person"]},
@@ -467,7 +493,8 @@ def test_visual_director_receives_compact_last_three_same_scene_shots(tmp_path: 
         _context(tmp_path), _state(clips)
     )
 
-    histories = [item.context["recent_shot_history"] for item in agent.inputs]
+    clip_inputs = [item for item in agent.inputs if "clip_id" in item.context]
+    histories = [item.context["recent_shot_history"] for item in clip_inputs]
     assert [len(history) for history in histories] == [0, 1, 2, 3, 3]
     assert all("prompt" not in shot for history in histories for shot in history)
 
@@ -490,7 +517,7 @@ def test_changed_shot_refreshes_only_the_next_three_same_scene_requests(tmp_path
 
     VisualStage(agents=AgentRegistry(agents={}).with_agent(agent)).run(context, _state(changed))
 
-    assert [item.context["clip_id"] for item in agent.inputs] == [
+    assert [item.context["clip_id"] for item in agent.inputs if "clip_id" in item.context] == [
         "clip-001",
         "clip-002",
         "clip-003",

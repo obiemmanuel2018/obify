@@ -18,11 +18,23 @@ def load_character_catalog(project_root: Path, configured: object = None) -> Cha
     raw = configured if configured is not None else {}
     if not isinstance(raw, dict):
         raise CharacterRegistryError("characters must contain channel and episode mappings")
-    unknown = set(raw) - {"channel", "episode"}
+    unknown = set(raw) - {"channel", "episode", "auto_discovery"}
     if unknown:
         raise CharacterRegistryError(
             "characters only supports channel and episode profiles: " + ", ".join(sorted(unknown))
         )
+    auto_discovery = raw.get("auto_discovery")
+    if auto_discovery is not None and not isinstance(auto_discovery, (bool, dict)):
+        raise CharacterRegistryError("characters.auto_discovery must be a boolean or mapping")
+    if isinstance(auto_discovery, dict):
+        unknown_auto_discovery = set(auto_discovery) - {"enabled"}
+        if unknown_auto_discovery:
+            raise CharacterRegistryError(
+                "characters.auto_discovery only supports enabled: "
+                + ", ".join(sorted(unknown_auto_discovery))
+            )
+        if "enabled" in auto_discovery and not isinstance(auto_discovery["enabled"], bool):
+            raise CharacterRegistryError("characters.auto_discovery.enabled must be a boolean")
     profiles: list[CharacterProfile] = []
     for scope in ("channel", "episode"):
         entries = raw.get(scope) or {}

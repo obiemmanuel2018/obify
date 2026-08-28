@@ -38,6 +38,27 @@ obify produce
 
 FFmpeg is the supported renderer. `produce` writes a creator-review draft and stops after deterministic review; it does not grant final publishing approval.
 
+## Color finishing
+
+Set the channel default under `render.color_preset`; an episode's `obify.yaml` can override it.
+The available deterministic FFmpeg looks are `neutral` (no grade), `warm`, `cool`, `vivid`, and
+`archive` (subtle historical warmth, fade, and desaturation). New channel scaffolds use `neutral`.
+An invalid or missing value falls back to `neutral` and is recorded as a render warning and in the
+assembly manifest. Presets adjust color and tone only—Obify does not add LUTs, grain, or vignettes.
+
+## Scene transitions
+
+Set the channel default under `render.transition_preset`; an episode's `obify.yaml` can override
+it without replacing the channel's color preset. Choose `cut`, `soft`, `dark`, or `story`. New
+channel scaffolds use `story`: a stable hash chooses 70% cuts, 25% 0.18-second true dissolves,
+and 5% dark fades. Missing, malformed, or unknown values fall back to `dark` for existing-channel
+compatibility, with the requested value and warning recorded in render and assembly provenance.
+
+These transitions apply only between timed visual clips within a rendered scene segment. Short
+boundaries safely become cuts; isolated scene/fallback segments fade only under `dark`. Final
+scene-segment assembly remains stream-copy based, so v1 adds no scene-to-scene transition or
+audio retiming.
+
 Each creator command automatically loads the episode's typed cache. It skips the
 completed milestone prefix inside its command boundary and resumes at the first
 incomplete milestone. A missing or unreadable optional cache is regenerated; required
@@ -74,9 +95,27 @@ inter-chunk pauses unchanged. A speed change rebuilds timing and downstream prod
 raw narration without another provider request. Existing channels without the field use 1.0;
 episode obify.yaml can override it, and accepted values are 0.90 through 1.15.
 
-Character Continuity follows the same paid-output rule. On retry it reuses the completed
-character-planning substep and validates existing character references by stable character and
-reference index. It generates only missing or technically invalid reference slots. Existing
+Character discovery runs inside the `visual` milestone after timing and before Visual Direction.
+By default, Obify identifies only source-supported named people from the approved script and
+evidence packet, then writes conservative provisional profiles to
+`cache/plans/character-discovery.json` and `characters.json`. Configured channel or episode
+profiles (including creator reference images) always win. Discovery never turns an illustrated
+face into a claim of historical likeness: undocumented appearance is a non-distinctive
+period-and-role depiction, while anonymous groups and unsupported names are excluded.
+
+To disable discovery for a manual-only channel, use:
+
+~~~yaml
+characters:
+  auto_discovery:
+    enabled: false
+~~~
+
+Character Continuity follows the same paid-output rule. It requests one reusable reference only
+for a discovered or configured person that Visual Direction actually places on screen; unused
+discoveries create no media request. On retry it reuses the completed character-planning substep
+and validates existing character references by stable character and reference index. It generates
+only missing or technically invalid reference slots. Existing
 location, prop, and look anchors are likewise reused by their stable anchor slot.
 Anonymous ensembles and generic extras remain prompt-controlled and never receive canonical
 identity anchors. Production Anchors also removes such invalid anchors from older cached visual
@@ -115,13 +154,50 @@ captions:
 
 Voiceover muxing remains part of `finalize`. Subtitle sidecars can be written without burning captions into the video. Explicit settings on existing channels still enable motion, music, SFX, or caption burn-in.
 
+## Editorial sound timeline
+
+New channels use the editorial sound timeline by default:
+
+```yaml
+sound_timeline:
+  mode: editorial
+```
+
+The Sound Director plans story-purposeful, timed music, ambience, SFX, and silence after
+the script is approved. Music-only, SFX-only, and silent moments reserve a real narration
+gap before voice synthesis. The timeline rejects overlapping music and any ambience or SFX
+that overlaps music. Inspect `cache/plans/sound-timeline.md` before paid audio generation.
+Set `sound_timeline.mode: legacy` only for the prior generic sound-bed behavior.
+
+When `generation.music.enabled` or `generation.sfx.enabled` is `true`, `prepare` requires the
+sound timeline to contain at least one enabled generated layer. When both providers are enabled,
+an editorially justified music-only or ambience/SFX-only timeline is valid; the setting makes a
+provider available and does not force every sound type into an episode. An invalid or empty sound
+direction blocks preparation with its diagnostic; it never reports a narration-only fallback as
+prepared.
+
+Before rendering, Obify probes every enabled editorial audio asset. Required cues must be
+real, decodable audio; music and ambience may repeat sequentially to fill an approved cue,
+but SFX never repeat. The final mixer applies cue loudness targets, edge fades, and a brief
+silence between adjacent music cues. Its auditable result is `cache/reviews/audio-mix.json`.
+
+After mixing, Sound Autopilot audits the final mix and whether each cue supports the story's
+emotion, reveal, pace, and narration clarity. It may make one safe re-mix using the same
+assets (levels and program headroom only), then checks again. A sound problem that needs new
+music, effects, or narration is blocked for normal provider-cost approval; Obify never creates
+replacement paid audio silently. The result is `cache/reviews/sound-quality.json` and appears
+in the ordinary final review as approved, fixed automatically, or blocked.
+
 When DepthFlow is enabled, Motion Director emits one auditable decision per eligible image:
-`still` or `depthflow`. A moving decision uses a validated version 2 preset plus bounded
-`micro`, `subtle`, or guarded `expressive` intensity and a compatible direction. A still
-decision creates no depth map or motion request. Failed deterministic motion quality does not
-block the optional-motion path; the rejected motion is marked failed and scene rendering uses
-the original still. Plans without `preset_library_version: 2` are invalidated on resume so old
-aggressive presets cannot be reused.
+`still` or `depthflow`. A moving decision uses a validated version 3 preset plus bounded
+`micro` (up to 2.5% zoom), `subtle` (up to 10% zoom and 9% lateral offset), or guarded
+`expressive` (up to 14% zoom and 14% lateral offset) intensity and a compatible direction.
+Every move progresses across its entire clip; it does not freeze after an initial camera move.
+Expressive movement requires high confidence and no risk flags. A still decision creates no depth
+map or motion request. Failed deterministic motion quality does not block the optional-motion
+path; the rejected motion is marked failed and scene rendering uses the original still. Plans
+without `preset_library_version: 3` are invalidated on resume so cached motion uses the current
+camera calibration.
 
 ## Visual production
 
@@ -201,7 +277,7 @@ obify resume <episode> --execute-next-stage
 
 Running the normal phase command is sufficient for routine retry recovery. Use the
 explicit `resume` commands to inspect or deliberately advance one milestone at a time.
-Snapshots include `stage_graph_version: 2`. Resume uses typed milestone completion
+Snapshots include `stage_graph_version: 5`. Resume uses typed milestone completion
 predicates and required artifacts. Snapshots from unsupported graph versions fail
 clearly and must be replanned with the current graph.
 

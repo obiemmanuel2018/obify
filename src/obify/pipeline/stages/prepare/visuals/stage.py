@@ -20,12 +20,18 @@ from obify.pipeline.stages.plan.strategy.handoff import (
     episode_strategy_from_state,
     strategy_handoff_metadata,
 )
+from obify.pipeline.stages.prepare.characters.discovery import catalog_entries
 from obify.pipeline.stages.prepare.visuals.casting import (
     _candidate_character_ids,
     _configured_character_catalog,
     relink_request_characters,
     _resolve_cast,
     _resolve_visible_character_ids,
+)
+from obify.pipeline.stages.prepare.visuals.boards import (
+    load_storyboard_scene_checkpoint,
+    write_storyboard_boards,
+    write_storyboard_scene,
 )
 from obify.pipeline.stages.prepare.visuals.director import direct_clip_intent, direct_scene_storyboard
 from obify.pipeline.stages.prepare.visuals.handoff import build_direct_visual_handoff
@@ -46,6 +52,7 @@ from obify.pipeline.stages.prepare.visuals.storyboard import (
     validate_storyboard,
     visual_flow_enabled,
 )
+from obify.quality.visual_storyboard import scene_storyboard_findings, visual_storyboard_policy
 
 
 @dataclass(frozen=True)
@@ -64,6 +71,7 @@ class VisualStage:
             )
 
         storyboard: StoryboardBundle | None = None
+        storyboard_reviews: dict[str, dict[str, Any]] = {}
         if visual_flow_enabled(context.settings):
             retimed_clips = retime_clips_for_storyboard(context, state.clips.clips)
             if retimed_clips != state.clips.clips:
@@ -73,20 +81,47 @@ class VisualStage:
                         source="visual_storyboard_retimed",
                         metadata={
                             **state.clips.metadata,
-                            "visual_flow_schema_version": 2,
+                            "visual_flow_schema_version": 3,
                             "visual_retimed": True,
                             "seed_clip_count": len(state.clips.clips),
                         },
                     )
                 )
             storyboard = build_storyboard(context, state)
-            if _agent_storyboard_enabled(context.settings):
-                for scene in state.scenes:
-                    scene_clips = tuple(
-                        clip for clip in state.clips.clips if clip.scene_id == scene.scene_id
+            policy = visual_storyboard_policy(context.settings)
+            storyboard_fingerprint = asset_request_stage_cache_fingerprint(
+                context, state, self.name
+            )
+            if storyboard_fingerprint is None:
+                raise VisualStageError("Visual storyboard planning requires a cache fingerprint.")
+            director_required = _agent_storyboard_enabled(context.settings) or (
+                storyboard.mode == "documentary" and policy.enabled
+            )
+            for scene in state.scenes:
+                scene_clips = tuple(
+                    clip for clip in state.clips.clips if clip.scene_id == scene.scene_id
+                )
+                if not scene_clips:
+                    continue
+                checkpoint = load_storyboard_scene_checkpoint(
+                    context,
+                    storyboard,
+                    scene_id=scene.scene_id,
+                    input_fingerprint=storyboard_fingerprint,
+                )
+                if checkpoint is not None:
+                    storyboard = apply_scene_storyboard_intent(storyboard, checkpoint.intent)
+                    storyboard_reviews[scene.scene_id] = checkpoint.review
+                    emit_stage_activity(
+                        context,
+                        stage=self.name,
+                        action="reusing accepted scene storyboard",
+                        subject=scene.scene_id,
+                        detail="checkpoint timing and fingerprint match",
+                        prefix="Visual Direction",
                     )
-                    if not scene_clips:
-                        continue
+                    continue
+                if director_required:
                     intent, diagnostic = direct_scene_storyboard(
                         context,
                         state,
@@ -96,16 +131,83 @@ class VisualStage:
                         storyboard=_storyboard_agent_context(storyboard, scene.scene_id),
                     )
                     if diagnostic:
-                        emit_stage_activity(
-                            context,
-                            stage=self.name,
-                            action="using deterministic storyboard fallback",
-                            subject=scene.scene_id,
-                            detail="scene storyboard agent was unavailable",
-                            prefix="Visual Direction",
+                        raise VisualStageError(
+                            f"{scene.scene_id}: visual-director storyboard planning failed: {diagnostic!r}"
                         )
-                    if intent:
-                        storyboard = apply_scene_storyboard_intent(storyboard, intent)
+                    if intent is None:
+                        raise VisualStageError(
+                            f"{scene.scene_id}: visual-director storyboard planning is required."
+                        )
+                    storyboard = apply_scene_storyboard_intent(storyboard, intent)
+                findings = ()
+                repairs = 0
+                if policy.enabled:
+                    findings = scene_storyboard_findings(
+                        next(item for item in storyboard.scenes if item.scene_id == scene.scene_id),
+                        tuple(
+                            card
+                            for card in storyboard.shots_by_clip.values()
+                            if card.scene_id == scene.scene_id
+                        ),
+                        policy,
+                    )
+                while findings and repairs < policy.repair_attempts:
+                    intent, diagnostic = direct_scene_storyboard(
+                        context,
+                        state,
+                        scene=scene,
+                        clips=scene_clips,
+                        agents=self.agents,
+                        storyboard=_storyboard_agent_context(storyboard, scene.scene_id),
+                        findings=findings,
+                    )
+                    if diagnostic or intent is None:
+                        break
+                    storyboard = apply_scene_storyboard_intent(storyboard, intent)
+                    repairs += 1
+                    findings = scene_storyboard_findings(
+                        next(item for item in storyboard.scenes if item.scene_id == scene.scene_id),
+                        tuple(
+                            card
+                            for card in storyboard.shots_by_clip.values()
+                            if card.scene_id == scene.scene_id
+                        ),
+                        policy,
+                    )
+                storyboard_reviews[scene.scene_id] = {
+                    "status": "approved" if not findings else "accepted_with_visual_flow_advisory",
+                    "repair_attempts": repairs,
+                    "findings": findings,
+                }
+                if findings and policy.block_on_unresolved:
+                    raise VisualStageError(
+                        f"{scene.scene_id}: storyboard remained weak after {repairs} repair attempt(s)"
+                    )
+                scene_errors = tuple(
+                    error
+                    for error in validate_storyboard(storyboard, state.clips.clips)
+                    if error.startswith(f"{scene.scene_id}:")
+                )
+                if scene_errors:
+                    raise VisualStageError(
+                        "Storyboard flow is not safe for asset production: "
+                        + "; ".join(scene_errors)
+                    )
+                write_storyboard_scene(
+                    context,
+                    storyboard,
+                    scene_id=scene.scene_id,
+                    review=storyboard_reviews[scene.scene_id],
+                    input_fingerprint=storyboard_fingerprint,
+                )
+                emit_stage_activity(
+                    context,
+                    stage=self.name,
+                    action="saved scene storyboard checkpoint",
+                    subject=scene.scene_id,
+                    detail="safe to resume at the next unfinished scene",
+                    prefix="Visual Direction",
+                )
             storyboard_errors = validate_storyboard(storyboard, state.clips.clips)
             if storyboard_errors:
                 storyboard = repair_storyboard(storyboard, state.clips.clips)
@@ -124,15 +226,25 @@ class VisualStage:
                     source="visual_storyboard",
                     metadata={
                         **state.clips.metadata,
-                        "visual_flow_schema_version": 2,
+                        "visual_flow_schema_version": 3,
                         "visual_story_mode": storyboard.mode,
                     },
                 )
             )
+            board_paths = write_storyboard_boards(
+                context,
+                storyboard,
+                reviews=storyboard_reviews,
+                input_fingerprint=storyboard_fingerprint,
+            )
+            state = state.with_artifact(
+                "visual_storyboards",
+                {"paths": board_paths, "scenes": storyboard_reviews},
+            )
         else:
             clips = state.clips.clips
         existing = state.assets or AssetPlan()
-        catalog = _configured_character_catalog(context.settings)
+        catalog = catalog_entries(state.characters) or _configured_character_catalog(context.settings)
         fingerprint = asset_request_stage_cache_fingerprint(context, state, self.name)
         request_store = VisualRequestStore(context)
         cached_by_clip = request_store.load(clips, input_fingerprint=fingerprint)
@@ -271,6 +383,9 @@ class VisualStage:
                 next_clip_summary=next_clip,
                 recent_shot_history_fingerprint=history_fingerprint,
                 storyboard=(storyboard_metadata(storyboard.shots_by_clip[clip.clip_id]) if storyboard else None),
+                scene_storyboard=(
+                    _scene_storyboard_metadata(storyboard, clip.scene_id) if storyboard else None
+                ),
             )
             _reject_repeated_shot_signature(request, history)
             completed_by_clip[clip.clip_id] = request
@@ -324,6 +439,12 @@ class VisualStage:
                 "request_count": len(requests),
                 "visual_request_count": len(requests),
                 "visual_direction_status": "completed",
+                "visual_storyboard_status": (
+                    "accepted_with_visual_flow_advisory"
+                    if any(item["status"] != "approved" for item in storyboard_reviews.values())
+                    else "approved"
+                ) if storyboard_reviews else "not_applicable",
+                **({"visual_storyboards": state.artifacts.get("visual_storyboards")} if "visual_storyboards" in state.artifacts else {}),
                 "visual_cache_status": (
                     "relinked" if relinked else "reused" if directed_count == 0 else "directed"
                 ),
@@ -362,6 +483,21 @@ class VisualStage:
                 "Visual director fallback is blocked by policy. "
                 f"Failure diagnostics: {found!r}"
             )
+
+
+def _scene_storyboard_metadata(storyboard: StoryboardBundle, scene_id: str) -> dict[str, Any]:
+    scene = next(item for item in storyboard.scenes if item.scene_id == scene_id)
+    cards = sorted(
+        (card for card in storyboard.shots_by_clip.values() if card.scene_id == scene_id),
+        key=lambda card: card.start_sec,
+    )
+    return {
+        "scene_id": scene_id,
+        "objective": scene.objective,
+        "visual_arc": (scene.opening_state, scene.evidence_turn, scene.ending_state),
+        "roles": tuple(card.visual_role for card in cards),
+        "cards": tuple({"clip_id": card.clip_id, **storyboard_metadata(card)} for card in cards),
+    }
 
 
 def _clip_summary(clip: Clip) -> dict[str, Any]:

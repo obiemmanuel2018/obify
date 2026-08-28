@@ -148,6 +148,26 @@ class VoiceDirectorIntentOutput(BaseModel):
     chunks: list[VoiceDirectorChunkOutput] = Field(min_length=1)
 
 
+class CharacterDiscoveryProfileOutput(BaseModel):
+    """One conservative, evidence-linked identity for visual continuity."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    character_id: str
+    name: str
+    aliases: list[str] = Field(default_factory=list)
+    visual_description: str
+    source_ids: list[str] = Field(default_factory=list)
+    claim_ids: list[str] = Field(default_factory=list)
+    confidence: float = Field(default=0.55, ge=0.0, le=1.0)
+
+
+class CharacterDiscoveryIntentOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    characters: list[CharacterDiscoveryProfileOutput] = Field(default_factory=list)
+
+
 class VisualDirectorCastMemberOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -183,6 +203,9 @@ class VisualDirectorStoryboardShotOutput(BaseModel):
 
     clip_id: str
     story_function: str
+    visual_role: Literal["human_action", "proof_object", "environment", "explanatory_graphic", "archival_record", "consequence", "bridge"] = "human_action"
+    narrative_claim: str = ""
+    evidence_focus: str = ""
     subject: str
     action: str
     shot_size: str
@@ -207,6 +230,10 @@ class VisualDirectorSceneStoryboardOutput(BaseModel):
     scene_id: str
     objective: str
     story_arc: list[str] = Field(min_length=1)
+    opening_state: str = ""
+    evidence_turn: str = ""
+    ending_state: str = ""
+    recurring_motif_ids: list[str] = Field(default_factory=list)
     shots: list[VisualDirectorStoryboardShotOutput] = Field(min_length=1)
 
 
@@ -636,9 +663,26 @@ class SoundDirectorSfxMomentOutput(BaseModel):
     mood: str | None = None
 
 
+class SoundDirectorCueOutput(BaseModel):
+    """One editorial sound decision anchored to narration boundaries."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["music", "ambience", "sfx", "silence"]
+    playback_mode: Literal["under_voiceover", "music_only", "sfx_only", "silence"]
+    story_purpose: str
+    mood: str | None = None
+    prompt: str | None = None
+    start_after_segment_id: str | None = None
+    end_after_segment_id: str | None = None
+    pause_after_segment_id: str | None = None
+    pause_duration_sec: float | None = None
+
+
 class SoundDirectorIntentOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    cues: list[SoundDirectorCueOutput] = Field(default_factory=list)
     music_beds: list[SoundDirectorMusicBedOutput] = Field(default_factory=list)
     ambience_beds: list[SoundDirectorAmbienceBedOutput] = Field(default_factory=list)
     sfx_moments: list[SoundDirectorSfxMomentOutput] = Field(default_factory=list)
@@ -772,6 +816,8 @@ def output_model_for_input(inputs: AgentInput) -> type[BaseModel] | None:
     if inputs.role == "niche_strategist" and inputs.context.get("stage") == "evidence_review":
         return NicheEvidenceReviewAgentOutput
     if inputs.role == "visual_director":
+        if inputs.context.get("character_discovery_task"):
+            return CharacterDiscoveryIntentOutput
         if inputs.context.get("storyboard_task"):
             return VisualDirectorSceneStoryboardAgentOutput
         return VisualDirectorClipAgentOutput

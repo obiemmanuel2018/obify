@@ -17,6 +17,8 @@ from obify.agents.structured_outputs import output_schema_for_input
 from obify.domain import EpisodePlan
 from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.shared.creative_brief import creative_brief_for_role
+from obify.pipeline.stages.plan.story.editorial_stage import _validate_story_editor_intent
+from obify.pipeline.stages.plan.story.retention_stage import _validate_retention_intent
 from obify.pipeline.stages.plan.foundation.creative_brief_stage import AgentCreativeBriefStage
 from obify.pipeline.runtime.cache import state_attrs_stage_cache_fingerprint
 from obify.pipeline.contracts.state import PipelineState
@@ -79,6 +81,54 @@ def test_brief_authority_order_and_fingerprint_change() -> None:
     assert ids.index("EPISODE_SCENE_WRITER_OVERRIDE") < ids.index("CHANNEL_PROMISE")
     assert ids.index("CHANNEL_PROMISE") < ids.index("CHANNEL_SCENE_WRITER_OVERRIDE")
     assert first.fingerprint != changed.fingerprint
+
+
+def test_story_workflow_contract_precedes_conflicting_episode_direction() -> None:
+    brief = build_agent_creative_brief(
+        role="story_editor",
+        episode={"title": "Afonso's letter", "target_duration_sec": 600},
+        episode_role_direction="Build a five-turn pressure story.",
+    )
+
+    assert brief.directives[0].directive_id == "WORKFLOW_AUTHORITY"
+    assert brief.directives[0].source == "fixed_workflow_contract"
+    assert brief.directives[1].directive_id == "WORKFLOW_STORY_EDITOR_STRUCTURE"
+    assert "at least 8 structured editorial beats" in brief.directives[1].text
+    assert brief.directives[2].directive_id == "EPISODE_TITLE"
+    assert brief.directives[-1].text == "Build a five-turn pressure story."
+
+
+def test_structural_validators_reject_conflicting_short_story_shapes() -> None:
+    short_editorial = {
+        "beats": [
+            {"summary": "A beat", "purpose": "introduce", "visual_anchor": "A letter"}
+            for _ in range(5)
+        ]
+    }
+    short_retention = {
+        "core_question": "Why did this matter?",
+        "opening_hook": "A sealed letter changes the room.",
+        "viewer_implication": "The record changes what we assume.",
+        "reveal_ladder": ["A clue"],
+        "scene_beats": [
+            {
+                "role": "cold open",
+                "viewer_question": "What happened?",
+                "tension": "The answer is withheld.",
+                "transition_hook": "Look closer.",
+            }
+            for _ in range(5)
+        ],
+    }
+
+    with pytest.raises(AgentContractError, match="cannot reduce this workflow requirement"):
+        _validate_story_editor_intent(short_editorial, minimum_beats=8)
+    with pytest.raises(AgentContractError, match="cannot reduce this workflow requirement"):
+        _validate_retention_intent(short_retention, minimum_beats=8)
+
+    wrong_opening = {**short_retention, "scene_beats": short_retention["scene_beats"] + [short_retention["scene_beats"][0]] * 3}
+    with pytest.raises(AgentContractError, match="first scene beat role must be hook or opening"):
+        _validate_retention_intent(wrong_opening, minimum_beats=8)
 
 
 def test_role_projections_are_distinct_and_intelligence_omits_episode() -> None:

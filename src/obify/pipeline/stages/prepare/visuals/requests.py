@@ -30,6 +30,7 @@ def request_from_clip(
     next_clip_summary: dict[str, Any] | None = None,
     recent_shot_history_fingerprint: str | None = None,
     storyboard: dict[str, Any] | None = None,
+    scene_storyboard: dict[str, Any] | None = None,
 ) -> AssetRequest:
     """Create exactly one request for one timed clip."""
     action = str((agent_metadata or {}).get("asset_action") or "generate")
@@ -62,6 +63,7 @@ def request_from_clip(
         "recent_shot_history_fingerprint": recent_shot_history_fingerprint,
         "intentional_hold": clip.metadata.get("intentional_hold") is True,
         **({"storyboard": storyboard} if storyboard else {}),
+        **({"scene_storyboard": scene_storyboard} if scene_storyboard else {}),
     }
     if action != "generate":
         metadata["asset_action"] = action

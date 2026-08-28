@@ -14,7 +14,7 @@ from .prompts import build_style_lock, compile_visual_language
 from .requests import VISUAL_PROVIDER_PROMPT_CONTRACT_VERSION
 
 
-VISUAL_REQUEST_STORE_SCHEMA = 4
+VISUAL_REQUEST_STORE_SCHEMA = 5
 
 
 @dataclass(frozen=True)
@@ -307,6 +307,7 @@ def _compact_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
         "visual_style_lock_version",
         "visual_provider_prompt_contract_version",
         "storyboard",
+        "scene_storyboard",
         "source_path",
         "visual_director_trace",
         "agent_diagnostics",

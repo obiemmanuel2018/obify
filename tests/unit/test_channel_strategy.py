@@ -234,6 +234,24 @@ def test_v2_project_settings_passes_intelligence_without_scaffold_requirement(
     }
 
 
+def test_v2_project_settings_merges_episode_render_preset_overrides(tmp_path: Path) -> None:
+    channel = tmp_path / "channels" / "demo"
+    episode = channel / "videos" / "episode-001"
+    episode.mkdir(parents=True)
+    (channel / "channel.yaml").write_text(
+        "render:\n  color_preset: archive\n  transition_preset: story\n",
+        encoding="utf-8",
+    )
+    (episode / "obify.yaml").write_text(
+        "render:\n  transition_preset: cut\n",
+        encoding="utf-8",
+    )
+
+    settings = _v2_project_settings(episode)
+
+    assert settings["render"] == {"color_preset": "archive", "transition_preset": "cut"}
+
+
 def test_documented_channel_strategy_example_is_valid(tmp_path: Path) -> None:
     source = Path(__file__).parents[2] / "docs" / "45-channel-strategy-example.yaml"
     channel = ChannelRef(root=tmp_path / "the-currency-gap", channel_id="the-currency-gap")

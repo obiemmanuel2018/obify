@@ -655,8 +655,15 @@ def _scene_writer_violations(
                 repair_instruction="Move the teaser before the final segment and end on the opening-image payoff.",
             )
         )
+    targeted_repair = inputs.context.get("script_repair_scope") == "targeted_segments"
+    first_segment_id = str(inputs.context.get("first_segment_id") or "")
+    target_segment_ids = inputs.context.get("target_segment_ids")
+    repairs_opening = not targeted_repair or (
+        isinstance(target_segment_ids, (tuple, list, set))
+        and first_segment_id in target_segment_ids
+    )
     opening_hook = _context_value(inputs.context.get("retention"), "opening_hook")
-    if opening_hook and len(texts) >= 2:
+    if repairs_opening and opening_hook and len(texts) >= 2:
         first_overlap = _meaningful_overlap(texts[0], opening_hook)
         later_index, later_overlap = max(
             enumerate((_meaningful_overlap(text, opening_hook) for text in texts[1:]), start=1),

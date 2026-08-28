@@ -20,6 +20,7 @@ STAGE_OUTPUT_ATTRS: dict[str, tuple[str, ...]] = {
     "editorial": ("episode", "editorial"),
     "script": ("episode", "script"),
     "script_quality": ("script",),
+    "sound_direction": ("sound_direction",),
     "voiceover_direction": ("script", "voiceover_chunks"),
     "review": ("review",),
 }
@@ -30,6 +31,7 @@ STAGE_PRIMARY_ATTR: dict[str, str] = {
     "editorial": "editorial",
     "script": "script",
     "script_quality": "script",
+    "sound_direction": "sound_direction",
     "voiceover_direction": "voiceover_chunks",
     "review": "review",
 }
@@ -40,6 +42,7 @@ STAGE_INPUT_ATTRS: dict[str, tuple[str, ...]] = {
     "editorial": ("production_brief", "research", "retention"),
     "script": ("episode", "production_brief", "research", "retention", "editorial"),
     "script_quality": ("script",),
+    "sound_direction": ("script",),
     "voiceover_direction": ("script",),
     "review": (
         "episode",
@@ -66,8 +69,8 @@ STAGE_OUTPUT_ARTIFACTS: dict[str, tuple[str, ...]] = {
 
 
 ASSET_REQUEST_STAGE_INPUT_ATTRS: dict[str, tuple[str, ...]] = {
-    "visual": ("episode", "production_brief", "scenes", "timing", "clips"),
-    "sound": ("episode", "scenes", "timing"),
+    "visual": ("episode", "production_brief", "scenes", "timing", "clips", "characters"),
+    "sound": ("episode", "scenes", "timing", "sound_direction", "sound_timeline"),
 }
 
 
@@ -231,6 +234,11 @@ def _visual_asset_request_settings(settings: dict[str, Any]) -> dict[str, Any]:
     return {
         "visual_prompt_contract": "storyboard_flow_v3_enforced_scene_turns",
         "visual_flow": settings.get("visual_flow"),
+        "visual_storyboard_policy": (
+            settings.get("quality", {}).get("visual_storyboard")
+            if isinstance(settings.get("quality"), dict)
+            else None
+        ),
         "visual_story_mode": settings.get("visual_story_mode"),
         "approved_media": settings.get("approved_media"),
         "tone": settings.get("tone"),
@@ -270,7 +278,7 @@ def _sound_asset_request_settings(settings: dict[str, Any]) -> dict[str, Any]:
         "sound_director_model": role_models.get("sound_director"),
         "music_model": music_generation.get("model"),
         "sfx_model": sfx_generation.get("model"),
-        "music_policy": "instrumental_only_audio_roles_v1",
+        "music_policy": "editorial_sound_timeline_v1",
     }
 
 
@@ -426,6 +434,8 @@ def _state_with_attr(state: PipelineState, attr: str, value: Any) -> PipelineSta
         return state.with_editorial(value)
     if attr == "script":
         return state.with_script(value)
+    if attr == "sound_direction":
+        return state.with_sound_direction(value)
     if attr == "voiceover_chunks":
         return state.with_voiceover_chunks(value)
     if attr == "review":

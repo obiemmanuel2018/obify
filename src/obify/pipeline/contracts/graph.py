@@ -6,7 +6,7 @@ from typing import Callable, Literal
 from obify.pipeline.contracts.state import PipelineState
 
 
-PIPELINE_STAGE_GRAPH_VERSION = 3
+PIPELINE_STAGE_GRAPH_VERSION = 5
 PipelinePhase = Literal["plan", "prepare", "render", "review"]
 
 
@@ -44,6 +44,7 @@ def _story_complete(state: PipelineState) -> bool:
         state.retention is not None
         and state.editorial is not None
         and state.script is not None
+        and state.sound_direction is not None
         and bool(state.scenes)
         and (
             "script_quality" in state.artifacts
@@ -141,6 +142,18 @@ def _characters_complete(state: PipelineState) -> bool:
 def _assets_complete(state: PipelineState) -> bool:
     if state.assets is None or state.asset_decisions is None:
         return False
+    sound_source = state.sound_timeline.source if state.sound_timeline is not None else None
+    sound_required = state.assets.metadata.get("sound_generation_required")
+    if sound_source == "narration_only_fallback" and sound_required is not False:
+        # Older caches did not persist whether audio generation was enabled. Treat their
+        # narration-only fallback as incomplete once so the current sound policy can decide.
+        return False
+    if sound_required is True and (
+        state.sound_timeline is None
+        or sound_source.startswith("narration_only")
+        or not int(state.assets.metadata.get("sound_request_count") or 0)
+    ):
+        return False
     request_ids = {request.request_id for request in state.assets.requests}
     decision_ids = {decision.request_id for decision in state.asset_decisions.decisions}
     resolved_ids = {asset.asset_id for asset in state.assets.assets}
@@ -155,6 +168,10 @@ def _finalize_complete(state: PipelineState) -> bool:
     return (
         state.assembly is not None
         and "audio_mix_status" in state.assembly.metadata
+        and (
+            state.assembly.metadata.get("sound_quality_status") in {"approved", "fixed", "legacy"}
+            or state.assembly.metadata.get("sound_timeline_mode") == "legacy"
+        )
         and "subtitle_status" in state.assembly.metadata
     )
 

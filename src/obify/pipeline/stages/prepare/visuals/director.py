@@ -202,8 +202,9 @@ def direct_scene_storyboard(
     clips: tuple[Clip, ...],
     agents: AgentRegistry | None,
     storyboard: dict[str, Any],
+    findings: tuple[dict[str, str], ...] = (),
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Optionally let the configured visual director refine a deterministic scene flow."""
+    """Let the visual director create or repair a scene board without changing timing."""
     agent = agents.get("visual_director") if agents is not None else None
     if agent is None:
         return None, None
@@ -211,9 +212,13 @@ def direct_scene_storyboard(
         role="visual_director",
         creative_brief=creative_brief_for_role(context, state, "visual_director"),
         task=(
-            "Refine this scene storyboard. Keep exactly the supplied clip IDs and timings. "
-            "Return scene_storyboard only; do not return a provider prompt."
-        ),
+            "Repair this scene storyboard using the listed validation findings. "
+            if findings
+            else "Create this scene storyboard from the story and evidence. "
+        )
+        + "Keep exactly the supplied clip IDs and timings. Choose visual roles because they serve "
+        "the scene's narrative and evidence, never from a fixed role sequence. Return "
+        "scene_storyboard only; do not return a provider prompt.",
         context={
             "storyboard_task": True,
             "story_mode": storyboard.get("story_mode"),
@@ -234,6 +239,7 @@ def direct_scene_storyboard(
                 for clip in clips
             ),
             "fallback_storyboard": storyboard,
+            "storyboard_findings": findings,
         },
     )
     try:

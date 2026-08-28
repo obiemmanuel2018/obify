@@ -21,6 +21,7 @@ from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.shared.creative_brief import creative_brief_for_role
 from obify.pipeline.observability.activity import emit_stage_activity
 from obify.pipeline.contracts.state import PipelineState
+from obify.pipeline.stages.prepare.sound.direction_stage import pause_requests
 
 
 _YEAR_RE = re.compile(r"\b(1[5-9]\d{2}|20\d{2}|21\d{2})\b")
@@ -88,7 +89,8 @@ class VoiceoverDirectionStage:
 
         script = state.require_script()
         config = _voiceover_config(context.settings)
-        cached_plan = _cached_chunk_plan(context, script)
+        pauses = pause_requests(state.sound_direction)
+        cached_plan = None if pauses else _cached_chunk_plan(context, script)
         if cached_plan is not None:
             emit_stage_activity(
                 context,
@@ -120,7 +122,7 @@ class VoiceoverDirectionStage:
                 },
             },
         )
-        chunk_plan = _chunk_plan(directed_script, config=config)
+        chunk_plan = _chunk_plan(directed_script, config=config, pauses_after_segment=pauses)
         if self.agents is not None and self.agents.get("voice_director") is not None:
             emit_stage_activity(
                 context,
@@ -296,12 +298,18 @@ def _direct_segment(segment: ScriptSegment) -> ScriptSegment:
     )
 
 
-def _chunk_plan(script: ScriptPlan, *, config: dict[str, Any]) -> VoiceoverChunkPlan:
+def _chunk_plan(
+    script: ScriptPlan,
+    *,
+    config: dict[str, Any],
+    pauses_after_segment: dict[str, float] | None = None,
+) -> VoiceoverChunkPlan:
     chunks: list[VoiceoverChunk] = []
     pending: list[ScriptSegment] = []
     pending_duration = 0.0
     max_duration = float(config["max_duration_sec"])
     target_duration = float(config["target_duration_sec"])
+    pauses_after_segment = pauses_after_segment or {}
 
     for segment in script.segments:
         duration = _segment_duration(segment)
@@ -313,6 +321,19 @@ def _chunk_plan(script: ScriptPlan, *, config: dict[str, Any]) -> VoiceoverChunk
             pending_duration = 0.0
         pending.append(segment)
         pending_duration += duration
+        planned_pause = pauses_after_segment.get(segment.segment_id)
+        if planned_pause is not None:
+            chunks.append(
+                _chunk(
+                    len(chunks) + 1,
+                    pending,
+                    target_duration=target_duration,
+                    config=config,
+                    pause_after_sec=planned_pause,
+                )
+            )
+            pending = []
+            pending_duration = 0.0
 
     if pending:
         chunks.append(
@@ -334,6 +355,7 @@ def _chunk_plan(script: ScriptPlan, *, config: dict[str, Any]) -> VoiceoverChunk
                 "preserve_scene_boundaries": True,
                 "split_when_pending_duration_exceeds_max": True,
                 "pause_between_chunks_sec": float(config["pause_between_chunks_sec"]),
+                "editorial_pause_segment_ids": tuple(pauses_after_segment),
             },
             "alignment_policy": {
                 "provider_hint": "elevenlabs",
@@ -352,7 +374,12 @@ def _chunk_plan(script: ScriptPlan, *, config: dict[str, Any]) -> VoiceoverChunk
 
 
 def _chunk(
-    index: int, segments: list[ScriptSegment], *, target_duration: float, config: dict[str, Any]
+    index: int,
+    segments: list[ScriptSegment],
+    *,
+    target_duration: float,
+    config: dict[str, Any],
+    pause_after_sec: float | None = None,
 ) -> VoiceoverChunk:
     spoken = "\n\n".join(
         str(segment.metadata.get("spoken_text") or segment.text).strip() for segment in segments
@@ -369,9 +396,14 @@ def _chunk(
         target_duration_sec=min(
             target_duration, sum(_segment_duration(segment) for segment in segments)
         ),
-        pause_after_sec=float(config["pause_between_chunks_sec"]),
+        pause_after_sec=(
+            float(pause_after_sec)
+            if pause_after_sec is not None
+            else float(config["pause_between_chunks_sec"])
+        ),
         metadata={
             "segment_count": len(segments),
+            "editorial_pause": pause_after_sec is not None,
         },
     )
 

@@ -14,6 +14,9 @@ from typing import Any
 from obify.domain import Clip, EpisodeVisualBible, ScenePlan, SceneVisualPlan, ShotCard
 from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.contracts.state import PipelineState
+from obify.quality.visual_storyboard import (
+    DOCUMENTARY_ROLES,
+)
 
 
 FLOW_SCHEMA_VERSION = 2
@@ -207,6 +210,9 @@ def storyboard_metadata(card: ShotCard) -> dict[str, Any]:
     return {
         "schema_version": FLOW_SCHEMA_VERSION,
         "story_function": card.story_function,
+        "visual_role": card.visual_role,
+        "narrative_claim": card.narrative_claim,
+        "evidence_focus": card.evidence_focus,
         "evidence_class": card.evidence_class,
         "required_change": card.required_change,
         "continuity_anchor_ids": card.continuity_anchor_ids,
@@ -296,6 +302,9 @@ def apply_scene_storyboard_intent(
         updated[clip_id] = replace(
             card,
             story_function=_text(item.get("story_function")) or card.story_function,
+            visual_role=_text(item.get("visual_role")) or card.visual_role,  # type: ignore[arg-type]
+            narrative_claim=_text(item.get("narrative_claim")) or card.narrative_claim,
+            evidence_focus=_text(item.get("evidence_focus")) or card.evidence_focus,
             subject=_text(item.get("subject")) or card.subject,
             action=_text(item.get("action")) or card.action,
             shot_size=_text(item.get("shot_size")) or card.shot_size,
@@ -309,7 +318,71 @@ def apply_scene_storyboard_intent(
             transition_in=_text(item.get("transition_in")) or card.transition_in,
             transition_out=_text(item.get("transition_out")) or card.transition_out,
         )
-    return replace(bundle, shots_by_clip=updated)
+    scenes = tuple(
+        _synchronize_scene_summary(
+            scene,
+            cards=tuple(
+                card for card in updated.values() if card.scene_id == scene_id
+            ),
+            objective=_text(raw.get("objective")) or scene.objective,
+            story_arc=_strings(raw.get("story_arc")) or scene.story_arc,
+            opening_state=_text(raw.get("opening_state")) or scene.opening_state,
+            evidence_turn=_text(raw.get("evidence_turn")) or scene.evidence_turn,
+            ending_state=_text(raw.get("ending_state")) or scene.ending_state,
+            recurring_motif_ids=(
+                _strings(raw.get("recurring_motif_ids")) or scene.recurring_motif_ids
+            ),
+        )
+        if scene.scene_id == scene_id
+        else scene
+        for scene in bundle.scenes
+    )
+    return replace(bundle, shots_by_clip=updated, scenes=scenes)
+
+
+def _synchronize_scene_summary(
+    scene: SceneVisualPlan,
+    *,
+    cards: tuple[ShotCard, ...],
+    objective: str,
+    story_arc: tuple[str, ...],
+    opening_state: str,
+    evidence_turn: str,
+    ending_state: str,
+    recurring_motif_ids: tuple[str, ...],
+) -> SceneVisualPlan:
+    """Derive scene-level review fields from the cards that downstream stages actually use."""
+    ordered = tuple(sorted(cards, key=lambda card: card.start_sec))
+    if not ordered:
+        return replace(
+            scene,
+            objective=objective,
+            story_arc=story_arc,
+            opening_state=opening_state,
+            evidence_turn=evidence_turn,
+            ending_state=ending_state,
+            recurring_motif_ids=recurring_motif_ids,
+        )
+    anchors = tuple(
+        dict.fromkeys(anchor for card in ordered for anchor in card.continuity_anchor_ids)
+    )
+    looks = tuple(dict.fromkeys(look for card in ordered for look in card.look_ids))
+    motifs = tuple(anchor for anchor in anchors if anchor.startswith("motif:"))
+    return replace(
+        scene,
+        objective=objective,
+        visual_progression=tuple(card.subject for card in ordered),
+        transition_in=ordered[0].transition_in,
+        transition_out=ordered[-1].transition_out,
+        character_look_ids=looks,
+        required_anchor_ids=anchors,
+        story_arc=story_arc,
+        opening_state=opening_state,
+        evidence_turn=evidence_turn,
+        ending_state=ending_state,
+        role_sequence=tuple(card.visual_role for card in ordered),  # type: ignore[arg-type]
+        recurring_motif_ids=motifs or recurring_motif_ids,
+    )
 
 
 def apply_storyboard_to_clip(clip: Clip, card: ShotCard) -> Clip:
@@ -370,6 +443,7 @@ def _scene_cards(scene: ScenePlan, clips: tuple[Clip, ...], *, mode: str) -> tup
     previous: ShotCard | None = None
     for index, clip in enumerate(clips):
         function = _story_function(clip, index=index, count=len(clips))
+        role = _visual_role(clip, function=function)
         shot_size, angle, composition = _camera_pattern(index)
         anchors = _anchors(scene, clip)
         evidence = _evidence_class(clip, mode=mode)
@@ -396,6 +470,9 @@ def _scene_cards(scene: ScenePlan, clips: tuple[Clip, ...], *, mode: str) -> tup
             source_ids=_source_ids(clip),
             generation_action="generate",
             story_function=function,
+            visual_role=role,  # type: ignore[arg-type]
+            narrative_claim=_narrative_claim(clip, function),
+            evidence_focus=_evidence_focus(clip, role),
             evidence_class=evidence,
             required_change=_required_change(previous, function),
             continuity_anchor_ids=anchors,
@@ -411,6 +488,9 @@ def _scene_cards(scene: ScenePlan, clips: tuple[Clip, ...], *, mode: str) -> tup
 
 
 def _scene_plan(scene: ScenePlan, cards: tuple[ShotCard, ...], *, mode: str) -> SceneVisualPlan:
+    first = cards[0] if cards else None
+    evidence = next((card for card in cards if card.evidence_class != "metaphorical_visual"), first)
+    last = cards[-1] if cards else None
     return SceneVisualPlan(
         scene_id=scene.scene_id,
         objective=f"Make the viewer follow the changing meaning of {scene.title}",
@@ -424,6 +504,17 @@ def _scene_plan(scene: ScenePlan, cards: tuple[ShotCard, ...], *, mode: str) -> 
         required_anchor_ids=tuple(dict.fromkeys(item for card in cards for item in card.continuity_anchor_ids)),
         story_mode=mode,  # type: ignore[arg-type]
         story_arc=tuple(card.story_function for card in cards),
+        opening_state=first.narrative_claim if first else scene.title,
+        evidence_turn=evidence.narrative_claim if evidence else scene.title,
+        ending_state=last.narrative_claim if last else scene.title,
+        role_sequence=tuple(card.visual_role for card in cards),  # type: ignore[arg-type]
+        recurring_motif_ids=tuple(
+            dict.fromkeys(anchor for card in cards for anchor in card.continuity_anchor_ids if anchor.startswith("motif:"))
+        ),
+        continuity_rules=(
+            "preserve recurring anchors only when they advance the scene",
+            "do not repeat a visual role more than twice unless the shot is an intentional bridge",
+        ),
         metadata={"schema_version": FLOW_SCHEMA_VERSION},
     )
 
@@ -447,6 +538,10 @@ def _validate_scene(
             "metaphorical_visual",
         }:
             errors.append(f"{scene_id}: {card.clip_id} lacks a documentary evidence class")
+        if mode == "documentary" and card.visual_role not in DOCUMENTARY_ROLES:
+            errors.append(f"{scene_id}: {card.clip_id} has unsupported documentary visual role")
+        if not card.narrative_claim:
+            errors.append(f"{scene_id}: {card.clip_id} lacks a visual claim")
         if previous is not None and not _is_hold(card) and _changed_dimensions(previous, card) < 2:
             errors.append(f"{scene_id}: {card.clip_id} repeats the preceding shot without a meaningful change")
         previous = card
@@ -486,6 +581,57 @@ def _story_function(clip: Clip, *, index: int, count: int) -> str:
     if index == max(2, (count - 1) // 2):
         return "perspective_shift"
     return "escalate"
+
+
+def _visual_role(clip: Clip, *, function: str) -> str:
+    """Provide a semantic seed role; the visual director owns the final scene role choices."""
+    purpose = (clip.visual_purpose or str(clip.metadata.get("visual_purpose") or "")).lower()
+    subject = " ".join(
+        str(value or "")
+        for value in (clip.visual_brief, clip.metadata.get("visual_moment"), clip.narration)
+    ).lower()
+    if clip.kind == "graphic":
+        return "explanatory_graphic"
+    if function == "bridge" or purpose == "hold":
+        return "bridge"
+    if function in {"consequence", "payoff"}:
+        return "consequence"
+    if purpose in {"evidence", "question"}:
+        return "proof_object"
+    if any(term in subject for term in ("letter", "record", "file", "testimony", "document")):
+        return "archival_record"
+    if any(term in subject for term in ("map", "route", "coast", "island", "city", "landscape")):
+        return "environment"
+    if clip.character_ids or any(
+        term in subject
+        for term in (
+            "person",
+            "operator",
+            "family",
+            "official",
+            "accused",
+            " stands",
+            " moves",
+            " watches",
+            " reports",
+        )
+    ):
+        return "human_action"
+    if function == "establish":
+        return "environment"
+    return "proof_object" if _source_ids(clip) else "environment"
+
+
+def _narrative_claim(clip: Clip, function: str) -> str:
+    text = _text(clip.visual_brief) or _text(clip.metadata.get("visual_moment")) or _text(clip.narration)
+    return text or f"Make the scene's {function.replace('_', ' ')} visible."
+
+
+def _evidence_focus(clip: Clip, role: str) -> str:
+    source_ids = _source_ids(clip)
+    if source_ids:
+        return f"source-bound {role.replace('_', ' ')}: {', '.join(source_ids[:3])}"
+    return f"story-safe {role.replace('_', ' ')}"
 
 
 def _camera_pattern(index: int) -> tuple[str, str, str]:

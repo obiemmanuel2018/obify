@@ -82,6 +82,11 @@ class AssemblyStage:
             "source_job_ids": tuple(job.job_id for job in jobs),
             "assembly_manifest_path": context.project.relative_path(assembly_manifest),
             "final_output_status": final_status,
+            "transition_preset": state.render.metadata.get("transition_preset"),
+            "requested_transition_preset": state.render.metadata.get("requested_transition_preset"),
+            "transition_preset_fallback_reason": state.render.metadata.get(
+                "transition_preset_fallback_reason"
+            ),
         }
         metadata.update(final_details)
         if final_error:
@@ -177,6 +182,14 @@ def _write_assembly_manifest(
                 "duration_sec": job.duration_sec,
                 "requested_renderer": job.metadata.get("requested_renderer"),
                 "fallback_renderer": job.metadata.get("fallback_renderer"),
+                "color_preset": job.metadata.get("color_preset"),
+                "requested_color_preset": job.metadata.get("requested_color_preset"),
+                "color_preset_fallback_reason": job.metadata.get("color_preset_fallback_reason"),
+                "transition_preset": job.metadata.get("transition_preset"),
+                "requested_transition_preset": job.metadata.get("requested_transition_preset"),
+                "transition_preset_fallback_reason": job.metadata.get(
+                    "transition_preset_fallback_reason"
+                ),
             }
             for job in jobs
         ],

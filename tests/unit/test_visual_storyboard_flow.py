@@ -16,6 +16,7 @@ from obify.pipeline.stages.prepare.visuals.storyboard import (
     retime_clips_for_storyboard,
     validate_storyboard,
 )
+from obify.quality.visual_storyboard import visual_storyboard_policy
 
 
 def _context(tmp_path: Path, **settings: object) -> PipelineContext:
@@ -78,6 +79,17 @@ def _clips() -> tuple[Clip, ...]:
             metadata={"source_ids": ("src-001",)},
         ),
     )
+
+
+class _StoryboardAgent:
+    name = "storyboard-agent"
+    role = "visual_director"
+
+    def run(self, inputs):
+        if inputs.context.get("storyboard_task") is True:
+            planned = inputs.context["fallback_storyboard"]["scene_storyboard"]
+            return AgentResult(intent={"scene_storyboard": planned})
+        return AgentResult(intent={"prompt": f"prompt for {inputs.context['clip_id']}"})
 
 
 def test_storyboard_builds_a_four_shot_cinematic_progression(tmp_path: Path) -> None:
@@ -185,16 +197,50 @@ def test_visual_retiming_splits_an_oversized_seed_without_losing_its_lineage(tmp
 def test_visual_stage_persists_storyboard_as_the_canonical_handoff(tmp_path: Path) -> None:
     state = _state(_clips())
 
-    result = VisualStage().run(_context(tmp_path), state)
+    result = VisualStage(agents=AgentRegistry(agents={}).with_agent(_StoryboardAgent())).run(
+        _context(tmp_path), state
+    )
 
     assert result.visual_plan is not None
-    assert result.visual_plan.schema_version == 2
+    assert result.visual_plan.schema_version == 3
     assert result.visual_plan.metadata["flow"] == "storyboard_prompt_asset"
     assert result.visual_plan.shots[2].story_function == "perspective_shift"
     assert result.assets is not None
     request = result.assets.requests[2]
     assert request.metadata["storyboard"]["story_function"] == "perspective_shift"
-    assert "Binding storyboard direction" in (request.prompt or "")
+    assert request.metadata["scene_storyboard"]["roles"]
+    assert (tmp_path / "cache" / "plans" / "visuals" / "storyboards" / "scene-001.json").exists()
+    assert (tmp_path / "cache" / "plans" / "visuals" / "storyboards" / "scene-001.md").exists()
+
+
+def test_storyboard_assigns_documentary_roles_and_scene_arc(tmp_path: Path) -> None:
+    bundle = build_storyboard(_context(tmp_path), _state(_clips(), research=object()))
+
+    scene = bundle.scenes[0]
+
+    assert len(set(scene.role_sequence)) >= 2
+    assert scene.opening_state
+    assert scene.evidence_turn
+    assert scene.ending_state
+
+
+def test_storyboard_policy_defaults_and_caps_repair_attempts() -> None:
+    assert visual_storyboard_policy({}).repair_attempts == 3
+    assert visual_storyboard_policy({"quality": {"visual_storyboard": {"repair_attempts": 99}}}).repair_attempts == 10
+
+
+def test_storyboard_seed_roles_follow_the_clip_context_not_a_channel_preset(tmp_path: Path) -> None:
+    people = tuple(replace(clip, visual_purpose="develop") for clip in _clips())
+    records = tuple(
+        replace(clip, visual_purpose="develop", narration="A surviving record changes the case.")
+        for clip in _clips()
+    )
+
+    people_board = build_storyboard(_context(tmp_path), _state(people, research=object()))
+    records_board = build_storyboard(_context(tmp_path), _state(records, research=object()))
+
+    assert people_board.scenes[0].role_sequence[0] == "human_action"
+    assert records_board.scenes[0].role_sequence[0] == "archival_record"
 
 
 def test_visual_director_can_refine_an_opt_in_scene_storyboard(tmp_path: Path) -> None:
@@ -226,9 +272,17 @@ def test_visual_director_can_refine_an_opt_in_scene_storyboard(tmp_path: Path) -
 
     assert result.visual_plan is not None
     assert result.visual_plan.shots[1].camera_angle == "low angle"
+    scene = result.visual_plan.scenes[0]
+    cards = tuple(
+        shot for shot in result.visual_plan.shots if shot.scene_id == scene.scene_id
+    )
+    assert scene.role_sequence == tuple(card.visual_role for card in cards)
+    assert scene.visual_progression == tuple(card.subject for card in cards)
+    assert scene.transition_in == cards[0].transition_in
+    assert scene.transition_out == cards[-1].transition_out
 
 
-def test_storyboard_flow_uses_deterministic_prompt_when_director_fails(tmp_path: Path) -> None:
+def test_documentary_storyboard_blocks_when_director_fails(tmp_path: Path) -> None:
     class UnavailableDirector:
         name = "unavailable-director"
         role = "visual_director"
@@ -236,15 +290,85 @@ def test_storyboard_flow_uses_deterministic_prompt_when_director_fails(tmp_path:
         def run(self, inputs):
             return AgentResult(intent={})
 
-    result = VisualStage(agents=AgentRegistry(agents={}).with_agent(UnavailableDirector())).run(
-        _context(tmp_path, agents={"fallback_policy": "block"}),
-        _state(_clips()),
+    with pytest.raises(VisualStageError, match="storyboard planning failed"):
+        VisualStage(agents=AgentRegistry(agents={}).with_agent(UnavailableDirector())).run(
+            _context(tmp_path, agents={"fallback_policy": "block"}),
+            _state(_clips()),
+        )
+
+
+def test_scene_storyboards_checkpoint_and_resume_from_the_first_unfinished_scene(
+    tmp_path: Path,
+) -> None:
+    scenes = (
+        ScenePlan(scene_id="scene-001", title="First", narration="First scene."),
+        ScenePlan(scene_id="scene-002", title="Second", narration="Second scene."),
+    )
+    clips = (
+        Clip(
+            clip_id="clip-001",
+            scene_id="scene-001",
+            start_sec=0,
+            end_sec=3,
+            narration="The first documented decision is made.",
+            metadata={"source_ids": ("src-001",)},
+        ),
+        Clip(
+            clip_id="clip-002",
+            scene_id="scene-002",
+            start_sec=3,
+            end_sec=6,
+            narration="The second documented consequence follows.",
+            metadata={"source_ids": ("src-001",)},
+        ),
+    )
+    state = PipelineState(
+        episode=EpisodePlan(episode_id="ep-001", title="Checkpoint test"),
+        scenes=scenes,
+        timing=TimingPlan(duration_sec=6),
+        clips=ClipPlan(clips=clips),
     )
 
+    class CheckpointAgent:
+        name = "checkpoint-agent"
+        role = "visual_director"
+
+        def __init__(self, *, fail_scene: str | None = None) -> None:
+            self.fail_scene = fail_scene
+            self.scene_calls: list[str] = []
+
+        def run(self, inputs):
+            if inputs.context.get("storyboard_task") is True:
+                scene_id = inputs.context["scene"]["scene_id"]
+                self.scene_calls.append(scene_id)
+                if scene_id == self.fail_scene:
+                    raise RuntimeError("simulated interruption")
+                return AgentResult(
+                    intent={"scene_storyboard": inputs.context["fallback_storyboard"]["scene_storyboard"]}
+                )
+            return AgentResult(intent={"prompt": f"prompt for {inputs.context['clip_id']}"})
+
+    context = _context(tmp_path, visual_story_mode="documentary")
+    interrupted = CheckpointAgent(fail_scene="scene-002")
+    with pytest.raises(VisualStageError, match="scene-002"):
+        VisualStage(agents=AgentRegistry(agents={}).with_agent(interrupted)).run(context, state)
+
+    first_board = tmp_path / "cache" / "plans" / "visuals" / "storyboards" / "scene-001.json"
+    manifest = tmp_path / "cache" / "plans" / "visuals" / "storyboard-manifest.json"
+    assert first_board.exists()
+    assert manifest.exists()
+
+    resumed = CheckpointAgent()
+    result = VisualStage(agents=AgentRegistry(agents={}).with_agent(resumed)).run(context, state)
+
+    assert resumed.scene_calls == ["scene-002"]
+    assert (tmp_path / "cache" / "plans" / "visuals" / "storyboards" / "scene-002.json").exists()
     assert result.visual_plan is not None
-    assert result.assets is not None
-    assert "Binding storyboard direction" in (result.assets.requests[0].prompt or "")
-    assert result.assets.metadata["agent_diagnostics"]
+    first_scene = result.visual_plan.scenes[0]
+    first_cards = tuple(
+        shot for shot in result.visual_plan.shots if shot.scene_id == first_scene.scene_id
+    )
+    assert first_scene.role_sequence == tuple(card.visual_role for card in first_cards)
 
 
 def test_visual_stage_blocks_when_repair_cannot_restore_coverage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -260,4 +384,6 @@ def test_visual_stage_blocks_when_repair_cannot_restore_coverage(tmp_path: Path,
     monkeypatch.setattr(stage_module, "build_storyboard", incomplete)
 
     with pytest.raises(VisualStageError, match="Storyboard flow"):
-        VisualStage().run(_context(tmp_path), state)
+        VisualStage(agents=AgentRegistry(agents={}).with_agent(_StoryboardAgent())).run(
+            _context(tmp_path), state
+        )

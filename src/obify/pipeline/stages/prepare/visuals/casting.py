@@ -170,10 +170,13 @@ def _resolve_cast(
         return cast
     catalog_by_id = {item["character_id"]: item for item in character_catalog}
     return tuple(
-        {
-            "entity_id": character_id,
-            "entity_type": _catalog_entity_type(character_id, catalog_by_id),
-        }
+        _profile_cast_context(
+            {
+                "entity_id": character_id,
+                "entity_type": _catalog_entity_type(character_id, catalog_by_id),
+            },
+            catalog_by_id.get(character_id),
+        )
         for character_id in character_ids
     )
 
@@ -225,10 +228,17 @@ def _cast_members(
         elif entity_type is None:
             entity_type = _default_entity_type(entity_id)
         member = {"entity_id": entity_id, "entity_type": entity_type}
+        profile = next(
+            (item for item in character_catalog if item["character_id"] == entity_id), None
+        )
         description = _string_or_none(value.get("visual_description") or value.get("description"))
+        if description is None and profile is not None:
+            description = _string_or_none(profile.get("description"))
         if description:
             member["visual_description"] = description
         name = _string_or_none(value.get("name"))
+        if name is None and profile is not None:
+            name = _string_or_none(profile.get("name"))
         if name:
             member["name"] = name
         for key in ("look_id", "moment_id"):
@@ -245,13 +255,35 @@ def _cast_members(
         if wardrobe:
             member["wardrobe"] = wardrobe
         else:
-            profile = next(
-                (item for item in character_catalog if item["character_id"] == entity_id), None
-            )
             if profile and _string_or_none(profile.get("wardrobe")):
                 member["wardrobe"] = _string_or_none(profile.get("wardrobe"))
-        members.append(member)
+        members.append(_profile_cast_context(member, profile))
     return tuple({member["entity_id"]: member for member in members}.values())
+
+
+def _profile_cast_context(
+    member: dict[str, Any], profile: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Keep conservative profile provenance available to the visual-director prompt."""
+    if profile is None:
+        return member
+    for key in ("source_ids", "claim_ids", "depiction_policy"):
+        value = profile.get(key)
+        if value not in (None, (), ""):
+            member[key] = value
+    # Aliases are source-linked identity context for discovered profiles. Existing
+    # configured casts keep their previous compact request shape.
+    if profile.get("depiction_policy") == "conservative_illustrated":
+        aliases = profile.get("aliases")
+        if aliases not in (None, (), ""):
+            member["aliases"] = aliases
+    description = _string_or_none(profile.get("description"))
+    if description and "visual_description" not in member:
+        member["visual_description"] = description
+    name = _string_or_none(profile.get("name"))
+    if name and "name" not in member:
+        member["name"] = name
+    return member
 
 
 def _canonical_character_ids(

@@ -134,6 +134,16 @@ def _request_metadata_for_asset(request: AssetRequest) -> dict[str, object]:
         "visual_style_lock_version",
         "intentional_hold",
         "shot_summary",
+        "sound_cue_id",
+        "playback_mode",
+        "story_purpose",
+        "audio_role",
+        "start_sec",
+        "end_sec",
+        "target_lufs",
+        "duck_under_voiceover",
+        "music_policy",
+        "disallow_vocals",
     )
     metadata = {key: request.metadata[key] for key in preserved_keys if key in request.metadata}
     if request.prompt:

@@ -4,8 +4,11 @@ from dataclasses import asdict, dataclass, field
 from typing import Literal
 
 
-DEPTHFLOW_PRESET_LIBRARY_VERSION = 2
-DEPTHFLOW_MAX_ACTIVE_MOVE_SEC = 6.0
+DEPTHFLOW_PRESET_LIBRARY_VERSION = 3
+# Kept as a compatibility import for integrations that displayed the former cap. Camera moves now
+# span their complete clip, so no active-motion cap is applied.
+DEPTHFLOW_MAX_ACTIVE_MOVE_SEC: float | None = None
+DEPTHFLOW_MOVE_PROGRESS_MODE = "full_duration"
 
 DepthFlowRenderMode = Literal["depth_scene", "cli_camera"]
 DepthFlowTreatment = Literal["still", "depthflow"]
@@ -63,9 +66,9 @@ class DepthFlowEnvelope:
 
 
 DEPTHFLOW_INTENSITY_ENVELOPES: dict[DepthFlowIntensity, DepthFlowEnvelope] = {
-    "micro": DepthFlowEnvelope(0.02, 0.015, 0.20, 0.02),
-    "subtle": DepthFlowEnvelope(0.06, 0.04, 0.30, 0.06),
-    "expressive": DepthFlowEnvelope(0.10, 0.06, 0.38, 0.08),
+    "micro": DepthFlowEnvelope(0.025, 0.018, 0.22, 0.025),
+    "subtle": DepthFlowEnvelope(0.09, 0.06, 0.34, 0.10),
+    "expressive": DepthFlowEnvelope(0.14, 0.09, 0.44, 0.14),
 }
 
 
@@ -341,12 +344,12 @@ def depthflow_camera_state(
 
 
 def depthflow_move_progress(*, tau: float, duration_sec: float) -> float:
-    """Normalize one move across the clip, capped at the six-second active window."""
+    """Normalize one camera move across the full rendered clip duration."""
 
-    duration = max(0.1, float(duration_sec))
-    active_window = min(duration, DEPTHFLOW_MAX_ACTIVE_MOVE_SEC)
-    elapsed = max(0.0, min(1.0, float(tau))) * duration
-    return min(1.0, elapsed / active_window)
+    # Keep duration_sec in the public helper signature for compatibility with existing callers.
+    # DepthFlow's tau is already normalized across the requested render duration.
+    del duration_sec
+    return max(0.0, min(1.0, float(tau)))
 
 
 def validate_depthflow_camera_envelope(

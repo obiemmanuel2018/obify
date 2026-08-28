@@ -32,9 +32,12 @@ from obify.pipeline.stages.plan.validation.production_gate_stage import (
 from obify.pipeline.stages.prepare.assets.decisions import AssetDecisionStage
 from obify.pipeline.stages.prepare.assets.providers import PlaceholderAssetProvider
 from obify.pipeline.stages.prepare.assets.stage import AssetStage
+from obify.pipeline.stages.prepare.characters.discovery import CharacterDiscoveryStage
 from obify.pipeline.stages.prepare.characters.stage import CharacterStage
 from obify.pipeline.stages.prepare.motion.stage import MotionStage
 from obify.pipeline.stages.prepare.sound.stage import SoundStage
+from obify.pipeline.stages.prepare.sound.direction_stage import SoundDirectionStage
+from obify.pipeline.stages.prepare.sound.readiness import AudioCueReadinessStage
 from obify.pipeline.stages.prepare.timing.clip_planning_stage import ClipPlanningStage
 from obify.pipeline.stages.prepare.timing.timing_stage import TimingStage
 from obify.pipeline.stages.prepare.visuals.stage import VisualStage
@@ -42,6 +45,7 @@ from obify.pipeline.stages.prepare.voiceover.direction import VoiceoverDirection
 from obify.pipeline.stages.prepare.voiceover.stage import VoiceoverStage
 from obify.pipeline.stages.render.finishing.assembly_stage import AssemblyStage
 from obify.pipeline.stages.render.finishing.audio_mix_stage import AudioMixStage
+from obify.pipeline.stages.render.finishing.sound_quality_stage import SoundQualityStage
 from obify.pipeline.stages.render.finishing.render_stage import RenderStage
 from obify.pipeline.stages.render.finishing.subtitle_stage import SubtitleStage
 from obify.pipeline.stages.render.motion.depth_map_stage import DepthMapStage
@@ -62,9 +66,11 @@ class _ConditionalSoundStage:
         generation = generation if isinstance(generation, dict) else {}
         music = generation.get("music") if isinstance(generation.get("music"), dict) else {}
         sfx = generation.get("sfx") if isinstance(generation.get("sfx"), dict) else {}
-        if music.get("enabled") is not True and sfx.get("enabled") is not True:
-            return state
-        return self.stage.run(context, state)
+        return SoundStage(
+            agents=self.stage.agents,
+            include_music=music.get("enabled") is True,
+            include_sfx=sfx.get("enabled") is True,
+        ).run(context, state)
 
 
 @dataclass(frozen=True)
@@ -134,6 +140,7 @@ def build_production_stages(
             ScriptStage(agents=options.agents),
             ScriptQualityStage(agents=options.agents),
             SceneStage(),
+            SoundDirectionStage(agents=options.agents),
             SourceGroundingRepairStage(),
         ),
         "plan_validation": (
@@ -150,7 +157,10 @@ def build_production_stages(
             else VoiceoverStage(),
         ),
         "timing": (TimingStage(), ClipPlanningStage()),
-        "visual": (VisualStage(agents=options.agents),),
+        "visual": (
+            CharacterDiscoveryStage(agents=options.agents),
+            VisualStage(agents=options.agents),
+        ),
         "characters": (CharacterStage(provider=asset_provider),),
         "assets": (
             _ConditionalSoundStage(SoundStage(agents=options.agents)),
@@ -160,6 +170,7 @@ def build_production_stages(
                 packaging_agents=options.agents,
                 quality_agents=options.agents,
             ),
+            AudioCueReadinessStage(),
         ),
         "render": (
             _ConditionalMotionStage(MotionStage(agents=options.agents)),
@@ -189,6 +200,7 @@ def build_production_stages(
                 or (readiness.require_rendered_assembly if readiness is not None else False)
             ),
             AudioMixStage(),
+            SoundQualityStage(agents=options.agents),
             _ConfiguredSubtitleStage(),
         ),
         "review": (ReviewStage(agents=options.agents),),

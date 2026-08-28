@@ -20,6 +20,16 @@ from obify.progress.state import ProductionProgressState, elapsed_seconds
 from obify.progress.catalog import stage_progress_copy
 
 
+def _is_invalid_console_handle(exc: OSError) -> bool:
+    """Identify the short-lived Windows console-handle race from Rich/Colorama."""
+
+    return (
+        getattr(exc, "winerror", None) == 6
+        or exc.errno == 6
+        or "Windows error: 6" in str(exc)
+    )
+
+
 @dataclass(frozen=True)
 class StageDisplay:
     title: str
@@ -188,7 +198,7 @@ class CliProgressReporter:
             table.add_row("Episode", context.episode_id)
             table.add_row("Command", label)
             table.add_row("Stages", str(len(stages)))
-            self._console.print(
+            self._safe_console_print(
                 Panel(
                     table,
                     title="[bold cyan]Obify Production Progress[/bold cyan]",
@@ -221,11 +231,16 @@ class CliProgressReporter:
         prefix = f"[{index:02d}/{total:02d}] {display.title}"
         if self._console is not None:
             self._stop_status()
-            self._status = self._console.status(
-                f"[bold cyan]{prefix}[/bold cyan]\n[dim]{display.detail}[/dim]",
-                spinner="dots",
-            )
-            self._status.start()
+            try:
+                self._status = self._console.status(
+                    f"[bold cyan]{prefix}[/bold cyan]\n[dim]{display.detail}[/dim]",
+                    spinner="dots",
+                )
+                self._status.start()
+            except OSError as exc:
+                if not _is_invalid_console_handle(exc):
+                    raise
+                self._disable_console_output()
             return
         print(f"{prefix} ... {display.detail}")
 
@@ -267,7 +282,7 @@ class CliProgressReporter:
         if self._console is not None:
             style = "blue" if cached else "green"
             icon = "cached" if cached else "done"
-            self._console.print(f"[{style}]{icon}[/{style}] {line}")
+            self._safe_console_print(f"[{style}]{icon}[/{style}] {line}")
             return
         print(line)
 
@@ -306,7 +321,9 @@ class CliProgressReporter:
             return
         self._stop_status()
         if self._console is not None:
-            self._console.print(f"[red]failed[/red] {display.title} {duration_sec:.1f}s - {error}")
+            self._safe_console_print(
+                f"[red]failed[/red] {display.title} {duration_sec:.1f}s - {error}"
+            )
             return
         print(f"{display.title} failed {duration_sec:.1f}s - {error}")
 
@@ -325,11 +342,11 @@ class CliProgressReporter:
         if not self.enabled:
             return
         if self._console is not None:
-            self._console.print(
+            self._safe_console_print(
                 f"[bold green]Pipeline checkpoint complete[/bold green] "
                 f"({self.journal.elapsed_sec:.1f}s, {len(self.journal.records)} stages)"
             )
-            self._console.print(
+            self._safe_console_print(
                 f"[dim]progress report: {context.project.relative_path(context.cache.plan_artifact('pipeline-progress'))}[/dim]"
             )
             return
@@ -345,8 +362,29 @@ class CliProgressReporter:
 
     def _stop_status(self) -> None:
         if self._status is not None:
-            self._status.stop()
+            try:
+                self._status.stop()
+            except OSError as exc:
+                if not _is_invalid_console_handle(exc):
+                    raise
+                self._disable_console_output()
             self._status = None
+
+    def _safe_console_print(self, value: object) -> None:
+        if self._console is None:
+            return
+        try:
+            self._console.print(value)
+        except OSError as exc:
+            if not _is_invalid_console_handle(exc):
+                raise
+            self._disable_console_output()
+
+    def _disable_console_output(self) -> None:
+        """Keep pipeline work running when the terminal disappears mid-refresh."""
+
+        self._console = None
+        self._status = None
 
     def _write_report(self) -> None:
         if self._context is None:

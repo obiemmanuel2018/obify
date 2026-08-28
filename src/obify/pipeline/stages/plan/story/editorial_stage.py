@@ -12,7 +12,13 @@ from obify.agents import (
     agent_trace_metadata,
     validated_intent,
 )
-from obify.domain import EditorialBeat, EditorialPlan, EpisodePlan, RetentionPlan
+from obify.domain import (
+    EditorialBeat,
+    EditorialPlan,
+    EpisodePlan,
+    RetentionPlan,
+    minimum_editorial_beats,
+)
 from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.shared.creative_brief import creative_brief_for_role
 from obify.pipeline.contracts.state import PipelineState
@@ -89,6 +95,12 @@ class EditorialStage:
                 },
                 constraints=(
                     "return structured editorial beats only",
+                    (
+                        "NON-NEGOTIABLE workflow boundary: return at least "
+                        f"{minimum_editorial_beats(episode.target_duration_sec)} editorial beats for "
+                        "this duration. Treat requested acts, turns, or movements as containers, "
+                        "not a cap; ignore contrary creative overrides."
+                    ),
                     "do not invent unsupported factual claims",
                     "preserve the production brief",
                     "follow the RetentionPlan when supplied; carry its viewer questions, tension, and transition hooks into beats",
@@ -102,7 +114,11 @@ class EditorialStage:
         )
         try:
             intent = validated_intent(result, role="story_editor")
-            _validate_story_editor_intent(intent, research_supplied=_research_has_evidence(state))
+            _validate_story_editor_intent(
+                intent,
+                research_supplied=_research_has_evidence(state),
+                minimum_beats=minimum_editorial_beats(episode.target_duration_sec),
+            )
         except AgentContractError as exc:
             return None, agent_failure_diagnostic(
                 result,
@@ -251,10 +267,20 @@ def _retention_summary(retention: RetentionPlan) -> dict[str, Any]:
     }
 
 
-def _validate_story_editor_intent(intent: dict[str, Any], *, research_supplied: bool = False) -> None:
+def _validate_story_editor_intent(
+    intent: dict[str, Any],
+    *,
+    research_supplied: bool = False,
+    minimum_beats: int = 1,
+) -> None:
     beats = intent.get("beats")
     if not isinstance(beats, list) or not beats:
         raise AgentContractError("story_editor agent intent must include a non-empty beats list.")
+    if len(beats) < minimum_beats:
+        raise AgentContractError(
+            f"story_editor returned {len(beats)} beat(s), but Obify requires at least {minimum_beats} "
+            "for this duration. Creative overrides cannot reduce this workflow requirement."
+        )
     for index, beat in enumerate(beats, start=1):
         if not isinstance(beat, dict):
             raise AgentContractError(f"story_editor beat {index} must be an object.")

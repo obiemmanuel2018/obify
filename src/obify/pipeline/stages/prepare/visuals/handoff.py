@@ -167,7 +167,7 @@ def _build_storyboard_handoff(
         bible=storyboard.bible,
         scenes=storyboard.scenes,
         shots=tuple(shots),
-        schema_version=2,
+        schema_version=3,
         metadata={
             "stage": "visual",
             "flow": "storyboard_prompt_asset",

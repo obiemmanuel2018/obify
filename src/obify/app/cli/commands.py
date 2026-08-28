@@ -102,6 +102,7 @@ from obify.pipeline.stages import (
     TimingAlignmentError,
     VisualStage,
 )
+from obify.pipeline.stages.prepare.sound.timeline import SoundTimelineError
 from obify.quality.packaging_cache import (
     packaging_fingerprint,
     thumbnail_cache_is_valid,
@@ -1194,10 +1195,17 @@ def run_guided_plan_entrypoint(
             label="plan",
             initial_state=initial_state,
         )
-    except Exception:
+    except Exception as exc:
         _write_partial_plan_cost_report(context)
-        _print_plan_cost_command_summary(context)
-        raise
+        try:
+            _print_plan_cost_command_summary(context)
+        except OSError:
+            # A completed Rich progress display can leave Click's Windows console wrapper with an
+            # invalid handle. Never let best-effort cost output hide the actual planning failure.
+            pass
+        if isinstance(exc, click.ClickException):
+            raise
+        raise click.ClickException(f"plan failed: {exc}") from exc
     plan_quality = result.artifacts.get("plan_quality", {})
     plan_cost = result.artifacts.get("plan_cost", {})
     _print_command_result_header("planned")
@@ -1229,8 +1237,17 @@ def run_guided_plan_entrypoint(
     default=None,
     help="Renderer policy mode. Defaults to episode/channel config, then ffmpeg.",
 )
+@click.option(
+    "--stop-after",
+    type=click.Choice(("voiceover", "timing", "visual", "characters", "assets")),
+    default="assets",
+    show_default=True,
+    help="Stop after a preparation milestone and persist its checkpoint.",
+)
 @click.pass_context
-def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | None) -> None:
+def v2_prepare_cmd(
+    ctx: click.Context, episode: Path, production_mode: str | None, stop_after: str
+) -> None:
     """Prepare production: voice timing, visuals, sound, and assets."""
 
     context, options = _guided_pipeline_context_and_options(
@@ -1240,13 +1257,13 @@ def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | Non
         execute_render=False,
         require_rendered_assembly=False,
         include_review=False,
-        stop_after="assets",
+        stop_after=stop_after,
     )
     initial_state = _load_required_pipeline_state(context, command="prepare", episode=episode)
     result = _run_guided_until(
         context,
         options=options,
-        stop_after="assets",
+        stop_after=stop_after,
         label="prepare",
         initial_state=initial_state,
         start_after="plan_validation",
@@ -1261,6 +1278,12 @@ def v2_prepare_cmd(ctx: click.Context, episode: Path, production_mode: str | Non
     _print_visual_output_command_summary(result)
     _print_upload_package_summary(context, result.publish_package)
     _print_motion_prepare_command_summary(result, settings=context.settings)
+    if stop_after != "assets":
+        click.echo(f"stopped after: {stop_after}")
+        if stop_after == "visual":
+            click.echo("review: cache/plans/visuals/storyboards/ and cache/plans/visuals/requests/")
+        _print_command_next("prepare", episode)
+        return
     _print_command_next("render", episode)
 
 
@@ -1308,6 +1331,7 @@ def v2_render_cmd(ctx: click.Context, episode: Path, production_mode: str | None
     if final_output_path is not None:
         click.echo(f"path: {final_output_path}")
     click.echo(f"segments: {len(result.assembly.segment_paths) if result.assembly else 0}")
+    _print_render_color_preset_summary(result)
     _print_visual_output_command_summary(result)
     _print_motion_render_command_summary(result)
     _print_final_video_command_summary(result)
@@ -1342,6 +1366,24 @@ def _print_command_start(
     click.secho(f"{_command_present_participle(command)}: {episode.name}", fg="green")
     if production_mode:
         click.echo(f"mode: {production_mode}")
+
+
+def _print_render_color_preset_summary(result: PipelineState) -> None:
+    if result.render is None:
+        return
+    metadata = result.render.metadata
+    preset = metadata.get("color_preset")
+    if preset:
+        click.echo(f"color preset: {preset}")
+    warning = metadata.get("color_preset_warning")
+    if warning:
+        click.secho(f"render warning: {warning}", fg="yellow")
+    transition_preset = metadata.get("transition_preset")
+    if transition_preset:
+        click.echo(f"transition preset: {transition_preset}")
+    transition_warning = metadata.get("transition_preset_warning")
+    if transition_warning:
+        click.secho(f"render warning: {transition_warning}", fg="yellow")
 
 
 def _print_command_result_header(status: str) -> None:
@@ -2358,6 +2400,7 @@ def v2_run_cmd(
         click.echo(
             f"render jobs: {len(result.render.jobs)} ({result.render.metadata.get('execution', 'unknown')})"
         )
+        _print_render_color_preset_summary(result)
     if result.review is not None:
         status = "passed" if result.review.passed else "failed"
         click.echo(f"review: {status} - {result.review.summary}")
@@ -2520,6 +2563,7 @@ def _channel_yaml_template(data: dict) -> str:
     )
     creative_writing = creative.get("writing") if isinstance(creative.get("writing"), dict) else {}
     creative_review = creative.get("review") if isinstance(creative.get("review"), dict) else {}
+    creative_roles = creative.get("roles") if isinstance(creative.get("roles"), dict) else {}
     research_models = models.get("research") if isinstance(models.get("research"), dict) else {}
     discovery = data.get("discovery") if isinstance(data.get("discovery"), dict) else {}
     research = data.get("research") if isinstance(data.get("research"), dict) else {}
@@ -2573,6 +2617,11 @@ def _channel_yaml_template(data: dict) -> str:
     music = generation.get("music") if isinstance(generation.get("music"), dict) else {}
     sfx = generation.get("sfx") if isinstance(generation.get("sfx"), dict) else {}
     quality = data.get("quality") if isinstance(data.get("quality"), dict) else {}
+    script_narrative = (
+        quality.get("script_narrative")
+        if isinstance(quality.get("script_narrative"), dict)
+        else {}
+    )
     production_gate_quality = (
         quality.get("production_gate") if isinstance(quality.get("production_gate"), dict) else {}
     )
@@ -2617,6 +2666,12 @@ def _channel_yaml_template(data: dict) -> str:
     prompt_overrides = (
         agents.get("prompt_overrides") if isinstance(agents.get("prompt_overrides"), dict) else {}
     )
+    sound_timeline = (
+        data.get("sound_timeline") if isinstance(data.get("sound_timeline"), dict) else {}
+    )
+    prompt_cache = agents.get("prompt_cache") if isinstance(agents.get("prompt_cache"), dict) else {}
+    output = data.get("output") if isinstance(data.get("output"), dict) else {}
+    render = data.get("render") if isinstance(data.get("render"), dict) else {}
     return f"""# ============================================================
 # Channel Identity
 # ============================================================
@@ -2624,8 +2679,9 @@ def _channel_yaml_template(data: dict) -> str:
 channel_id: {_yaml_value(data.get("channel_id"))}
 name: {_yaml_value(data.get("name"))}
 language: {_yaml_value(data.get("language", "en"))}
-audience: {_yaml_value(data.get("audience"))}
-tone: {_yaml_value(data.get("tone"))}
+# Replace these two starter values before making the first episode.
+audience: {_yaml_value(data.get("audience"))} # Who is this channel for?
+tone: {_yaml_value(data.get("tone"))} # How should it feel and sound?
 
 # This is the channel-facing visual input. Obify derives shot prompts internally.
 visual_identity:
@@ -2645,9 +2701,12 @@ visual_identity:
     use_symbolic_props: {_yaml_value(channel_rules.get("use_symbolic_props"))}
     avoid: {_yaml_value(channel_rules.get("avoid", []))}
 
-# Characters listed here are available across episodes.
-# Obify decides when they should appear.
+# Obify discovers source-supported named people before visual direction.
+# Set enabled: false only when this channel needs manual profiles exclusively.
 characters:
+  auto_discovery:
+    enabled: {_yaml_value(((data.get("characters") if isinstance(data.get("characters"), dict) else {}).get("auto_discovery", {}) or {}).get("enabled", True))}
+  # Channel profiles and creator references override discovered profiles.
   channel: {_yaml_value((data.get("characters") if isinstance(data.get("characters"), dict) else {}).get("channel", {}))}
 
 # ============================================================
@@ -2655,6 +2714,18 @@ characters:
 # ============================================================
 
 production_mode: {_yaml_value(data.get("production_mode"))} # ffmpeg
+
+# Output format for every episode. Use aspect and quality instead of custom pixel sizes.
+output:
+  aspect: {_yaml_value(output.get("aspect"))} # landscape | portrait | square
+  quality: {_yaml_value(output.get("quality"))} # 1k | 2k | 4k
+  fps: {_yaml_value(output.get("fps"))} # 24 | 25 | 30 | 50 | 60
+
+# Scene finishing is applied by FFmpeg after scaling and fades.
+# Episode obify.yaml may override this channel default.
+render:
+  color_preset: {_yaml_value(render.get("color_preset"))} # neutral | warm | cool | vivid | archive
+  transition_preset: {_yaml_value(render.get("transition_preset"))} # cut | soft | dark | story
 
 # ============================================================
 # Creative Models
@@ -2677,7 +2748,9 @@ models:
     review:
       model: {_yaml_value(creative_review.get("model"))} # used for quality/review roles
       temperature: {_yaml_value(creative_review.get("temperature"))}
-    roles: {_yaml_value(creative.get("roles", {}))} # optional per-role model, temperature, and output budget overrides
+    # Optional per-role model, temperature, and output-budget overrides.
+    roles:
+{_yaml_mapping_lines(creative_roles, indent=6)}
   research:
     scanner: {_yaml_value(research_models.get("scanner"))}
     reasoning: {_yaml_value(research_models.get("reasoning"))}
@@ -2722,7 +2795,8 @@ agents:
   compliance:
     mode: {_yaml_value((agents.get("compliance") if isinstance(agents.get("compliance"), dict) else {}).get("mode", "deterministic"))} # off | deterministic | hybrid
   timeout_sec: {_yaml_value(agents.get("timeout_sec"))} # applies to every agent role
-  prompt_cache: {_yaml_value(agents.get("prompt_cache"))} # shared provider agent prompt prefixes
+  prompt_cache: # shared provider agent prompt prefixes
+{_yaml_mapping_lines(prompt_cache, indent=4)}
   durable_requests: {_yaml_value(agents.get("durable_requests"))} # auto | true | false
   poll_interval_sec: {_yaml_value(agents.get("poll_interval_sec"))} # provider job status interval
   max_concurrent_requests: {_yaml_value(agents.get("max_concurrent_requests"))} # shared provider limit
@@ -2868,6 +2942,14 @@ voiceover:
     loudness_lufs: {_yaml_value(voiceover_assembly.get("loudness_lufs"))}
 
 # ============================================================
+# Editorial Sound Timeline
+# Set legacy only to retain the pre-V2 generic sound-bed behavior.
+# ============================================================
+
+sound_timeline:
+  mode: {_yaml_value(sound_timeline.get("mode"))} # editorial | legacy
+
+# ============================================================
 # Audio Mix — narration-first defaults for explainers
 # Volume values are gain multipliers: 1.0 = original level,
 # 0.5 = half amplitude, and 0.0 = muted.
@@ -2882,6 +2964,11 @@ audio_mix:
   ambience_volume: {_yaml_value(audio_mix.get("ambience_volume"))} # Room tone and environmental beds.
   sfx_volume: {_yaml_value(audio_mix.get("sfx_volume"))} # General sound effects that support the explanation.
   sfx_moment_volume: {_yaml_value(audio_mix.get("sfx_moment_volume"))} # Short reveal/impact accents; louder than beds, below voiceover.
+  music_fade_sec: {_yaml_value(audio_mix.get("music_fade_sec"))} # Fade duration at each music cue edge.
+  music_transition_gap_sec: {_yaml_value(audio_mix.get("music_transition_gap_sec"))} # Silence inserted between adjacent music cues.
+  ambience_fade_sec: {_yaml_value(audio_mix.get("ambience_fade_sec"))} # Fade duration for ambience and ambience loops.
+  ambience_loop_gap_sec: {_yaml_value(audio_mix.get("ambience_loop_gap_sec"))} # Silence inserted between ambience loops.
+  sfx_fade_sec: {_yaml_value(audio_mix.get("sfx_fade_sec"))} # Very short fade that prevents SFX clicks.
   ducking:
     enabled: {_yaml_value(audio_ducking.get("enabled"))} # Reduce beds whose sound plan marks them under voiceover.
     factor: {_yaml_value(audio_ducking.get("factor"))} # Multiplier while ducked; 0.70 keeps 70% of the configured level.
@@ -2900,7 +2987,7 @@ generation:
     reference_argument: {_yaml_value(image.get("reference_argument"))} # image_urls | image_url
     reference_mode: {_yaml_value(image.get("reference_mode"))} # list | single
     arguments:
-      image_size: {_yaml_value(image_arguments.get("image_size"))}
+      # Image dimensions are derived from output.aspect and output.quality above.
       quality: {_yaml_value(image_arguments.get("quality"))} # low | medium | high
       output_format: {_yaml_value(image_arguments.get("output_format"))}
       num_images: {_yaml_value(image_arguments.get("num_images"))}
@@ -2921,6 +3008,11 @@ generation:
 # ============================================================
 
 quality:
+  # Obify improves narrative quality automatically; factual and source checks still remain strict.
+  script_narrative:
+    enabled: {_yaml_value(script_narrative.get("enabled"))}
+    rewrite_attempts: {_yaml_value(script_narrative.get("rewrite_attempts"))} # 0-3
+    block_on_unresolved: {_yaml_value(script_narrative.get("block_on_unresolved"))}
   production_gate:
     cost_forecast:
       enabled: {_yaml_value(cost_forecast.get("enabled"))}
@@ -2981,7 +3073,7 @@ agents:
     publisher: null
     packaging_reviewer: null
 
-# Optional episode-local named character profiles.
+# Optional episode-local profiles. These override automatic discovery for matching IDs.
 characters:
   episode: {{}}
 
@@ -3015,6 +3107,14 @@ def _yaml_value(value: object) -> str:
     if re.fullmatch(r"[A-Za-z0-9_./-]+", text):
         return text
     return json.dumps(text, ensure_ascii=False)
+
+
+def _yaml_mapping_lines(value: dict, *, indent: int) -> str:
+    """Render a nested starter setting as readable block YAML inside a template."""
+
+    rendered = yaml.safe_dump(value, sort_keys=False, allow_unicode=True).rstrip()
+    padding = " " * indent
+    return "\n".join(f"{padding}{line}" if line else line for line in rendered.splitlines())
 
 
 def _write_text_if_missing(path: Path, text: str, *, force: bool) -> None:
@@ -3131,8 +3231,14 @@ def _channel_config(
         "tone": "cinematic documentary",
         "audience": "viewers looking for clear explanations and strong storytelling",
         "visual_identity": visual_identity_for_preset(visual_preset, strength=visual_strength),
-        "characters": {"channel": {}},
+        "characters": {"auto_discovery": {"enabled": True}, "channel": {}},
         "production_mode": "ffmpeg",
+        "render": {"color_preset": "neutral", "transition_preset": "story"},
+        "output": {
+            "aspect": "landscape",
+            "quality": "2k",
+            "fps": 30,
+        },
         "models": {
             "default_provider": "openai",
             "creative": {
@@ -3306,6 +3412,9 @@ def _channel_config(
                 "loudness_lufs": -16,
             },
         },
+        "sound_timeline": {
+            "mode": "editorial",  # editorial | legacy
+        },
         "audio_mix": {
             "target_lufs": -16.0,
             "target_true_peak_db": -1.5,
@@ -3315,6 +3424,11 @@ def _channel_config(
             "ambience_volume": 0.08,
             "sfx_volume": 0.15,
             "sfx_moment_volume": 0.40,
+            "music_fade_sec": 0.35,
+            "music_transition_gap_sec": 0.25,
+            "ambience_fade_sec": 0.35,
+            "ambience_loop_gap_sec": 0.25,
+            "sfx_fade_sec": 0.02,
             "ducking": {"enabled": True, "factor": 0.70},
         },
         "readiness": {
@@ -3352,7 +3466,7 @@ def _channel_config(
                 "visual_director": True,
                 "motion_director": True,
                 "sound_director": True,
-                "quality_reviewer": False,
+                "quality_reviewer": True,
                 "publisher": True,
                 "packaging_reviewer": True,
                 "producer": True,
@@ -3370,7 +3484,6 @@ def _channel_config(
                 "reference_argument": "image_urls",
                 "reference_mode": "list",
                 "arguments": {
-                    "image_size": {"width": 1920, "height": 1080},
                     "quality": "medium",
                     "output_format": "png",
                     "num_images": 1,
@@ -3392,6 +3505,11 @@ def _channel_config(
             },
         },
         "quality": {
+            "script_narrative": {
+                "enabled": True,
+                "rewrite_attempts": 3,
+                "block_on_unresolved": False,
+            },
             "production_gate": {
                 "cost_forecast": {
                     "enabled": True,
@@ -4233,6 +4351,7 @@ def _v2_project_settings(
         "clip_planning",
         "voiceover",
         "motion",
+        "render",
         "captions",
         "publish",
         "layout_strategy",
@@ -5857,6 +5976,10 @@ def _run_guided_until(
     except TimingAlignmentError as exc:
         click.secho(f"{label} blocked by voiceover timing: {exc}", fg="red")
         click.echo("Inspect cache/plans/voiceover-alignment.json and cache/plans/timing-plan.json.")
+        raise SystemExit(1) from exc
+    except SoundTimelineError as exc:
+        click.secho(f"{label} blocked by sound direction: {exc}", fg="red")
+        click.echo("Inspect cache/plans/sound-direction-plan.json and cache/plans/sound-timeline.json.")
         raise SystemExit(1) from exc
     except (
         ElevenLabsProviderError,

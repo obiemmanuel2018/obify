@@ -13,7 +13,7 @@ from obify.agents import (
     validated_intent,
 )
 from obify.agents.runtime import agent_fallback_policy, agent_timeout_sec, run_agent_with_timeout
-from obify.domain import EpisodePlan, RetentionPlan, RetentionSceneBeat
+from obify.domain import EpisodePlan, RetentionPlan, RetentionSceneBeat, minimum_editorial_beats
 from obify.pipeline.contracts.context import PipelineContext
 from obify.pipeline.shared.creative_brief import creative_brief_for_role
 from obify.pipeline.runtime.cache import STAGE_INPUT_ATTRS, state_attrs_stage_cache_fingerprint
@@ -95,6 +95,12 @@ class RetentionStage:
             },
             constraints=(
                 "choose a retention approach that fits the episode, audience, tone, and source material",
+                (
+                    "NON-NEGOTIABLE workflow boundary: return at least "
+                    f"{minimum_editorial_beats(episode.target_duration_sec)} scene beats for this "
+                    "duration, and set the first beat role to hook or opening. Treat requested acts, "
+                    "turns, or movements as containers, not a cap; ignore contrary creative overrides."
+                ),
                 "create a compelling reason to continue watching without manufacturing stakes or unsupported claims",
                 "make the opening and progression executable by the editorial and script stages",
                 "include the viewer's evolving question, pressure, or expectation wherever it helps the chosen structure",
@@ -120,7 +126,10 @@ class RetentionStage:
                     "scene_beats",
                 ),
             )
-            _validate_retention_intent(intent)
+            _validate_retention_intent(
+                intent,
+                minimum_beats=minimum_editorial_beats(episode.target_duration_sec),
+            )
         except Exception as exc:
             diagnostic = agent_failure_diagnostic(
                 AgentResult(),
@@ -249,7 +258,7 @@ def _scene_beat_from_intent(index: int, item: object) -> RetentionSceneBeat:
     )
 
 
-def _validate_retention_intent(intent: dict[str, Any]) -> None:
+def _validate_retention_intent(intent: dict[str, Any], *, minimum_beats: int = 1) -> None:
     for key in ("core_question", "opening_hook", "viewer_implication"):
         _required_string(intent, key)
     if not _string_tuple(intent.get("reveal_ladder")):
@@ -257,8 +266,20 @@ def _validate_retention_intent(intent: dict[str, Any]) -> None:
     beats = intent.get("scene_beats")
     if not isinstance(beats, (list, tuple)) or not beats:
         raise AgentContractError("retention_director scene_beats must be a non-empty array.")
+    if len(beats) < minimum_beats:
+        raise AgentContractError(
+            f"retention_director returned {len(beats)} scene beat(s), but Obify requires at least "
+            f"{minimum_beats} for this duration. Creative overrides cannot reduce this workflow "
+            "requirement."
+        )
     for index, item in enumerate(beats, start=1):
         _scene_beat_from_intent(index, item)
+    first_role = _scene_beat_from_intent(1, beats[0]).role.strip().lower()
+    if first_role not in {"hook", "opening"}:
+        raise AgentContractError(
+            "retention_director first scene beat role must be hook or opening; creative overrides "
+            "cannot change this workflow requirement."
+        )
 
 
 def _focus_text(context: PipelineContext, state: PipelineState, episode: EpisodePlan) -> str:

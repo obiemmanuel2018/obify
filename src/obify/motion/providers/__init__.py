@@ -2,6 +2,7 @@ from obify.motion.providers.base import BaseMotionProvider, MotionProviderError
 from obify.motion.providers.depthflow import (
     DEPTHFLOW_INTENSITY_ENVELOPES,
     DEPTHFLOW_MAX_ACTIVE_MOVE_SEC,
+    DEPTHFLOW_MOVE_PROGRESS_MODE,
     DEPTHFLOW_PRESET_LIBRARY_VERSION,
     DEPTHFLOW_PRESETS,
     DEPTHFLOW_RENDER_DEFAULTS,
@@ -33,6 +34,7 @@ __all__ = [
     "build_depthflow_scene_command",
     "DEPTHFLOW_INTENSITY_ENVELOPES",
     "DEPTHFLOW_MAX_ACTIVE_MOVE_SEC",
+    "DEPTHFLOW_MOVE_PROGRESS_MODE",
     "DEPTHFLOW_PRESET_LIBRARY_VERSION",
     "DEPTHFLOW_PRESETS",
     "DEPTHFLOW_RENDER_DEFAULTS",

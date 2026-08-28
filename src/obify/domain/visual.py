@@ -14,6 +14,15 @@ VisualEvidenceClass = Literal[
     "metaphorical_visual",
 ]
 PlannedVisualMediaKind = Literal["image", "video"]
+VisualRole = Literal[
+    "human_action",
+    "proof_object",
+    "environment",
+    "explanatory_graphic",
+    "archival_record",
+    "consequence",
+    "bridge",
+]
 
 
 @dataclass(frozen=True)
@@ -50,6 +59,12 @@ class SceneVisualPlan:
     required_anchor_ids: tuple[str, ...] = ()
     story_mode: Literal["documentary", "narrative"] = "documentary"
     story_arc: tuple[str, ...] = ()
+    opening_state: str = ""
+    evidence_turn: str = ""
+    ending_state: str = ""
+    role_sequence: tuple[VisualRole, ...] = ()
+    recurring_motif_ids: tuple[str, ...] = ()
+    continuity_rules: tuple[str, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -81,6 +96,9 @@ class ShotCard:
     generation_action: ShotGenerationAction = "generate"
     source_path: str | None = None
     story_function: str = "develop"
+    visual_role: VisualRole = "human_action"
+    narrative_claim: str = ""
+    evidence_focus: str = ""
     evidence_class: VisualEvidenceClass = "faithful_reconstruction"
     required_change: tuple[str, ...] = ()
     continuity_anchor_ids: tuple[str, ...] = ()
@@ -102,5 +120,5 @@ class VisualPlan:
     bible: EpisodeVisualBible | None = None
     scenes: tuple[SceneVisualPlan, ...] = ()
     shots: tuple[ShotCard, ...] = ()
-    schema_version: int = 2
+    schema_version: int = 3
     metadata: dict[str, Any] = field(default_factory=dict)

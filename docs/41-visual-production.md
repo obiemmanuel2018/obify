@@ -47,7 +47,48 @@ storyboard; invalid or unavailable scene direction falls back to the determinist
 The visual stage repairs one repeated-shot plan deterministically and blocks before asset production
 if coverage, timing, evidence class, or adjacent-shot variation remains invalid.
 
+### Scene-first documentary boards
+
+Documentary scenes are planned as a complete board before individual provider prompts are written.
+Each card has a visual role (`human_action`, `proof_object`, `environment`,
+`explanatory_graphic`, `archival_record`, `consequence`, or `bridge`), a source-safe visual
+claim, and an evidence focus. This avoids treating every narration sentence as another variation
+of the same image.
+
+Obify writes `cache/plans/visuals/storyboards/<scene-id>.json` and `.md`, plus a storyboard
+manifest. Each accepted scene board is checkpointed immediately, so an interrupted Visual Direction
+run reuses compatible completed scenes and resumes at the first unfinished one. These are review
+artifacts only: Obify never generates paid rough storyboard frames.
+
+Configure automatic quality repair per channel:
+
+```yaml
+quality:
+  visual_storyboard:
+    enabled: true
+    repair_attempts: 3 # 0-10
+    block_on_unresolved: false
+```
+
+After the configured repair attempts, subjective flow concerns become a persisted advisory when
+`block_on_unresolved` is false. Timing, coverage, evidence safety, and invalid media contracts
+remain blocking before asset generation.
+
+Roles describe what each selected shot does; they do not prescribe a sequence. The visual director
+chooses them from the scene's story and evidence. Validation only flags repetition, weak
+progression, or unsafe evidence treatment.
+
 `cache/plans/visual-plan.json` is the typed source of truth. `cache/plans/visual-plan.md` is its creator-readable companion.
+
+For storyboard and prompt review without entering asset generation, run:
+
+```powershell
+obify prepare <episode> --stop-after visual
+```
+
+This persists the Visual Direction checkpoint, scene boards, and visual requests, then stops before
+character, image, music, or SFX asset production. The default `obify prepare <episode>` continues
+through assets as before.
 
 ## Contracts
 
